@@ -14,6 +14,7 @@ Main entry points:
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import unicodedata
@@ -401,15 +402,36 @@ def search_openalex(
     return [_openalex_work(w) for w in (results or []) if isinstance(w, dict) and w.get("title")]
 
 
+TITLE_MATCH_RATIO = 0.9
+
+
+def titles_match(want: str | None, got: str | None) -> bool:
+    """True when two titles name the same paper: equal after normalizing, nearly equal (small
+    typos), or `want` is the main title of `got` ("Title" vs "Title: a subtitle")."""
+    a, b = normalize_title(want), normalize_title(got)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a.split()) >= 3 and b.startswith(a + " "):
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= TITLE_MATCH_RATIO
+
+
 def search_openalex_title(title: str) -> PaperMeta:
+    """The OpenAlex work with this title. Raises FetchError when no result has (nearly) the same
+    title: the top search hit for an unknown title is usually an unrelated paper, and filling the
+    form with its DOI and abstract would be wrong."""
     data = _get(OPENALEX_API, {"search": title.strip(), "per_page": 5}).json()
     results = (data.get("results") if isinstance(data, dict) else None) or []
+    works = [w for w in results if isinstance(w, dict) and w.get("title")]
     want = normalize_title(title)
-    for w in results:
-        if isinstance(w, dict) and normalize_title(w.get("title")) == want:
+    for w in works:
+        if normalize_title(w.get("title")) == want:
             return _openalex_work(w)
-    if results and isinstance(results[0], dict) and results[0].get("title"):
-        return _openalex_work(results[0])
+    for w in works:
+        if titles_match(title, w.get("title")):
+            return _openalex_work(w)
     raise FetchError("No paper found with this title")
 
 

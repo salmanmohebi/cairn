@@ -1,0 +1,79 @@
+/**
+ * Warnings for open issues (data bugs, code bugs, errata) that may affect an entity, directly or
+ * through something it was made from. Used on result, step, run and dataset pages, list rows and
+ * feed cards. The server sends these as `open_issues: IssueHit[]`.
+ */
+import { AlertTriangle } from "lucide-react";
+import type { ReactNode } from "react";
+import { Link } from "react-router";
+import { ENTITY_LABELS, type IssueHit } from "@/api/core";
+import { Badge } from "./Badge";
+import { StatusBadge } from "./StatusBadge";
+
+/** One row per issue (an issue can reach an entity on several paths; keep the closest one). */
+export function uniqueIssues(hits: IssueHit[] | undefined): IssueHit[] {
+  const best = new Map<string, IssueHit>();
+  for (const h of hits ?? []) {
+    const prev = best.get(h.issue.id);
+    if (!prev || h.depth < prev.depth) best.set(h.issue.id, h);
+  }
+  return [...best.values()].sort((a, b) => a.depth - b.depth);
+}
+
+function issueLabel(n: number): string {
+  return n === 1 ? "1 open issue" : `${n} open issues`;
+}
+
+/** A small warning badge for tables, lists and cards. Renders nothing when there are no issues. */
+export function IssueBadge({ hits, className }: { hits: IssueHit[] | undefined; className?: string }) {
+  const list = uniqueIssues(hits);
+  if (list.length === 0) return null;
+  const title = list.map((h) => `${h.issue.number ? `#${h.issue.number} ` : ""}${h.issue.title}`).join("\n");
+  return (
+    <Badge tone="warn" icon={<AlertTriangle size={11} />} className={className} title={`May be affected by:\n${title}`}>
+      {issueLabel(list.length)}
+    </Badge>
+  );
+}
+
+/**
+ * A warning box listing the open issues that may affect this entity, with links to each issue
+ * and to the upstream thing it affects. `noun` names the entity ("result", "step", "dataset").
+ * `lead` is an optional first line, e.g. "Step saved." right after a write.
+ */
+export function IssuesAlert({ hits, noun, lead, className }: { hits: IssueHit[] | undefined; noun: string; lead?: ReactNode; className?: string }) {
+  const list = uniqueIssues(hits);
+  if (list.length === 0) return null;
+  return (
+    <div role="alert" className={`rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm ${className ?? ""}`}>
+      {lead && <p className="mb-1 text-fg">{lead}</p>}
+      <div className="mb-1 flex items-center gap-2 font-medium text-warn">
+        <AlertTriangle size={15} />
+        {list.length === 1 ? `1 open issue may affect this ${noun}` : `${list.length} open issues may affect this ${noun}`}
+      </div>
+      <ul className="space-y-1">
+        {list.map((h) => (
+          <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
+            <Link to={h.issue.url} className="font-medium text-accent hover:underline">
+              {h.issue.number ? `#${h.issue.number} ` : ""}
+              {h.issue.title}
+            </Link>
+            {h.issue.status && <StatusBadge status={h.issue.status} />}
+            <span className="text-muted">
+              {h.depth === 0 ? (
+                `affects this ${noun} directly`
+              ) : (
+                <>
+                  via {ENTITY_LABELS[h.via.type] ?? h.via.type}{" "}
+                  <Link to={h.via.url} className="hover:underline">
+                    {h.via.title}
+                  </Link>
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

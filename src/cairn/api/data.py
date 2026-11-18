@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from datetime import UTC
 from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -53,6 +54,7 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
+from cairn.api.steps import known_issues
 from cairn.auth import Actor
 from cairn.db import PageParams, apply_text_filter, get_or_404, next_number, page_params, utcnow
 from cairn.enums import PointerKind
@@ -87,6 +89,7 @@ from cairn.schemas.data import (
     PointerPatch,
     RefIn,
 )
+from cairn.wikilinks import sync_mentions_safe
 
 router = APIRouter(tags=["data"])
 
@@ -338,7 +341,13 @@ def create_dataset(db: Session, project: Project, actor: Actor, data: DatasetIn)
         "dataset",
         ds.id,
         f'Added dataset "{ds.name}"',
-        {"name": ds.name, "slug": ds.slug, "role": ds.role},
+        {
+            "name": ds.name,
+            "slug": ds.slug,
+            "role": ds.role,
+            "description": ds.description,
+            **sync_mentions_safe(db, project.id, actor, ("dataset", ds.id), ds.description),
+        },
         stage="data",
     )
     _index_dataset(db, ds)
@@ -348,7 +357,8 @@ def create_dataset(db: Session, project: Project, actor: Actor, data: DatasetIn)
 def _dataset_counts(db: Session, project_id: str, ids: list[str]) -> dict[str, dict[str, Any]]:
     """Per dataset: pointer count, pointer status counts, open issues, annotations."""
     out: dict[str, dict[str, Any]] = {
-        i: {"pointers": 0, "status": {}, "issues": 0, "annotations": 0} for i in ids
+        i: {"pointers": 0, "status": {}, "issues": 0, "annotations": 0, "open_issues": []}
+        for i in ids
     }
     if not ids:
         return out
@@ -392,6 +402,13 @@ def _dataset_counts(db: Session, project_id: str, ids: list[str]) -> dict[str, d
         ds_id = dst_id if dst_type == "dataset" else pointer_owner.get(dst_id)
         if ds_id:
             seen[ds_id].add(issue_id)
+    # also issues upstream: a derived dataset made from buggy data shows the bug too
+    project = db.get(Project, project_id)
+    if project is not None:
+        hits = known_issues(db, project, [Ref("dataset", i) for i in ids])
+        for ref, found in hits.items():
+            out[ref.id]["open_issues"] = found
+            seen[ref.id] |= {h.issue.id for h in found}
     for ds_id, issues in seen.items():
         out[ds_id]["issues"] = len(issues)
     return out
@@ -405,6 +422,7 @@ def dataset_out(db: Session, ds: Dataset, counts: dict[str, Any] | None = None) 
     out.pointer_count = counts["pointers"]
     out.pointer_status = counts["status"]
     out.open_issue_count = counts["issues"]
+    out.open_issues = counts.get("open_issues", [])
     out.annotation_count = counts["annotations"]
     return out
 
@@ -473,6 +491,11 @@ def update_dataset(
     payload: dict[str, Any] = {"changes": changed}
     if "status" in changed:
         payload["status"] = {"from": old_status, "to": ds.status}
+    if "description" in changed:
+        payload["description"] = ds.description
+        payload.update(
+            sync_mentions_safe(db, project.id, actor, ("dataset", ds.id), ds.description)
+        )
     record_event(db, project.id, actor, kind, "dataset", ds.id, summary, payload, stage="data")
     _index_dataset(db, ds)
     return changed
@@ -773,15 +796,22 @@ def apply_check_results(
     now = utcnow()
     updated, changed = 0, 0
     unknown: list[str] = []
+    stale: list[str] = []
     statuses: Counter[str] = Counter()
     for r in report.results:
         p = rows.get(r.id)
         if p is None:
             unknown.append(r.id)
             continue
+        checked_at = r.checked_at or now
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=UTC)
+        if p.last_checked_at is not None and checked_at < p.last_checked_at:
+            stale.append(r.id)  # a newer check is already stored
+            continue
         old = p.status
         p.status = r.status
-        p.last_checked_at = r.checked_at or now
+        p.last_checked_at = checked_at
         if r.size_bytes is not None:
             p.size_bytes = r.size_bytes
         if r.checksum is not None:
@@ -824,7 +854,7 @@ def apply_check_results(
             {"count": updated, "changed": changed, "statuses": dict(statuses)},
             stage="data",
         )
-    return CheckReportOut(updated=updated, changed=changed, unknown_ids=unknown)
+    return CheckReportOut(updated=updated, changed=changed, unknown_ids=unknown, stale_ids=stale)
 
 
 @router.get("/pointers", response_model=Page[PointerOut])
@@ -1040,6 +1070,11 @@ def report_issue(db: Session, project: Project, actor: Actor, data: IssueIn) -> 
         "severity": issue.severity,
         "status": issue.status,
         "affects": affects,
+        "body": issue.body,
+        "workaround": issue.workaround,
+        **sync_mentions_safe(
+            db, project.id, actor, ("issue", issue.id), issue.body, issue.workaround
+        ),
     }
     if issue.assignee_user_id:
         payload["assignee_user_id"] = issue.assignee_user_id
@@ -1075,6 +1110,13 @@ def update_issue(
         return []
     db.flush()
     payload: dict[str, Any] = {"number": issue.number, "changes": changed}
+    if "body" in changed or "workaround" in changed:
+        payload.update({k: getattr(issue, k) for k in ("body", "workaround") if k in changed})
+        payload.update(
+            sync_mentions_safe(
+                db, project.id, actor, ("issue", issue.id), issue.body, issue.workaround
+            )
+        )
     title = _short(issue.title)
     kind, summary = "issue.updated", f"Updated issue #{issue.number}: {title}"
     if "status" in changed:

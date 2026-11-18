@@ -24,7 +24,7 @@ from cairn.enums import (
     Severity,
     Stage,
 )
-from cairn.schemas.core import EntityInfoOut, EntityOut, UserRef
+from cairn.schemas.core import EntityInfoOut, EntityOut, IssueHit, UserRef
 
 # Annotations can be put on these entity types (SPEC section 6.A).
 AnnotationTarget = Literal["dataset", "pointer", "run"]
@@ -138,6 +138,8 @@ class DatasetOut(EntityOut):
     open_issue_count: int = 0
     annotation_count: int = 0
     pointer_status: dict[str, int] = {}  # status -> count
+    # unresolved issues that affect it, its pointers, or the data it was made from
+    open_issues: list[IssueHit] = []
 
 
 # --------------------------------------------------------------------------- pointers
@@ -234,6 +236,9 @@ class CheckReportOut(BaseModel):
     updated: int
     changed: int  # how many changed status
     unknown_ids: list[str]
+    # results older than the pointer's last check (e.g. an old offline report sent again late):
+    # they are skipped so they never overwrite a newer check
+    stale_ids: list[str] = []
 
 
 # --------------------------------------------------------------------------- issues

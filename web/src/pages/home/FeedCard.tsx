@@ -10,6 +10,7 @@ import { AttachmentThumb } from "@/components/AttachmentUploader";
 import { Badge } from "@/components/Badge";
 import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
+import { IssueBadge } from "@/components/IssueWarning";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Reactions } from "@/components/Reactions";
 import { StageBadge } from "@/components/StageBadge";
@@ -90,6 +91,7 @@ export function FeedCard({ slug, item, canTalk }: { slug: string; item: FeedItem
               </Badge>
             ))}
             {item.type === "idea" && item.score !== null && item.score !== 0 && <Badge tone="accent">{item.score > 0 ? `+${item.score}` : item.score} votes</Badge>}
+            <IssueBadge hits={item.open_issues} />
           </div>
           {item.snippet && <p className="mt-2 line-clamp-3 text-sm text-fg/80">{item.snippet}</p>}
 

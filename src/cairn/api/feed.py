@@ -29,7 +29,9 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities
+from cairn.api.steps import known_issues
 from cairn.api.threads import plain, threads_out
+from cairn.links import Ref
 from cairn.models.core import Agent, Attachment, Reaction, User, actor_dict
 from cairn.models.data import Issue
 from cairn.models.docs import Comment
@@ -289,6 +291,7 @@ def get_feed(
     figs, fig_counts = _figures(db, project.slug, project.id, refs)
     thread_rows = [row for _ts, _id, t, row in picked if t == "thread"]
     thread_info = {o.id: o for o in threads_out(db, project, thread_rows)}
+    open_issues = known_issues(db, project, [r for r in refs if r[0] in ("finding", "step")])
 
     items: list[FeedItem] = []
     for ts, rid, t, row in picked:
@@ -309,6 +312,7 @@ def get_feed(
             comment_count=comments.get((t, rid), 0),
             figures=figs.get((t, rid), []),
             figure_count=fig_counts.get((t, rid), 0),
+            open_issues=open_issues.get(Ref(t, rid), []),
         )
         SOURCES[t].fill(row, it)
         if t == "thread" and (th := thread_info.get(rid)) is not None:

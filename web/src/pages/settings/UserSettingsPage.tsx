@@ -80,18 +80,20 @@ function NameCard({ name }: { name: string }) {
 function PasswordCard() {
   const update = useUpdateMe();
   const [form, setForm] = useState({ current: "", next: "", repeat: "" });
-  const [done, setDone] = useState(false);
+  const [revokeTokens, setRevokeTokens] = useState(false);
+  const [done, setDone] = useState<null | { revoked: boolean }>(null);
   const mismatch = form.repeat.length > 0 && form.next !== form.repeat;
   const tooShort = form.next.length > 0 && form.next.length < 8;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (mismatch || tooShort) return;
     update.mutate(
-      { password: form.next, current_password: form.current },
+      { password: form.next, current_password: form.current, revoke_tokens: revokeTokens },
       {
         onSuccess: () => {
           setForm({ current: "", next: "", repeat: "" });
-          setDone(true);
+          setDone({ revoked: revokeTokens });
+          setRevokeTokens(false);
         },
       },
     );
@@ -106,7 +108,7 @@ function PasswordCard() {
           autoComplete="current-password"
           value={form.current}
           onChange={(e) => {
-            setDone(false);
+            setDone(null);
             setForm({ ...form, current: e.target.value });
           }}
         />
@@ -131,9 +133,31 @@ function PasswordCard() {
             onChange={(e) => setForm({ ...form, repeat: e.target.value })}
           />
         </div>
+        <p className="text-sm text-muted">Changing your password signs you out in all other browsers. This browser stays signed in.</p>
+        <label className="flex items-start gap-2 text-sm text-fg">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-[var(--color-accent)]"
+            checked={revokeTokens}
+            onChange={(e) => setRevokeTokens(e.target.checked)}
+          />
+          <span>
+            Also revoke all my API tokens
+            <span className="block text-muted">Do this if a token may have leaked. Your agents and the CLI will need new tokens.</span>
+          </span>
+        </label>
         <ErrorBox error={update.error} />
+        {done && (
+          <p role="status" className="rounded-md border border-ok/30 bg-ok-soft px-3 py-2 text-sm text-ok">
+            Password changed. You are signed out in all other browsers.
+            {done.revoked && (
+              <>
+                {" "}All your API tokens were revoked. <Link to="/agents" className="font-medium underline">Create new tokens</Link>.
+              </>
+            )}
+          </p>
+        )}
         <div className="flex items-center justify-end gap-3">
-          {done && <span className="text-sm text-ok">Password changed.</span>}
           <Button type="submit" variant="primary" icon={<KeyRound size={15} />} disabled={!form.current || !form.next || mismatch || tooShort} loading={update.isPending}>
             Change password
           </Button>

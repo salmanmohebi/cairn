@@ -19,6 +19,7 @@ import {
   Button,
   EmptyState,
   EntityPageShell,
+  IssueBadge,
   ErrorBox,
   Markdown,
   Menu,
@@ -214,11 +215,7 @@ export default function RunPage() {
         <>
           <StatusBadge status={run.status} />
           {run.group && <Badge tone="accent">{run.group}</Badge>}
-          {run.issues.length > 0 && (
-            <Badge tone="warn" icon={<AlertTriangle size={11} />}>
-              {run.issues.length} issue{run.issues.length > 1 ? "s" : ""}
-            </Badge>
-          )}
+          <IssueBadge hits={run.open_issues} />
         </>
       }
       subtitle={

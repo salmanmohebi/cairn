@@ -2,21 +2,24 @@
  * Cmd-K command palette (module G owns this file). Mounted once in App.tsx.
  * Opens on Cmd/Ctrl-K, on "/" (outside text fields) and on the "cairn:open-palette" window event
  * (see layout/palette.ts). Inside a project it searches that project and lists its pages;
- * elsewhere it searches all your projects.
+ * elsewhere it searches all your projects. In a project you can write to, it also offers
+ * "create" actions: log a step, share a result, new idea, start a discussion.
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Compass, CornerDownLeft, FolderOpen, Home, Inbox, LogIn, Plus, Search, Settings, Bot, type LucideIcon } from "lucide-react";
+import { Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
-import { ENTITY_LABELS, useMe, useProjects, type SearchHit } from "@/api/core";
+import { ENTITY_LABELS, useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
 import { useSearch } from "@/api/overview";
+import { openLogStep } from "@/layout/logStep";
 import { PROJECT_NAV } from "@/layout/nav";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { Spinner } from "./Spinner";
 
-type Action = { id: string; label: string; icon: LucideIcon; to: string; keywords?: string[]; hint?: string };
+/** A palette entry: go to `to`, or call `run` (then `to` is unused). */
+type Action = { id: string; label: string; icon: LucideIcon; to: string; run?: () => void; keywords?: string[]; hint?: string };
 
 const itemClass =
   "flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm text-fg select-none data-[selected=true]:bg-subtle data-[disabled=true]:opacity-50";
@@ -59,6 +62,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const slug = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
   const { data: me } = useMe();
   const loggedIn = !!me?.user;
+  const canWrite = useCanWrite(slug);
   const { data: projects } = useProjects(loggedIn ? "all" : "public");
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -82,6 +86,30 @@ function Palette({ onClose }: { onClose: () => void }) {
     onClose();
     navigate(to);
   };
+  const act = (a: Action) => {
+    if (a.run) {
+      onClose();
+      a.run();
+    } else go(a.to);
+  };
+
+  const createActions: Action[] =
+    slug && canWrite
+      ? [
+          {
+            id: "c:step",
+            label: "Log a step",
+            icon: Footprints,
+            to: "",
+            run: () => openLogStep(),
+            keywords: ["new", "create", "add", "log", "step", "trace", "what why how"],
+            hint: "what, why, how",
+          },
+          { id: "c:result", label: "Share a result", icon: Sparkles, to: `/p/${slug}?compose=result`, keywords: ["new", "create", "add", "finding", "post"] },
+          { id: "c:idea", label: "New idea", icon: Lightbulb, to: `/p/${slug}?compose=idea`, keywords: ["create", "add", "brainstorm"] },
+          { id: "c:thread", label: "Start a discussion", icon: MessagesSquare, to: `/p/${slug}?compose=thread`, keywords: ["new", "create", "ask", "question", "thread"] },
+        ]
+      : [];
 
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
@@ -120,12 +148,13 @@ function Palette({ onClose }: { onClose: () => void }) {
     .filter((p) => p.slug !== slug)
     .slice(0, 50)
     .map((p) => ({ id: `p:${p.slug}`, label: p.name, icon: FolderOpen, to: `/p/${p.slug}`, keywords: [p.slug, "project", "switch"], hint: p.my_role ?? p.visibility }));
+  const creates = matching(createActions, query);
   const pages = matching(pageActions, query);
   const projectsShown = matching(projectActions, query);
   const globals = matching(globalActions, query);
   const seeAll = searching ? `__search` : "";
-  // same order as the groups below: matching pages first, then search results
-  const order = [...pages.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
+  // same order as the groups below: matching pages, create actions, then search results
+  const order = [...pages.map((a) => a.id), ...creates.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
   const [selected, setSelected] = useState("");
   const first = order[0] ?? "";
   // keep a valid item selected while results change (search results arrive later than typing)
@@ -169,7 +198,8 @@ function Palette({ onClose }: { onClose: () => void }) {
         <Command.List className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
           {nothing && <div className="px-4 py-8 text-center text-sm text-muted">{search.isFetching ? "Searching…" : "No matches."}</div>}
 
-          <ActionGroup heading="Go to" actions={pages} go={go} />
+          <ActionGroup heading="Go to" actions={pages} act={act} />
+          <ActionGroup heading="Create" actions={creates} act={act} />
           {hits.length > 0 && (
             <Command.Group heading={slug ? "In this project" : "In your projects"} className={groupClass}>
               {hits.map((h) => (
@@ -189,8 +219,8 @@ function Palette({ onClose }: { onClose: () => void }) {
             </Command.Group>
           )}
 
-          <ActionGroup heading="Projects" actions={projectsShown} go={go} />
-          <ActionGroup heading="Cairn" actions={globals} go={go} />
+          <ActionGroup heading="Projects" actions={projectsShown} act={act} />
+          <ActionGroup heading="Cairn" actions={globals} act={act} />
         </Command.List>
         <div className="hidden items-center gap-3 border-t border-line px-4 py-2 text-[11px] text-muted sm:flex">
           <span>↑↓ to move</span>
@@ -216,12 +246,12 @@ function matching(actions: Action[], query: string): Action[] {
 
 const hitValue = (h: SearchHit) => `hit:${h.project_slug}:${h.type}:${h.id}`.toLowerCase();
 
-function ActionGroup({ heading, actions, go }: { heading: string; actions: Action[]; go: (to: string) => void }) {
+function ActionGroup({ heading, actions, act }: { heading: string; actions: Action[]; act: (a: Action) => void }) {
   if (!actions.length) return null;
   return (
     <Command.Group heading={heading} className={groupClass}>
       {actions.map((a) => (
-        <ActionItem key={a.id} action={a} onSelect={() => go(a.to)} />
+        <ActionItem key={a.id} action={a} onSelect={() => act(a)} />
       ))}
     </Command.Group>
   );

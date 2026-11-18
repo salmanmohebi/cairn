@@ -787,3 +787,62 @@ def test_personal_token_acts_as_user_without_agent(env, make_user_token, db):
     row = db.get(Issue, out["id"])
     assert row.created_by_user_id == env.ann.id and row.created_by_agent_id is None
     assert call(env.client, tok, "whoami")["agent"] is None
+
+
+def test_mcp_writes_notify_mentions_and_replies(env, db, make_user, add_member):
+    """Regression: @mentions in MCP comments, results, issues, ideas, steps, decisions, tasks and
+    doc appends notify members, and a reply via parent_id notifies the parent's author."""
+    lena = make_user("lena@example.org", "Lena Novak")
+    tom = make_user("tom@example.org", "Tom Berger")
+    add_member(env.project, lena, "editor")
+    add_member(env.project, tom, "editor")
+    task = env.call("create_task", project="lab", title="Prep tiles")
+    ref = f"task:{task['id']}"
+
+    def mentions_of(user) -> int:
+        db.rollback()
+        return len(
+            db.scalars(
+                select(Notification).where(
+                    Notification.user_id == user.id, Notification.reason == "mention"
+                )
+            ).all()
+        )
+
+    env.call("add_comment", project="lab", target=ref, body="Hi @Lena Novak see this")
+    assert mentions_of(lena) == 1
+    env.call("share_result", project="lab", title="RMSE down", body="cc @Lena Novak")
+    assert mentions_of(lena) == 2
+    env.call("report_issue", project="lab", title="Bad mask", body="@Tom Berger please look")
+    assert mentions_of(tom) == 1
+    env.call("propose_idea", project="lab", title="Use DEM", body="@tom what do you think?")
+    assert mentions_of(tom) == 2
+    env.call("log_step", project="lab", title="Regrid", why="asked by @Tom Berger")
+    assert mentions_of(tom) == 3
+    env.call("record_decision", project="lab", title="Use 1 km", decision="ok @Tom Berger")
+    assert mentions_of(tom) == 4
+    env.call("log_finding", project="lab", title="Found", body="@Tom Berger")
+    assert mentions_of(tom) == 5
+    env.call("append_to_doc", project="lab", doc="Notes", text="start", create=True)
+    env.call("append_to_doc", project="lab", doc="Notes", text="ping @Lena Novak")
+    assert mentions_of(lena) == 3
+    long_body = "x" * 3000 + " @Lena Novak"
+    env.call("add_comment", project="lab", target=ref, body=long_body)
+    assert mentions_of(lena) == 4
+
+    # a reply via parent_id notifies the author of the parent comment
+    tom_comment = Comment(
+        project_id=env.project.id,
+        target_type="task",
+        target_id=task["id"],
+        body="question",
+        created_by_user_id=tom.id,
+    )
+    db.add(tom_comment)
+    db.commit()
+    env.call("add_comment", project="lab", target=ref, body="answer", parent_id=tom_comment.id)
+    db.rollback()
+    replies = db.scalars(
+        select(Notification).where(Notification.user_id == tom.id, Notification.reason == "reply")
+    ).all()
+    assert len(replies) == 1

@@ -158,3 +158,43 @@ def test_papers_fetch_through_api(client, login, make_user, make_project, db, mo
     assert r.json()["items"][0]["title"] == "Fetched Title"
     ev = db.scalar(select(Event).where(Event.kind == "import.completed"))
     assert ev is not None and ev.payload["kind"] == "papers"
+
+
+def _alias_bomb(levels: int) -> str:
+    lines = ["version: 1", "x0: &l0 [a,a,a,a,a,a,a,a,a,a]"]
+    for i in range(1, levels):
+        lines.append(f"x{i}: &l{i} [" + ",".join([f"*l{i - 1}"] * 10) + "]")
+    lines += [
+        "datasets:",
+        "  - name: B",
+        "    slug: b",
+        "    card:",
+        f"      variables: *l{levels - 1}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def test_manifest_yaml_alias_bomb_is_refused_fast(client, login, make_user, make_project, db):
+    """Regression: a ~500-byte manifest with nested aliases (10^8 values) must be refused quickly
+    instead of using all memory/CPU."""
+    import time
+
+    u = make_user("ada@example.org")
+    p = make_project(u)
+    login(client, u)
+    text = _alias_bomb(8)
+    assert len(text) < 700
+    t0 = time.monotonic()
+    r = client.post(_url(p.slug, "manifest") + "?dry_run=true", json={"text": text})
+    assert r.status_code == 422, r.text
+    assert "anchors and aliases" in r.json()["detail"]
+    assert time.monotonic() - t0 < 5
+    r = client.post(_url(p.slug, "manifest"), json={"text": "version: 1\nx: &a [*a]\n"})
+    assert r.status_code == 422, r.text
+    # normal anchors (shared defaults) still work
+    ok = (
+        "version: 1\nlocations:\n  - name: store\n    kind: hpc\n    root: /data\n"
+        "defaults: &d {role: input}\ndatasets:\n  - {<<: *d, name: Snow, slug: snow}\n"
+    )
+    r = client.post(_url(p.slug, "manifest") + "?dry_run=true", json={"text": ok})
+    assert r.status_code == 200, r.text

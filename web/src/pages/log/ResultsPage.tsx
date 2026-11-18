@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import { RESULT_STATUSES, useResults, type Result } from "@/api/log";
-import { ActorBadge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { ResultFormModal } from "./ResultForm";
 import { FilterSelect } from "./shared";
 
@@ -49,6 +49,7 @@ function ResultCard({ slug, result }: { slug: string; result: Result }) {
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge status={result.status} />
           {result.stage && <StageBadge stage={result.stage} />}
+          <IssueBadge hits={result.open_issues} />
           {result.evidence.length > 0 && (
             <span className="inline-flex items-center gap-1 text-xs text-muted" title={result.evidence.map((e) => `${ENTITY_LABELS[e.type] ?? e.type}: ${e.title}`).join("\n")}>
               <Link2 size={11} /> {result.evidence.length} evidence
@@ -110,12 +111,23 @@ export default function ResultsPage() {
             <div className={clsx("font-medium text-fg", r.status === "retracted" && "line-through")}>{r.title}</div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
               <StatusBadge status={r.status} />
+              <IssueBadge hits={r.open_issues} />
             </div>
           </div>
         </div>
       ),
     },
-    { key: "status", header: "Status", hideOnMobile: true, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: "status",
+      header: "Status",
+      hideOnMobile: true,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1">
+          <StatusBadge status={r.status} />
+          <IssueBadge hits={r.open_issues} />
+        </span>
+      ),
+    },
     { key: "evidence", header: "Evidence", hideOnMobile: true, render: (r) => <span className="text-xs text-muted">{r.evidence.length || "—"}</span> },
     { key: "by", header: "By", hideOnMobile: true, render: (r) => <ActorBadge actor={r.created_by} size="sm" /> },
     { key: "when", header: "When", hideOnMobile: true, render: (r) => <TimeAgo date={r.created_at} className="text-xs whitespace-nowrap text-muted" /> },

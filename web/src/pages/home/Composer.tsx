@@ -1,9 +1,12 @@
-/** Composer at the top of the home feed: share a result, new idea, start a discussion. Module J. */
+/**
+ * Composer at the top of the home feed: share a result, new idea, start a discussion, log a step.
+ * `?compose=result|idea|thread` in the URL opens it on that tab (used by the Cmd-K palette). Module J.
+ */
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Lightbulb, MessagesSquare, Sparkles, type LucideIcon } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { Footprints, Lightbulb, MessagesSquare, Sparkles, type LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
 import { useShareResult, useQuickIdea } from "@/api/talk";
 import { FileStager, uploadStaged, type StagedFile } from "@/components/AttachmentUploader";
@@ -12,6 +15,7 @@ import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Select } from "@/components/Select";
+import { openLogStep } from "@/layout/logStep";
 import { NewThreadForm } from "@/pages/talk/shared";
 import { RefPicker, type PickedRef } from "./RefPicker";
 
@@ -30,6 +34,20 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
   const [mode, setMode] = useState<Mode>(modes[0]?.id ?? "thread");
   const [expanded, setExpanded] = useState(false);
   const [done, setDone] = useState<Done>(null);
+  const [params, setParams] = useSearchParams();
+  const compose = params.get("compose");
+  useEffect(() => {
+    if (!compose) return;
+    if (modes.some((m) => m.id === compose)) {
+      setMode(compose as Mode);
+      setExpanded(true);
+      setDone(null);
+    }
+    const next = new URLSearchParams(params);
+    next.delete("compose");
+    setParams(next, { replace: true });
+    // react to the URL only
+  }, [compose]);
   if (modes.length === 0) return null;
   const finish = (d: Done) => {
     setDone(d);
@@ -57,6 +75,16 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
             <m.icon size={15} aria-hidden /> {m.label}
           </button>
         ))}
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => openLogStep()}
+            title="Log what you did, why and how. It goes to the Timeline and the Steps list."
+            className="-mb-px ml-auto inline-flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-sm whitespace-nowrap text-muted hover:text-fg"
+          >
+            <Footprints size={15} aria-hidden /> Log a step
+          </button>
+        )}
       </div>
       <div className="p-3 sm:p-4">
         {done && !expanded && (

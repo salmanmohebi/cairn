@@ -152,3 +152,29 @@ def test_token_write_request_does_not_block(client, db, make_user, make_agent_to
     assert time.monotonic() - t0 < 5
     db.expire_all()
     assert db.query(ApiToken).one().last_used_at is not None
+
+
+def test_read_token_cannot_change_account_and_password_change_ends_other_logins(
+    client, new_client, anon_client, make_user, login, make_user_token
+):
+    """Regression: a read-only personal token cannot PATCH /api/me; a password change logs out
+    the other browser sessions (and can revoke tokens)."""
+    ana = make_user("ana@example.org", "Ana")
+    ro = make_user_token(ana, ["read"])
+    rw = make_user_token(ana, ["read", "write"])
+    r = anon_client.patch("/api/me", headers=ro, json={"name": "Renamed by RO token"})
+    assert r.status_code == 403
+    pw = {"password": "newpassword123!", "current_password": "password123"}
+    assert anon_client.patch("/api/me", headers=ro, json=pw).status_code == 403
+    # a write token may rename, but not change the password
+    assert anon_client.patch("/api/me", headers=rw, json={"name": "Ana B"}).status_code == 200
+    assert anon_client.patch("/api/me", headers=rw, json=pw).status_code == 403
+
+    login(client, ana)
+    other = login(new_client(), ana)  # e.g. an attacker's old session
+    assert other.get("/api/me").json()["user"]["id"] == ana.id
+    r = client.patch("/api/me", json={**pw, "revoke_tokens": True})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/me").json()["user"]["id"] == ana.id  # this session stays
+    assert other.get("/api/me").json()["user"] is None  # the other one is gone
+    assert anon_client.get("/api/me", headers=rw).status_code == 401  # tokens revoked

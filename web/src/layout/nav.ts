@@ -6,6 +6,7 @@ import {
   Clock,
   Database,
   FileText,
+  Footprints,
   House,
   LayoutDashboard,
   Lightbulb,
@@ -59,6 +60,7 @@ export const PROJECT_NAV: NavGroup[] = [
     items: [
       { label: "Data", path: "datasets", icon: Database },
       { label: "Runs", path: "runs", icon: Play },
+      { label: "Steps", path: "steps", icon: Footprints },
       { label: "Timeline", path: "timeline", icon: Clock },
       { label: "Activity", path: "activity", icon: Activity },
     ],

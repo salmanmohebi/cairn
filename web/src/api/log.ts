@@ -5,7 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, apiUrl, type QueryParams } from "./client";
-import type { ActorRef, CairnEvent, EntityBase, EntityInfo, EntityType, Page, Stage } from "./core";
+import type { ActorRef, CairnEvent, EntityBase, EntityInfo, EntityType, IssueHit, Page, Stage } from "./core";
 
 // ---------------------------------------------------------------- constants
 
@@ -49,6 +49,8 @@ export type Step = EntityBase & {
   run: EntityInfo | null;
   inputs: EntityInfo[];
   outputs: EntityInfo[];
+  /** Open or confirmed issues that may affect this step (directly or through its inputs). */
+  open_issues?: IssueHit[];
 };
 
 export type StepInput = {
@@ -83,9 +85,11 @@ export type Run = EntityBase & {
   compare_to: string[];
   tracker_url: string;
   duration_s: number | null;
+  /** Open or confirmed issues that may affect this run. */
+  open_issues?: IssueHit[];
 };
 
-export type IssueHit = { issue: EntityInfo; via: EntityInfo; depth: number };
+export type { IssueHit };
 
 export type RunDetail = Run & {
   inputs: EntityInfo[];
@@ -124,6 +128,8 @@ export type Result = EntityBase & {
   stage: Stage | null;
   evidence: Evidence[];
   figures: Figure[];
+  /** Open or confirmed issues that may affect this result (through its evidence). */
+  open_issues?: IssueHit[];
 };
 export type ResultInput = {
   title: string;
@@ -215,6 +221,7 @@ export function useSteps(slug: string, params?: QueryParams) {
     queryKey: logKeys.steps(slug, params),
     queryFn: () => api.get<Page<Step>>(`/projects/${slug}/steps`, params),
     enabled: !!slug,
+    placeholderData: keepPreviousData,
   });
 }
 

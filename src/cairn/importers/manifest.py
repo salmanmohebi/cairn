@@ -44,6 +44,7 @@ from cairn.importers.common import (
     index,
     parse_datetime,
     record,
+    safe_load_yaml,
     short,
     slugify,
 )
@@ -612,7 +613,7 @@ def _import_issue(c: _Ctx, raw: Any, where: str) -> None:
 
 def load_manifest(text: str) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(text)
+        data = safe_load_yaml(text)
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""

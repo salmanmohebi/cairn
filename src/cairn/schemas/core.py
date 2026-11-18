@@ -99,6 +99,8 @@ class MePatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
     password: str | None = Field(None, min_length=8, max_length=200)
     current_password: str | None = None
+    # with a new password: also revoke all API tokens (other browser sessions always end)
+    revoke_tokens: bool = False
 
 
 # --------------------------------------------------------------------------- projects
@@ -181,6 +183,15 @@ class EntityInfoOut(BaseModel):
     status: str | None = None
     number: int | None = None
     stage: str | None = None
+
+
+class IssueHit(BaseModel):
+    """An issue that affects an entity directly or through something it was made from (its
+    inputs, upstream data, or the evidence of a result)."""
+
+    issue: EntityInfoOut  # status tells if it is still open
+    via: EntityInfoOut  # the entity the issue affects (this entity or an upstream one)
+    depth: int  # 0 = affects this entity itself
 
 
 class LinkIn(BaseModel):

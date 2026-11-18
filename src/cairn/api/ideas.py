@@ -107,6 +107,14 @@ def _sync_mentions(db: Session, project: Project, actor: Actor, idea: Idea) -> d
         return {}
 
 
+def _mention_ids(db: Session, project: Project, *texts: str | None) -> dict[str, Any]:
+    """@mentions in the idea text, for notify.py (the text itself is not copied into the log)."""
+    from cairn.notify import mentioned_user_ids
+
+    ids = mentioned_user_ids(db, project.id, *texts)
+    return {"mention_user_ids": sorted(ids)} if ids else {}
+
+
 def _is_member(db: Session, project_id: str, user_id: str) -> bool:
     return (
         db.scalar(
@@ -376,6 +384,7 @@ def create_idea(db: Session, project: Project, actor: Actor, data: IdeaIn) -> Id
             "source": idea.source,
             "parent_idea_id": idea.parent_idea_id,
             **mentions,
+            **_mention_ids(db, project, *(getattr(idea, f) for f in TEXT_FIELDS[1:])),
         },
     )
     index_idea(db, idea)
@@ -432,7 +441,12 @@ def update_idea(db: Session, project: Project, actor: Actor, idea: Idea, data: I
         "idea",
         idea.id,
         summary,
-        {"number": idea.number, "changes": payload_changes, **mentions},
+        {
+            "number": idea.number,
+            "changes": payload_changes,
+            **mentions,
+            **_mention_ids(db, project, *(getattr(idea, f) for f in TEXT_FIELDS if f in changes)),
+        },
     )
     index_idea(db, idea)
     return idea

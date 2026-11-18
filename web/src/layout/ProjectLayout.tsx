@@ -3,10 +3,12 @@ import { Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject } from "@/api/core";
+import { useProjectLive } from "@/api/live";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
+import { LogStepHost } from "./LogStepHost";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -16,6 +18,8 @@ export function ProjectLayout() {
   const { data: project, error, isLoading } = useProject(slug);
   const [drawer, setDrawer] = useState(false);
   const location = useLocation();
+  // one live connection per open project: new events refresh the pages that show them
+  useProjectLive(project ? project.slug : undefined);
   useEffect(() => setDrawer(false), [location.pathname]);
   useEffect(() => {
     if (project) document.title = `${project.name} · Cairn`;
@@ -60,6 +64,7 @@ export function ProjectLayout() {
               <Suspense fallback={<PageSpinner />}>
                 <Outlet />
               </Suspense>
+              <LogStepHost slug={project.slug} />
             </div>
           </main>
         </div>

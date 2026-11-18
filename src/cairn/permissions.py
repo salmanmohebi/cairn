@@ -11,9 +11,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor, current_actor
@@ -39,6 +40,19 @@ def project_role(db: Session, project: Project, actor: Actor) -> str | None:
 
 def can_see(db: Session, project: Project, actor: Actor) -> bool:
     return project.visibility == "public" or project_role(db, project, actor) is not None
+
+
+def visible_to(project_id_col: Any, user_id: str | None) -> Any:
+    """SQL condition: the project in `project_id_col` is public, or `user_id` is a member.
+
+    Use it to filter rows that outlive access (follows, notifications) by what the user may
+    still see: after a project turns private or the user leaves it, they must not leak.
+    """
+    cond = project_id_col.in_(select(Project.id).where(Project.visibility == "public"))
+    if user_id:
+        member_of = select(Membership.project_id).where(Membership.user_id == user_id)
+        cond = or_(cond, project_id_col.in_(member_of))
+    return cond
 
 
 def require_project_role(db: Session, slug: str, actor: Actor, role: str = "viewer") -> Project:

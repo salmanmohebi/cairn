@@ -96,6 +96,10 @@ export type EntityInfo = {
   stage: string | null;
 };
 
+/** An open issue that may affect an entity. depth 0 = it affects the entity itself; otherwise
+ * `via` is the upstream thing (input data, run, evidence) that the issue affects. */
+export type IssueHit = { issue: EntityInfo; via: EntityInfo; depth: number };
+
 export type LinkItem = {
   id: string;
   rel: Rel;

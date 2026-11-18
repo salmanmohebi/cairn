@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { addDays, addMonths, format, parseISO } from "date-fns";
-import { Bot, Clock, Footprints, Plus, Terminal, Users, X } from "lucide-react";
+import { Bot, CircleX, Clock, Footprints, Plus, Terminal, Users, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
@@ -348,7 +348,10 @@ export default function TimelinePage() {
   const since = get("since");
   const until = get("until");
   const q = get("q");
+  // "What did not work": only failed or abandoned step cards (GET /timeline?step_status=).
+  const notWorked = get("steps") === "failed";
   const query = {
+    step_status: notWorked ? "failed,abandoned" : "",
     stage,
     kind: KIND_GROUPS.find((k) => k.value === kindGroup)?.kinds ?? "",
     actor_kind: who,
@@ -358,7 +361,7 @@ export default function TimelinePage() {
     q,
     utc_offset_min: String(-new Date().getTimezoneOffset()),
   };
-  const anyFilter = !!(stage || kindGroup || who || actor || since || until || q);
+  const anyFilter = !!(stage || kindGroup || who || actor || since || until || q || notWorked);
 
   const actorOptions = [
     { value: "", label: "Anyone" },
@@ -371,11 +374,22 @@ export default function TimelinePage() {
         title="Timeline"
         description="Everything that happened in this project, day by day: steps, runs, results, data, ideas and talk, by people and agents."
         actions={
-          canWrite && (
-            <Button variant="primary" icon={<Plus size={15} />} onClick={() => setLogging(true)}>
-              Log a step
+          <>
+            <Button
+              icon={<CircleX size={15} />}
+              aria-pressed={notWorked}
+              className={clsx(notWorked && "border-danger/50 bg-danger-soft text-danger")}
+              title="Show only steps that failed or were abandoned: check them before you try the same thing"
+              onClick={() => set({ steps: notWorked ? "" : "failed", view: "" })}
+            >
+              What did not work
             </Button>
-          )
+            {canWrite && (
+              <Button variant="primary" icon={<Plus size={15} />} onClick={() => setLogging(true)}>
+                Log a step
+              </Button>
+            )}
+          </>
         }
       />
       <Tabs
@@ -420,6 +434,17 @@ export default function TimelinePage() {
           </div>
           {anyFilter && (
             <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted">
+              {notWorked && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2 py-0.5 text-danger">
+                  Only failed or abandoned steps
+                  <Link to={`/p/${slug}/steps?status=failed,abandoned${stage ? `&stage=${stage}` : ""}`} className="underline">
+                    as a list
+                  </Link>
+                  <button type="button" onClick={() => set({ steps: "" })} aria-label="Show everything again">
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
               {(since || until) && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-accent">
                   {since && formatDate(since)} – {until && formatDate(addDays(parseISO(until), -1))}
@@ -428,7 +453,7 @@ export default function TimelinePage() {
                   </button>
                 </span>
               )}
-              <button type="button" onClick={() => set({ stage: "", kind: "", who: "", actor: "", since: "", until: "", q: "" })} className="text-accent hover:underline">
+              <button type="button" onClick={() => set({ stage: "", kind: "", who: "", actor: "", since: "", until: "", q: "", steps: "" })} className="text-accent hover:underline">
                 Clear all filters
               </button>
             </div>

@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from cairn import __version__
+from cairn.auth import LoginThrottle
 from cairn.config import Settings, get_settings, set_settings
 from cairn.db import create_all, init_engine
 
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.mcp = mcp
+    app.state.login_throttle = LoginThrottle()
 
     if settings.cors_origins:
         app.add_middleware(

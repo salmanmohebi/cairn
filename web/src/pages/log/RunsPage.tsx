@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { RUN_STATUSES, useRunGroups, useRuns, type Run } from "@/api/log";
-import { ActorBadge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, IssueBadge, PageHeader, PageSpinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { ComparePanel } from "./Compare";
 import { RunFormModal } from "./RunForm";
 import { FilterSelect, formatDuration, formatValue } from "./shared";
@@ -78,6 +78,7 @@ export default function RunsPage() {
           {r.intent && <p className="line-clamp-1 max-w-md text-xs text-muted">{r.intent}</p>}
           <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
             <StatusBadge status={r.status} />
+            <IssueBadge hits={r.open_issues} />
             {r.group && <span className="text-xs text-muted">{r.group}</span>}
           </div>
         </div>
@@ -103,7 +104,17 @@ export default function RunsPage() {
           <span className="text-muted">—</span>
         ),
     },
-    { key: "status", header: "Status", hideOnMobile: true, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: "status",
+      header: "Status",
+      hideOnMobile: true,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1">
+          <StatusBadge status={r.status} />
+          <IssueBadge hits={r.open_issues} />
+        </span>
+      ),
+    },
     ...metricKeys.map<Column<Run>>((k) => ({
       key: `m:${k}`,
       header: (

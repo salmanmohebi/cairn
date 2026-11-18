@@ -340,7 +340,7 @@ def test_pointer_check_report(client, login, setup, db, make_agent_token, anon_c
         },
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"updated": 2, "changed": 2, "unknown_ids": ["nope"]}
+    assert r.json() == {"updated": 2, "changed": 2, "unknown_ids": ["nope"], "stale_ids": []}
     p0 = client.get(f"/api/projects/priv/pointers/{ids[0]}").json()
     assert p0["status"] == "ok" and p0["size_bytes"] == 10 and p0["meta"] == {"shape": [2, 3]}
     assert p0["last_checked_at"]
@@ -349,6 +349,56 @@ def test_pointer_check_report(client, login, setup, db, make_agent_token, anon_c
     assert len(_events(db, setup["priv"], "pointer.status_changed")) == 2
     ds2 = client.get(f"/api/projects/priv/datasets/{ds['id']}").json()
     assert ds2["pointer_status"] == {"ok": 1, "missing": 1, "unknown": 1}
+
+
+def test_stale_check_report_does_not_overwrite_newer_check(client, login, setup, db):
+    """Regression: an old offline report sent again after a newer check is skipped."""
+    login(client, setup["ana"])
+    ds = client.post("/api/projects/priv/datasets", json={"name": "Late"}).json()
+    created = client.post(
+        "/api/projects/priv/pointers/bulk",
+        json={"owner_type": "dataset", "owner_id": ds["id"], "lines": "ckpt\nraw/*.nc"},
+    ).json()["created"]
+    ckpt, raw = (p["id"] for p in created)
+    old_report = {
+        "results": [
+            {"id": ckpt, "status": "missing", "checked_at": "2026-11-18T11:45:07Z"},
+            {"id": raw, "status": "ok", "size_bytes": 3000, "checked_at": "2026-11-18T11:45:07Z"},
+        ]
+    }
+    r = client.post("/api/projects/priv/pointers/check", json=old_report)
+    assert r.json()["updated"] == 2
+    newer = {
+        "results": [
+            {"id": ckpt, "status": "ok", "checked_at": "2026-11-18T12:00:00Z"},
+            {
+                "id": raw,
+                "status": "changed",
+                "size_bytes": 3500,
+                "checked_at": "2026-11-18T12:00:00Z",
+            },
+        ]
+    }
+    assert client.post("/api/projects/priv/pointers/check", json=newer).json()["changed"] == 2
+    n_events = len(_events(db, setup["priv"], "pointer.status_changed"))
+
+    r = client.post("/api/projects/priv/pointers/check", json=old_report)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"updated": 0, "changed": 0, "unknown_ids": [], "stale_ids": [ckpt, raw]}
+    p_ckpt = client.get(f"/api/projects/priv/pointers/{ckpt}").json()
+    p_raw = client.get(f"/api/projects/priv/pointers/{raw}").json()
+    assert p_ckpt["status"] == "ok"
+    assert p_raw["status"] == "changed" and p_raw["size_bytes"] == 3500
+    assert p_raw["last_checked_at"].startswith("2026-11-18T12:00:00")
+    db.rollback()
+    assert len(_events(db, setup["priv"], "pointer.status_changed")) == n_events
+    assert len(_events(db, setup["priv"], "pointer.checked")) == 2  # no event for the stale one
+
+    # a result without checked_at counts as "now" and is applied
+    r = client.post(
+        "/api/projects/priv/pointers/check", json={"results": [{"id": ckpt, "status": "missing"}]}
+    )
+    assert r.json()["updated"] == 1
 
 
 # --------------------------------------------------------------------------- annotations

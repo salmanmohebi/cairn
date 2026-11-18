@@ -39,7 +39,7 @@ from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
 from cairn.models.core import Attachment, Follow, Notification, Project, Reaction, actor_dict
-from cairn.permissions import project_role, require_project_role
+from cairn.permissions import project_role, require_project_role, visible_to
 from cairn.schemas.core import (
     ActorOut,
     AttachmentOut,
@@ -281,7 +281,9 @@ def my_follows(
 ) -> list[MyFollowOut]:
     out: list[MyFollowOut] = []
     for f in db.scalars(
-        select(Follow).where(Follow.user_id == actor.user_id).order_by(Follow.created_at.desc())
+        select(Follow)
+        .where(Follow.user_id == actor.user_id, visible_to(Follow.project_id, actor.user_id))
+        .order_by(Follow.created_at.desc())
     ):
         project = db.get(Project, f.project_id)
         if project is None:
@@ -503,7 +505,10 @@ def list_notifications(
     actor: Actor = Depends(require_user),
     db: Session = Depends(get_db),
 ) -> Page[NotificationOut]:
-    stmt = select(Notification).where(Notification.user_id == actor.user_id)
+    stmt = select(Notification).where(
+        Notification.user_id == actor.user_id,
+        visible_to(Notification.project_id, actor.user_id),
+    )
     if unread:
         stmt = stmt.where(Notification.read_at.is_(None))
     if project:
@@ -528,7 +533,11 @@ def unread_count(
         db.scalar(
             select(func.count())
             .select_from(Notification)
-            .where(Notification.user_id == actor.user_id, Notification.read_at.is_(None))
+            .where(
+                Notification.user_id == actor.user_id,
+                Notification.read_at.is_(None),
+                visible_to(Notification.project_id, actor.user_id),
+            )
         )
         or 0
     )
@@ -555,7 +564,9 @@ def mark_one_read(
 ) -> NotificationOut:
     n = db.scalar(
         select(Notification).where(
-            Notification.id == notification_id, Notification.user_id == actor.user_id
+            Notification.id == notification_id,
+            Notification.user_id == actor.user_id,
+            visible_to(Notification.project_id, actor.user_id),
         )
     )
     if n is None:

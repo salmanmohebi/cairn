@@ -25,7 +25,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
-from cairn.api.steps import infos, ref_strings, resolve_refs, set_links, split_csv
+from cairn.api.steps import infos, known_issues, ref_strings, resolve_refs, set_links, split_csv
 from cairn.attachments import delete_file
 from cairn.db import PageParams, page_params, utcnow
 from cairn.events import record_event
@@ -35,6 +35,7 @@ from cairn.models.log import Finding
 from cairn.permissions import ProjectContext, project_editor, project_viewer
 from cairn.schemas.core import Page
 from cairn.schemas.log import EvidenceOut, FigureOut, FindingIn, FindingOut, FindingPatch, RefIn
+from cairn.wikilinks import sync_mentions_safe
 
 router = APIRouter(tags=["log"])
 
@@ -79,11 +80,13 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
                     url=f"/api/projects/{project.slug}/attachments/{a.id}/download",
                 )
             )
+    issues = known_issues(db, project, [Ref("finding", i) for i in ids])
     out = []
     for r in rows:
         o = FindingOut.model_validate(r)
         o.evidence = ev.get(r.id, [])
         o.figures = figs.get(r.id, [])
+        o.open_issues = issues.get(Ref("finding", r.id), [])
         out.append(o)
     return out
 
@@ -191,6 +194,7 @@ def create_finding(body: FindingIn, ctx: ProjectContext = Depends(project_editor
     db.flush()
     me = Ref("finding", f.id)
     set_links(db, project, actor, [(me, "evidence", r) for r in evidence])
+    mentions = sync_mentions_safe(db, project.id, actor, me, f.body)
     record_event(
         db,
         project.id,
@@ -205,6 +209,7 @@ def create_finding(body: FindingIn, ctx: ProjectContext = Depends(project_editor
             "body": f.body,
             "status": f.status,
             "evidence": ref_strings(evidence),
+            **mentions,
         },
     )
     _index(db, f)
@@ -254,6 +259,7 @@ def update_finding(
         return finding_out(db, project, f)
     if "body" in changed:
         payload["body"] = f.body
+        payload.update(sync_mentions_safe(db, project.id, actor, ("finding", f.id), f.body))
     kind, summary = "finding.updated", f'Updated result "{f.title}"'
     if "status" in changed:
         payload["status"], payload["from"] = f.status, old_status

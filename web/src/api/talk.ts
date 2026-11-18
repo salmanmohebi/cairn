@@ -2,9 +2,11 @@
  * Module J (discussions, feed, notifications): typed API calls and React Query hooks.
  * Backend: cairn/api/threads.py, cairn/api/feed.py and core cairn/api/social.py.
  */
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { api } from "./client";
-import { qk, type ActorRef, type EntityBase, type EntityInfo, type Notification, type Page, type ReactionCount } from "./core";
+import { useLiveTick } from "./live";
+import { qk, type ActorRef, type EntityBase, type EntityInfo, type IssueHit, type Notification, type Page, type ReactionCount } from "./core";
 
 // ---------------------------------------------------------------- types
 
@@ -88,6 +90,8 @@ export type FeedItem = {
   figures: FeedFigure[];
   figure_count: number;
   last_post: { actor: ActorRef; ts: string } | null;
+  /** Results and steps: open issues that may affect them. */
+  open_issues?: IssueHit[];
 };
 export type FeedPage = { items: FeedItem[]; next_cursor: string | null };
 
@@ -128,6 +132,7 @@ export function useThread(slug: string, key: string | number | undefined) {
     queryFn: () => api.get<ThreadDetail>(`/projects/${slug}/threads/${key}`),
     enabled: !!slug && key !== undefined && key !== "",
     retry: false,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -213,14 +218,76 @@ export function useThreadActions(slug: string, number: number) {
 
 // ---------------------------------------------------------------- feed
 
-export function useFeed(slug: string, params: { types?: string; actor_kind?: string }) {
+export type FeedParams = { types?: string; actor_kind?: string };
+const FEED_PAGE = 20;
+
+export function useFeed(slug: string, params: FeedParams) {
   return useInfiniteQuery({
     queryKey: talkKeys.feed(slug, params),
-    queryFn: ({ pageParam }) => api.get<FeedPage>(`/projects/${slug}/feed`, { ...params, cursor: pageParam, limit: 20 }),
+    queryFn: ({ pageParam }) => api.get<FeedPage>(`/projects/${slug}/feed`, { ...params, cursor: pageParam, limit: FEED_PAGE }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: !!slug,
   });
+}
+
+/**
+ * Keep an open feed fresh without moving it under the reader.
+ * On each live tick (see api/live.ts) it loads the newest page and:
+ *  - updates cards that are already shown (reply counts, reactions, status) in place;
+ *  - counts cards that are new. When the reader is at the top (or the feed is empty) they are
+ *    shown right away; otherwise the page shows "N new" and `showNew()` brings them in.
+ */
+export function useFeedLive(slug: string, params: FeedParams) {
+  const qc = useQueryClient();
+  const tick = useLiveTick(slug);
+  const key = talkKeys.feed(slug, params);
+  const keyStr = JSON.stringify(key);
+  const [newCount, setNewCount] = useState(0);
+
+  // filters changed: the feed reloads, nothing is "new"
+  useEffect(() => setNewCount(0), [keyStr]);
+
+  useEffect(() => {
+    if (!tick || !slug) return;
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      const cur = qc.getQueryData<InfiniteData<FeedPage>>(key);
+      if (!cur) return;
+      let fresh: FeedPage;
+      try {
+        fresh = await api.get<FeedPage>(`/projects/${slug}/feed`, { ...params, limit: FEED_PAGE });
+      } catch {
+        return; // try again on the next tick
+      }
+      if (cancelled) return;
+      const shown = new Set(cur.pages.flatMap((p) => p.items.map((i) => i.key)));
+      const added = fresh.items.filter((i) => !shown.has(i.key)).length;
+      const atTop = typeof window === "undefined" || window.scrollY < 120;
+      if (added > 0 && (shown.size === 0 || atTop)) {
+        setNewCount(0);
+        void qc.invalidateQueries({ queryKey: key });
+        return;
+      }
+      const byKey = new Map(fresh.items.map((i) => [i.key, i]));
+      qc.setQueryData<InfiniteData<FeedPage>>(key, (old) =>
+        old ? { ...old, pages: old.pages.map((p) => ({ ...p, items: p.items.map((i) => byKey.get(i.key) ?? i) })) } : old,
+      );
+      setNewCount(added);
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+    // re-check on each tick only; key and params are read as of that tick
+  }, [tick]);
+
+  const showNew = () => {
+    setNewCount(0);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return qc.invalidateQueries({ queryKey: key });
+  };
+  return { newCount, showNew };
 }
 
 /** Share a result: creates a finding (module B results API) with evidence links. */

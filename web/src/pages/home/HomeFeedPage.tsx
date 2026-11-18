@@ -1,11 +1,11 @@
 /** Home: the project landing page, a feed of what is new (module J). */
 import clsx from "clsx";
-import { ChevronDown, Newspaper } from "lucide-react";
+import { ArrowUp, ChevronDown, Newspaper } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject, useProjectSlug } from "@/api/core";
-import { FEED_TYPES, useFeed, useThreads, type FeedType } from "@/api/talk";
+import { FEED_TYPES, useFeed, useFeedLive, useThreads, type FeedType } from "@/api/talk";
 import { ButtonLink, Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { EmptyState } from "@/components/EmptyState";
@@ -28,7 +28,9 @@ export default function HomeFeedPage() {
   const [params, setParams] = useSearchParams();
   const show = (params.get("show") ?? "").split(",").filter((t): t is FeedType => (FEED_TYPES as readonly string[]).includes(t));
   const who = params.get("who") ?? "";
-  const feed = useFeed(slug, { types: show.length ? show.join(",") : undefined, actor_kind: who || undefined });
+  const feedParams = { types: show.length ? show.join(",") : undefined, actor_kind: who || undefined };
+  const feed = useFeed(slug, feedParams);
+  const { newCount, showNew } = useFeedLive(slug, feedParams);
   const sentinel = useRef<HTMLDivElement>(null);
 
   const setParam = (key: string, value: string) => {
@@ -124,6 +126,18 @@ export default function HomeFeedPage() {
             </EmptyState>
           ) : (
             <div className="space-y-3">
+              {newCount > 0 && (
+                <div className="sticky top-16 z-10 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => void showNew()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg shadow-md hover:bg-accent-hover"
+                  >
+                    <ArrowUp size={13} aria-hidden />
+                    {newCount === 1 ? "1 new item" : `${newCount} new items`}
+                  </button>
+                </div>
+              )}
               {items.map((item) => (
                 <FeedCard key={item.key} slug={slug} item={item} canTalk={perms.canTalk} />
               ))}

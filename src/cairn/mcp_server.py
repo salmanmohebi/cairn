@@ -36,14 +36,14 @@ from mcp.types import ToolAnnotations
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from cairn import entities
+from cairn import entities, notify
 from cairn import search as search_service
 from cairn.api import boards as boards_service
 from cairn.api import ideas as ideas_service
 from cairn.attachments import AttachmentError, save_attachment
 from cairn.auth import Actor, actor_for_token, bearer_from_header
 from cairn.config import get_settings
-from cairn.db import SessionLocal, begin_write, next_number, utcnow
+from cairn.db import SessionLocal, begin_write, next_number, utcnow, write_gate
 from cairn.enums import (
     DatasetRole,
     DecisionStatus,
@@ -100,7 +100,7 @@ from cairn.models import (
     Task,
     Thread,
 )
-from cairn.permissions import project_role, require_project_role
+from cairn.permissions import project_role, require_project_role, visible_to
 from cairn.schemas.ideas import NoteIn
 from cairn.wikilinks import WIKILINK_NOTE, parse_wikilinks, resolve_wikilink
 
@@ -265,7 +265,11 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
         request = getattr(ctx.request_context, "request", None)
         header = request.headers.get("authorization") if request is not None else None
         raw = bearer_from_header(header)
-        return await anyio.to_thread.run_sync(lambda: run_tool(name, raw, **kwargs))
+        write = spec.write(**kwargs) if callable(spec.write) else spec.write
+        if not write:
+            return await anyio.to_thread.run_sync(lambda: run_tool(name, raw, **kwargs))
+        async with write_gate():  # see cairn.db: wait for the write lock without a thread
+            return await anyio.to_thread.run_sync(lambda: run_tool(name, raw, **kwargs))
 
     ctx_param = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)
     wrapper.__signature__ = sig.replace(  # type: ignore[attr-defined]
@@ -344,6 +348,40 @@ def _info(
         out["stage"] = info.stage
     out.update(extra)
     return out
+
+
+def _affected_by(db: Session, project: Project, entity_type: str, row_id: str) -> dict[str, Any]:
+    """Unresolved issues that may affect what was just written (through its inputs, upstream
+    data or evidence), as {"affected_by": [...], "warning": "..."}; {} when there are none.
+    Agents should read the issue and its workaround before they build on this work."""
+    from cairn.api.steps import known_issues
+
+    ref = Ref(entity_type, row_id)
+    hits = known_issues(db, project, [ref]).get(ref, [])
+    if not hits:
+        return {}
+    items = [
+        {
+            "issue": f"issue:{h.issue.number}",
+            "number": h.issue.number,
+            "title": h.issue.title,
+            "status": h.issue.status,
+            "url": _abs(h.issue.url),
+            "via": f"{h.via.type}:{h.via.id}",
+            "via_title": h.via.title,
+            "depth": h.depth,
+        }
+        for h in hits
+    ]
+    names = ", ".join(f"#{h.issue.number}" for h in hits)
+    return {
+        "affected_by": items,
+        "warning": (
+            f"Known open issue(s) {names} may affect this {entity_type}: it uses data with a "
+            "reported problem. Read the issue (get_entity) and its workaround before you "
+            "build on this result."
+        ),
+    }
 
 
 def _actor_out(row: Any) -> dict[str, Any]:
@@ -488,6 +526,25 @@ def _mentions(
         _link(db, project, actor, src, "mentions", (t, row.id), WIKILINK_NOTE)
         found.append(f"{t}:{row.id}")
     return found
+
+
+MAX_EVENT_TEXT = 2000
+
+
+def _texts(db: Session, p: Project, **fields: str | None) -> dict[str, Any]:
+    """Text fields for an event payload, so notify.py finds @mentions in them (and the feed can
+    show them). Long texts are cut; @mentions in the cut part go in "mention_user_ids"."""
+    out: dict[str, Any] = {}
+    cut = False
+    for key, value in fields.items():
+        if value and value.strip():
+            out[key] = value[:MAX_EVENT_TEXT]
+            cut = cut or len(value) > MAX_EVENT_TEXT
+    if cut:
+        ids = notify.mentioned_user_ids(db, p.id, *fields.values())
+        if ids:
+            out["mention_user_ids"] = sorted(ids)
+    return out
 
 
 def _signature(actor: Actor) -> str:
@@ -1059,10 +1116,19 @@ def log_step(
         "step",
         step.id,
         f'Logged step "{_short(step.title)}"',
-        {"stage": stage, "status": status, "inputs": ins, "outputs": outs, "source": "mcp"},
+        {
+            "stage": stage,
+            "status": status,
+            "inputs": ins,
+            "outputs": outs,
+            "source": "mcp",
+            **_texts(db, p, title=step.title, why=step.why, how=step.how),
+        },
     )
     _step_index(db, p, step)
-    return _info(db, p, "step", step, inputs=ins, outputs=outs)
+    return _info(
+        db, p, "step", step, inputs=ins, outputs=outs, **_affected_by(db, p, "step", step.id)
+    )
 
 
 @tool(write=True, title="Start a step")
@@ -1120,10 +1186,23 @@ def start_step(
         "step",
         step.id,
         f'Started step "{_short(step.title)}"',
-        {"stage": stage, "inputs": ins, "source": "mcp"},
+        {
+            "stage": stage,
+            "inputs": ins,
+            "source": "mcp",
+            **_texts(db, p, title=step.title, why=step.why, how=step.how),
+        },
     )
     _step_index(db, p, step)
-    return _info(db, p, "step", step, inputs=ins, hint="Call finish_step with this id when done.")
+    return _info(
+        db,
+        p,
+        "step",
+        step,
+        inputs=ins,
+        hint="Call finish_step with this id when done.",
+        **_affected_by(db, p, "step", step.id),
+    )
 
 
 @tool(write=True, title="Finish a step")
@@ -1173,7 +1252,12 @@ def finish_step(
         "step",
         row.id,
         f'Finished step "{_short(row.title)}" ({status})',
-        {"stage": row.stage, "status": status, "outputs": [f"{t}:{r.id}" for t, r in outs]},
+        {
+            "stage": row.stage,
+            "status": status,
+            "outputs": [f"{t}:{r.id}" for t, r in outs],
+            **_texts(db, p, how=how),
+        },
     )
     _step_index(db, p, row)
     return _info(db, p, "step", row, outputs=[f"{t}:{r.id}" for t, r in outs])
@@ -1239,6 +1323,7 @@ def report_issue(
             "severity": severity,
             "kind": kind,
             "affects": [f"{t}:{r.id}" for t, r in targets],
+            **_texts(db, p, title=issue.title, body=issue.body, workaround=issue.workaround),
         },
     )
     _index(db, p, "issue", issue, f"{issue.body}\n{issue.workaround}")
@@ -1314,6 +1399,7 @@ def update_issue(
             "changes": changes,
             "affects_added": [f"{t}:{r.id}" for t, r in added],
             "fixed_by": [f"{t}:{r.id}" for t, r in fixers],
+            **_texts(db, p, body=note, workaround=workaround),
         },
     )
     _index(db, p, "issue", row, f"{row.body}\n{row.workaround}")
@@ -1380,6 +1466,7 @@ def _comment(
     t, target_row = _resolve(db, p, target)
     if t in ("comment",):
         raise CairnToolError("To reply to a comment, comment on its target and give parent_id.")
+    parent: Comment | None = None
     if parent_id:
         parent = db.get(Comment, parent_id)
         if parent is None or parent.project_id != p.id or parent.target_id != target_row.id:
@@ -1395,6 +1482,9 @@ def _comment(
     db.add(c)
     db.flush()
     _mentions(db, p, actor, ("comment", c.id), body)
+    extra: dict[str, Any] = _texts(db, p, body=c.body)
+    if parent_id and parent is not None and parent.created_by_user_id:
+        extra["reply_to_user_id"] = parent.created_by_user_id
     record_event(
         db,
         p.id,
@@ -1408,6 +1498,7 @@ def _comment(
             "target_type": t,
             "target_id": target_row.id,
             "parent_id": parent_id,
+            **extra,
             **(payload or {}),
         },
     )
@@ -1497,7 +1588,12 @@ def create_task(
         "task",
         task.id,
         f"Created task #{task.number} {_short(task.title)}",
-        {"stage": stage, "status": status, "priority": priority},
+        {
+            "stage": stage,
+            "status": status,
+            "priority": priority,
+            **_texts(db, p, title=task.title, body=task.body),
+        },
     )
     _index(db, p, "task", task, task.body)
     return _info(db, p, "task", task)
@@ -1560,7 +1656,18 @@ def update_task(
     else:
         kind, summary = "task.updated", f"Updated task #{row.number} {_short(row.title)}"
     record_event(
-        db, p.id, actor, kind, "task", row.id, summary, {"stage": row.stage, "changes": changes}
+        db,
+        p.id,
+        actor,
+        kind,
+        "task",
+        row.id,
+        summary,
+        {
+            "stage": row.stage,
+            "changes": changes,
+            **_texts(db, p, body=body if "body" in changes else note),
+        },
     )
     _index(db, p, "task", row, row.body)
     return _info(db, p, "task", row, changes=changes)
@@ -1667,7 +1774,13 @@ def record_decision(
         "decision",
         d.id,
         f"Recorded decision D{d.number} {_short(d.title)}",
-        {"status": status, "supersedes": old.id if old else None},
+        {
+            "status": status,
+            "supersedes": old.id if old else None,
+            **_texts(
+                db, p, title=d.title, context=context, decision=decision, alternatives=alternatives
+            ),
+        },
     )
     _index(db, p, "decision", d, f"{d.context}\n{d.decision}\n{d.alternatives}")
     if old is not None:
@@ -1770,6 +1883,7 @@ def register_run(
         run.status = status
     for t, r in ins:
         _link(db, p, actor, ("run", run.id), "derived_from", (t, r.id))
+    mentioned = _mentions(db, p, actor, ("run", run.id), intent) if intent else []
     record_event(
         db,
         p.id,
@@ -1778,10 +1892,26 @@ def register_run(
         "run",
         run.id,
         f'{"Registered" if created else "Updated"} run "{_short(run.name)}" ({run.status})',
-        {"stage": stage, "status": run.status, "group": run.group, "metrics": metrics or {}},
+        {
+            "stage": stage,
+            "status": run.status,
+            "group": run.group,
+            "metrics": metrics or {},
+            **_texts(db, p, intent=intent),
+            **({"mentions": mentioned} if mentioned else {}),
+        },
     )
     _index(db, p, "run", run, f"{run.intent}\n{run.model_summary}\n{run.group}")
-    return _info(db, p, "run", run, created=created, group=run.group, metrics=run.metrics)
+    return _info(
+        db,
+        p,
+        "run",
+        run,
+        created=created,
+        group=run.group,
+        metrics=run.metrics,
+        **_affected_by(db, p, "run", run.id),
+    )
 
 
 @tool(write=True, title="Add a data pointer")
@@ -1908,6 +2038,7 @@ def add_dataset(
     db.flush()
     for t, r in parents:
         _link(db, p, actor, ("dataset", ds.id), "derived_from", (t, r.id))
+    mentioned = _mentions(db, p, actor, ("dataset", ds.id), ds.description)
     record_event(
         db,
         p.id,
@@ -1916,7 +2047,13 @@ def add_dataset(
         "dataset",
         ds.id,
         f'Added dataset "{_short(ds.name)}"',
-        {"stage": "data", "role": role, "derived_from": [f"{t}:{r.id}" for t, r in parents]},
+        {
+            "stage": "data",
+            "role": role,
+            "derived_from": [f"{t}:{r.id}" for t, r in parents],
+            **_texts(db, p, description=ds.description),
+            **({"mentions": mentioned} if mentioned else {}),
+        },
     )
     _index(db, p, "dataset", ds, f"{ds.description}\n{ds.source_url}")
     return _info(db, p, "dataset", ds, slug=ds.slug, ref=f"dataset:{ds.slug}")
@@ -1984,10 +2121,15 @@ def log_finding(
         "finding",
         f.id,
         f"Logged result: {_short(f.title)}",
-        {"stage": stage, "status": status, "evidence": ev},
+        {
+            "stage": stage,
+            "status": status,
+            "evidence": ev,
+            **_texts(db, p, title=f.title, body=f.body),
+        },
     )
     _index(db, p, "finding", f, f.body)
-    return _info(db, p, "finding", f, evidence=ev)
+    return _info(db, p, "finding", f, evidence=ev, **_affected_by(db, p, "finding", f.id))
 
 
 @tool(write=True, title="Share a result")
@@ -2059,10 +2201,13 @@ def share_result(
             "evidence": ev,
             "shared": True,
             "figures": len(attached),
+            **_texts(db, p, title=f.title, body=f.body),
         },
     )
     _index(db, p, "finding", f, f.body)
-    return _info(db, p, "finding", f, evidence=ev, figures=attached)
+    return _info(
+        db, p, "finding", f, evidence=ev, figures=attached, **_affected_by(db, p, "finding", f.id)
+    )
 
 
 @tool(write=True, title="Add a link")
@@ -2439,7 +2584,7 @@ def add_paper_note(
         "paper",
         row.id,
         f'Added notes to paper "{_short(row.title)}"',
-        {"changes": changes},
+        {"changes": changes, **_texts(db, p, notes=note, why=why)},
     )
     _index(
         db,
@@ -2562,7 +2707,12 @@ def append_to_doc(
         "doc",
         row.id,
         summary,
-        {"version": row.version, "appended_chars": len(addition), "mentions": mentioned},
+        {
+            "version": row.version,
+            "appended_chars": len(addition),
+            "mentions": mentioned,
+            **_texts(db, p, text=text),
+        },
     )
     _index(db, p, "doc", row, row.body)
     return _info(db, p, "doc", row, slug=row.slug, version=row.version)
@@ -2888,7 +3038,19 @@ def propose_idea(
         "idea",
         idea.id,
         f"Proposed idea #{idea.number} {_short(idea.title)}",
-        {"tags": idea.tags, "parent": parent_row.id if parent_row else None},
+        {
+            "tags": idea.tags,
+            "parent": parent_row.id if parent_row else None,
+            **_texts(
+                db,
+                p,
+                title=idea.title,
+                body=idea.body,
+                motivation=idea.motivation,
+                hypothesis=idea.hypothesis,
+                expected_outcome=idea.expected_outcome,
+            ),
+        },
     )
     _idea_index(db, p, idea)
     return _idea_out(db, p, idea)
@@ -2959,7 +3121,18 @@ def update_idea(
         "idea",
         row.id,
         summary,
-        {"changes": changes, "evidence": [f"{t}:{r.id}" for t, r in ev]},
+        {
+            "changes": changes,
+            "evidence": [f"{t}:{r.id}" for t, r in ev],
+            **_texts(
+                db,
+                p,
+                body=body,
+                motivation=motivation,
+                hypothesis=hypothesis,
+                expected_outcome=expected_outcome,
+            ),
+        },
     )
     _idea_index(db, p, row)
     return _idea_out(db, p, row, changes=changes)
@@ -3393,7 +3566,8 @@ def get_notifications(
         limit: 1-100.
         mark_read: mark the returned notifications as read.
     """
-    stmt = select(Notification).where(Notification.user_id == actor.user_id)
+    visible = visible_to(Notification.project_id, actor.user_id)
+    stmt = select(Notification).where(Notification.user_id == actor.user_id, visible)
     projects: dict[str, Project] = {}
     if project:
         p = _project(db, actor, project)
@@ -3405,7 +3579,7 @@ def get_notifications(
         db.scalar(
             select(func.count())
             .select_from(Notification)
-            .where(Notification.user_id == actor.user_id, Notification.read_at.is_(None))
+            .where(Notification.user_id == actor.user_id, Notification.read_at.is_(None), visible)
         )
         or 0
     )

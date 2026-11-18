@@ -21,6 +21,7 @@ by hand are never removed.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,6 +34,8 @@ from cairn.entities import REGISTRY, get_entity
 from cairn.enums import ENTITY_TYPES
 from cairn.links import LinkError, Ref, add_link
 from cairn.models.core import Link
+
+log = logging.getLogger(__name__)
 
 WIKILINK_NOTE = "wikilink"
 
@@ -232,3 +235,23 @@ def sync_mentions(
             result.removed.append(ref)
     db.flush()
     return result
+
+
+def sync_mentions_safe(
+    db: Session,
+    project_id: str,
+    actor: Actor | None,
+    src: Ref | tuple[str, str],
+    *texts: str | None,
+) -> dict[str, Any]:
+    """`sync_mentions` in a savepoint that never blocks the caller's write.
+
+    Returns the part to merge into the caller's event payload ({} when nothing changed).
+    """
+    try:
+        with db.begin_nested():
+            res = sync_mentions(db, project_id, actor, src, *texts)
+    except Exception:  # noqa: BLE001 - mentions are a convenience; never block the write
+        log.exception("could not sync wikilink mentions of %s", src)
+        return {}
+    return res.as_payload() if res.added or res.removed else {}

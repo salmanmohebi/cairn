@@ -31,11 +31,11 @@ from cairn import entities, search
 from cairn.auth import Actor
 from cairn.db import PageParams, page_params, utcnow
 from cairn.events import record_event
-from cairn.links import LinkError, Ref, add_link, remove_link, remove_links_of
+from cairn.links import LinkError, Ref, add_link, open_issue_impact, remove_link, remove_links_of
 from cairn.models.core import Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_editor, project_viewer
-from cairn.schemas.core import EntityInfoOut, Page
+from cairn.schemas.core import EntityInfoOut, IssueHit, Page
 from cairn.schemas.log import (
     RefIn,
     StepFinishIn,
@@ -44,6 +44,7 @@ from cairn.schemas.log import (
     StepPatch,
     StepStartIn,
 )
+from cairn.wikilinks import sync_mentions_safe
 
 router = APIRouter(tags=["log"])
 
@@ -169,6 +170,41 @@ def _step_links(db: Session, step_ids: list[str]) -> tuple[list[Link], list[Link
     return ins, outs
 
 
+IssueImpact = dict[Ref, list[tuple[str, int, Ref]]]
+
+
+def known_issues(
+    db: Session,
+    project: Project,
+    refs: Iterable[Ref | tuple[str, str]],
+    impact_map: IssueImpact | None = None,
+) -> dict[Ref, list[IssueHit]]:
+    """Unresolved issues (open/confirmed) that may affect each entity: directly, through its
+    inputs and upstream data, or (for a result) through its evidence. Nearest first."""
+    if impact_map is None:
+        impact_map = open_issue_impact(db, project.id)
+    wanted = {Ref(*r): impact_map[Ref(*r)] for r in refs if Ref(*r) in impact_map}
+    if not wanted:
+        return {}
+    keys: list[tuple[str, str]] = []
+    for hits in wanted.values():
+        for issue_id, _depth, via in hits:
+            keys += [("issue", issue_id), (via.type, via.id)]
+    info = infos(db, project, keys)
+    out: dict[Ref, list[IssueHit]] = {}
+    for ref, hits in wanted.items():
+        seen: set[str] = set()
+        found: list[IssueHit] = []
+        for issue_id, depth, via in sorted(hits, key=lambda h: h[1]):
+            issue, via_info = info.get(("issue", issue_id)), info.get((via.type, via.id))
+            if issue is None or via_info is None or issue_id in seen:
+                continue
+            seen.add(issue_id)
+            found.append(IssueHit(issue=issue, via=via_info, depth=depth))
+        out[ref] = found
+    return out
+
+
 def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
     """StepOut for many steps, with inputs/outputs/run resolved in a few queries."""
     ins, outs = _step_links(db, [r.id for r in rows])
@@ -176,6 +212,7 @@ def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
     refs += [(link.src_type, link.src_id) for link in outs]
     refs += [("run", r.run_id) for r in rows if r.run_id]
     info = infos(db, project, refs)
+    issues = known_issues(db, project, [Ref("step", r.id) for r in rows])
     by_in: dict[str, list[EntityInfoOut]] = defaultdict(list)
     by_out: dict[str, list[EntityInfoOut]] = defaultdict(list)
     for link in ins:
@@ -191,6 +228,7 @@ def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
         out.inputs = by_in.get(r.id, [])
         out.outputs = by_out.get(r.id, [])
         out.run = info.get(("run", r.run_id)) if r.run_id else None
+        out.open_issues = issues.get(Ref("step", r.id), [])
         result.append(out)
     return result
 
@@ -305,6 +343,7 @@ def _create_step(
     db.add(step)
     db.flush()
     set_links(db, project, actor, _io_links(step, inputs, outputs))
+    mentions = sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
     record_event(
         db,
         project.id,
@@ -318,12 +357,14 @@ def _create_step(
             "status": step.status,
             "title": step.title,
             "why": step.why,
+            "how": step.how,
             "command": step.command,
             "git_commit": step.git_commit,
             "run_id": step.run_id,
             "source": step.source,
             "inputs": ref_strings(inputs),
             "outputs": ref_strings(outputs),
+            **mentions,
         },
     )
     _index(db, step)
@@ -402,6 +443,11 @@ def update_step(
         return step_out(db, project, step)
     if "status" in changed:
         payload["status"] = step.status
+    if "why" in changed or "how" in changed:
+        payload.update({k: getattr(step, k) for k in ("why", "how") if k in changed})
+        payload.update(
+            sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
+        )
     step.updated_at = utcnow()
     record_event(
         db,
@@ -434,8 +480,13 @@ def finish_step(
     step.ended_at = body.ended_at or utcnow()
     if step.started_at is None:
         step.started_at = step.ended_at
-    if body.how is not None:
+    mentions: dict[str, Any] = {}
+    if body.how is not None and body.how != step.how:
         step.how = body.how
+        mentions = {"how": step.how}
+        mentions.update(
+            sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
+        )
     me = Ref("step", step.id)
     for r in outputs:
         try:
@@ -458,6 +509,7 @@ def finish_step(
             "exit_code": step.exit_code,
             "duration_s": duration_s(step.started_at, step.ended_at),
             "outputs": ref_strings(outputs),
+            **mentions,
         },
     )
     _index(db, step)

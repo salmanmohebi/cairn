@@ -63,6 +63,9 @@ The step shows as **running** while the command runs and becomes **done** or **f
 ends. `cairn run` exits with the same code as your command, so it works in scripts and Slurm jobs.
 If the server cannot be reached, the command still runs.
 
+If an open issue (for example a confirmed data bug) affects one of the inputs, or data they were
+made from, `cairn run` and `cairn step log` print a warning with the issue number and link.
+
 ### `cairn step log`: log something that already happened
 
 ```sh
@@ -228,8 +231,9 @@ python3 cairn_checker.py --pointers pointers.json --report report.json
 cairn check apply-report report.json
 ```
 
-The script needs Python 3.8 or newer. On some clusters `python3` is older (for example 3.6); then
-call a newer one directly, such as `python3.11 cairn_checker.py ...`.
+The script needs only Python 3.6 or newer and its standard library, so the default `python3` of
+most clusters works (for example 3.6 on older systems). It reads netCDF/GeoTIFF/parquet headers
+only when `netCDF4`, `rasterio` or `pyarrow` are installed there.
 
 The checker script also has an online mode, so you do not need to install Cairn on the cluster:
 
@@ -237,6 +241,10 @@ The checker script also has an online mode, so you do not need to install Cairn 
 export CAIRN_TOKEN=cairn_...
 python3 cairn_checker.py --server https://cairn.example.org --project snow-demo
 ```
+
+Reports can arrive late (an old `report.json` copied back from a cluster). Cairn keeps the newest
+check of each pointer: a result that is older than the pointer's last check is skipped, and
+`apply-report` says how many were skipped.
 
 ### How paths are found
 

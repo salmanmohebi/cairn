@@ -8,12 +8,18 @@ Every request has an Actor:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
+import threading
+import time
+import weakref
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
+import anyio
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, HTTPException, Request, Response
@@ -46,6 +52,71 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 def sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+# Password hashing is slow on purpose (argon2). At most this many hashes run at once, so a flood
+# of logins cannot take all worker threads. Never hash inside a database transaction.
+MAX_PARALLEL_HASHES = 4
+_hash_limiters: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, anyio.CapacityLimiter] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def hash_limiter() -> anyio.CapacityLimiter:
+    """The CapacityLimiter for password hashing threads (one per event loop)."""
+    loop = asyncio.get_running_loop()
+    limiter = _hash_limiters.get(loop)
+    if limiter is None:
+        limiter = _hash_limiters[loop] = anyio.CapacityLimiter(MAX_PARALLEL_HASHES)
+    return limiter
+
+
+class LoginThrottle:
+    """Limits login attempts per email and per client address in a time window.
+
+    Every attempt counts when it starts (so a burst of parallel attempts is limited too); a good
+    login takes its attempt back and clears the email's count. When a count is at its limit, new
+    logins for that email/address are refused (429) before any password is checked.
+    """
+
+    def __init__(self, per_email: int = 10, per_address: int = 50, window_s: float = 900.0) -> None:
+        self.per_email, self.per_address, self.window_s = per_email, per_address, window_s
+        self._tries: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _count(self, key: str, now: float) -> int:
+        q = self._tries.get(key)
+        if not q:
+            return 0
+        while q and q[0] <= now - self.window_s:
+            q.popleft()
+        if not q:
+            del self._tries[key]
+            return 0
+        return len(q)
+
+    def start(self, email: str, address: str) -> bool:
+        """Count one attempt. False (and nothing counted) when the limit is reached."""
+        now = time.monotonic()
+        with self._lock:
+            if len(self._tries) > 50_000:  # keep memory bounded under a flood of new keys
+                for key in list(self._tries):
+                    self._count(key, now)
+            if (
+                self._count("e:" + email, now) >= self.per_email
+                or self._count("a:" + address, now) >= self.per_address
+            ):
+                return False
+            for key in ("e:" + email, "a:" + address):
+                self._tries.setdefault(key, deque()).append(now)
+            return True
+
+    def succeeded(self, email: str, address: str) -> None:
+        with self._lock:
+            self._tries.pop("e:" + email, None)
+            q = self._tries.get("a:" + address)
+            if q:
+                q.pop()
 
 
 # --------------------------------------------------------------------------- actor

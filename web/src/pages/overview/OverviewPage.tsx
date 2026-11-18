@@ -11,6 +11,7 @@ import {
   MessagesSquare,
   Pencil,
   Play,
+  Plus,
   Scale,
   Settings,
   Sparkles,
@@ -38,6 +39,7 @@ import {
   TimeAgo,
   formatDate,
 } from "@/components";
+import { openLogStep } from "@/layout/logStep";
 import { HomeTabs } from "./HomeTabs";
 import { SegmentBar, type Segment } from "./SegmentBar";
 
@@ -96,7 +98,7 @@ function Dashboard({ data, project, base }: { data: Overview; project: Project; 
         <div className="min-w-0 space-y-6 lg:col-span-2">
           <StartHere project={project} text={data.start_here} />
           <StageCard stages={data.stages} base={base} />
-          <LatestSteps data={data} base={base} />
+          <LatestSteps data={data} base={base} canWrite={project.can_write} />
         </div>
         <div className="min-w-0 space-y-6">
           <ActiveNow items={data.active_now} minutes={data.active_minutes} lastEventAt={data.last_event_at} base={base} />
@@ -272,7 +274,7 @@ function StageCard({ stages, base }: { stages: StageProgress[]; base: string }) 
     >
       {total === 0 && !latest ? (
         <EmptyState className="py-8" icon={<Footprints />} title="No steps logged yet">
-          Steps say what was done, why and how. Log them from the CLI (<code>cairn run</code>), from an agent, or on the Timeline page.
+          Steps say what was done, why and how. Log one with “Log a step” below, from the CLI (<code>cairn run</code>) or from an agent.
         </EmptyState>
       ) : (
         <>
@@ -481,15 +483,22 @@ function TasksCard({ data, base }: { data: Overview; base: string }) {
 
 // ---------------------------------------------------------------- latest work
 
-function LatestSteps({ data, base }: { data: Overview; base: string }) {
+function LatestSteps({ data, base, canWrite }: { data: Overview; base: string; canWrite: boolean }) {
   return (
     <Card
       title="Latest steps"
       flush
       actions={
-        <Link to={`${base}/timeline`} className="text-xs text-accent hover:underline">
-          Timeline
-        </Link>
+        <span className="flex items-center gap-3">
+          {canWrite && (
+            <button type="button" onClick={() => openLogStep()} className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+              <Plus size={12} aria-hidden /> Log a step
+            </button>
+          )}
+          <Link to={`${base}/steps`} className="text-xs text-accent hover:underline">
+            All steps
+          </Link>
+        </span>
       }
     >
       {data.latest_steps.length === 0 ? (

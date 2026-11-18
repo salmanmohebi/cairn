@@ -276,3 +276,42 @@ def impact(
                 continue
             item.title, item.url = info.title, info.url
     return sorted(found.values(), key=lambda i: (i.depth, i.title))
+
+
+OPEN_ISSUE_STATUSES = ("open", "confirmed")
+
+
+def open_issue_impact(db: Session, project_id: str) -> dict[Ref, list[tuple[str, int, Ref]]]:
+    """What the unresolved issues of a project may break, for warnings on pages and in writes.
+
+    Returns {entity: [(issue_id, depth, via)]}: depth 0 means the issue affects the entity
+    itself; `via` is the entity the issue affects directly. Lineage (derived_from, produced_by)
+    and result evidence count, plain wikilink mentions do not. An issue on a pointer also counts
+    for the dataset or run that owns the pointer.
+    """
+    from cairn.models.data import Issue, Pointer
+
+    out: dict[Ref, list[tuple[str, int, Ref]]] = {}
+    issue_ids = list(
+        db.scalars(
+            select(Issue.id)
+            .where(Issue.project_id == project_id, Issue.status.in_(OPEN_ISSUE_STATUSES))
+            .order_by(Issue.number)
+        )
+    )
+    for issue_id in issue_ids:
+        for item in impact(db, Ref("issue", issue_id)):
+            if item.via == "mentions" or len(item.path) < 2:
+                continue
+            out.setdefault(item.ref, []).append((issue_id, item.depth - 1, item.path[1]))
+    pointer_ids = [r.id for r in out if r.type == "pointer"]
+    if pointer_ids:
+        for pid, owner_type, owner_id in db.execute(
+            select(Pointer.id, Pointer.owner_type, Pointer.owner_id).where(
+                Pointer.id.in_(pointer_ids)
+            )
+        ):
+            owner = Ref(owner_type, owner_id)
+            for issue_id, depth, via in out[Ref("pointer", pid)]:
+                out.setdefault(owner, []).append((issue_id, depth, via))
+    return out

@@ -37,6 +37,7 @@ from cairn.importers.common import (
     index,
     parse_datetime,
     record,
+    safe_load_yaml,
     short,
 )
 from cairn.models.core import Project
@@ -59,8 +60,8 @@ def _read_yaml(path: Path) -> Any:
     if not path.is_file() or path.stat().st_size > MAX_YAML_BYTES:
         return None
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError, OSError):
+        return safe_load_yaml(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ImportFormatError, UnicodeDecodeError, OSError):
         return None
 
 

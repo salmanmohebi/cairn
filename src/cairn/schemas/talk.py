@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cairn.enums import DecisionStatus, EntityType, ThreadCategory, ThreadStatus
-from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, ReactionCount
+from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, IssueHit, ReactionCount
 
 
 def _not_blank(v: str) -> str:
@@ -171,6 +171,7 @@ class FeedItem(BaseModel):
     figures: list[FeedFigure] = []
     figure_count: int = 0
     last_post: dict | None = None  # threads: {actor, snippet, ts}
+    open_issues: list[IssueHit] = []  # results and steps: unresolved issues that may affect them
 
 
 class FeedOut(BaseModel):

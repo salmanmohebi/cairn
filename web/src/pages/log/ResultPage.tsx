@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, FileText, MoreHorizontal, Pencil, Plus, Trash, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, Footprints, MoreHorizontal, Pencil, Plus, Trash, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, useAttachments, useCanWrite, useProjectSlug, type Attachment } from "@/api/core";
@@ -18,6 +18,8 @@ import {
   ActorBadge,
   Button,
   EntityPageShell,
+  IssueBadge,
+  IssuesAlert,
   ErrorBox,
   Markdown,
   Menu,
@@ -31,6 +33,7 @@ import {
   formatDate,
   type MenuItem,
 } from "@/components";
+import { openLogStep } from "@/layout/logStep";
 import { ResultFormModal } from "./ResultForm";
 import { RefPicker, Section, toRefs, type PickedRef } from "./shared";
 
@@ -186,6 +189,11 @@ export default function ResultPage() {
 
   const menu: MenuItem[] = [
     { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    {
+      label: "Log the step that made it",
+      icon: <Footprints size={14} />,
+      onClick: () => openLogStep({ stage: result.stage ?? undefined, outputs: [{ type: "finding", id: result.id, title: result.title }] }),
+    },
     { label: "Delete result", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
@@ -200,6 +208,7 @@ export default function ResultPage() {
         <>
           <StatusBadge status={result.status} />
           {result.stage && <StageBadge stage={result.stage} />}
+          <IssueBadge hits={result.open_issues} />
         </>
       }
       subtitle={
@@ -243,6 +252,7 @@ export default function ResultPage() {
           This result was retracted. It is kept so the trail stays complete.
         </div>
       )}
+      <IssuesAlert hits={result.open_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
       {result.body ? <Markdown projectSlug={slug}>{result.body}</Markdown> : <p className="text-sm text-muted">No details written.</p>}
       <Evidence slug={slug} result={result} canWrite={canWrite} />

@@ -230,3 +230,31 @@ def test_notifications_api_with_threads(client, new_client, login, world, db):
     assert items[0]["reason"] == "mention" and items[0]["url"] == "/p/priv/discussions/1"
     assert bc.post(f"/api/notifications/{items[0]['id']}/read").status_code == 200
     assert bc.get("/api/notifications/unread_count").json() == {"count": 0}
+
+
+def test_rest_issue_idea_and_step_text_mentions_notify(client, login, world, db):
+    """Regression: @mentions in REST issue bodies, idea bodies and step why/how notify."""
+    login(client, world["ana"])
+
+    def mentions_of(user) -> int:
+        db.rollback()
+        return len(
+            db.scalars(
+                select(Notification).where(
+                    Notification.user_id == user.id, Notification.reason == "mention"
+                )
+            ).all()
+        )
+
+    r = client.post("/api/projects/priv/issues", json={"title": "Bad", "body": "@Bob look"})
+    assert r.status_code == 201, r.text
+    assert mentions_of(world["bob"]) == 1
+    r = client.post("/api/projects/priv/ideas", json={"title": "DEM", "body": "@Bob thoughts?"})
+    assert r.status_code == 201, r.text
+    assert mentions_of(world["bob"]) == 2
+    r = client.post("/api/projects/priv/steps", json={"title": "Regrid", "how": "with @Cid"})
+    assert r.status_code == 201, r.text
+    assert mentions_of(world["cid"]) == 1
+    r = client.patch("/api/projects/priv/ideas/1", json={"motivation": "ask @Cid"})
+    assert r.status_code == 200, r.text
+    assert mentions_of(world["cid"]) == 2

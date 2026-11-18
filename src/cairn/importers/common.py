@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, get_args
 
+import yaml
 from sqlalchemy.orm import Session
 
 from cairn import search
@@ -27,6 +28,48 @@ MAX_TEXT_BYTES = 5 * 1024 * 1024
 
 class ImportFormatError(ValueError):
     """The input cannot be imported at all (bad format). Shown to the user as a 422."""
+
+
+# YAML anchors/aliases let a tiny file stand for a huge tree ("billion laughs"): `&a [x, x]`,
+# `&b [*a, *a]`, ... doubles at every level, and copying it (JSON, events, search) would use all
+# memory. PyYAML shares aliased objects, so parsing is cheap; we count the expanded tree with
+# early exit before anything copies it. A recursive alias (`&a [*a]`) hits the depth limit.
+MAX_YAML_NODES = 200_000
+MAX_YAML_DEPTH = 100
+
+
+def check_yaml_tree(
+    data: Any, max_nodes: int = MAX_YAML_NODES, max_depth: int = MAX_YAML_DEPTH
+) -> None:
+    """Raise ImportFormatError if `data` (after alias expansion) is too large or too deep."""
+    count = 0
+    stack: list[tuple[Any, int]] = [(data, 0)]
+    while stack:
+        value, depth = stack.pop()
+        count += 1
+        if count > max_nodes:
+            raise ImportFormatError(
+                "The YAML is too large once its anchors and aliases are expanded "
+                f"(more than {max_nodes} values)."
+            )
+        if depth > max_depth:
+            raise ImportFormatError(
+                f"The YAML is nested too deeply (more than {max_depth} levels), "
+                "or an alias points to itself."
+            )
+        if isinstance(value, dict):
+            for k, v in value.items():
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
+        elif isinstance(value, list | tuple | set):
+            stack.extend((v, depth + 1) for v in value)
+
+
+def safe_load_yaml(text: str) -> Any:
+    """yaml.safe_load plus check_yaml_tree. Raises yaml.YAMLError or ImportFormatError."""
+    data = yaml.safe_load(text)
+    check_yaml_tree(data)
+    return data
 
 
 @dataclass

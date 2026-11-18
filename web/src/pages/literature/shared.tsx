@@ -401,7 +401,11 @@ function LookupNotice({ slug, lookup }: { slug: string; lookup: LookupResult }) 
       </div>
     );
   if (!lookup.ok)
-    return <div className="rounded-md border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{lookup.error || "We could not fetch the details."} Please check the fields below.</div>;
+    return (
+      <div role="alert" className="rounded-md border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
+        {lookup.error || "We could not fetch the details."} Please fill in the fields below by hand.
+      </div>
+    );
   return (
     <div className="rounded-md border border-ok/30 bg-ok-soft px-3 py-2.5 text-sm text-ok">
       Found it via {KIND_LABEL[lookup.source] ?? lookup.source}. Check the details and save.

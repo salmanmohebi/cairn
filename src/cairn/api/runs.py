@@ -28,6 +28,7 @@ from cairn import search
 from cairn.api.steps import (
     duration_s,
     infos,
+    known_issues,
     parse_dt,
     ref_strings,
     resolve_refs,
@@ -53,6 +54,7 @@ from cairn.schemas.log import (
     RunOut,
     RunPatch,
 )
+from cairn.wikilinks import sync_mentions_safe
 
 router = APIRouter(tags=["log"])
 
@@ -86,6 +88,17 @@ def lower_is_better(metric: str) -> bool:
 def run_out(row: Run) -> RunOut:
     out = RunOut.model_validate(row)
     out.duration_s = duration_s(row.started_at, row.ended_at)
+    return out
+
+
+def runs_out(db: Session, project: Project, rows: list[Run]) -> list[RunOut]:
+    """RunOut for a list, with the unresolved issues that may affect each run."""
+    issues = known_issues(db, project, [Ref("run", r.id) for r in rows])
+    out = []
+    for r in rows:
+        o = run_out(r)
+        o.open_issues = issues.get(Ref("run", r.id), [])
+        out.append(o)
     return out
 
 
@@ -169,7 +182,7 @@ def list_runs(
 
         rows.sort(key=sort_key)
         sliced = rows[page.offset : page.offset + page.limit]
-        return Page(items=[run_out(r) for r in sliced], total=len(rows))
+        return Page(items=runs_out(db, project, sliced), total=len(rows))
     order = {
         "new": (Run.created_at.desc(), Run.id.desc()),
         "old": (Run.created_at.asc(), Run.id.asc()),
@@ -179,7 +192,7 @@ def list_runs(
         raise HTTPException(422, "sort must be new, old, name or metric:<name>")
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(*order).limit(page.limit).offset(page.offset)))
-    return Page(items=[run_out(r) for r in rows], total=total)
+    return Page(items=runs_out(db, project, rows), total=total)
 
 
 @router.get("/groups", response_model=list[GroupCount])
@@ -379,6 +392,7 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     detail.compare_runs = [i for rid in run.compare_to or [] if (i := info.get(("run", rid)))]
     detail.steps = steps_out(db, project, steps)
     detail.issues = issues_affecting(db, project, me, upstream)
+    detail.open_issues = known_issues(db, project, [me]).get(me, [])
     return detail
 
 
@@ -406,6 +420,7 @@ def create_run(body: RunIn, ctx: ProjectContext = Depends(project_editor)) -> Ru
     db.flush()
     me = Ref("run", run.id)
     set_links(db, project, actor, [(me, "derived_from", r) for r in inputs])
+    mentions = sync_mentions_safe(db, project.id, actor, me, run.intent)
     record_event(
         db,
         project.id,
@@ -421,6 +436,7 @@ def create_run(body: RunIn, ctx: ProjectContext = Depends(project_editor)) -> Ru
             "status": run.status,
             "intent": run.intent,
             "inputs": ref_strings(inputs),
+            **mentions,
         },
     )
     _index(db, run)
@@ -488,6 +504,9 @@ def update_run(
         kind, verb = "run.updated", "Updated"
     if "metrics" in changed:
         payload["metrics"] = run.metrics
+    if "intent" in changed:
+        payload["intent"] = run.intent
+        payload.update(sync_mentions_safe(db, project.id, actor, ("run", run.id), run.intent))
     record_event(db, project.id, actor, kind, "run", run.id, f'{verb} run "{run.name}"', payload)
     _index(db, run)
     db.commit()

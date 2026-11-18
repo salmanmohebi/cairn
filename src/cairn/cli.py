@@ -447,6 +447,7 @@ def run(
         step = api.post(proj(slug, "/steps/start"), json={**body, "started_at": started})
         step_id = step["id"]
         typer.secho(f"Logging step {step_id} …", fg=typer.colors.BLUE, err=True)
+        _warn_open_issues(api, step)
     except CliError as e:
         typer.secho(
             f"Could not start the step in Cairn ({e}); running anyway.",
@@ -479,6 +480,7 @@ def run(
                 },
             )
             step_id = step["id"]
+            _warn_open_issues(api, step)
         typer.secho(
             f"Step {status} in {duration:.1f}s (exit code {code}): "
             f"{link(api, f'/p/{slug}/steps/{step_id}')}",
@@ -489,6 +491,19 @@ def run(
         typer.secho(f"Could not log the step: {e}", fg=typer.colors.RED, err=True)
         typer.echo(json.dumps({**body, "exit_code": code, "status": status}), err=True)
     raise typer.Exit(code)
+
+
+def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:
+    """Print the known open issues that may affect this step (from its inputs or upstream)."""
+    for hit in (step or {}).get("open_issues") or []:
+        issue, via = hit.get("issue") or {}, hit.get("via") or {}
+        where = "this step" if hit.get("depth") == 0 else f"{via.get('type')} {via.get('title')!r}"
+        typer.secho(
+            f"Warning: issue #{issue.get('number')} ({issue.get('status')}) affects {where}: "
+            f"{issue.get('title')}  {link(api, str(issue.get('url') or ''))}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
 
 def _run_child(command: list[str]) -> int:
@@ -553,6 +568,7 @@ def step_log(
     }
     step = call(lambda: api.post(proj(slug, "/steps"), json=body))
     typer.echo(f"Logged step: {step['title']}  {link(api, f'/p/{slug}/steps/{step["id"]}')}")
+    _warn_open_issues(api, step)
 
 
 @app.command("log")
@@ -788,13 +804,26 @@ def _roots(values: list[str] | None) -> dict[str, str]:
 
 
 def _post_report(api: Api, slug: str, report: dict[str, Any]) -> dict[str, int]:
-    totals = {"updated": 0, "changed": 0, "unknown": 0}
+    totals = {"updated": 0, "changed": 0, "unknown": 0, "stale": 0}
     for body in checker_mod.post_results_payload(report):
         res = call(lambda b=body: api.post(proj(slug, "/pointers/check"), json=b)) or {}
         totals["updated"] += int(res.get("updated", 0))
         totals["changed"] += int(res.get("changed", 0))
         totals["unknown"] += len(res.get("unknown_ids") or [])
+        totals["stale"] += len(res.get("stale_ids") or [])
     return totals
+
+
+def _sent_message(totals: dict[str, int]) -> str:
+    msg = f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status."
+    if totals.get("stale"):
+        msg += (
+            f" {totals['stale']} results were skipped because Cairn already has a newer check"
+            " for those pointers."
+        )
+    if totals.get("unknown"):
+        msg += f" {totals['unknown']} pointers are not in this project any more."
+    return msg
 
 
 def _print_check_line(p: dict[str, Any], res: dict[str, Any] | None, reason: str) -> None:
@@ -870,7 +899,7 @@ def check(
         typer.echo("Dry run: nothing was sent.")
         return
     totals = _post_report(api, slug, rep)
-    typer.echo(f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status.")
+    typer.echo(_sent_message(totals))
 
 
 @check_app.command("apply-report")
@@ -887,10 +916,7 @@ def check_apply_report(
     api, slug = connection(project or slug_hint)
     totals = _post_report(api, slug, rep)
     typer.echo(checker_mod.summary_line(rep))
-    msg = f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status."
-    if totals["unknown"]:
-        msg += f" {totals['unknown']} pointers are not in this project any more."
-    typer.echo(msg)
+    typer.echo(_sent_message(totals))
 
 
 @check_app.command("script")
@@ -903,7 +929,10 @@ def check_script(
     src = Path(checker_mod.__file__).read_text(encoding="utf-8")
     output.write_text(src, encoding="utf-8")
     output.chmod(0o755)
-    typer.echo(f"Wrote {output}. Copy it to the data machine and run: python3 {output} --help")
+    typer.echo(
+        f"Wrote {output} (needs Python 3.6+). Copy it to the data machine and run: "
+        f"python3 {output.name} --help"
+    )
 
 
 if __name__ == "__main__":

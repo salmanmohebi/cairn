@@ -4,6 +4,8 @@ Routes:
   GET /timeline          events + steps, newest first, grouped by day (UTC, or ?utc_offset_min=).
                          Filters: stage, actor, actor_kind (user|agent), kind (prefixes, "step"
                          = step cards), q, since, until; paging with ?before=<ts>&limit=.
+                         ?step_status=failed,abandoned shows only step cards with those
+                         statuses (no events), e.g. "what did not work".
   GET /timeline/stages   stage swimlanes of the lifecycle (data -> ... -> release):
                          counts per stage and per time bucket (?bucket=day|week|month).
   GET /activity          recent events with entity titles + who was active in the last minutes.
@@ -23,9 +25,9 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -33,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 
 from cairn.api.steps import duration_s, infos, parse_dt, split_csv
 from cairn.db import SessionLocal, utcnow
-from cairn.enums import STAGES
+from cairn.enums import STAGES, StepStatus
 from cairn.models.core import ApiToken, Event, Membership, Project
 from cairn.models.log import Step
 from cairn.permissions import ProjectContext, project_viewer
@@ -49,6 +51,8 @@ from cairn.schemas.log import (
     TimelineItem,
     TimelineOut,
 )
+
+STEP_STATUSES = set(get_args(StepStatus))
 
 router = APIRouter(tags=["log"])
 
@@ -117,6 +121,9 @@ def timeline(
     ),
     actor_id: str | None = Query(None, alias="actor", description="user id or agent id"),
     actor_kind: str | None = Query(None, pattern="^(user|agent)$"),
+    step_status: str | None = Query(
+        None, description="comma-separated step statuses; only step cards with them, no events"
+    ),
     q: str | None = None,
     since: str | None = None,
     until: str | None = None,
@@ -130,6 +137,9 @@ def timeline(
     db, project = ctx.db, ctx.project
     stages = split_csv(stage)
     kind_cond, include_steps = _kinds_filter(split_csv(kind))
+    step_statuses = split_csv(step_status)
+    if bad := [s for s in step_statuses if s not in STEP_STATUSES]:
+        raise HTTPException(422, f"Unknown step status: {', '.join(bad)}")
     since_dt, until_dt = parse_dt(since, "since"), parse_dt(until, "until")
     before_dt = parse_dt(before, "before")
     upper = min((d for d in (until_dt, before_dt) if d is not None), default=None)
@@ -153,14 +163,18 @@ def timeline(
         ev = ev.where(Event.ts >= since_dt)
     if upper is not None:
         ev = ev.where(Event.ts < upper)
-    events = list(db.scalars(ev.order_by(Event.ts.desc(), Event.seq.desc()).limit(limit + 1)))
+    events: list[Event] = []
+    if not step_statuses:
+        events = list(db.scalars(ev.order_by(Event.ts.desc(), Event.seq.desc()).limit(limit + 1)))
 
     steps: list[Step] = []
-    if include_steps:
+    if include_steps or step_statuses:
         when = func.coalesce(Step.started_at, Step.created_at)
         st = select(Step).where(Step.project_id == project.id)
         if stages:
             st = st.where(Step.stage.in_(stages))
+        if step_statuses:
+            st = st.where(Step.status.in_(step_statuses))
         if actor_id:
             st = st.where(
                 or_(Step.created_by_user_id == actor_id, Step.created_by_agent_id == actor_id)

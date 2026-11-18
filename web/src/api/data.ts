@@ -8,7 +8,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type QueryParams } from "./client";
-import type { EntityBase, EntityInfo, EntityType, Graph, ImpactItem, Page, Stage, UserRef } from "./core";
+import type { EntityBase, EntityInfo, EntityType, Graph, ImpactItem, IssueHit, Page, Stage, UserRef } from "./core";
 
 // ---------------------------------------------------------------- enums
 
@@ -87,6 +87,8 @@ export type Dataset = EntityBase & {
   open_issue_count: number;
   annotation_count: number;
   pointer_status: Partial<Record<PointerStatus, number>>;
+  /** Open or confirmed issues on this dataset, its pointers or its upstream data. */
+  open_issues?: IssueHit[];
 };
 export type DatasetInput = {
   name: string;

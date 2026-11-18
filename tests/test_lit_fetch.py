@@ -284,3 +284,29 @@ def test_fetch_openreview_blocked_is_friendly(http: FakeHttp) -> None:
     assert not res.ok
     assert "OpenReview did not let us read" in res.error
     assert res.meta.url == "https://openreview.net/forum?id=AbC123xyz"
+
+
+def test_fetch_by_title_without_a_match_is_not_found(http: FakeHttp) -> None:
+    """Regression: an unknown title must not fill the form with the top (unrelated) hit."""
+    unrelated = {
+        **OPENALEX_WORK,
+        "title": "Fictionalism and the philosophy of mathematics",
+        "doi": "https://doi.org/10.1111/phpr.99999",
+    }
+    http.add(mf.OPENALEX_API, {"results": [unrelated]})
+    res = mf.fetch_metadata("Fictional snow paper one")
+    assert not res.ok
+    assert "No paper found" in (res.error or "")
+    assert res.meta.title == "Fictional snow paper one"
+    assert not res.meta.doi and not res.meta.abstract
+
+
+def test_titles_match_rules() -> None:
+    assert mf.titles_match("Alpine snow maps from satellites", "Alpine Snow Maps from Satellites.")
+    assert mf.titles_match("Alpine snow maps from satelites", "Alpine Snow Maps from Satellites")
+    assert mf.titles_match(
+        "Alpine snow maps from satellites", "Alpine snow maps from satellites: a review"
+    )
+    assert not mf.titles_match("Fictional snow paper two", "C.P. Snow and the two cultures")
+    assert not mf.titles_match("Snow", "Snow cover mapping with deep learning")
+    assert not mf.titles_match("", "Anything")

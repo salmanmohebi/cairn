@@ -316,3 +316,62 @@ def test_online_mode_posts_results(
         )
         == 2
     )
+
+
+# --------------------------------------------------------------------------- old Pythons
+
+
+def _checker_source() -> str:
+    return Path(checker.__file__).read_text(encoding="utf-8")
+
+
+def test_checker_source_runs_on_python36():
+    """Regression: the standalone checker must compile and import on Python 3.6 (clariden's
+    default python3). `from __future__ import annotations`, PEP 604 `X | Y` and PEP 585
+    `dict[...]` annotations all fail there at compile or import time."""
+    import ast
+
+    src = _checker_source()
+    tree = ast.parse(src, feature_version=(3, 6))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            pytest.fail(
+                "checker.py must not use `from __future__ import ...` (3.6 has no annotations)"
+            )
+
+    anns: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+                if arg is not None and arg.annotation is not None:
+                    anns.append(arg.annotation)
+            if node.returns is not None:
+                anns.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            anns.append(node.annotation)
+        assert not isinstance(node, ast.NamedExpr), "no walrus (3.8+)"
+        assert not (isinstance(node, (ast.FunctionDef,)) and node.args.posonlyargs), "no `/` (3.8+)"
+    for ann in anns:
+        for sub in ast.walk(ann):
+            assert not (isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)), (
+                f"`X | Y` annotation at line {ann.lineno} (use Optional/Union)"
+            )
+            if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name):
+                assert sub.value.id not in {"dict", "list", "tuple", "set", "type"}, (
+                    f"`{sub.value.id}[...]` annotation at line {ann.lineno} (use typing.Dict/List)"
+                )
+    for name in ("fromisoformat", "removeprefix", "removesuffix", "capture_output", "datetime.UTC"):
+        assert name not in src, f"{name} is not in Python 3.6"
+
+
+def test_check_script_writes_runnable_checker(tmp_path: Path):
+    from typer.testing import CliRunner
+
+    from cairn.cli import app
+
+    out = tmp_path / "cairn_checker.py"
+    res = CliRunner().invoke(app, ["check", "script", "-o", str(out)])
+    assert res.exit_code == 0, res.output
+    assert "Python 3.6" in res.output
+    assert "from __future__ import annotations\n" not in out.read_text(encoding="utf-8")

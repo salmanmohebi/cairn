@@ -1,6 +1,6 @@
-import { CheckCircle2, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
+import { CheckCircle2, Footprints, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, STAGES, useCanWrite, useProjectSlug, type EntityInfo, type Stage } from "@/api/core";
 import { STEP_STATUSES, useDeleteStep, useFinishStep, useStep, useUpdateStep, type Step, type StepStatus } from "@/api/log";
 import {
@@ -8,6 +8,8 @@ import {
   Badge,
   Button,
   EntityPageShell,
+  IssueBadge,
+  IssuesAlert,
   ErrorBox,
   Input,
   Markdown,
@@ -24,6 +26,7 @@ import {
   formatDate,
   type MenuItem,
 } from "@/components";
+import { openLogStep } from "@/layout/logStep";
 import { CodeLine, JsonView, RefPicker, Section, formatDuration, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
 
 function RefList({ items, empty }: { items: EntityInfo[]; empty: string }) {
@@ -167,6 +170,8 @@ export default function StepPage() {
   const slug = useProjectSlug();
   const { stepId = "" } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const justLogged = Boolean((location.state as { justLogged?: boolean } | null)?.justLogged);
   const canWrite = useCanWrite(slug);
   const { data: step, isLoading, error } = useStep(slug, stepId);
   const del = useDeleteStep(slug);
@@ -189,7 +194,7 @@ export default function StepPage() {
       targetType="step"
       targetId={step.id}
       breadcrumbs={[
-        { label: "Timeline", to: `/p/${slug}/timeline` },
+        { label: "Steps", to: `/p/${slug}/steps` },
         ...(step.run ? [{ label: step.run.title, to: step.run.url }] : []),
       ]}
       title={step.title}
@@ -199,6 +204,7 @@ export default function StepPage() {
           <StatusBadge status={step.status} />
           {step.source !== "web" && <Badge>via {step.source}</Badge>}
           {step.exit_code !== null && step.exit_code !== 0 && <Badge tone="danger">exit {step.exit_code}</Badge>}
+          <IssueBadge hits={step.open_issues} />
         </>
       }
       subtitle={
@@ -217,6 +223,19 @@ export default function StepPage() {
                 Finish
               </Button>
             )}
+            <Button
+              icon={<Footprints size={14} />}
+              title="Log a step that follows this one. Its outputs become the inputs."
+              onClick={() =>
+                openLogStep({
+                  stage: step.stage,
+                  run_id: step.run_id ?? undefined,
+                  inputs: step.outputs.map((o) => ({ type: o.type, id: o.id, title: o.title })),
+                })
+              }
+            >
+              Log next step
+            </Button>
             <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
         )
@@ -250,6 +269,11 @@ export default function StepPage() {
         </section>
       }
     >
+      <IssuesAlert
+        hits={step.open_issues}
+        noun="step"
+        lead={justLogged ? "Step saved. Please check these issues: your inputs may have a known problem." : undefined}
+      />
       <Section title="Why">
         {step.why ? <Markdown projectSlug={slug}>{step.why}</Markdown> : <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>}
       </Section>
@@ -306,7 +330,7 @@ export default function StepPage() {
             <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
               Cancel
             </Button>
-            <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(step.id, { onSuccess: () => navigate(`/p/${slug}/timeline`) })}>
+            <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(step.id, { onSuccess: () => navigate(`/p/${slug}/steps`) })}>
               Delete
             </Button>
           </>

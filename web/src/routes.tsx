@@ -57,6 +57,7 @@ export const projectRoutes: RouteObject[] = [
   // TRACE — log (B)
   { path: "runs", element: page(() => import("./pages/log/RunsPage")) },
   { path: "runs/:runId", element: page(() => import("./pages/log/RunPage")) },
+  { path: "steps", element: page(() => import("./pages/log/StepsPage")) },
   { path: "steps/:stepId", element: page(() => import("./pages/log/StepPage")) },
   { path: "timeline", element: page(() => import("./pages/log/TimelinePage")) },
   { path: "activity", element: page(() => import("./pages/log/ActivityPage")) },

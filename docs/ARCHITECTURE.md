@@ -45,6 +45,14 @@ def create(slug: str, body: DatasetIn, actor: Actor = Depends(current_actor), db
 Write requests get a `BEGIN IMMEDIATE` transaction on SQLite (see `db.get_db`), so concurrent writers
 wait instead of failing. Code outside requests (MCP tools, jobs) uses `db.session_scope(write=True)`.
 
+Before that, write requests pass the **write gate** (`db.write_gate`): an asyncio lock that lets one
+write request at a time use a worker thread. Waiting for the gate costs no thread, so many parallel
+writes can never take all worker threads while the request that holds the SQLite lock waits for one.
+MCP write tools pass the same gate. Login and register hash the password first, outside any
+transaction and on a few threads only (`auth.hash_limiter`), and then do a short gated write.
+Failed logins are throttled per email and per client address (`auth.LoginThrottle`, 429).
+Never do slow work (password hashing, network calls) while you hold the write gate if you can avoid it.
+
 ## Conventions
 
 - Ids: `ids.new_id()` (26 chars, sortable). Per-project numbers (issues, tasks, decisions, ideas,

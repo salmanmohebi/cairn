@@ -186,8 +186,13 @@ export function useRemoveMember(slug: string) {
 export function useUpdateMe() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name?: string; password?: string; current_password?: string }) => api.patch<Me>("/me", body),
-    onSuccess: (me) => qc.setQueryData(qk.me, me),
+    /** With a new password, other browser sessions end; `revoke_tokens` also revokes all API tokens. */
+    mutationFn: (body: { name?: string; password?: string; current_password?: string; revoke_tokens?: boolean }) => api.patch<Me>("/me", body),
+    onSuccess: (me, body) => {
+      qc.setQueryData(qk.me, me);
+      // Token lists live under ["agents", ...] (see api/agents.ts).
+      if (body.revoke_tokens) qc.invalidateQueries({ queryKey: ["agents"] });
+    },
   });
 }
 

@@ -6,14 +6,16 @@ open their transaction with BEGIN IMMEDIATE, so two writers never read stale dat
 
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+import weakref
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import Query, Request
+from fastapi import Depends, Query, Request
 from sqlalchemy import DateTime, Engine, Select, create_engine, event, func, or_, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.types import TypeDecorator
@@ -75,7 +77,14 @@ def make_engine(url: str) -> Engine:
         path = url.split("///", 1)[-1] if "///" in url else ""
         if path and path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+        # The pool is larger than the AnyIO worker pool (40 threads), so a request never waits
+        # for a connection while the request that holds the write lock waits for a thread.
+        engine = create_engine(
+            url,
+            connect_args={"check_same_thread": False, "timeout": 30},
+            pool_size=SQLITE_POOL_SIZE,
+            max_overflow=SQLITE_MAX_OVERFLOW,
+        )
 
         @event.listens_for(engine, "connect")
         def _on_connect(dbapi_conn: Any, _record: Any) -> None:
@@ -124,7 +133,47 @@ def begin_write(db: Session) -> None:
         db.connection(execution_options={_IMMEDIATE: True})
 
 
-def get_db(request: Request) -> Iterator[Session]:
+# --------------------------------------------------------------------------- write gate
+#
+# SQLite has one writer at a time, and a write request takes the write lock (BEGIN IMMEDIATE)
+# before its endpoint runs. Waiting for that lock inside a worker thread is dangerous: when many
+# write requests arrive at once, all worker threads end up waiting for the lock (busy_timeout,
+# 30 s), and the request that holds the lock cannot get a thread to finish. Everything stalls
+# for 30 s and then fails. So write requests first wait here, on an asyncio lock, which costs no
+# thread; only the one request that holds the gate uses a thread and the SQLite lock.
+
+SQLITE_POOL_SIZE = 20
+SQLITE_MAX_OVERFLOW = 60
+_write_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _write_gate_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _write_gates.get(loop)
+    if lock is None:
+        lock = _write_gates[loop] = asyncio.Lock()
+    return lock
+
+
+@asynccontextmanager
+async def write_gate() -> AsyncIterator[None]:
+    """Hold the process-wide write gate (await it from async code before a thread writes)."""
+    async with _write_gate_lock():
+        yield
+
+
+async def request_write_gate(request: Request) -> AsyncIterator[None]:
+    """FastAPI dependency of get_db: write requests (POST/PUT/PATCH/DELETE) pass one at a time."""
+    if request.method in SAFE_METHODS:
+        yield
+        return
+    async with write_gate():
+        yield
+
+
+def get_db(request: Request, _gate: None = Depends(request_write_gate)) -> Iterator[Session]:
     """FastAPI dependency: one session per request. Endpoints call db.commit() themselves."""
     db = SessionLocal()
     try:

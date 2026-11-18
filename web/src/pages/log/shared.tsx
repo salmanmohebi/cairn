@@ -325,7 +325,7 @@ export function LogStepModal({
   projectSlug: string;
   open: boolean;
   onClose: () => void;
-  defaults?: { stage?: Stage; run_id?: string; inputs?: PickedRef[] };
+  defaults?: { stage?: Stage; run_id?: string; inputs?: PickedRef[]; outputs?: PickedRef[] };
 }) {
   const navigate = useNavigate();
   const save = useLogStep(projectSlug);
@@ -339,13 +339,14 @@ export function LogStepModal({
   const [gitCommit, setGitCommit] = useState("");
   const [when, setWhen] = useState(nowLocalInput);
   const [inputs, setInputs] = useState<PickedRef[]>(defaults?.inputs ?? []);
-  const [outputs, setOutputs] = useState<PickedRef[]>([]);
+  const [outputs, setOutputs] = useState<PickedRef[]>(defaults?.outputs ?? []);
   const [more, setMore] = useState(false);
 
   useEffect(() => {
     if (open) {
       setStage(defaults?.stage ?? "other");
       setInputs(defaults?.inputs ?? []);
+      setOutputs(defaults?.outputs ?? []);
       setWhen(nowLocalInput());
     }
     // reset only when the modal opens
@@ -389,7 +390,9 @@ export function LogStepModal({
       {
         onSuccess: (step) => {
           close();
-          navigate(`/p/${projectSlug}/steps/${step.id}`);
+          // The step page shows open issues that may affect the new step as a warning.
+          const warn = (step.open_issues ?? []).length > 0;
+          navigate(`/p/${projectSlug}/steps/${step.id}`, warn ? { state: { justLogged: true } } : undefined);
         },
       },
     );

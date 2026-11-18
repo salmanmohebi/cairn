@@ -1,4 +1,4 @@
-import { Bug, Database, ExternalLink, FileStack, MessageSquare, MoreHorizontal, Pencil, Plus, ScrollText, StickyNote, Trash, TriangleAlert, Workflow } from "lucide-react";
+import { Bug, Database, ExternalLink, FileStack, Footprints, MessageSquare, MoreHorizontal, Pencil, Plus, ScrollText, StickyNote, Trash, TriangleAlert, Workflow } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
@@ -12,6 +12,7 @@ import {
   CommentsPanel,
   EmptyState,
   EntityPageShell,
+  IssuesAlert,
   ErrorBox,
   Menu,
   PageSpinner,
@@ -20,7 +21,9 @@ import {
   Tabs,
   TimeAgo,
   useTabParam,
+  uniqueIssues,
 } from "@/components";
+import { openLogStep } from "@/layout/logStep";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
 import { DatasetFormModal } from "./DatasetForm";
@@ -34,8 +37,10 @@ function IssuesTab({ slug, dataset, canWrite }: { slug: string; dataset: Dataset
   const [reporting, setReporting] = useState(false);
   const { data, isLoading, error } = useIssues(slug, { affects_type: "dataset", affects_id: dataset.id, status: showClosed ? undefined : "active" });
   const items = data?.items ?? [];
+  const upstream = uniqueIssues(dataset.open_issues).filter((h) => h.depth > 0);
   return (
     <div className="space-y-3">
+      <IssuesAlert hits={upstream} noun="dataset" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="inline-flex items-center gap-2 text-sm text-muted">
           <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} className="accent-[var(--color-accent)]" />
@@ -52,7 +57,7 @@ function IssuesTab({ slug, dataset, canWrite }: { slug: string; dataset: Dataset
       ) : isLoading ? (
         <PageSpinner />
       ) : items.length === 0 ? (
-        <EmptyState icon={<Bug />} title={showClosed ? "No issues" : "No open issues"}>
+        <EmptyState icon={<Bug />} title={showClosed ? "No issues" : upstream.length > 0 ? "No open issues on this dataset itself" : "No open issues"}>
           Issues listed here affect this dataset or one of its pointers. Found something wrong in the data? Report it, so others know.
         </EmptyState>
       ) : (
@@ -138,6 +143,7 @@ export default function DatasetPage() {
               }
               items={[
                 { label: "Edit card", icon: <ScrollText size={14} />, onClick: () => (setTab("card"), setEditingCard(true)) },
+                { label: "Log a step that used it", icon: <Footprints size={14} />, onClick: () => openLogStep({ stage: "data", inputs: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
                 { divider: true },
                 {
                   label: "Delete dataset",
@@ -195,6 +201,7 @@ export default function DatasetPage() {
           <p>This dataset is deprecated. Do not use it for new work. Check the issues and comments to see what replaced it.</p>
         </div>
       )}
+      {tab !== "issues" && <IssuesAlert hits={uniqueIssues(ds.open_issues).filter((h) => h.depth > 0)} noun="dataset" />}
       <Tabs tabs={tabs} value={tab} onChange={(t) => (setTab(t), setEditingCard(false))} />
       <div className="pt-1">
         {tab === "card" &&
@@ -204,7 +211,24 @@ export default function DatasetPage() {
             <DatasetCardView dataset={ds} projectSlug={slug} canWrite={canWrite} onEdit={() => setEditingCard(true)} />
           ))}
         {tab === "pointers" && <PointersPanel projectSlug={slug} ownerType="dataset" ownerId={ds.id} />}
-        {tab === "pipeline" && <PipelineGraph projectSlug={slug} datasetId={ds.id} />}
+        {tab === "pipeline" && (
+          <div className="space-y-3">
+            {canWrite && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-muted">Steps that made or used this dataset. Log yours so others can follow the trail.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" icon={<Footprints size={14} />} onClick={() => openLogStep({ stage: "data", outputs: [{ type: "dataset", id: ds.id, title: ds.name }] })}>
+                    Log a step that made it
+                  </Button>
+                  <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={() => openLogStep({ inputs: [{ type: "dataset", id: ds.id, title: ds.name }] })}>
+                    Log a step that used it
+                  </Button>
+                </div>
+              </div>
+            )}
+            <PipelineGraph projectSlug={slug} datasetId={ds.id} />
+          </div>
+        )}
         {tab === "issues" && <IssuesTab slug={slug} dataset={ds} canWrite={canWrite} />}
         {tab === "annotations" && <AnnotationsPanel projectSlug={slug} targetType="dataset" targetId={ds.id} includePointers />}
         {tab === "comments" && <CommentsPanel projectSlug={slug} targetType="dataset" targetId={ds.id} />}

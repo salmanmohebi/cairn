@@ -113,6 +113,10 @@ from the affected dataset.
 | `default_location` | string | Location name for pointers that do not give one. |
 | `locations`, `datasets`, `runs`, `issues` | lists | See below. All are optional. |
 
+YAML anchors and aliases (`&defaults`, `*defaults`, `<<: *defaults`) work, but a manifest may have
+at most 200,000 values once they are expanded, and at most 100 levels of nesting. Larger files are
+refused, so a tiny file cannot expand into a huge one.
+
 ### Location
 
 `name` (required), `kind`, `root`, `env_var`, `access_note`.

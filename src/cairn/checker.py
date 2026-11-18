@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cairn pointer checker. Runs on the machine that can see the data; never uploads data.
 
-This is ONE file that needs only the Python standard library (3.8+). Copy it to a cluster and run
+This is ONE file that needs only the Python standard library (3.6+). Copy it to a cluster and run
 it there. It checks that each pointer still exists and records size, modification time and light
 metadata (zarr variables, shapes, dtypes and units; parquet schema when pyarrow is installed;
 netCDF/GeoTIFF headers when netCDF4/rasterio are installed). It never reads data arrays.
@@ -26,7 +26,11 @@ root are refused, unless you pass --allow-absolute / --follow-symlinks). Only me
 (.zmetadata, zarr.json, .zarray, .zattrs, file footers) are read.
 """
 
-from __future__ import annotations
+# ruff: noqa: UP006, UP007, UP035, UP045
+# Keep this file runnable on old cluster Pythons (3.6+, e.g. the default python3 on many HPC
+# systems): no `from __future__ import annotations`, no `X | Y` or `dict[...]` in annotations
+# (use typing.Dict/Optional), no walrus, and no stdlib functions newer than 3.6.
+# tests/test_checker.py guards this.
 
 import argparse
 import glob
@@ -38,11 +42,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-# The checker must run on old cluster Pythons (3.8+): no datetime.UTC, no `X | Y` at runtime.
 UTC = timezone.utc  # noqa: UP017
 CHECKER_VERSION = "1"
 REPORT_FORMAT = "cairn-check-report"
@@ -72,11 +74,11 @@ def _iso(ts: float) -> str:
 # --------------------------------------------------------------------------- paths
 
 
-def expand_vars(text: str, env: dict[str, str]) -> tuple[str | None, str | None]:
+def expand_vars(text: str, env: Dict[str, str]) -> Tuple[Optional[str], Optional[str]]:
     """Fill ${VAR} / $VAR from env. Returns (text, None) or (None, name of the missing var)."""
-    missing: list[str] = []
+    missing: List[str] = []
 
-    def sub(m: re.Match[str]) -> str:
+    def sub(m: Any) -> str:  # re.Match
         name = m.group(1) or m.group(2)
         if name not in env:
             missing.append(name)
@@ -90,8 +92,8 @@ def expand_vars(text: str, env: dict[str, str]) -> tuple[str | None, str | None]
 
 
 def resolve_root(
-    location: dict[str, Any] | None, env: dict[str, str], roots: dict[str, str]
-) -> tuple[str | None, str]:
+    location: Optional[Dict[str, Any]], env: Dict[str, str], roots: Dict[str, str]
+) -> Tuple[Optional[str], str]:
     """The folder a location points to on this machine. Returns (root or None, how it was found)."""
     if not location:
         return None, "no location"
@@ -122,11 +124,11 @@ def _inside(root: str, target: str) -> bool:
 
 
 def safe_target(
-    root: str | None,
+    root: Optional[str],
     path: str,
     allow_absolute: bool = False,
     follow_symlinks: bool = False,
-) -> tuple[str | None, str]:
+) -> Tuple[Optional[str], str]:
     """Join root and path safely. Returns (absolute path, "") or (None, reason it is refused)."""
     if os.path.isabs(path):
         if root and _inside(root, path):
@@ -153,7 +155,7 @@ def safe_target(
 # --------------------------------------------------------------------------- metadata readers
 
 
-def _read_json(path: str) -> Any | None:
+def _read_json(path: str) -> Optional[Any]:
     try:
         if os.path.getsize(path) > MAX_JSON_BYTES:
             return None
@@ -163,8 +165,8 @@ def _read_json(path: str) -> Any | None:
         return None
 
 
-def _small_attrs(attrs: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+def _small_attrs(attrs: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
     if not isinstance(attrs, dict):
         return out
     for k, v in attrs.items():
@@ -183,8 +185,8 @@ def _small_attrs(attrs: Any) -> dict[str, Any]:
     return out
 
 
-def _var_info(array_meta: dict[str, Any], attrs: dict[str, Any], v3: bool) -> dict[str, Any]:
-    info: dict[str, Any] = {"shape": array_meta.get("shape")}
+def _var_info(array_meta: Dict[str, Any], attrs: Dict[str, Any], v3: bool) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"shape": array_meta.get("shape")}
     if v3:
         info["dtype"] = str(array_meta.get("data_type", ""))
         grid = array_meta.get("chunk_grid") or {}
@@ -205,10 +207,10 @@ def _var_info(array_meta: dict[str, Any], attrs: dict[str, Any], v3: bool) -> di
     return info
 
 
-def zarr_meta(path: str) -> dict[str, Any] | None:
+def zarr_meta(path: str) -> Optional[Dict[str, Any]]:
     """Variables, shapes, dtypes and units of a zarr store (v2 or v3). Reads metadata only."""
-    variables: dict[str, Any] = {}
-    out: dict[str, Any] = {"format": "zarr"}
+    variables: Dict[str, Any] = {}
+    out: Dict[str, Any] = {"format": "zarr"}
     zmeta = os.path.join(path, ".zmetadata")
     zjson = os.path.join(path, "zarr.json")
     if os.path.isfile(zjson):
@@ -269,8 +271,8 @@ def zarr_meta(path: str) -> dict[str, Any] | None:
     return out
 
 
-def _subdirs(path: str) -> list[str]:
-    names: list[str] = []
+def _subdirs(path: str) -> List[str]:
+    names: List[str] = []
     try:
         with os.scandir(path) as it:
             for entry in it:
@@ -283,7 +285,7 @@ def _subdirs(path: str) -> list[str]:
     return sorted(names)
 
 
-def parquet_meta(path: str) -> dict[str, Any] | None:
+def parquet_meta(path: str) -> Optional[Dict[str, Any]]:
     """Parquet schema and row count (footer only). Needs pyarrow; None when not installed."""
     try:
         import pyarrow.parquet as pq  # type: ignore[import-not-found]
@@ -301,7 +303,7 @@ def parquet_meta(path: str) -> dict[str, Any] | None:
     try:
         pf = pq.ParquetFile(target)
         schema = pf.schema_arrow
-        out: dict[str, Any] = {
+        out: Dict[str, Any] = {
             "format": "parquet",
             "columns": [
                 {"name": f.name, "type": str(f.type)} for f in list(schema)[:MAX_VARIABLES]
@@ -316,7 +318,7 @@ def parquet_meta(path: str) -> dict[str, Any] | None:
     return out
 
 
-def netcdf_meta(path: str) -> dict[str, Any] | None:
+def netcdf_meta(path: str) -> Optional[Dict[str, Any]]:
     """netCDF header (variables, dims, units). Needs netCDF4; None when not installed."""
     try:
         import netCDF4  # type: ignore[import-not-found]
@@ -326,7 +328,7 @@ def netcdf_meta(path: str) -> dict[str, Any] | None:
         with netCDF4.Dataset(path, "r") as ds:
             variables = {}
             for name, var in list(ds.variables.items())[:MAX_VARIABLES]:
-                info: dict[str, Any] = {
+                info: Dict[str, Any] = {
                     "shape": list(var.shape),
                     "dtype": str(var.dtype),
                     "dims": list(var.dimensions),
@@ -341,7 +343,7 @@ def netcdf_meta(path: str) -> dict[str, Any] | None:
         return {"format": "netcdf", "error": str(e)[:200]}
 
 
-def geotiff_meta(path: str) -> dict[str, Any] | None:
+def geotiff_meta(path: str) -> Optional[Dict[str, Any]]:
     """GeoTIFF header (size, bands, dtype, crs, bounds). Needs rasterio; None when not installed."""
     try:
         import rasterio  # type: ignore[import-not-found]
@@ -362,7 +364,7 @@ def geotiff_meta(path: str) -> dict[str, Any] | None:
         return {"format": "geotiff", "error": str(e)[:200]}
 
 
-def light_meta(target: str, kind: str, is_dir: bool) -> dict[str, Any] | None:
+def light_meta(target: str, kind: str, is_dir: bool) -> Optional[Dict[str, Any]]:
     lower = target.lower().rstrip("/")
     if is_dir:
         if (
@@ -404,13 +406,13 @@ def _has_glob(path: str) -> bool:
 
 
 def check_pointer(
-    p: dict[str, Any],
-    env: dict[str, str] | None = None,
-    roots: dict[str, str] | None = None,
+    p: Dict[str, Any],
+    env: Optional[Dict[str, str]] = None,
+    roots: Optional[Dict[str, str]] = None,
     allow_absolute: bool = False,
     follow_symlinks: bool = False,
     host: str = "",
-) -> tuple[dict[str, Any] | None, str]:
+) -> Tuple[Optional[Dict[str, Any]], str]:
     """Check one pointer. Returns (result, "") or (None, reason it was skipped)."""
     env = dict(os.environ) if env is None else env
     raw_path = str(p.get("path") or "")
@@ -429,14 +431,14 @@ def check_pointer(
         # wrong machine or not mounted: do not mark everything as missing
         return None, f"the location root {root} is not on this machine ({how})"
     checked_at = now_iso()
-    result: dict[str, Any] = {"id": p.get("id"), "checked_at": checked_at}
-    meta: dict[str, Any] = {"checked_on": host} if host else {}
+    result: Dict[str, Any] = {"id": p.get("id"), "checked_at": checked_at}
+    meta: Dict[str, Any] = {"checked_on": host} if host else {}
 
     if _has_glob(path):
         pattern, reason = safe_target(root, path, allow_absolute, True)
         if pattern is None:
             return None, reason
-        matches: list[str] = []
+        matches: List[str] = []
         for m in glob.iglob(pattern):
             if root and not _inside(root, m) and not allow_absolute:
                 continue
@@ -497,7 +499,7 @@ def check_pointer(
     return _compare(p, result), ""
 
 
-def _compare(p: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+def _compare(p: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
     """ok -> changed when size or mtime differ from what Cairn knew before."""
     old_size = p.get("size_bytes")
     new_size = result.get("size_bytes")
@@ -516,18 +518,18 @@ def _compare(p: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_all(
-    pointers: Iterable[dict[str, Any]],
-    location: str | None = None,
-    env: dict[str, str] | None = None,
-    roots: dict[str, str] | None = None,
+    pointers: Iterable[Dict[str, Any]],
+    location: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    roots: Optional[Dict[str, str]] = None,
     allow_absolute: bool = False,
     follow_symlinks: bool = False,
-    progress: Callable[[dict[str, Any], dict[str, Any] | None, str], None] | None = None,
-) -> dict[str, Any]:
+    progress: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]], str], None]] = None,
+) -> Dict[str, Any]:
     """Check many pointers. Returns the report (format cairn-check-report)."""
     host = socket.gethostname().split(".")[0]
-    results: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    results: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
     for p in pointers:
         loc = p.get("location") or {}
         if location and loc.get("name") != location:
@@ -542,7 +544,7 @@ def check_all(
             results.append(res)
         if progress is not None:
             progress(p, res, reason)
-    counts: dict[str, int] = {s: 0 for s in STATUSES}
+    counts: Dict[str, int] = {s: 0 for s in STATUSES}
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     counts["skipped"] = len(skipped)
@@ -562,7 +564,7 @@ def check_all(
 # --------------------------------------------------------------------------- files
 
 
-def load_pointers(path: str) -> list[dict[str, Any]]:
+def load_pointers(path: str) -> List[Dict[str, Any]]:
     """Read pointers.json (from `cairn pointers export`, or a plain list of pointers)."""
     data = _read_json(path)
     if data is None:
@@ -576,14 +578,14 @@ def load_pointers(path: str) -> list[dict[str, Any]]:
     return [p for p in data if isinstance(p, dict) and p.get("id")]
 
 
-def load_report(path: str) -> dict[str, Any]:
+def load_report(path: str) -> Dict[str, Any]:
     data = _read_json(path)
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         raise CheckerError(f"{path} is not a check report")
     return data
 
 
-def post_results_payload(report: dict[str, Any]) -> list[dict[str, Any]]:
+def post_results_payload(report: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Split a report into request bodies for POST /pointers/check."""
     keys = ("id", "status", "size_bytes", "checksum", "meta", "checked_at", "note")
     rows = [
@@ -630,9 +632,9 @@ def _api(server: str, project: str, tail: str) -> str:
 
 
 def fetch_pointers(
-    server: str, token: str, project: str, location: str | None = None
-) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+    server: str, token: str, project: str, location: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
     offset = 0
     while True:
         q = {"limit": "500", "offset": str(offset)}
@@ -648,20 +650,21 @@ def fetch_pointers(
             return out
 
 
-def post_report(server: str, token: str, project: str, report: dict[str, Any]) -> dict[str, int]:
-    totals = {"updated": 0, "changed": 0, "unknown": 0}
+def post_report(server: str, token: str, project: str, report: Dict[str, Any]) -> Dict[str, int]:
+    totals = {"updated": 0, "changed": 0, "unknown": 0, "stale": 0}
     for body in post_results_payload(report):
         res = http_json("POST", _api(server, project, "/pointers/check"), token, body) or {}
         totals["updated"] += int(res.get("updated", 0))
         totals["changed"] += int(res.get("changed", 0))
         totals["unknown"] += len(res.get("unknown_ids", []) or [])
+        totals["stale"] += len(res.get("stale_ids", []) or [])
     return totals
 
 
 # --------------------------------------------------------------------------- command line
 
 
-def _print_line(p: dict[str, Any], res: dict[str, Any] | None, reason: str) -> None:
+def _print_line(p: Dict[str, Any], res: Optional[Dict[str, Any]], reason: str) -> None:
     path = str(p.get("path"))
     if res is None:
         print(f"  skip       {path}  ({reason})")
@@ -670,7 +673,7 @@ def _print_line(p: dict[str, Any], res: dict[str, Any] | None, reason: str) -> N
         print("  {:<10} {}{}".format(res["status"], path, note))
 
 
-def summary_line(report: dict[str, Any]) -> str:
+def summary_line(report: Dict[str, Any]) -> str:
     c = report.get("counts", {})
     return (
         f"Checked {len(report.get('results', []))} pointers: {c.get('ok', 0)} ok, "
@@ -679,8 +682,8 @@ def summary_line(report: dict[str, Any]) -> str:
     )
 
 
-def _roots(values: list[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _roots(values: List[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
     for v in values or []:
         name, sep, path = v.partition("=")
         if not sep or not name or not path:
@@ -712,7 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         roots = _roots(args.root)
@@ -745,6 +748,10 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status."
             )
+            if totals["stale"]:
+                print(
+                    f"Skipped {totals['stale']} results: Cairn already has a newer check for them."
+                )
         elif args.report:
             print(f"Report written to {args.report}")
             if not online:

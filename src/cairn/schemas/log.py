@@ -20,7 +20,7 @@ from cairn.enums import (
     StepSource,
     StepStatus,
 )
-from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, EventOut
+from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, EventOut, IssueHit
 
 # --------------------------------------------------------------------------- refs
 
@@ -134,6 +134,8 @@ class StepOut(EntityOut):
     run: EntityInfoOut | None = None
     inputs: list[EntityInfoOut] = []
     outputs: list[EntityInfoOut] = []
+    # unresolved issues that may affect it (directly or through its inputs/evidence)
+    open_issues: list[IssueHit] = []
 
 
 # --------------------------------------------------------------------------- runs
@@ -188,14 +190,8 @@ class RunOut(EntityOut):
     compare_to: list[str]
     tracker_url: str
     duration_s: float | None = None
-
-
-class IssueHit(BaseModel):
-    """An issue that affects this run directly or through something it was made from."""
-
-    issue: EntityInfoOut
-    via: EntityInfoOut  # the entity the issue affects (the run itself or an upstream entity)
-    depth: int  # 0 = affects the run itself
+    # unresolved issues that may affect it (directly or through its inputs/evidence)
+    open_issues: list[IssueHit] = []
 
 
 class RunDetailOut(RunOut):
@@ -266,6 +262,8 @@ class FindingOut(EntityOut):
     stage: str | None
     evidence: list[EvidenceOut] = []
     figures: list[FigureOut] = []
+    # unresolved issues that may affect it (directly or through its inputs/evidence)
+    open_issues: list[IssueHit] = []
 
 
 # --------------------------------------------------------------------------- timeline / activity

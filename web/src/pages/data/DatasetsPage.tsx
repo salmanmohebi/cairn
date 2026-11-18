@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DATASET_ROLES, DATASET_STATUSES, useDatasets, type Dataset } from "@/api/data";
-import { Badge, Button, ButtonLink, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StatusBadge, TimeAgo } from "@/components";
+import { Badge, Button, ButtonLink, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
 import { DatasetFormModal } from "./DatasetForm";
 import { PointerStatusSummary } from "./PointersPanel";
 
@@ -32,7 +32,12 @@ function DatasetCardItem({ ds, slug }: { ds: Dataset; slug: string }) {
       <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-3 text-xs text-muted">
         <PointerStatusSummary counts={ds.pointer_status} />
         {ds.open_issue_count > 0 && (
-          <span className="inline-flex items-center gap-1 text-danger">
+          <span
+            className="inline-flex items-center gap-1 text-danger"
+            title={uniqueIssues(ds.open_issues)
+              .map((h) => `${h.issue.number ? `#${h.issue.number} ` : ""}${h.issue.title}${h.depth > 0 ? ` (via ${h.via.title})` : ""}`)
+              .join("\n")}
+          >
             <Bug size={12} aria-hidden /> {ds.open_issue_count} open issue{ds.open_issue_count === 1 ? "" : "s"}
           </span>
         )}

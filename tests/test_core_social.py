@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy import select
 
 from cairn.db import utcnow
 from cairn.events import record_event
@@ -241,3 +242,41 @@ def test_notifications(client, new_client, db, login, setup, actor_for):
     login(client, ana)
     assert client.post(f"/api/notifications/{one}/read").status_code == 404  # not yours
     assert new_client().get("/api/notifications").status_code == 401
+
+
+def test_follows_and_notifications_hidden_after_access_is_lost(
+    client, new_client, login, setup, db, actor_for
+):
+    """Regression: a former follower (project turned private) or an ex-member must not read live
+    titles or names through /api/follows or /api/notifications."""
+    idea, p = setup["idea"], setup["p"]
+    login(client, setup["ana"])
+    sc = login(new_client(), setup["stranger"])
+    vc = login(new_client(), setup["viewer"])
+    url = "/api/projects/pub/follows"
+    sc.post(url, json={})
+    sc.post(url, json={"target_type": "idea", "target_id": idea.id})
+    vc.post(url, json={"target_type": "idea", "target_id": idea.id})
+    # a notification for the viewer (a follower of the idea)
+    record_event(db, p.id, actor_for(setup["ana"]), "idea.updated", "idea", idea.id, "Edited", {})
+    db.commit()
+    assert len(vc.get("/api/notifications").json()["items"]) == 1
+    assert len(sc.get("/api/follows").json()) == 2
+
+    assert client.patch("/api/projects/pub", json={"visibility": "private"}).status_code == 200
+    r = client.patch(f"/api/projects/pub/ideas/{idea.number}", json={"title": "Secret plan"})
+    assert r.status_code == 200, r.text
+
+    assert sc.get("/api/projects/pub").status_code == 404
+    assert sc.get("/api/follows").json() == []
+    # the viewer is still a member: still sees it
+    assert [f["title"] for f in vc.get("/api/follows").json()] == ["#1 Secret plan"]
+    # remove the viewer from the project
+    r = client.delete(f"/api/projects/pub/members/{setup['viewer'].id}")
+    assert r.status_code == 204, r.text
+    assert vc.get("/api/follows").json() == []
+    notes = vc.get("/api/notifications").json()
+    assert notes == {"items": [], "total": 0}
+    assert vc.get("/api/notifications/unread_count").json() == {"count": 0}
+    n = db.scalars(select(Notification).where(Notification.user_id == setup["viewer"].id)).first()
+    assert vc.post(f"/api/notifications/{n.id}/read").status_code == 404

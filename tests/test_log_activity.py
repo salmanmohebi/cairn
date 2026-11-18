@@ -68,6 +68,20 @@ def test_timeline_groups_and_filters(client, anon_client, login, setup, make_age
     assert set(k(kind="step")) == {"Download data", "Agent eval"}
     assert k(q="baseline") == ['Registered run "baseline"']
     assert k(since="2026-01-01", until="2026-02-01") == ["Download data"]
+    # only steps that did not work: step cards with these statuses, no events
+    client.post(
+        "/api/projects/priv/steps",
+        json={"title": "Try bigger batch", "stage": "train", "status": "failed"},
+    )
+    client.post(
+        "/api/projects/priv/steps",
+        json={"title": "Drop old sensor", "stage": "data", "status": "abandoned"},
+    )
+    assert set(k(step_status="failed,abandoned")) == {"Try bigger batch", "Drop old sensor"}
+    assert k(step_status="failed,abandoned", stage="data") == ["Drop old sensor"]
+    assert set(k(step_status="done")) == {"Download data", "Agent eval"}
+    bad = client.get("/api/projects/priv/timeline", params={"step_status": "broken"})
+    assert bad.status_code == 422
     # paging with before
     first = client.get("/api/projects/priv/timeline", params={"limit": 2}).json()
     assert first["count"] == 2 and first["next_before"]
