@@ -5,6 +5,7 @@ export { Badge, type BadgeTone } from "./Badge";
 export { Button, ButtonLink, buttonClass, type ButtonProps } from "./Button";
 export { Card } from "./Card";
 export { CommentsPanel } from "./CommentsPanel";
+export { DocumentView, type DocumentTarget, type DocumentViewProps } from "./DocumentView";
 export { EmptyState } from "./EmptyState";
 export { EntityLink } from "./EntityLink";
 export { EntityPageShell, SideProp } from "./EntityPageShell";

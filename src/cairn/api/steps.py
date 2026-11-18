@@ -42,7 +42,7 @@ from cairn.links import (
 )
 from cairn.models.core import Event, Link, Project
 from cairn.models.log import Run, Step
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import EntityInfoOut, IssueHit, Page
 from cairn.schemas.log import (
     RefIn,
@@ -411,7 +411,7 @@ def list_steps(
     until: str | None = None,
     order: str = Query("desc", pattern="^(asc|desc)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "steps")),
 ) -> Page[StepOut]:
     db, project = ctx.db, ctx.project
     when = func.coalesce(Step.started_at, Step.created_at)
@@ -510,17 +510,23 @@ def _create_step(
 
 
 @router.post("", response_model=StepOut, status_code=201)
-def log_step(body: StepIn, ctx: ProjectContext = Depends(project_editor)) -> StepOut:
+def log_step(
+    body: StepIn, ctx: ProjectContext = Depends(project_dep("editor", "steps"))
+) -> StepOut:
     return _create_step(ctx, body, status=body.status, kind="step.logged", verb="Logged")
 
 
 @router.post("/start", response_model=StepOut, status_code=201)
-def start_step(body: StepStartIn, ctx: ProjectContext = Depends(project_editor)) -> StepOut:
+def start_step(
+    body: StepStartIn, ctx: ProjectContext = Depends(project_dep("editor", "steps"))
+) -> StepOut:
     return _create_step(ctx, body, status="running", kind="step.started", verb="Started")
 
 
 @router.get("/{step_id}", response_model=StepOut)
-def get_step(step_id: str, ctx: ProjectContext = Depends(project_viewer)) -> StepOut:
+def get_step(
+    step_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "steps"))
+) -> StepOut:
     return step_out(ctx.db, ctx.project, _get_step(ctx.db, ctx.project, step_id))
 
 
@@ -530,7 +536,7 @@ def _current_io(db: Session, step: Step) -> tuple[list[Link], list[Link]]:
 
 @router.patch("/{step_id}", response_model=StepOut)
 def update_step(
-    step_id: str, body: StepPatch, ctx: ProjectContext = Depends(project_editor)
+    step_id: str, body: StepPatch, ctx: ProjectContext = Depends(project_dep("editor", "steps"))
 ) -> StepOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     step = _get_step(db, project, step_id)
@@ -603,7 +609,7 @@ def update_step(
 
 @router.post("/{step_id}/finish", response_model=StepOut)
 def finish_step(
-    step_id: str, body: StepFinishIn, ctx: ProjectContext = Depends(project_editor)
+    step_id: str, body: StepFinishIn, ctx: ProjectContext = Depends(project_dep("editor", "steps"))
 ) -> StepOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     step = _get_step(db, project, step_id)
@@ -655,7 +661,9 @@ def finish_step(
 
 
 @router.delete("/{step_id}", status_code=204)
-def delete_step(step_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_step(
+    step_id: str, ctx: ProjectContext = Depends(project_dep("editor", "steps"))
+) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     step = _get_step(db, project, step_id)
     record_event(

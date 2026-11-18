@@ -35,7 +35,7 @@ from cairn.links import remove_links_of
 from cairn.models.core import Agent, Membership, Project, User
 from cairn.models.docs import Comment, Meeting
 from cairn.models.tasks import Task
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import Page, UserRef
 from cairn.schemas.tasks import (
     AssigneeAgent,
@@ -471,7 +471,7 @@ def list_tasks(
     due: str | None = Query(None, pattern="^(overdue|week|any|none)$"),
     sort: str = Query("board", pattern="^(board|number|-number|updated|due|priority)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "tasks")),
 ) -> Page[TaskOut]:
     db, project = ctx.db, ctx.project
     stmt = select(Task).where(Task.project_id == project.id)
@@ -537,14 +537,16 @@ def list_tasks(
 
 
 @router.post("", response_model=TaskOut, status_code=201)
-def create_task_route(data: TaskIn, ctx: ProjectContext = Depends(project_editor)) -> TaskOut:
+def create_task_route(
+    data: TaskIn, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
+) -> TaskOut:
     task = create_task(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return task_out(ctx.db, task)
 
 
 @router.get("/assignees", response_model=AssigneesOut)
-def list_assignees(ctx: ProjectContext = Depends(project_viewer)) -> AssigneesOut:
+def list_assignees(ctx: ProjectContext = Depends(project_dep("viewer", "tasks"))) -> AssigneesOut:
     db, project = ctx.db, ctx.project
     users = list(
         db.scalars(
@@ -577,7 +579,7 @@ def list_assignees(ctx: ProjectContext = Depends(project_viewer)) -> AssigneesOu
 
 
 @router.get("/stats", response_model=TaskStatsOut)
-def task_stats(ctx: ProjectContext = Depends(project_viewer)) -> TaskStatsOut:
+def task_stats(ctx: ProjectContext = Depends(project_dep("viewer", "tasks"))) -> TaskStatsOut:
     db, project = ctx.db, ctx.project
     by_status = {s: 0 for s in STATUSES}
     for st, n in db.execute(
@@ -615,14 +617,14 @@ def task_stats(ctx: ProjectContext = Depends(project_viewer)) -> TaskStatsOut:
 
 
 @router.get("/{key}", response_model=TaskOut)
-def get_task(key: str, ctx: ProjectContext = Depends(project_viewer)) -> TaskOut:
+def get_task(key: str, ctx: ProjectContext = Depends(project_dep("viewer", "tasks"))) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
     return task_out(ctx.db, task)
 
 
 @router.patch("/{key}", response_model=TaskOut)
 def patch_task(
-    key: str, patch: TaskPatch, ctx: ProjectContext = Depends(project_editor)
+    key: str, patch: TaskPatch, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
     update_task(ctx.db, ctx.project, ctx.actor, task, patch)
@@ -632,7 +634,7 @@ def patch_task(
 
 @router.post("/{key}/move", response_model=TaskOut)
 def move_task_route(
-    key: str, data: TaskMoveIn, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: TaskMoveIn, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
     move_task(ctx.db, ctx.project, ctx.actor, task, data)
@@ -642,7 +644,9 @@ def move_task_route(
 
 @router.post("/{key}/claim", response_model=TaskOut)
 def claim_task_route(
-    key: str, data: TaskClaimIn | None = None, ctx: ProjectContext = Depends(project_editor)
+    key: str,
+    data: TaskClaimIn | None = None,
+    ctx: ProjectContext = Depends(project_dep("editor", "tasks")),
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
     claim_task(ctx.db, ctx.project, ctx.actor, task, data or TaskClaimIn())
@@ -651,7 +655,9 @@ def claim_task_route(
 
 
 @router.delete("/{key}", status_code=204)
-def delete_task_route(key: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_task_route(
+    key: str, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
+) -> None:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
     delete_task(ctx.db, ctx.project, ctx.actor, task)
     ctx.db.commit()

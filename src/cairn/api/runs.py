@@ -42,7 +42,7 @@ from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
 from cairn.models.core import Link, Project
 from cairn.models.log import Run, Step
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import Page
 from cairn.schemas.log import (
     CompareOut,
@@ -149,7 +149,7 @@ def list_runs(
     until: str | None = None,
     sort: str = Query("new", description="new | old | name | metric:<name>"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
 ) -> Page[RunOut]:
     db, project = ctx.db, ctx.project
     stmt = select(Run).where(Run.project_id == project.id)
@@ -199,7 +199,7 @@ def list_runs(
 
 
 @router.get("/groups", response_model=list[GroupCount])
-def list_groups(ctx: ProjectContext = Depends(project_viewer)) -> list[GroupCount]:
+def list_groups(ctx: ProjectContext = Depends(project_dep("viewer", "runs"))) -> list[GroupCount]:
     rows = ctx.db.execute(
         select(Run.group, func.count())
         .where(Run.project_id == ctx.project.id)
@@ -251,7 +251,7 @@ def _same(values: list[Any]) -> bool:
 @router.get("/compare", response_model=CompareOut)
 def compare_runs(
     ids: str = Query(..., description="2 or 3 run ids, comma-separated"),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
 ) -> CompareOut:
     db, project = ctx.db, ctx.project
     run_ids = list(dict.fromkeys(split_csv(ids)))
@@ -401,7 +401,9 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
 
 
 @router.get("/{run_id}", response_model=RunDetailOut)
-def get_run(run_id: str, ctx: ProjectContext = Depends(project_viewer)) -> RunDetailOut:
+def get_run(
+    run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
+) -> RunDetailOut:
     return run_detail(ctx.db, ctx.project, _get_run(ctx.db, ctx.project, run_id))
 
 
@@ -409,7 +411,9 @@ def get_run(run_id: str, ctx: ProjectContext = Depends(project_viewer)) -> RunDe
 
 
 @router.post("", response_model=RunDetailOut, status_code=201)
-def create_run(body: RunIn, ctx: ProjectContext = Depends(project_editor)) -> RunDetailOut:
+def create_run(
+    body: RunIn, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
+) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     inputs = resolve_refs(db, project, body.inputs, "Input")
     run = Run(
@@ -450,7 +454,7 @@ def create_run(body: RunIn, ctx: ProjectContext = Depends(project_editor)) -> Ru
 
 @router.patch("/{run_id}", response_model=RunDetailOut)
 def update_run(
-    run_id: str, body: RunPatch, ctx: ProjectContext = Depends(project_editor)
+    run_id: str, body: RunPatch, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     run = _get_run(db, project, run_id)
@@ -519,7 +523,7 @@ def update_run(
 
 @router.post("/{run_id}/metrics", response_model=RunDetailOut)
 def log_metrics(
-    run_id: str, body: MetricsIn, ctx: ProjectContext = Depends(project_editor)
+    run_id: str, body: MetricsIn, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     run = _get_run(db, project, run_id)
@@ -542,7 +546,7 @@ def log_metrics(
 
 
 @router.delete("/{run_id}", status_code=204)
-def delete_run(run_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_run(run_id: str, ctx: ProjectContext = Depends(project_dep("editor", "runs"))) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     run = _get_run(db, project, run_id)
     record_event(

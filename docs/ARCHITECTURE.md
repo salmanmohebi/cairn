@@ -164,7 +164,50 @@ The schema is prepared when the app starts (`create_app`), and the same way by `
 | `migrate` | `alembic upgrade head` (a database made by `create_all` is stamped first), then `create_all` as a safety net | Docker image |
 | `none` | nothing | special setups |
 
-The only migration today is `migrations/versions/0001_initial_schema.py` (nothing is deployed
-yet, so it was regenerated from the models). When models change, add a migration:
-`uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py` fails when
-the models and the migrations differ.
+Migrations: `0001_initial_schema.py` (v1), `0002_v2_foundation.py` (all v2 tables and columns),
+then one empty slot per v2 module, in a fixed chain: `0003_v2_s_vault`, `0004_v2_k_github`,
+`0005_v2_l_sharing`, `0006_v2_m_story`, `0007_v2_n_document_view`, `0008_v2_o_extras`. A module that
+changes its own tables writes those ops by hand in its own slot. Otherwise, when models change, add
+a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`
+fails when the models and the migrations differ.
+
+## v2 foundation (SPEC-V2)
+
+Foundation registered every v2 module in the shared registries. Modules fill only their own files
+(the ownership list is in the v2 task; the main points are here).
+
+| What | Where |
+|---|---|
+| models | `models/vault.py` (S), `models/github.py` (K), `models/sharing.py` (L), `models/story.py` (M), `models/submissions.py` (O); new columns on `Project` (`vault_remote`, `settings`), `Membership` (`scopes`, `handle`, `prefs`), `Comment` (`guest_name`, `share_id`, `suggestion`, `suggestion_status`) |
+| routers | `api/files.py`, `api/vault.py` (S); `api/github.py` (K); `api/invites.py`, `api/shares.py`, `api/share_public.py` (L); `api/story.py` (M); `api/presence.py` (N); `api/submissions.py`, `api/digest.py`, `api/templates.py`, `api/wandb.py` (O) — prefixes in `app.py` `ROUTERS` |
+| vault | `vault/registry.py` (serializer registry), `vault/engine.py` (`install_hooks`, `flush_commits`, `ingest_path`, `project_dir`, `lifespan`), `vault/serializers_{v1,k,l,m,o}.py` |
+| MCP | `mcp_tools/{vault,github,sharing,story,docs_v2,extras}.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
+| CLI | `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn extras ...`, `cairn import wandb`) |
+| secrets | `secrets.py`: `encrypt`, `decrypt`, `last4` (Fernet, key from `CAIRN_SECRET_KEY` via HKDF) |
+| background | app lifespan runs `vault.engine.lifespan`, `github.scheduler`, `api.digest.scheduler` |
+
+### Roles and sections
+
+Role ladder: `guest < viewer < commenter < editor < owner` (`enums.ROLE_RANK`; a guest ranks like a
+viewer, and module L limits guests to `Membership.scopes`). Every permission check names its
+section: `require_project_role(db, slug, actor, role, section="ideas")` or
+`Depends(project_dep("editor", "ideas"))`. Sections are `enums.SECTIONS` plus
+`permissions.PROJECT_WIDE` ("project": settings, members, links, search, graph, events);
+`permissions.section_for_entity(type)` maps an entity type to its section.
+`permissions.can(actor, project, action, ref_or_section)` (actions `read`, `comment`, `write`,
+`manage`) is the one helper module L extends for guests and share links.
+
+Comment-like writes: idea votes and brainstorm notes need `commenter` (commenters may change only
+their own notes). Comments, reactions and discussion posts use `require_comment_access`, which
+needs `permissions.COMMENT_ROLE` (still `viewer`, because v1 lets every member comment).
+
+### Frontend slots
+
+`EntityPageShell` renders `ShareButton` (L), `GitHubIssueButton` (K) in the header and
+`ChapterChip` (M), `GitHubChips` (K) in the side column, all with
+`{projectSlug, targetType, targetId}` (`components/slots/types.ts`). `RunPage` renders
+`WandbRunPanel {projectSlug, runId}` (O), `DocsPage` renders `TemplatePicker {projectSlug, onPick}`
+(O), account settings render `GitHubTokenCard` (K) and `WandbKeyCard` (O), project settings render
+`VaultCard {projectSlug}` (S) and a link to Members and sharing (L). `components/DocumentView.tsx`
+(N) has a fixed props contract (see the file). Share links (`/s/:token`) use `layout/SharedLayout`
+outside the app shell.

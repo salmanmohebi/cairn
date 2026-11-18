@@ -40,8 +40,7 @@ from cairn.importers import papers as papers_importer
 from cairn.importers.common import MAX_TEXT_BYTES, ImportResult, is_text
 from cairn.permissions import (
     ProjectContext,
-    project_editor,
-    project_viewer,
+    project_dep,
     require_project_role,
 )
 
@@ -77,7 +76,9 @@ class ImportOut(BaseModel):
 
 
 @router.get("", response_model=list[ImporterOut])
-def list_importers(ctx: ProjectContext = Depends(project_viewer)) -> list[ImporterOut]:
+def list_importers(
+    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
+) -> list[ImporterOut]:
     return [
         ImporterOut(kind=i.kind, title=i.title, description=i.description, options=list(i.options))
         for i in IMPORTERS.values()
@@ -186,7 +187,7 @@ def _do_import(
             slug = ctx.project.slug
             with released_write_lock(db):
                 entries, warnings = papers_importer.prepare(text, fetch=True)
-            ctx.project = require_project_role(db, slug, ctx.actor, "editor")
+            ctx.project = require_project_role(db, slug, ctx.actor, "editor", section="project")
             result = papers_importer.import_entries(db, ctx.project, ctx.actor, entries, warnings)
             result = record_summary(db, ctx.project, ctx.actor, kind, result)
         else:
@@ -223,7 +224,7 @@ def import_access(slug: str, request: Request) -> None:
                 if user is not None
                 else Actor(user=None, agent=None, scopes=ANONYMOUS_SCOPES)
             )
-        require_project_role(db, slug, actor, "editor")
+        require_project_role(db, slug, actor, "editor", section="project")
 
 
 async def import_input(request: Request) -> tuple[str, dict[str, Any]]:
@@ -240,7 +241,7 @@ async def import_kind(
     request: Request,
     _access: None = Depends(import_access),
     payload: tuple[str, dict[str, Any]] = Depends(import_input),
-    ctx: ProjectContext = Depends(project_editor),
+    ctx: ProjectContext = Depends(project_dep("editor", "project")),
 ) -> ImportOut:
     if kind not in IMPORTERS:
         raise HTTPException(

@@ -7,6 +7,8 @@ import { useMe } from "@/api/core";
 import { FollowButton } from "@/components/FollowButton";
 import { useUpdateMe } from "@/api/overview";
 import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Spinner, formatDate } from "@/components";
+import { GitHubTokenCard } from "./slots/GitHubTokenCard";
+import { WandbKeyCard } from "./slots/WandbKeyCard";
 
 /** Account settings: name, password and the things you follow. */
 export default function UserSettingsPage() {
@@ -32,6 +34,9 @@ export default function UserSettingsPage() {
       )}
       <NameCard name={user.name} />
       <PasswordCard />
+      {/* v2 slots: GitHub token (K), W&B key (O) */}
+      <GitHubTokenCard />
+      <WandbKeyCard />
       <FollowsCard />
       <Link to="/agents" className="group flex items-start gap-3 rounded-lg border border-line bg-surface p-4 shadow-xs transition hover:border-line-strong hover:shadow-sm">
         <Bot size={18} className="mt-0.5 text-muted" />

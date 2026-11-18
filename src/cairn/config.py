@@ -44,9 +44,36 @@ class Settings(BaseSettings):
     # larger limits (the import text limit, and max_attachment_mb).
     max_body_mb: float = 2.0
 
+    # ---- v2 (SPEC-V2)
+    # S: project folders ("vault"). One folder per project: <vault_dir>/<project-slug>/.
+    vault_dir: str = "./data/vault"
+    # S: watch the folders for edits made outside Cairn (off in tests: they call ingest_path).
+    vault_watch: bool = True
+    # S: keep each project folder in git and auto-commit (off in tests unless a test turns it on).
+    vault_git: bool = True
+    # S: wait this long after the last write before one git commit for the burst of writes.
+    vault_git_commit_seconds: float = 3.0
+    # K: background sync of connected GitHub repos, in minutes (0 = off; needs background_jobs).
+    github_sync_minutes: float = 10.0
+    # K: GitHub API base URL (change only for GitHub Enterprise).
+    github_api_url: str = "https://api.github.com"
+    # O: W&B GraphQL endpoint.
+    wandb_api_url: str = "https://api.wandb.ai"
+    # L, O: e-mail for invites and the weekly digest. Empty host = no e-mail (copy links instead).
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_tls: bool = True
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.cors.split(",") if o.strip()]
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.smtp_host.strip())
 
     @property
     def secure_cookies(self) -> bool:

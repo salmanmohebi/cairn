@@ -43,6 +43,7 @@ import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
 import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, Section, formatDuration, formatValue, parseJsonObject } from "./shared";
+import { WandbRunPanel } from "@/components/slots/WandbRunPanel";
 
 function EntityList({ items, empty }: { items: EntityInfo[]; empty: string }) {
   if (items.length === 0) return <p className="text-sm text-muted">{empty}</p>;
@@ -255,6 +256,7 @@ export default function RunPage() {
         </>
       }
       side={
+        <>
         <section className="space-y-0.5">
           <SideProp label="Status">
             <StatusBadge status={run.status} />
@@ -278,6 +280,8 @@ export default function RunPage() {
             </SideProp>
           )}
         </section>
+        <WandbRunPanel projectSlug={slug} runId={run.id} />
+        </>
       }
     >
       <IssuesAlert run={run} />

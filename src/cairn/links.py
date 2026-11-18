@@ -97,6 +97,8 @@ _REL_WORDS = {
     "mentions": "mentions",
     "evidence": "has evidence",
     "relates": "relates to",
+    "part_of": "is part of",
+    "tracks": "tracks",
 }
 
 

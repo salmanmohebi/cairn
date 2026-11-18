@@ -53,8 +53,7 @@ from cairn.models.core import Project, User
 from cairn.models.lit import Paper, RadarQuery, Suggestion
 from cairn.permissions import (
     ProjectContext,
-    project_editor,
-    project_viewer,
+    project_dep,
     require_project_role,
 )
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
@@ -435,7 +434,7 @@ def list_papers(
     status: str | None = Query(None, description="One status, or several separated by commas"),
     sort: str = Query("new", pattern="^(new|updated|title|year)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
 ) -> Page[PaperOut]:
     db = ctx.db
     stmt = select(Paper).where(Paper.project_id == ctx.project.id)
@@ -477,7 +476,7 @@ def list_papers(
 
 
 @router.get("/papers/facets", response_model=FacetsOut)
-def paper_facets(ctx: ProjectContext = Depends(project_viewer)) -> FacetsOut:
+def paper_facets(ctx: ProjectContext = Depends(project_dep("viewer", "literature"))) -> FacetsOut:
     db = ctx.db
     statuses = {s: 0 for s in PAPER_STATUSES}
     tags: dict[str, int] = {}
@@ -510,7 +509,7 @@ def paper_facets(ctx: ProjectContext = Depends(project_viewer)) -> FacetsOut:
 @router.get("/papers/lookup", response_model=LookupOut)
 def lookup_paper(
     q: str = Query(..., min_length=1, max_length=2000),
-    ctx: ProjectContext = Depends(project_editor),
+    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
 ) -> LookupOut:
     """Look up details for a URL / arXiv id / DOI / OpenReview URL / title. Editors only
     (it calls outside services). Never fails because of a source: see `ok` and `error`."""
@@ -521,7 +520,9 @@ def lookup_paper(
 
 
 @router.post("/papers", response_model=PaperOut, status_code=201)
-def add_paper(body: PaperIn, ctx: ProjectContext = Depends(project_editor)) -> Any:
+def add_paper(
+    body: PaperIn, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> Any:
     db, actor = ctx.db, ctx.actor
     project = ctx.project
     meta = None
@@ -529,7 +530,7 @@ def add_paper(body: PaperIn, ctx: ProjectContext = Depends(project_editor)) -> A
         slug = project.slug
         with released_write_lock(db):
             res = mf.fetch_metadata(body.identifier)
-        project = require_project_role(db, slug, actor, "editor")
+        project = require_project_role(db, slug, actor, "editor", section="literature")
         meta = res.meta
         if not res.ok and not meta.title:
             raise HTTPException(422, f"{res.error} Please give the title by hand.")
@@ -542,7 +543,9 @@ def add_paper(body: PaperIn, ctx: ProjectContext = Depends(project_editor)) -> A
 
 
 @router.get("/papers/{paper_id}", response_model=PaperDetailOut)
-def get_paper(paper_id: str, ctx: ProjectContext = Depends(project_viewer)) -> PaperDetailOut:
+def get_paper(
+    paper_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "literature"))
+) -> PaperDetailOut:
     db = ctx.db
     p = get_or_404(db, Paper, ctx.project.id, paper_id, "Paper")
     out = PaperDetailOut.model_validate(p)
@@ -576,7 +579,9 @@ def get_paper(paper_id: str, ctx: ProjectContext = Depends(project_viewer)) -> P
 
 @router.patch("/papers/{paper_id}", response_model=PaperOut)
 def patch_paper(
-    paper_id: str, body: PaperPatch, ctx: ProjectContext = Depends(project_editor)
+    paper_id: str,
+    body: PaperPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
 ) -> Any:
     p = get_or_404(ctx.db, Paper, ctx.project.id, paper_id, "Paper")
     try:
@@ -588,7 +593,9 @@ def patch_paper(
 
 
 @router.delete("/papers/{paper_id}", status_code=204)
-def delete_paper(paper_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_paper(
+    paper_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> None:
     db = ctx.db
     p = get_or_404(db, Paper, ctx.project.id, paper_id, "Paper")
     record_event(
@@ -623,7 +630,7 @@ def list_suggestions(
     radar_query_id: str | None = None,
     sort: str = Query("score", pattern="^(score|new)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
 ) -> Page[SuggestionOut]:
     db = ctx.db
     stmt = select(Suggestion).where(Suggestion.project_id == ctx.project.id)
@@ -661,14 +668,16 @@ def list_suggestions(
 
 
 @router.post("/suggestions", response_model=SuggestionOut, status_code=201)
-def suggest_paper(body: SuggestionIn, ctx: ProjectContext = Depends(project_editor)) -> Any:
+def suggest_paper(
+    body: SuggestionIn, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> Any:
     db, actor, project = ctx.db, ctx.actor, ctx.project
     meta = None
     if body.identifier and not body.title.strip():
         slug = project.slug
         with released_write_lock(db):
             res = mf.fetch_metadata(body.identifier)
-        project = require_project_role(db, slug, actor, "editor")
+        project = require_project_role(db, slug, actor, "editor", section="literature")
         meta = res.meta
         if not res.ok and not meta.title:
             raise HTTPException(422, f"{res.error} Please give the title by hand.")
@@ -682,7 +691,7 @@ def suggest_paper(body: SuggestionIn, ctx: ProjectContext = Depends(project_edit
 
 @router.get("/suggestions/{suggestion_id}", response_model=SuggestionOut)
 def get_suggestion(
-    suggestion_id: str, ctx: ProjectContext = Depends(project_viewer)
+    suggestion_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "literature"))
 ) -> SuggestionOut:
     s = _suggestion_or_404(ctx.db, ctx.project, suggestion_id)
     return suggestions_out(ctx.db, [s])[0]
@@ -690,7 +699,9 @@ def get_suggestion(
 
 @router.post("/suggestions/{suggestion_id}/accept", response_model=AcceptOut)
 def accept(
-    suggestion_id: str, body: AcceptIn | None = None, ctx: ProjectContext = Depends(project_editor)
+    suggestion_id: str,
+    body: AcceptIn | None = None,
+    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
 ) -> AcceptOut:
     db = ctx.db
     s = _suggestion_or_404(db, ctx.project, suggestion_id)
@@ -701,7 +712,9 @@ def accept(
 
 @router.post("/suggestions/{suggestion_id}/reject", response_model=SuggestionOut)
 def reject(
-    suggestion_id: str, body: RejectIn | None = None, ctx: ProjectContext = Depends(project_editor)
+    suggestion_id: str,
+    body: RejectIn | None = None,
+    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
 ) -> SuggestionOut:
     db = ctx.db
     s = _suggestion_or_404(db, ctx.project, suggestion_id)
@@ -711,7 +724,9 @@ def reject(
 
 
 @router.post("/suggestions/{suggestion_id}/reopen", response_model=SuggestionOut)
-def reopen(suggestion_id: str, ctx: ProjectContext = Depends(project_editor)) -> SuggestionOut:
+def reopen(
+    suggestion_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> SuggestionOut:
     db = ctx.db
     s = _suggestion_or_404(db, ctx.project, suggestion_id)
     if s.status != "rejected":
@@ -742,7 +757,9 @@ def _radar_or_404(db: Session, project: Project, qid: str) -> RadarQuery:
 
 
 @router.get("/radar/status")
-def radar_status(ctx: ProjectContext = Depends(project_viewer)) -> dict[str, Any]:
+def radar_status(
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
+) -> dict[str, Any]:
     return {
         "scheduler_enabled": radar.radar_enabled(get_settings()),
         "sources": list(radar.SOURCES),
@@ -750,7 +767,9 @@ def radar_status(ctx: ProjectContext = Depends(project_viewer)) -> dict[str, Any
 
 
 @router.get("/radar", response_model=Page[RadarQueryOut])
-def list_radar(ctx: ProjectContext = Depends(project_viewer)) -> Page[RadarQueryOut]:
+def list_radar(
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
+) -> Page[RadarQueryOut]:
     rows = list(
         ctx.db.scalars(
             select(RadarQuery)
@@ -763,7 +782,7 @@ def list_radar(ctx: ProjectContext = Depends(project_viewer)) -> Page[RadarQuery
 
 @router.post("/radar", response_model=RadarQueryOut, status_code=201)
 def create_radar(
-    body: RadarQueryIn, ctx: ProjectContext = Depends(project_editor)
+    body: RadarQueryIn, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
 ) -> RadarQueryOut:
     db = ctx.db
     rq = RadarQuery(
@@ -797,13 +816,17 @@ def create_radar(
 
 
 @router.get("/radar/{query_id}", response_model=RadarQueryOut)
-def get_radar(query_id: str, ctx: ProjectContext = Depends(project_viewer)) -> RadarQueryOut:
+def get_radar(
+    query_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "literature"))
+) -> RadarQueryOut:
     return radar_out(ctx.db, [_radar_or_404(ctx.db, ctx.project, query_id)])[0]
 
 
 @router.patch("/radar/{query_id}", response_model=RadarQueryOut)
 def patch_radar(
-    query_id: str, body: RadarQueryPatch, ctx: ProjectContext = Depends(project_editor)
+    query_id: str,
+    body: RadarQueryPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
 ) -> RadarQueryOut:
     db = ctx.db
     rq = _radar_or_404(db, ctx.project, query_id)
@@ -833,7 +856,9 @@ def patch_radar(
 
 
 @router.delete("/radar/{query_id}", status_code=204)
-def delete_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_radar(
+    query_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> None:
     db = ctx.db
     rq = _radar_or_404(db, ctx.project, query_id)
     record_event(
@@ -853,7 +878,9 @@ def delete_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -
 
 
 @router.post("/radar/{query_id}/run", response_model=RadarRunOut)
-def run_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -> RadarRunOut:
+def run_radar(
+    query_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> RadarRunOut:
     """Run a saved query now. Results go to the suggestion queue."""
     db, actor = ctx.db, ctx.actor
     slug = ctx.project.slug
@@ -865,7 +892,7 @@ def run_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -> R
     )
     with released_write_lock(db):
         fetched = radar.fetch_for_query(query, sources, since)
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="literature")
     rq = _radar_or_404(db, project, query_id)
     res = radar.store_results(db, project, rq, fetched, actor)
     db.commit()

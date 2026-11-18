@@ -368,7 +368,7 @@ def project_agents(
 ) -> list[ProjectAgentOut]:
     """Agents that worked in this project (anyone who can see the project sees these), plus the
     current user's own agents that have not worked here yet (only shown to members)."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     rows = db.execute(
         select(Event.actor_agent_id, func.count(), func.max(Event.ts))
         .where(Event.project_id == project.id, Event.actor_agent_id.is_not(None))

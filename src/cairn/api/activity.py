@@ -38,7 +38,7 @@ from cairn.db import SessionLocal, utcnow
 from cairn.enums import STAGES, StepStatus
 from cairn.models.core import ApiToken, Event, Membership, Project
 from cairn.models.log import Step
-from cairn.permissions import ProjectContext, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import ActorOut, EntityInfoOut, EventOut
 from cairn.schemas.log import (
     ActiveActor,
@@ -132,7 +132,7 @@ def timeline(
     utc_offset_min: int = Query(
         0, ge=-14 * 60, le=14 * 60, description="group days in this time zone (minutes east of UTC)"
     ),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
 ) -> TimelineOut:
     db, project = ctx.db, ctx.project
     stages = split_csv(stage)
@@ -267,7 +267,7 @@ def _next_bucket(d: date, bucket: str) -> date:
 def lifecycle(
     bucket: str = Query("week", pattern="^(day|week|month)$"),
     actor_kind: str | None = Query(None, pattern="^(user|agent)$"),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
 ) -> LifecycleOut:
     db, project = ctx.db, ctx.project
     ev = select(Event.ts, Event.stage).where(
@@ -368,7 +368,7 @@ def activity(
     limit: int = Query(50, ge=1, le=200),
     minutes: int = Query(30, ge=1, le=24 * 60, description="'active now' window"),
     actor_kind: str | None = Query(None, pattern="^(user|agent)$"),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
 ) -> ActivityOut:
     db, project = ctx.db, ctx.project
     stmt = select(Event).where(Event.project_id == project.id)
@@ -482,7 +482,7 @@ async def activity_stream(
         600, ge=0.5, le=3600, description="close the stream after this many seconds"
     ),
     last_event_id: str | None = Header(None, alias="Last-Event-ID"),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
 ) -> StreamingResponse:
     """Live feed of new events (Server-Sent Events). Same read rules as the rest of the project."""
     db, project, actor = ctx.db, ctx.project, ctx.actor

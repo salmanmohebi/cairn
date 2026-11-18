@@ -31,7 +31,7 @@ from cairn.enums import RELS
 from cairn.events import verify_chain
 from cairn.links import LinkError, Ref, add_link, impact, links_of, remove_link
 from cairn.models.core import Event, Link, Membership, Project
-from cairn.permissions import require_project_role
+from cairn.permissions import require_project_role, section_for_entity
 from cairn.schemas.core import (
     EntityInfoOut,
     EntityLookupOut,
@@ -93,7 +93,7 @@ def get_links(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> LinksOfOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section=section_for_entity(type))
     row = entities.get_entity(db, project.id, type, id)
     if row is None:
         raise HTTPException(404, "Entity not found")
@@ -108,7 +108,9 @@ def get_links(
 def create_link(
     slug: str, body: LinkIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> LinkOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(
+        db, slug, actor, "editor", section=section_for_entity(body.src_type)
+    )
     src = entities.get_entity(db, project.id, body.src_type, body.src_id)
     dst = entities.get_entity(db, project.id, body.dst_type, body.dst_id)
     if src is None or dst is None:
@@ -133,7 +135,7 @@ def create_link(
 def delete_link(
     slug: str, link_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> None:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="project")
     link = db.scalar(select(Link).where(Link.id == link_id, Link.project_id == project.id))
     if link is None:
         raise HTTPException(404, "Link not found")
@@ -154,7 +156,9 @@ def get_impact(
 ) -> Page[ImpactItemOut]:
     """Everything this entity affects (SPEC section 3). For an issue: its `affects` targets and all
     that derive from them, plus findings with them as evidence and docs/decisions mentioning them."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(entity_type)
+    )
     row = entities.get_entity(db, project.id, entity_type, key)
     if row is None:
         raise HTTPException(404, "Entity not found")
@@ -194,7 +198,7 @@ def list_events(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> Page[EventOut]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     stmt = select(Event).where(Event.project_id == project.id)
     kinds = _split(kind)
     if kinds:
@@ -237,7 +241,7 @@ def verify_events(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     """Check that no event was changed or removed (hash chain)."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     return verify_chain(db, project.id)
 
 
@@ -284,7 +288,7 @@ def search_project(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> Page[SearchHitOut]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     hits, total = search.search(
         db, project.id, q, entity_types=_split(types) or None, limit=limit, offset=offset
     )
@@ -341,7 +345,7 @@ def resolve_entity(
     """
     from cairn.wikilinks import WikiRef, normalize_type, resolve_wikilink
 
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     etype = normalize_type(entity_type)
     info = None
     if etype is not None:
@@ -368,7 +372,7 @@ def resolve_entities(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> list[EntityInfoOut]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     pairs = [tuple(r.split(":", 1)) for r in _split(refs) if ":" in r][:500]
     infos = entities.resolve_many(db, project, pairs)  # type: ignore[arg-type]
     return [EntityInfoOut(**infos[p].as_dict()) for p in pairs if p in infos]
@@ -391,7 +395,7 @@ def get_graph(
     db: Session = Depends(get_db),
 ) -> GraphOut:
     """Nodes and edges built from links (lineage, evidence, mentions, ...)."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     rel_list = [r for r in _split(rels) if r in RELS]
     type_list = _split(types)
     stmt = select(Link).where(Link.project_id == project.id)

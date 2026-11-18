@@ -6,6 +6,10 @@ import { FollowButton } from "./FollowButton";
 import { LinksPanel } from "./LinksPanel";
 import { PageHeader, type Crumb } from "./PageHeader";
 import { Reactions } from "./Reactions";
+import { ChapterChip } from "./slots/ChapterChip";
+import { GitHubChips } from "./slots/GitHubChips";
+import { GitHubIssueButton } from "./slots/GitHubIssueButton";
+import { ShareButton } from "./slots/ShareButton";
 
 export type EntityPageShellProps = {
   projectSlug: string;
@@ -35,9 +39,9 @@ export type EntityPageShellProps = {
 
 /**
  * Standard layout for every entity page:
- *   header (breadcrumbs, title, badges, actions)
- *   main column | side column: Follow, Reactions, your `side`, attachments, links/backlinks,
- *                 "Discussions about this"
+ *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Create GitHub issue (K))
+ *   main column | side column: Follow, Reactions, your `side`, v2 slots (story chapter (M),
+ *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
  *   comments below the main column.
  */
 export function EntityPageShell({
@@ -67,12 +71,12 @@ export function EntityPageShell({
         badges={badges}
         description={subtitle}
         actions={
-          (actions || showFollow) && (
-            <>
-              {showFollow && <FollowButton {...target} />}
-              {actions}
-            </>
-          )
+          <>
+            {showFollow && <FollowButton {...target} />}
+            <ShareButton {...target} />
+            <GitHubIssueButton {...target} />
+            {actions}
+          </>
         }
       />
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -87,6 +91,8 @@ export function EntityPageShell({
         </div>
         <aside className="min-w-0 space-y-6 lg:border-l lg:border-line lg:pl-6">
           {side}
+          <ChapterChip {...target} />
+          <GitHubChips {...target} />
           {showAttachments && <AttachmentUploader {...target} />}
           {showLinks && <LinksPanel {...target} />}
           {showDiscussions && <DiscussionsAbout {...target} />}

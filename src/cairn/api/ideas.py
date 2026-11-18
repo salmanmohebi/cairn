@@ -38,7 +38,7 @@ from cairn.models.core import Link, Membership, Project, User
 from cairn.models.docs import Comment, Meeting
 from cairn.models.ideas import Board, BoardNote, Idea, IdeaVote
 from cairn.models.log import Run
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
 from cairn.schemas.ideas import (
     EvidenceIn,
@@ -531,7 +531,7 @@ def _sorted(stmt: Any, sort: str) -> Any:
 
 @router.get("", response_model=Page[IdeaOut])
 def list_ideas(
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "ideas")),
     page: PageParams = Depends(page_params),
     status: str | None = Query(None, description="Comma list, e.g. raw,discussing"),
     tag: str | None = None,
@@ -577,14 +577,16 @@ def list_ideas(
 
 
 @router.post("", response_model=IdeaOut, status_code=201)
-def create_idea_route(data: IdeaIn, ctx: ProjectContext = Depends(project_editor)) -> IdeaOut:
+def create_idea_route(
+    data: IdeaIn, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))
+) -> IdeaOut:
     idea = create_idea(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return idea_out(ctx.db, idea, ctx.actor)
 
 
 @router.get("/stats", response_model=IdeaStatsOut)
-def idea_stats(ctx: ProjectContext = Depends(project_viewer)) -> IdeaStatsOut:
+def idea_stats(ctx: ProjectContext = Depends(project_dep("viewer", "ideas"))) -> IdeaStatsOut:
     db, project = ctx.db, ctx.project
     by_status = {s: 0 for s in STATUSES}
     for st, n in db.execute(
@@ -605,14 +607,16 @@ def idea_stats(ctx: ProjectContext = Depends(project_viewer)) -> IdeaStatsOut:
 
 
 @router.get("/{key}", response_model=IdeaDetailOut)
-def get_idea_route(key: str, ctx: ProjectContext = Depends(project_viewer)) -> IdeaDetailOut:
+def get_idea_route(
+    key: str, ctx: ProjectContext = Depends(project_dep("viewer", "ideas"))
+) -> IdeaDetailOut:
     idea = get_idea(ctx.db, ctx.project, key)
     return idea_detail(ctx.db, ctx.project, idea, ctx.actor)
 
 
 @router.patch("/{key}", response_model=IdeaDetailOut)
 def update_idea_route(
-    key: str, data: IdeaPatch, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: IdeaPatch, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))
 ) -> IdeaDetailOut:
     idea = get_idea(ctx.db, ctx.project, key)
     update_idea(ctx.db, ctx.project, ctx.actor, idea, data)
@@ -621,7 +625,7 @@ def update_idea_route(
 
 
 @router.delete("/{key}", status_code=204)
-def delete_idea(key: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_idea(key: str, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     idea = get_idea(db, project, key)
     # Sub-ideas become top-level; notes promoted to it keep their text but lose the link.
@@ -649,7 +653,7 @@ def delete_idea(key: str, ctx: ProjectContext = Depends(project_editor)) -> None
 
 @router.post("/{key}/vote", response_model=IdeaOut)
 def vote_route(
-    key: str, data: IdeaVoteIn, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: IdeaVoteIn, ctx: ProjectContext = Depends(project_dep("commenter", "ideas"))
 ) -> IdeaOut:
     idea = get_idea(ctx.db, ctx.project, key)
     vote_idea(ctx.db, ctx.project, ctx.actor, idea, data.value)
@@ -668,7 +672,7 @@ def _test_body(idea: Idea) -> str:
 
 @router.post("/{key}/test", response_model=IdeaTestOut, status_code=201)
 def test_idea(
-    key: str, data: IdeaTestIn, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: IdeaTestIn, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))
 ) -> IdeaTestOut:
     """Create a task or a planned run that tests the idea, linked to it with `relates`."""
     db, project, actor = ctx.db, ctx.project, ctx.actor
@@ -777,7 +781,7 @@ def test_idea(
 
 @router.post("/{key}/evidence", response_model=IdeaDetailOut, status_code=201)
 def add_evidence(
-    key: str, data: EvidenceIn, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: EvidenceIn, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))
 ) -> IdeaDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     idea = get_idea(db, project, key)

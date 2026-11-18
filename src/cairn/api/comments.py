@@ -34,7 +34,12 @@ from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
 from cairn.models.core import Project
 from cairn.models.docs import Comment
-from cairn.permissions import project_role, refuse_if_archived, require_project_role
+from cairn.permissions import (
+    PROJECT_WIDE,
+    require_comment_access,
+    require_project_role,
+    section_for_entity,
+)
 from cairn.schemas.core import Page
 from cairn.schemas.docs import Anchor, CommentCountsOut, CommentIn, CommentOut, CommentPatch
 from cairn.wikilinks import sync_mentions
@@ -50,18 +55,12 @@ def _short(text: str, n: int = 80) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def require_commenter(db: Session, slug: str, actor: Actor) -> tuple[Project, str]:
-    """Project + role of an actor who may write comments (any member with a write scope)."""
-    project = require_project_role(db, slug, actor, "viewer")
-    if actor.is_anonymous:
-        raise HTTPException(401, "Please log in to comment")
-    if "write" not in actor.scopes:
-        raise HTTPException(403, "This token is read-only")
-    role = project_role(db, project, actor)
-    if role is None:
-        raise HTTPException(403, "Only project members can comment")
-    refuse_if_archived(project)
-    return project, role
+def require_commenter(
+    db: Session, slug: str, actor: Actor, target_type: str | None = None
+) -> tuple[Project, str]:
+    """Project + role of an actor who may write comments (any member with a write scope;
+    see permissions.COMMENT_ROLE). `target_type` gives the section (permissions)."""
+    return require_comment_access(db, slug, actor, section=section_for_entity(target_type))
 
 
 def _is_author(actor: Actor, c: Comment) -> bool:
@@ -240,7 +239,9 @@ def list_comments(
 
     `total` counts threads; `items` holds the threads on this page followed by their replies.
     """
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(target_type)
+    )
     if (target_type is None) != (target_id is None):
         raise HTTPException(422, "Give both target_type and target_id, or neither")
     roots = select(Comment).where(Comment.project_id == project.id, Comment.parent_id.is_(None))
@@ -278,7 +279,9 @@ def counts(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> CommentCountsOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(target_type)
+    )
     id_list = [i for i in ids.split(",") if i][:500]
     allc, openc = comment_counts(db, project.id, target_type, id_list)
     return CommentCountsOut(target_type=target_type, counts=allc, open=openc)
@@ -291,7 +294,7 @@ def create_comment(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> CommentOut:
-    project, _role = require_commenter(db, slug, actor)
+    project, _role = require_commenter(db, slug, actor, body.target_type)
     c = add_comment(
         db,
         project,
@@ -313,7 +316,7 @@ def get_comment(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> CommentOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section=PROJECT_WIDE)
     return comments_out(db, [comment_or_404(db, project, comment_id)])[0]
 
 

@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
@@ -87,6 +88,12 @@ class Project(IdTimestampMixin, Base):
     )
     # An archived project is read-only: editor writes give 409 until an owner unarchives it.
     archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # v2 (SPEC-V2 S.2): optional git remote of the project folder, e.g. a private GitHub repo URL.
+    vault_remote: Mapped[str | None] = mapped_column(String(500))
+    # v2: small per-project options (e.g. {"editors_can_invite": true}); modules document their keys.
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'")
+    )
 
 
 class Membership(IdTimestampMixin, Base):
@@ -97,7 +104,15 @@ class Membership(IdTimestampMixin, Base):
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    role: Mapped[str] = mapped_column(String(10))  # owner | editor | viewer
+    role: Mapped[str] = mapped_column(String(10))  # owner | editor | commenter | viewer | guest
+    # v2 (SPEC-V2 L): for guests, the sections ("results", "story", ...) and entity refs
+    # ("doc:<id>") they may see. Empty for other roles.
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
+    # v2 (SPEC-V2 S.0.2): the member's short name in project files ("lena"); unique per project.
+    # Written to project.md members; entity files name people by handle, never by user id.
+    handle: Mapped[str | None] = mapped_column(String(64))
+    # v2: per-member options, e.g. {"digest_email": true} (module O weekly digest opt-in)
+    prefs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'"))
 
     user: Mapped[User] = relationship(lazy="joined")
 

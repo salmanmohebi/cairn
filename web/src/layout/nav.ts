@@ -1,5 +1,10 @@
 import {
   Activity,
+  CalendarRange,
+  FolderGit2,
+  FolderTree,
+  Route,
+  Send,
   BookOpen,
   Bot,
   Bug,
@@ -32,6 +37,7 @@ export const PROJECT_NAV: NavGroup[] = [
     items: [
       { label: "Home", path: "", icon: House, end: true },
       { label: "Overview", path: "overview", icon: LayoutDashboard },
+      { label: "Story", path: "story", icon: Route },
     ],
   },
   {
@@ -45,7 +51,10 @@ export const PROJECT_NAV: NavGroup[] = [
   },
   {
     title: "Share",
-    items: [{ label: "Results", path: "results", icon: Sparkles }],
+    items: [
+      { label: "Results", path: "results", icon: Sparkles },
+      { label: "This week", path: "digest", icon: CalendarRange },
+    ],
   },
   {
     title: "Work",
@@ -54,6 +63,9 @@ export const PROJECT_NAV: NavGroup[] = [
       { label: "Meetings", path: "meetings", icon: CalendarDays },
       { label: "Decisions", path: "decisions", icon: Scale },
       { label: "Docs", path: "docs", icon: FileText },
+      { label: "Files", path: "files", icon: FolderTree },
+      { label: "Repos", path: "repos", icon: FolderGit2 },
+      { label: "Submissions", path: "submissions", icon: Send },
     ],
   },
   {

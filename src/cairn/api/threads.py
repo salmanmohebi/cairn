@@ -39,7 +39,10 @@ from cairn.links import Ref, add_link, remove_links_of
 from cairn.models.core import Agent, Follow, Project, User, actor_dict
 from cairn.models.talk import Post, Thread
 from cairn.models.tasks import Decision
-from cairn.permissions import project_role, refuse_if_archived, require_project_role
+from cairn.permissions import (
+    require_comment_access,
+    require_project_role,
+)
 from cairn.schemas.core import ActorOut, EntityInfoOut
 from cairn.schemas.talk import (
     PostIn,
@@ -76,17 +79,16 @@ def plain(text: str | None, n: int = 240) -> str:
 
 
 def require_participant(db: Session, slug: str, actor: Actor) -> tuple[Project, str]:
-    """Project + role for an actor who may talk here (any member with a write-capable token)."""
-    project = require_project_role(db, slug, actor, "viewer")
-    if actor.is_anonymous:
-        raise HTTPException(401, "Please log in to take part in discussions")
-    if not actor.can_write:
-        raise HTTPException(403, "This token is read-only")
-    role = project_role(db, project, actor)
-    if role is None:
-        raise HTTPException(403, "Only project members can take part in discussions")
-    refuse_if_archived(project)
-    return project, role
+    """Project + role for an actor who may talk here (any member with a write-capable token;
+    see permissions.COMMENT_ROLE)."""
+    return require_comment_access(
+        db,
+        slug,
+        actor,
+        section="discussions",
+        login_message="Please log in to take part in discussions",
+        member_message="Only project members can take part in discussions",
+    )
 
 
 def _is_author(actor: Actor, row: Any) -> bool:
@@ -472,7 +474,7 @@ def list_threads(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ThreadListOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="discussions")
     base = select(Thread).where(Thread.project_id == project.id)
     if target_type:
         base = base.where(Thread.target_type == target_type)
@@ -521,7 +523,7 @@ def list_threads(
 def get_thread(
     slug: str, key: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> ThreadDetailOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="discussions")
     return thread_detail(db, project, thread_or_404(db, project, key))
 
 
@@ -843,7 +845,7 @@ def to_decision(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ToDecisionOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="discussions")
     t = thread_or_404(db, project, key)
     d = thread_to_decision(db, project, actor, t, body)
     db.commit()

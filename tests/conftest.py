@@ -15,10 +15,18 @@ Fixtures (all function-scoped, fresh temp SQLite DB per test):
       -> TokenHeaders: a dict {"Authorization": "Bearer cairn_..."} with .token, .agent_id, .user_id
   make_user_token(user, scopes=("read","write")) -> TokenHeaders (token without an agent)
   actor_for(user, agent=None) -> cairn.auth.Actor  (for calling services directly)
+
+v2 (SPEC-V2):
+  vault_dir                     Path of CAIRN_VAULT_DIR for this test (a fresh temp folder).
+                                Watcher off, git off (tests call cairn.vault.ingest_path and
+                                cairn.vault.flush_commits directly).
+  vault_git                     turn git on for this test (skips when git is not installed);
+                                returns the Settings. Works whatever the fixture order.
 """
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -63,9 +71,30 @@ def settings(tmp_path: Path) -> Iterator[Settings]:
         background_jobs=False,
         attachments_dir=str(tmp_path / "attachments"),
         max_attachment_mb=1,
+        # v2: project folders in a temp dir; no watcher, no git, no GitHub sync, no e-mail
+        vault_dir=str(tmp_path / "vault"),
+        vault_watch=False,
+        vault_git=False,
+        vault_git_commit_seconds=0.0,
+        github_sync_minutes=0,
+        smtp_host="",
     )
     yield s
     set_settings(None)
+
+
+@pytest.fixture
+def vault_dir(settings: Settings) -> Path:
+    return Path(settings.vault_dir)
+
+
+@pytest.fixture
+def vault_git(settings: Settings) -> Settings:
+    """Turn git on for project folders in this test. The app reads settings at run time."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    settings.vault_git = True
+    return settings
 
 
 @pytest.fixture

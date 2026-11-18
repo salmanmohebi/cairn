@@ -27,10 +27,15 @@ const TYPE_ALIASES: Record<string, string> = {
   papers: "paper",
   ideas: "idea",
   docs: "doc",
+  gh: "github_issue",
+  chapters: "chapter",
+  submissions: "submission",
+  repos: "repo",
 };
 const KNOWN_TYPES = new Set([
   "project", "location", "dataset", "pointer", "issue", "annotation", "step", "run", "finding", "decision", "task",
   "meeting", "doc", "comment", "paper", "suggestion", "idea", "board", "note", "thread", "post", "attachment",
+  "chapter", "repo", "github_issue", "submission", "review_point", "file",
 ]);
 
 function normalizeType(t: string): string | null {

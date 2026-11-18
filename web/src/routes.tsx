@@ -8,6 +8,7 @@ import App from "./App";
 import { AppLayout, AuthLayout } from "./layout/AppLayout";
 import NotFoundPage from "./layout/NotFoundPage";
 import { ProjectLayout } from "./layout/ProjectLayout";
+import { SharedLayout } from "./layout/SharedLayout";
 
 const page = (load: () => Promise<{ default: React.ComponentType }>) => {
   const C = lazy(load);
@@ -22,6 +23,8 @@ export const projectRoutes: RouteObject[] = [
   // home (J) + overview (G)
   { index: true, element: page(() => import("./pages/home/HomeFeedPage")) },
   { path: "overview", element: page(() => import("./pages/overview/OverviewPage")) },
+  // v2 STORY (M)
+  { path: "story", element: page(() => import("./pages/story/StoryPage")) },
   // THINK — ideas & brainstorm (I)
   { path: "ideas", element: page(() => import("./pages/ideas/IdeasPage")) },
   { path: "ideas/:number", element: page(() => import("./pages/ideas/IdeaPage")) },
@@ -38,6 +41,8 @@ export const projectRoutes: RouteObject[] = [
   // SHARE — results = findings (B)
   { path: "results", element: page(() => import("./pages/log/ResultsPage")) },
   { path: "results/:findingId", element: page(() => import("./pages/log/ResultPage")) },
+  // v2 SHARE — weekly digest "This week" (O)
+  { path: "digest", element: page(() => import("./pages/digest/DigestPage")) },
   // WORK — tasks & decisions (D)
   { path: "tasks", element: page(() => import("./pages/tasks/BoardPage")) },
   { path: "tasks/:number", element: page(() => import("./pages/tasks/TaskPage")) },
@@ -48,6 +53,13 @@ export const projectRoutes: RouteObject[] = [
   { path: "meetings/:meetingId", element: page(() => import("./pages/docs/MeetingPage")) },
   { path: "docs", element: page(() => import("./pages/docs/DocsPage")) },
   { path: "docs/:docId", element: page(() => import("./pages/docs/DocPage")) },
+  // v2 WORK — project folder files (S), GitHub repos (K), paper submissions (O)
+  { path: "files", element: page(() => import("./pages/files/FilesPage")) },
+  { path: "files/*", element: page(() => import("./pages/files/FilesPage")) },
+  { path: "repos", element: page(() => import("./pages/repos/ReposPage")) },
+  { path: "repos/:owner/:name", element: page(() => import("./pages/repos/RepoPage")) },
+  { path: "submissions", element: page(() => import("./pages/submissions/SubmissionsPage")) },
+  { path: "submissions/:submissionId", element: page(() => import("./pages/submissions/SubmissionPage")) },
   // TRACE — data (A)
   { path: "datasets", element: page(() => import("./pages/data/DatasetsPage")) },
   { path: "datasets/:datasetId", element: page(() => import("./pages/data/DatasetPage")) },
@@ -67,6 +79,8 @@ export const projectRoutes: RouteObject[] = [
   { path: "agents", element: page(() => import("./pages/agents/AgentsPage")) },
   { path: "agents/connect", element: page(() => import("./pages/agents/ConnectPage")) },
   { path: "settings", element: page(() => import("./pages/settings/ProjectSettingsPage")) },
+  // v2 members & sharing settings (L)
+  { path: "settings/sharing", element: page(() => import("./pages/sharing/MembersSharingPage")) },
   { path: "*", element: <NotFoundPage /> },
 ];
 
@@ -79,6 +93,8 @@ export const routes: RouteObject[] = [
         children: [
           { path: "login", element: login() },
           { path: "register", element: register() },
+          // v2: open an invite link: log in or register, then join (L)
+          { path: "invite/:token", element: page(() => import("./pages/sharing/InvitePage")) },
         ],
       },
       {
@@ -98,6 +114,12 @@ export const routes: RouteObject[] = [
       },
       { path: "p/:slug", element: <ProjectLayout />, children: projectRoutes },
     ],
+  },
+  // v2: share links (L). Outside App: no command palette, no login redirect, minimal layout.
+  {
+    path: "s/:token",
+    element: <SharedLayout />,
+    children: [{ index: true, element: page(() => import("./pages/sharing/SharedViewPage")) }, { path: "*", element: page(() => import("./pages/sharing/SharedViewPage")) }],
   },
 ];
 

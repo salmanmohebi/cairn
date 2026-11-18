@@ -313,8 +313,11 @@ def _abs(path: str) -> str:
     return f"{_base_url()}{path}" if path.startswith("/") else path
 
 
-def _project(db: Session, actor: Actor, slug: str, role: str = "viewer") -> Project:
-    return require_project_role(db, (slug or "").strip(), actor, role)
+def _project(
+    db: Session, actor: Actor, slug: str, role: str = "viewer", *, section: str | None = None
+) -> Project:
+    """The project for a tool call, checked like the REST API (see permissions)."""
+    return require_project_role(db, (slug or "").strip(), actor, role, section=section)
 
 
 def _require_member_writer(db: Session, project: Project, actor: Actor, what: str) -> None:
@@ -3757,6 +3760,10 @@ def build_mcp() -> FastMCP:
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    # v2 modules (cairn/mcp_tools/*.py): importing them adds their @tool functions to TOOLS.
+    from cairn import mcp_tools
+
+    mcp_tools.register_all(mcp)
     for name, spec in TOOLS.items():
         _register(mcp, name, spec)
 

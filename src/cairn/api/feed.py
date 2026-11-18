@@ -47,7 +47,7 @@ from cairn.models.lit import Suggestion
 from cairn.models.log import Finding, Step
 from cairn.models.talk import Thread
 from cairn.models.tasks import Decision
-from cairn.permissions import ProjectContext, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import ActorOut, ReactionCount
 from cairn.schemas.talk import (
     FEED_TYPES,
@@ -427,7 +427,7 @@ def get_feed(
     ),
     cursor: str | None = None,
     limit: int = Query(20, ge=1, le=100),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "home")),
 ) -> FeedOut:
     db, project = ctx.db, ctx.project
     wanted = [t.strip() for t in (types or "").split(",") if t.strip()] or list(FEED_TYPES)

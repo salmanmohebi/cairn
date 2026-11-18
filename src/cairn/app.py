@@ -77,6 +77,25 @@ ROUTERS: list[tuple[str, str]] = [
     # J talk
     ("cairn.api.threads", "/api/projects/{slug}/threads"),
     ("cairn.api.feed", "/api/projects/{slug}/feed"),
+    # ---- v2 (SPEC-V2)
+    # S vault: files of the project folder; status/push/export.zip/import-folder
+    ("cairn.api.files", "/api/projects/{slug}/files"),
+    ("cairn.api.vault", "/api/projects"),
+    # K GitHub: /projects/{slug}/repos..., /me/github
+    ("cairn.api.github", "/api"),
+    # L sharing: invites (/projects/{slug}/invites, /invites/{token}), share links, public side
+    ("cairn.api.invites", "/api"),
+    ("cairn.api.shares", "/api/projects/{slug}/shares"),
+    ("cairn.api.share_public", "/api/share/{token}"),
+    # M story
+    ("cairn.api.story", "/api/projects/{slug}/story"),
+    # N document view: presence (comments v2 live in cairn.api.comments)
+    ("cairn.api.presence", "/api/projects/{slug}/presence"),
+    # O extras: submissions, digest, templates, W&B (/projects/{slug}/runs/{id}/wandb, /me/wandb)
+    ("cairn.api.submissions", "/api/projects/{slug}/submissions"),
+    ("cairn.api.digest", "/api/projects/{slug}/digest"),
+    ("cairn.api.templates", "/api/templates"),
+    ("cairn.api.wandb", "/api"),
 ]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -151,10 +170,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
-        from cairn import radar
+        from cairn import github, radar
+        from cairn.api import digest
+        from cairn.vault import engine as vault_engine
 
         # The radar scheduler starts only when CAIRN_RADAR_ENABLED and CAIRN_BACKGROUND_JOBS are true.
-        async with mcp.session_manager.run(), radar.scheduler(settings):
+        # v2: project folder watcher + git committer (S), GitHub sync (K), weekly digest (O).
+        async with (
+            mcp.session_manager.run(),
+            radar.scheduler(settings),
+            vault_engine.lifespan(settings),
+            github.scheduler(settings),
+            digest.scheduler(settings),
+        ):
             yield
 
     app = FastAPI(

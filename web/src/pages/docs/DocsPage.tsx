@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DOC_KINDS, useCreateDoc, useDocs, type DocKind } from "@/api/docs";
 import { actorName, Button, EmptyState, ErrorBox, Input, Modal, PageHeader, Select, Spinner, TimeAgo } from "@/components";
+import { TemplatePicker, type DocTemplatePick } from "@/components/slots/TemplatePicker";
 import { KIND_LABELS, KindBadge } from "./shared";
 
 const SORTS = [
@@ -22,6 +23,14 @@ export default function DocsPage() {
   const query = useDeferredValue(q.trim());
   const { data, isLoading, error } = useDocs(slug, { q: query || undefined, kind: kind || undefined, sort });
   const filtered = !!query || !!kind;
+  const createDoc = useCreateDoc(slug);
+  const navigate = useNavigate();
+  // v2 doc templates (module O): create the doc from the picked template, then edit it
+  const fromTemplate = (t: DocTemplatePick) =>
+    createDoc.mutate(
+      { title: t.title, body: t.body, kind: DOC_KINDS.includes(t.kind as DocKind) ? (t.kind as DocKind) : undefined },
+      { onSuccess: (doc) => navigate(`/p/${slug}/docs/${doc.id}?tab=edit`) },
+    );
 
   return (
     <div>
@@ -35,12 +44,16 @@ export default function DocsPage() {
         }
         actions={
           canWrite && (
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
-              New doc
-            </Button>
+            <>
+              <TemplatePicker projectSlug={slug} onPick={fromTemplate} />
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
+                New doc
+              </Button>
+            </>
           )
         }
       />
+      {createDoc.error ? <ErrorBox error={createDoc.error} className="mb-4" /> : null}
 
       <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
         <div className="relative flex-1">

@@ -38,7 +38,10 @@ from cairn.links import LinkError, add_link, remove_links_of
 from cairn.models.core import Project
 from cairn.models.docs import Comment, Meeting
 from cairn.models.tasks import Decision
-from cairn.permissions import ProjectContext, project_editor, project_owner, project_viewer
+from cairn.permissions import (
+    ProjectContext,
+    project_dep,
+)
 from cairn.schemas.core import Page
 from cairn.schemas.tasks import (
     DecisionDetailOut,
@@ -372,7 +375,7 @@ def list_decisions(
     source_meeting: str | None = None,
     sort: str = Query("-number", pattern="^(number|-number|decided|updated)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "decisions")),
 ) -> Page[DecisionOut]:
     db, project = ctx.db, ctx.project
     stmt = select(Decision).where(Decision.project_id == project.id)
@@ -400,7 +403,7 @@ def list_decisions(
 
 @router.post("", response_model=DecisionDetailOut, status_code=201)
 def create_decision_route(
-    data: DecisionIn, ctx: ProjectContext = Depends(project_editor)
+    data: DecisionIn, ctx: ProjectContext = Depends(project_dep("editor", "decisions"))
 ) -> DecisionDetailOut:
     d = create_decision(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
@@ -408,14 +411,18 @@ def create_decision_route(
 
 
 @router.get("/{key}", response_model=DecisionDetailOut)
-def get_decision(key: str, ctx: ProjectContext = Depends(project_viewer)) -> DecisionDetailOut:
+def get_decision(
+    key: str, ctx: ProjectContext = Depends(project_dep("viewer", "decisions"))
+) -> DecisionDetailOut:
     d = get_or_404(ctx.db, Decision, ctx.project.id, key, "Decision")
     return decision_detail(ctx.db, d)
 
 
 @router.patch("/{key}", response_model=DecisionDetailOut)
 def patch_decision(
-    key: str, patch: DecisionPatch, ctx: ProjectContext = Depends(project_editor)
+    key: str,
+    patch: DecisionPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "decisions")),
 ) -> DecisionDetailOut:
     d = get_or_404(ctx.db, Decision, ctx.project.id, key, "Decision")
     update_decision(ctx.db, ctx.project, ctx.actor, d, patch)
@@ -425,7 +432,7 @@ def patch_decision(
 
 @router.post("/{key}/supersede", response_model=DecisionDetailOut)
 def supersede_route(
-    key: str, data: SupersedeIn, ctx: ProjectContext = Depends(project_editor)
+    key: str, data: SupersedeIn, ctx: ProjectContext = Depends(project_dep("editor", "decisions"))
 ) -> DecisionDetailOut:
     old = get_or_404(ctx.db, Decision, ctx.project.id, key, "Decision")
     new = _find(ctx.db, ctx.project, data.by, "Newer")
@@ -435,7 +442,9 @@ def supersede_route(
 
 
 @router.delete("/{key}", status_code=204)
-def delete_decision_route(key: str, ctx: ProjectContext = Depends(project_owner)) -> None:
+def delete_decision_route(
+    key: str, ctx: ProjectContext = Depends(project_dep("owner", "decisions"))
+) -> None:
     d = get_or_404(ctx.db, Decision, ctx.project.id, key, "Decision")
     delete_decision(ctx.db, ctx.project, ctx.actor, d)
     ctx.db.commit()

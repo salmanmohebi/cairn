@@ -833,7 +833,7 @@ def list_meetings(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="meetings")
     stmt = select(Meeting).where(Meeting.project_id == project.id)
     if page.q:
         like = f"%{page.q.strip()}%"
@@ -858,7 +858,7 @@ def list_meetings(
 def template(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> dict[str, str]:
-    require_project_role(db, slug, actor, "viewer")
+    require_project_role(db, slug, actor, "viewer", section="meetings")
     return {"notes": TEMPLATE}
 
 
@@ -870,7 +870,7 @@ def parse(
     db: Session = Depends(get_db),
 ) -> ParseOut:
     """Preview what Cairn reads from pasted minutes. Nothing is saved."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="meetings")
     members = _members(db, project.id) if not actor.is_anonymous else []
     parsed = parse_minutes(body.raw, [u.name for u in members])
     items = []
@@ -903,7 +903,7 @@ def create_meeting_route(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> MeetingOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="meetings")
     m = create_meeting(
         db,
         project,
@@ -926,7 +926,7 @@ def get_meeting(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> MeetingOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="meetings")
     return meeting_out(db, project, get_meeting_or_404(db, project, meeting_id))
 
 
@@ -938,7 +938,7 @@ def update_meeting(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> MeetingOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="meetings")
     m = get_meeting_or_404(db, project, meeting_id)
     changes = body.model_dump(exclude_unset=True)
     if changes.get("date", m.date) is None:
@@ -978,7 +978,7 @@ def delete_meeting(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> None:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="meetings")
     m = get_meeting_or_404(db, project, meeting_id)
     comment_ids = list(
         db.scalars(
@@ -1022,7 +1022,9 @@ def extract(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ExtractOut:
-    project = require_project_role(db, slug, actor, "viewer" if dry_run else "editor")
+    project = require_project_role(
+        db, slug, actor, "viewer" if dry_run else "editor", section="meetings"
+    )
     m = get_meeting_or_404(db, project, meeting_id)
     result = extract_meeting(db, project, actor, m, dry_run=dry_run)
     if not dry_run:

@@ -116,6 +116,10 @@ def init_engine(url: str) -> Engine:
         _engine.dispose()
     _engine = make_engine(url)
     SessionLocal.configure(bind=_engine)
+    # v2: project folders are written on commit (module S); the hooks must be idempotent.
+    from cairn.vault.engine import install_hooks
+
+    install_hooks(SessionLocal)
     return _engine
 
 

@@ -482,7 +482,7 @@ def get_overview(
     db: Session = Depends(get_db),
 ) -> OverviewOut:
     """Project dashboard: start here, progress by stage, issues, tasks, latest work, who is active."""
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="home")
     last_event_at = db.scalar(select(func.max(Event.ts)).where(Event.project_id == project.id))
     return OverviewOut(
         project_id=project.id,

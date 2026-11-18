@@ -55,7 +55,8 @@ class Comment(ProjectScopedMixin, Base):
     target_type: Mapped[str] = mapped_column(String(32))
     target_id: Mapped[str] = mapped_column(String(64), index=True)
     parent_id: Mapped[str | None] = mapped_column(ForeignKey("comments.id", ondelete="CASCADE"))
-    anchor: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # {quote, prefix, suffix}
+    # {quote, prefix, suffix} (v1) + optional heading_path: list[str] (v2, module N)
+    anchor: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     body: Mapped[str] = mapped_column(Text, default="")
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
@@ -63,3 +64,11 @@ class Comment(ProjectScopedMixin, Base):
         ForeignKey("users.id", ondelete="SET NULL")
     )
     edited_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # v2 (SPEC-V2 N, L): a comment from a share-link visitor has no user; it keeps the name the
+    # visitor typed and the share it came through ("external").
+    guest_name: Mapped[str | None] = mapped_column(String(200))
+    share_id: Mapped[str | None] = mapped_column(ForeignKey("shares.id", ondelete="SET NULL"))
+    # v2 (N): "suggest edit": the proposed replacement for anchor.quote, and its state
+    # (open / accepted / rejected). None for plain comments.
+    suggestion: Mapped[str | None] = mapped_column(Text)
+    suggestion_status: Mapped[str | None] = mapped_column(String(16))

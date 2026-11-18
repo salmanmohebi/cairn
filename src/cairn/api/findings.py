@@ -40,7 +40,7 @@ from cairn.events import record_event
 from cairn.links import LinkError, Ref, add_link, remove_link, remove_links_of
 from cairn.models.core import Attachment, Link, Project
 from cairn.models.log import Finding
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import Page
 from cairn.schemas.log import EvidenceOut, FigureOut, FindingIn, FindingOut, FindingPatch, RefIn
 from cairn.wikilinks import sync_mentions_safe
@@ -135,7 +135,7 @@ def list_findings(
     actor_id: str | None = Query(None, alias="actor"),
     sort: str = Query("new", pattern="^(new|old|title)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "results")),
 ) -> Page[FindingOut]:
     db, project = ctx.db, ctx.project
     stmt = select(Finding).where(Finding.project_id == project.id)
@@ -181,7 +181,9 @@ def list_findings(
 
 
 @router.get("/{finding_id}", response_model=FindingOut)
-def get_finding(finding_id: str, ctx: ProjectContext = Depends(project_viewer)) -> FindingOut:
+def get_finding(
+    finding_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "results"))
+) -> FindingOut:
     return finding_out(ctx.db, ctx.project, _get(ctx.db, ctx.project, finding_id))
 
 
@@ -189,7 +191,9 @@ def get_finding(finding_id: str, ctx: ProjectContext = Depends(project_viewer)) 
 
 
 @router.post("", response_model=FindingOut, status_code=201)
-def create_finding(body: FindingIn, ctx: ProjectContext = Depends(project_editor)) -> FindingOut:
+def create_finding(
+    body: FindingIn, ctx: ProjectContext = Depends(project_dep("editor", "results"))
+) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     evidence = resolve_refs(db, project, body.evidence, "Evidence")
     f = Finding(
@@ -236,7 +240,9 @@ _STATUS_KIND = {
 
 @router.patch("/{finding_id}", response_model=FindingOut)
 def update_finding(
-    finding_id: str, body: FindingPatch, ctx: ProjectContext = Depends(project_editor)
+    finding_id: str,
+    body: FindingPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "results")),
 ) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
@@ -285,7 +291,7 @@ def update_finding(
 
 @router.post("/{finding_id}/evidence", response_model=FindingOut)
 def add_evidence(
-    finding_id: str, body: RefIn, ctx: ProjectContext = Depends(project_editor)
+    finding_id: str, body: RefIn, ctx: ProjectContext = Depends(project_dep("editor", "results"))
 ) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
@@ -314,7 +320,7 @@ def remove_evidence(
     finding_id: str,
     entity_type: str,
     entity_id: str,
-    ctx: ProjectContext = Depends(project_editor),
+    ctx: ProjectContext = Depends(project_dep("editor", "results")),
 ) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
@@ -347,7 +353,9 @@ def remove_evidence(
 
 
 @router.delete("/{finding_id}", status_code=204)
-def delete_finding(finding_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_finding(
+    finding_id: str, ctx: ProjectContext = Depends(project_dep("editor", "results"))
+) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
     record_event(

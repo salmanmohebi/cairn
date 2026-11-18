@@ -36,6 +36,8 @@ import typer
 
 from cairn import __version__
 from cairn import checker as checker_mod
+from cairn.cli_extras import extras_app
+from cairn.cli_vault import vault_app
 
 app = typer.Typer(
     help="Cairn: a shared space for research teams and their agents.", no_args_is_help=True
@@ -51,6 +53,9 @@ app.add_typer(step_app, name="step")
 app.add_typer(issue_app, name="issue")
 app.add_typer(pointers_app, name="pointers")
 app.add_typer(check_app, name="check")
+# v2 sub-apps (SPEC-V2): project folders (S) and extras (O)
+app.add_typer(vault_app, name="vault")
+app.add_typer(extras_app, name="extras")
 
 STAGES = (
     "data",
@@ -675,18 +680,24 @@ def _read_text_file(path: Path) -> str:
 
 @app.command("import")
 def import_(
-    kind: Annotated[str, typer.Argument(help="minutes, papers, manifest, git or hydra")],
-    path: Annotated[Path, typer.Argument(help="File (minutes/papers/manifest) or folder")],
+    kind: Annotated[str, typer.Argument(help="minutes, papers, manifest, git, hydra or wandb")],
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="File (minutes/papers/manifest), folder, or <entity>/<project> (wandb)"
+        ),
+    ],
     since: Annotated[str | None, typer.Option(help="git: only commits since, e.g. 2026-01-01")] = (
         None
     ),
-    group: Annotated[str, typer.Option(help="git: one step per 'commit' or per 'day'")] = "commit",
+    group: Annotated[
+        str | None,
+        typer.Option(help="git: one step per 'commit' (default) or per 'day'; wandb: run group"),
+    ] = None,
     stage: Annotated[
         str | None, typer.Option(help="git: use this stage for all steps (e.g. data)")
     ] = None,
-    no_merges: Annotated[
-        bool, typer.Option("--no-merges", help="git: skip merge commits")
-    ] = False,
+    no_merges: Annotated[bool, typer.Option("--no-merges", help="git: skip merge commits")] = False,
     location: Annotated[
         str | None, typer.Option(help="hydra: store run folders relative to this location")
     ] = None,
@@ -702,15 +713,21 @@ def import_(
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the summary")] = False,
     project: ProjectOpt = None,
 ) -> None:
-    """Import meetings, a reading list, a manifest, git history or Hydra runs."""
+    """Import meetings, a reading list, a manifest, git history, Hydra runs or W&B runs."""
     from cairn.importers import ImportFormatError, git_log, hydra
 
+    if kind == "wandb":  # v2, module O (cairn/cli_extras.py)
+        from cairn.cli_extras import import_wandb
+
+        import_wandb(str(path), group=group, project=project, dry_run=dry_run, quiet=quiet)
+        return
     if kind not in IMPORT_KINDS:
         fail(f"Unknown kind {kind!r}. Use one of: {', '.join(IMPORT_KINDS)}")
     api, slug = connection(project)
     options: dict[str, Any] = {}
     try:
         if kind == "git":
+            group = group or "commit"
             if group not in ("commit", "day"):
                 fail("--group must be 'commit' or 'day'")
             text = git_log.collect(path, since=since, no_merges=no_merges)

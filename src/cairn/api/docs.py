@@ -389,7 +389,7 @@ def list_docs(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
     stmt = select(Doc).where(Doc.project_id == project.id)
     if kind:
         stmt = stmt.where(Doc.kind == kind)
@@ -414,7 +414,7 @@ def create_doc_route(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> DocOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="docs")
     doc = create_doc(
         db,
         project,
@@ -433,7 +433,7 @@ def create_doc_route(
 def get_doc(
     slug: str, key: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> DocOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
     return doc_out(db, project, get_doc_or_404(db, project, key))
 
 
@@ -449,7 +449,7 @@ def save_doc(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> Any:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="docs")
     doc = get_doc_or_404(db, project, key)
     try:
         update_doc(
@@ -495,7 +495,7 @@ def append_doc(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> DocOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="docs")
     doc = get_doc_or_404(db, project, key)
     append_to_doc(db, project, actor, doc, body.text, heading=body.heading, message=body.message)
     db.commit()
@@ -506,7 +506,7 @@ def append_doc(
 def delete_doc_route(
     slug: str, key: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> None:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section="docs")
     doc = get_doc_or_404(db, project, key)
     delete_doc(db, project, actor, doc)
     db.commit()
@@ -520,7 +520,7 @@ def list_versions(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
     doc = get_doc_or_404(db, project, key)
     stmt = select(DocVersion).where(DocVersion.doc_id == doc.id)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -538,7 +538,7 @@ def get_version(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> DocVersionDetail:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
     doc = get_doc_or_404(db, project, key)
     row = db.scalar(
         select(DocVersion).where(DocVersion.doc_id == doc.id, DocVersion.version == version)
@@ -555,7 +555,7 @@ def backlinks(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> BacklinksOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
     doc = get_doc_or_404(db, project, key)
     incoming = list(
         db.scalars(

@@ -18,6 +18,8 @@ const OUT_LABEL: Record<Rel, string> = {
   mentions: "Mentions",
   evidence: "Evidence",
   relates: "Related",
+  part_of: "Part of",
+  tracks: "Tracks",
 };
 const IN_LABEL: Record<Rel, string> = {
   derived_from: "Used by",
@@ -27,6 +29,8 @@ const IN_LABEL: Record<Rel, string> = {
   mentions: "Mentioned in",
   evidence: "Evidence for",
   relates: "Related",
+  part_of: "Contains",
+  tracks: "Tracked by",
 };
 
 type Row = { key: string; label: string; link: LinkItem; other: LinkItem["src"] };

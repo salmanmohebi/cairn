@@ -285,6 +285,8 @@ export const EDGE_LABEL: Record<Rel, string> = {
   mentions: "mentions",
   evidence: "supports",
   relates: "relates",
+  part_of: "part of",
+  tracks: "tracks",
 };
 
 /** Names for the rel filter. */
@@ -296,6 +298,8 @@ export const REL_LABEL: Record<Rel, string> = {
   mentions: "mentions",
   evidence: "evidence",
   relates: "relates",
+  part_of: "part of",
+  tracks: "tracks",
 };
 
 /** Mini map colors by entity type (same hues as TYPE_STYLE). */

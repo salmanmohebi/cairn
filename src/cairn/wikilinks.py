@@ -56,6 +56,11 @@ TYPE_ALIASES = {
     "papers": "paper",
     "ideas": "idea",
     "docs": "doc",
+    # v2
+    "gh": "github_issue",
+    "chapters": "chapter",
+    "submissions": "submission",
+    "repos": "repo",
 }
 
 # Extra columns to try (case-insensitive exact match) after id / number / slug.

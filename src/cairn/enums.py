@@ -33,9 +33,30 @@ EntityType = Literal[
     "thread",
     "post",
     "attachment",
+    # v2 (SPEC-V2): story chapters (M), GitHub repos and issues (K), submissions (O),
+    # free Markdown files of the project folder (S/N; key = path inside the folder)
+    "chapter",
+    "repo",
+    "github_issue",
+    "submission",
+    "review_point",
+    "file",
 ]
-Rel = Literal["derived_from", "produced_by", "affects", "fixes", "mentions", "evidence", "relates"]
-Role = Literal["owner", "editor", "viewer"]
+Rel = Literal[
+    "derived_from",
+    "produced_by",
+    "affects",
+    "fixes",
+    "mentions",
+    "evidence",
+    "relates",
+    # v2: item -> chapter (M); Cairn entity -> github_issue (K)
+    "part_of",
+    "tracks",
+]
+# Role ladder (SPEC-V2 L): guest < viewer < commenter < editor < owner.
+# A guest reads (and maybe comments on) only the sections/refs in Membership.scopes.
+Role = Literal["owner", "editor", "commenter", "viewer", "guest"]
 Visibility = Literal["private", "public"]
 Scope = Literal["read", "write"]
 
@@ -74,6 +95,49 @@ Effort = Literal["s", "m", "l"]
 Risk = Literal["low", "medium", "high"]
 IdeaSource = Literal["web", "meeting", "agent", "brainstorm"]
 BoardStatus = Literal["open", "voting", "closed"]
+# v2 story (M)
+ChapterStatus = Literal["planned", "active", "done"]
+# v2 GitHub (K)
+GhItemKind = Literal["issue", "pr"]
+SecretKind = Literal["github", "wandb"]
+# v2 sharing (L): what a guest membership or a share link may see
+Section = Literal[
+    "home",
+    "ideas",
+    "boards",
+    "discussions",
+    "literature",
+    "results",
+    "tasks",
+    "meetings",
+    "decisions",
+    "docs",
+    "files",
+    "data",
+    "issues",
+    "runs",
+    "steps",
+    "story",
+    "repos",
+    "submissions",
+]
+ShareTargetKind = Literal["entity", "section", "collection"]
+# v2 submissions (O1)
+SubmissionStatus = Literal[
+    "drafting",
+    "submitted",
+    "under_review",
+    "rebuttal",
+    "accepted",
+    "rejected",
+    "withdrawn",
+    "camera_ready",
+    "published",
+]
+ReviewCategory = Literal["clarity", "experiment", "related_work", "novelty", "other"]
+ReviewPointStatus = Literal["todo", "drafted", "done", "wont_address"]
+# v2 document view (N)
+SuggestionState = Literal["open", "accepted", "rejected"]
 # talk
 ThreadCategory = Literal["question", "proposal", "result", "announcement", "general", "review"]
 ThreadStatus = Literal["open", "answered", "resolved", "closed"]
@@ -84,4 +148,6 @@ RELS: tuple[str, ...] = get_args(Rel)
 ROLES: tuple[str, ...] = get_args(Role)
 REACTION_KINDS: tuple[str, ...] = get_args(ReactionKind)
 NOTIFICATION_REASONS: tuple[str, ...] = get_args(NotificationReason)
-ROLE_RANK = {"viewer": 1, "editor": 2, "owner": 3}
+SECTIONS: tuple[str, ...] = get_args(Section)
+# guest == viewer for rank checks; module L limits guests to their scopes (permissions.can).
+ROLE_RANK = {"guest": 1, "viewer": 1, "commenter": 2, "editor": 3, "owner": 4}

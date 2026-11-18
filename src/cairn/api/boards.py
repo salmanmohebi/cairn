@@ -37,11 +37,12 @@ from cairn import search
 from cairn.api.ideas import create_idea, idea_out, idea_ref
 from cairn.auth import Actor
 from cairn.db import PageParams, apply_text_filter, page_params, utcnow
+from cairn.enums import ROLE_RANK
 from cairn.events import record_event
 from cairn.links import add_link, remove_links_of
 from cairn.models.core import Event, Project
 from cairn.models.ideas import Board, BoardNote, Idea
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import Page
 from cairn.schemas.ideas import (
     ArrangeOut,
@@ -264,7 +265,7 @@ def _touch(board: Board) -> None:
 
 @router.get("", response_model=Page[BoardOut])
 def list_boards(
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "boards")),
     page: PageParams = Depends(page_params),
     status: str | None = Query(None, description="open | voting | closed (comma list)"),
 ) -> Page[BoardOut]:
@@ -284,7 +285,9 @@ def list_boards(
 
 
 @router.post("", response_model=BoardOut, status_code=201)
-def create_board(data: BoardIn, ctx: ProjectContext = Depends(project_editor)) -> BoardOut:
+def create_board(
+    data: BoardIn, ctx: ProjectContext = Depends(project_dep("editor", "boards"))
+) -> BoardOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = Board(
         project_id=project.id,
@@ -313,14 +316,16 @@ def create_board(data: BoardIn, ctx: ProjectContext = Depends(project_editor)) -
 
 
 @router.get("/{board_id}", response_model=BoardDetailOut)
-def get_board_route(board_id: str, ctx: ProjectContext = Depends(project_viewer)) -> BoardDetailOut:
+def get_board_route(
+    board_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "boards"))
+) -> BoardDetailOut:
     board = get_board(ctx.db, ctx.project, board_id)
     return board_detail(ctx.db, ctx.project, board, ctx.actor)
 
 
 @router.patch("/{board_id}", response_model=BoardDetailOut)
 def update_board(
-    board_id: str, data: BoardPatch, ctx: ProjectContext = Depends(project_editor)
+    board_id: str, data: BoardPatch, ctx: ProjectContext = Depends(project_dep("editor", "boards"))
 ) -> BoardDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = get_board(db, project, board_id)
@@ -365,7 +370,9 @@ def update_board(
 
 
 @router.delete("/{board_id}", status_code=204)
-def delete_board(board_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_board(
+    board_id: str, ctx: ProjectContext = Depends(project_dep("editor", "boards"))
+) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = get_board(db, project, board_id)
     notes = _notes(db, board.id)
@@ -393,7 +400,7 @@ def delete_board(board_id: str, ctx: ProjectContext = Depends(project_editor)) -
 def board_changes(
     board_id: str,
     after: int = Query(0, ge=0, description="The cursor from the last board or changes response"),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "boards")),
 ) -> BoardChangesOut:
     """Cheap poll for live updates. Clients call it every 2-3 s with the last cursor."""
     db, project = ctx.db, ctx.project
@@ -494,9 +501,17 @@ def add_note(db: Session, project: Project, actor: Actor, board: Board, data: No
     return note
 
 
+def _require_own_note_or_editor(ctx: ProjectContext, note: BoardNote) -> None:
+    """Commenters may change only their own notes; editors and owners may change any note."""
+    if ROLE_RANK.get(ctx.role or "", 0) >= ROLE_RANK["editor"]:
+        return
+    if ctx.actor.user_id is None or note.created_by_user_id != ctx.actor.user_id:
+        raise HTTPException(403, "You can only change your own notes")
+
+
 @router.post("/{board_id}/notes", response_model=NoteOut, status_code=201)
 def add_note_route(
-    board_id: str, data: NoteIn, ctx: ProjectContext = Depends(project_editor)
+    board_id: str, data: NoteIn, ctx: ProjectContext = Depends(project_dep("commenter", "boards"))
 ) -> NoteOut:
     board = get_board(ctx.db, ctx.project, board_id)
     note = add_note(ctx.db, ctx.project, ctx.actor, board, data)
@@ -506,11 +521,15 @@ def add_note_route(
 
 @router.patch("/{board_id}/notes/{note_id}", response_model=NoteOut)
 def update_note(
-    board_id: str, note_id: str, data: NotePatch, ctx: ProjectContext = Depends(project_editor)
+    board_id: str,
+    note_id: str,
+    data: NotePatch,
+    ctx: ProjectContext = Depends(project_dep("commenter", "boards")),
 ) -> NoteOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = get_board(db, project, board_id)
     note = _get_note(db, board, note_id)
+    _require_own_note_or_editor(ctx, note)
     _require_not_closed(board)
     sent = data.model_fields_set
     changes: dict[str, Any] = {}
@@ -552,10 +571,13 @@ def update_note(
 
 
 @router.delete("/{board_id}/notes/{note_id}", status_code=204)
-def delete_note(board_id: str, note_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_note(
+    board_id: str, note_id: str, ctx: ProjectContext = Depends(project_dep("commenter", "boards"))
+) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = get_board(db, project, board_id)
     note = _get_note(db, board, note_id)
+    _require_own_note_or_editor(ctx, note)
     _require_not_closed(board)
     _touch(board)
     record_event(
@@ -576,7 +598,10 @@ def delete_note(board_id: str, note_id: str, ctx: ProjectContext = Depends(proje
 
 @router.post("/{board_id}/notes/{note_id}/vote", response_model=BoardDetailOut)
 def vote_note(
-    board_id: str, note_id: str, data: NoteVoteIn, ctx: ProjectContext = Depends(project_editor)
+    board_id: str,
+    note_id: str,
+    data: NoteVoteIn,
+    ctx: ProjectContext = Depends(project_dep("commenter", "boards")),
 ) -> BoardDetailOut:
     """Dot voting: add (+1) or take back (-1) one of my dots. Only while the board is `voting`.
     Each person has `votes_per_person` dots for the whole board; several on one note are fine."""
@@ -623,7 +648,9 @@ def vote_note(
 
 
 @router.post("/{board_id}/arrange", response_model=ArrangeOut)
-def arrange_board(board_id: str, ctx: ProjectContext = Depends(project_editor)) -> ArrangeOut:
+def arrange_board(
+    board_id: str, ctx: ProjectContext = Depends(project_dep("editor", "boards"))
+) -> ArrangeOut:
     """Auto-layout: one column per cluster (most voted cluster first), notes stacked inside."""
     db, project, actor = ctx.db, ctx.project, ctx.actor
     board = get_board(db, project, board_id)
@@ -682,7 +709,7 @@ def _promote_body(notes: list[BoardNote], board: Board, cluster: str | None) -> 
 
 @router.post("/{board_id}/promote", response_model=PromoteOut, status_code=201)
 def promote(
-    board_id: str, data: PromoteIn, ctx: ProjectContext = Depends(project_editor)
+    board_id: str, data: PromoteIn, ctx: ProjectContext = Depends(project_dep("editor", "boards"))
 ) -> PromoteOut:
     """Turn one note, or all notes of a cluster, into an idea (source "brainstorm")."""
     db, project, actor = ctx.db, ctx.project, ctx.actor

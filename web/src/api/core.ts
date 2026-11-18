@@ -31,6 +31,8 @@ export const ENTITY_TYPES = [
   "project", "location", "dataset", "pointer", "issue", "annotation", "step", "run", "finding",
   "decision", "task", "meeting", "doc", "comment", "paper", "suggestion", "idea", "board", "note",
   "thread", "post", "attachment",
+  // v2: story (M), GitHub (K), submissions (O), project-folder files (S/N)
+  "chapter", "repo", "github_issue", "submission", "review_point", "file",
 ] as const;
 export type EntityType = (typeof ENTITY_TYPES)[number];
 
@@ -41,9 +43,11 @@ export const ENTITY_LABELS: Record<EntityType, string> = {
   task: "Task", meeting: "Meeting", doc: "Doc", comment: "Comment", paper: "Paper",
   suggestion: "Suggestion", idea: "Idea", board: "Board", note: "Note", thread: "Discussion",
   post: "Post", attachment: "Attachment",
+  chapter: "Chapter", repo: "Repo", github_issue: "GitHub issue", submission: "Submission",
+  review_point: "Review point", file: "File",
 };
 
-export const RELS = ["derived_from", "produced_by", "affects", "fixes", "mentions", "evidence", "relates"] as const;
+export const RELS = ["derived_from", "produced_by", "affects", "fixes", "mentions", "evidence", "relates", "part_of", "tracks"] as const;
 export type Rel = (typeof RELS)[number];
 
 export const REACTION_KINDS = ["like", "idea", "question", "agree", "disagree", "celebrate"] as const;
@@ -52,7 +56,9 @@ export type ReactionKind = (typeof REACTION_KINDS)[number];
 export type User = { id: string; email: string; name: string; is_admin: boolean; created_at: string };
 export type Me = { user: User | null; agent: AgentRef | null; scopes: string[] };
 
-export type Role = "owner" | "editor" | "viewer";
+/** Role ladder (v2): guest < viewer < commenter < editor < owner. A guest sees only its scopes. */
+export type Role = "owner" | "editor" | "commenter" | "viewer" | "guest";
+export const ROLE_RANK: Record<Role, number> = { guest: 1, viewer: 1, commenter: 2, editor: 3, owner: 4 };
 export type Project = {
   id: string;
   slug: string;

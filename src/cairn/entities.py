@@ -8,6 +8,10 @@ also the number ("12"); for types with a `slug` (dataset, doc) also the slug; fo
 title (case-insensitive, used by `[[Title]]` wikilinks).
 
 Frontend URLs follow web/src/routes.tsx (all under /p/{project_slug}).
+
+v2 types (SPEC-V2): chapter (M), repo and github_issue (K), submission and review_point (O), file
+(S/N: a file of the project folder). Types whose key is not an id give a `lookup` function:
+repo "<owner>/<name>", github_issue "<owner>/<name>#<number>", file "<path in the project folder>".
 """
 
 from __future__ import annotations
@@ -26,11 +30,13 @@ from cairn.models import (
     Attachment,
     Board,
     BoardNote,
+    Chapter,
     Comment,
     Dataset,
     Decision,
     Doc,
     Finding,
+    GhItem,
     Idea,
     Issue,
     Location,
@@ -39,15 +45,20 @@ from cairn.models import (
     Pointer,
     Post,
     Project,
+    Repo,
+    ReviewPoint,
     Run,
     Step,
+    Submission,
     Suggestion,
     Task,
     Thread,
+    VaultFile,
 )
 
 TitleFn = Callable[[Any], str]
 UrlFn = Callable[[Session | None, str, Any], str]  # (db, project_slug, row) -> path
+LookupFn = Callable[[Session, str, str], Any]  # (db, project_id, key) -> row | None
 
 
 @dataclass
@@ -56,14 +67,18 @@ class EntityKind:
     model: Any
     title: TitleFn
     url: UrlFn
+    # optional: find a row by a key that is not an id/number/slug (repo "owner/name", ...)
+    lookup: LookupFn | None = None
 
 
 REGISTRY: dict[str, EntityKind] = {}
 
 
-def register_entity(entity_type: str, model: Any, title: TitleFn, url: UrlFn) -> None:
+def register_entity(
+    entity_type: str, model: Any, title: TitleFn, url: UrlFn, lookup: LookupFn | None = None
+) -> None:
     """Register (or override) how an entity type is found, titled and linked."""
-    REGISTRY[entity_type] = EntityKind(entity_type, model, title, url)
+    REGISTRY[entity_type] = EntityKind(entity_type, model, title, url, lookup)
 
 
 def _short(text: str | None, n: int = 80) -> str:
@@ -168,6 +183,89 @@ register_entity(
     lambda db, slug, r: _target_url(db, slug, r.target_type, r.target_id),
 )
 
+
+# --------------------------------------------------------------------------- v2 types
+
+
+def _by_id(db: Session, model: Any, project_id: str, key: str) -> Any | None:
+    return db.scalar(select(model).where(model.project_id == project_id, model.id == key))
+
+
+def _repo_lookup(db: Session, project_id: str, key: str) -> Any | None:
+    """Repo by id or "<owner>/<name>" (case-insensitive, like GitHub)."""
+    owner, sep, name = key.strip().partition("/")
+    if sep and owner and name:
+        return db.scalar(
+            select(Repo).where(
+                Repo.project_id == project_id,
+                func.lower(Repo.owner) == owner.lower(),
+                func.lower(Repo.name) == name.lower(),
+            )
+        )
+    return _by_id(db, Repo, project_id, key)
+
+
+def _gh_item_lookup(db: Session, project_id: str, key: str) -> Any | None:
+    """GitHub issue/PR by id or "<owner>/<name>#<number>" (only cached items are found)."""
+    full, sep, number = key.strip().rpartition("#")
+    if sep and number.isdigit():
+        repo = _repo_lookup(db, project_id, full)
+        if repo is None:
+            return None
+        return db.scalar(
+            select(GhItem).where(GhItem.repo_id == repo.id, GhItem.number == int(number))
+        )
+    return _by_id(db, GhItem, project_id, key)
+
+
+def _file_lookup(db: Session, project_id: str, key: str) -> Any | None:
+    """A project-folder file by id or by its path inside the folder."""
+    row = db.scalar(
+        select(VaultFile).where(VaultFile.project_id == project_id, VaultFile.path == key)
+    )
+    return row if row is not None else _by_id(db, VaultFile, project_id, key)
+
+
+def _review_point_lookup(db: Session, project_id: str, key: str) -> Any | None:
+    return _by_id(db, ReviewPoint, project_id, key)  # numbers repeat per reviewer: id only
+
+
+register_entity(
+    "chapter",
+    Chapter,
+    lambda r: r.title,
+    lambda _db, slug, r: f"{_base(slug)}/story?chapter={r.number}",
+)
+register_entity(
+    "repo",
+    Repo,
+    lambda r: f"{r.owner}/{r.name}",
+    lambda _db, slug, r: f"{_base(slug)}/repos/{r.owner}/{r.name}",
+    _repo_lookup,
+)
+register_entity(
+    "github_issue",
+    GhItem,
+    lambda r: f"{r.ref_key} {r.title}".strip(),
+    lambda _db, slug, r: f"{_base(slug)}/repos/{r.repo.owner}/{r.repo.name}?item={r.number}",
+    _gh_item_lookup,
+)
+register_entity("submission", Submission, lambda r: r.title, _simple("submissions"))
+register_entity(
+    "review_point",
+    ReviewPoint,
+    lambda r: f"{r.reviewer}.{r.number} {_short(r.quote, 60)}".strip(),
+    lambda _db, slug, r: f"{_base(slug)}/submissions/{r.submission_id}#point-{r.id}",
+    _review_point_lookup,
+)
+register_entity(
+    "file",
+    VaultFile,
+    lambda r: r.path,
+    lambda _db, slug, r: f"{_base(slug)}/files/{r.path}",
+    _file_lookup,
+)
+
 assert set(REGISTRY) == set(ENTITY_TYPES), set(ENTITY_TYPES) ^ set(REGISTRY)
 
 # Backwards-compatible view: entity_type -> model class.
@@ -207,6 +305,8 @@ def get_entity(db: Session, project_id: str, entity_type: str, key: str) -> Any 
     if kind is None or not key:
         return None
     model = kind.model
+    if kind.lookup is not None:
+        return kind.lookup(db, project_id, key)
     if model is Project:
         row = db.get(Project, key)
         return row if row is not None and row.id == project_id else None
@@ -253,7 +353,14 @@ def resolve_many(
             by_type[t].add(i)
     out: dict[tuple[str, str], EntityInfo] = {}
     for t, ids in by_type.items():
-        model = REGISTRY[t].model
+        kind = REGISTRY[t]
+        if kind.lookup is not None:  # keys that are not ids ("owner/name#12", paths)
+            for key in ids:
+                row = kind.lookup(db, project.id, key)
+                if row is not None:
+                    out[(t, key)] = info_for(db, project.slug, t, row)
+            continue
+        model = kind.model
         stmt = select(model).where(model.id.in_(ids))
         if model is Project:
             # never resolve another project's name (that would leak private project titles)

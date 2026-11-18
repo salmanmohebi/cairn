@@ -140,7 +140,7 @@ def create_project(
 def get_project(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> ProjectOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     return project_out(db, project, actor)
 
 
@@ -155,7 +155,9 @@ def update_project(
     visibility) need the owner role (SPEC §5: owner = members/settings/delete)."""
     changes = body.model_dump(exclude_unset=True)
     needs_owner = bool({"name", "description", "slug", "visibility"} & set(changes))
-    project = require_project_role(db, slug, actor, "owner" if needs_owner else "editor")
+    project = require_project_role(
+        db, slug, actor, "owner" if needs_owner else "editor", section="project"
+    )
     if "slug" in changes and changes["slug"] != project.slug:
         if db.scalar(select(Project.id).where(Project.slug == changes["slug"])) is not None:
             raise HTTPException(409, "This short name (slug) is already taken")
@@ -193,7 +195,7 @@ def delete_project(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> None:
     """Delete the project and everything in it (owner only). This cannot be undone."""
-    project = require_project_role(db, slug, actor, "owner")
+    project = require_project_role(db, slug, actor, "owner", section="project")
     for att in db.scalars(select(Attachment).where(Attachment.project_id == project.id)):
         delete_file(att)
     search.remove_project(db, project.id)
@@ -208,7 +210,7 @@ def delete_project(
 def list_members(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> list[MemberOut]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section="project")
     # Emails are only for members; visitors of a public project see names and roles.
     show_email = project_role(db, project, actor) is not None
     rows = db.scalars(
@@ -218,7 +220,7 @@ def list_members(
 
 
 def _set_archived(db: Session, slug: str, actor: Actor, archived: bool) -> ProjectOut:
-    project = require_project_role(db, slug, actor, "owner")
+    project = require_project_role(db, slug, actor, "owner", section="project")
     if (project.archived_at is not None) != archived:
         project.archived_at = utcnow() if archived else None
         verb = "archived" if archived else "unarchived"
@@ -274,7 +276,7 @@ def add_member(
     slug: str, body: MemberIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> MemberOut:
     """Add an existing user by email (owner only)."""
-    project = require_project_role(db, slug, actor, "owner")
+    project = require_project_role(db, slug, actor, "owner", section="project")
     user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
     if user is None:
         raise HTTPException(404, "No user with this email. Ask them to sign up first.")
@@ -317,7 +319,7 @@ def update_member(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> MemberOut:
-    project = require_project_role(db, slug, actor, "owner")
+    project = require_project_role(db, slug, actor, "owner", section="project")
     m = _membership_or_404(db, project.id, user_id)
     if m.role == "owner" and body.role != "owner" and _owner_count(db, project.id) <= 1:
         raise HTTPException(400, "A project needs at least one owner")
@@ -344,7 +346,9 @@ def remove_member(
 ) -> None:
     """Owners can remove anyone; any member can remove themselves (leave)."""
     leaving = actor.user_id == user_id and actor.agent is None
-    project = require_project_role(db, slug, actor, "viewer" if leaving else "owner")
+    project = require_project_role(
+        db, slug, actor, "viewer" if leaving else "owner", section="project"
+    )
     if leaving and not actor.can_write:
         raise HTTPException(401 if actor.is_anonymous else 403, "Not allowed")
     m = _membership_or_404(db, project.id, user_id)

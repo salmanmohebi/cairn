@@ -1,0 +1,60 @@
+"""Encrypt small per-user secrets (GitHub and W&B tokens) before they are stored.
+
+Fernet (AES-128-CBC + HMAC-SHA256) with a key derived from CAIRN_SECRET_KEY by HKDF-SHA256.
+If CAIRN_SECRET_KEY changes, old secrets cannot be read any more: decrypt() raises SecretError
+and the user has to enter the token again.
+
+    from cairn.secrets import encrypt, decrypt, last4
+    row.ciphertext = encrypt(token)
+    token = decrypt(row.ciphertext)
+
+Never log, return or print a decrypted secret. APIs show only `last4(token)` and metadata.
+"""
+
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from cairn.config import get_settings
+
+_SALT = b"cairn-user-secrets-v1"
+_INFO = b"cairn fernet key for user secrets"
+
+
+class SecretError(ValueError):
+    """The secret cannot be decrypted (wrong key, CAIRN_SECRET_KEY changed, or damaged data)."""
+
+
+@lru_cache(maxsize=8)
+def _fernet(secret_key: str) -> Fernet:
+    if not secret_key:
+        raise SecretError("CAIRN_SECRET_KEY is empty")
+    raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=_SALT, info=_INFO).derive(
+        secret_key.encode("utf-8")
+    )
+    return Fernet(base64.urlsafe_b64encode(raw))
+
+
+def encrypt(plaintext: str, *, secret_key: str | None = None) -> str:
+    """Encrypt a string. Returns URL-safe ASCII text (safe to store in a Text column)."""
+    key = secret_key if secret_key is not None else get_settings().secret_key
+    return _fernet(key).encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+
+def decrypt(ciphertext: str, *, secret_key: str | None = None) -> str:
+    """Decrypt what encrypt() returned. Raises SecretError when it cannot."""
+    key = secret_key if secret_key is not None else get_settings().secret_key
+    try:
+        return _fernet(key).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeError) as e:
+        raise SecretError("This secret cannot be read. Please enter it again.") from e
+
+
+def last4(secret: str) -> str:
+    """The last 4 characters, for display ("…abcd"). Empty for short secrets."""
+    return secret[-4:] if len(secret) >= 8 else ""

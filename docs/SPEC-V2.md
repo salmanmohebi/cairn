@@ -27,6 +27,53 @@ Principles added:
 
 ## S. Project folders ("vault") — files are the truth
 
+### S.0 Easy to edit by hand (owner priority — this section wins over S.1–S.3 where they differ)
+The owner wants "everything in md files and easy to edit". A person must be able to open the project
+folder in **Obsidian** or VS Code, read every file without knowing Cairn, and change it safely.
+1. **Obsidian-compatible.** The project folder is a valid Obsidian vault. File names are unique
+   human slugs (`0001-ps-vs-sea-level-pressure.md`), so Obsidian links resolve. References that
+   Cairn writes use Obsidian wikilinks: `derived_from: ["[[era5-global-surface]]"]`,
+   `chapter: "[[03-global-dataset]]"`. Cairn understands both `[[file-name]]`/`[[file-name|label]]`
+   and the v1 form `[[issue:12]]` everywhere (front matter and body) and never rewrites what a
+   person typed. Folders `.obsidian/`, `.trash/`, `.git/` and `.cairn/` are ignored by the watcher.
+2. **Human front matter first.** Order keys by meaning: `title`, `status`, `stage`, `owner` /
+   `assignee`, `tags`, dates, then relations, then machine keys (`id`, `cairn_type`). People are
+   written by **handle** (e.g. `lena`, from `project.md` members: `handle`, `name`, `role`), agents as
+   `claude-code (for lena)`; never raw user ids in entity files. Dates as `2026-11-18`, times only
+   where they matter (steps). No `updated_at` churn in files: `created` is written once; "last
+   updated" comes from git/mtime.
+3. **Readable bodies, not YAML blobs.** Discussions: first post is the body, replies are sections
+   `### lena · 2026-11-18 10:32` with a hidden marker `<!-- post:01ABC -->` on the line after. Meeting
+   notes, docs, Start here: plain Markdown. Idea/decision/issue extra fields: `## Motivation`,
+   `## Hypothesis`, `## Context`, `## Alternatives`, `## Workaround` sections. Votes and reactions are
+   small maps by handle (`votes: {lena: 1, tom: -1}`). Comments live in a sidecar
+   `comments/<same-path>.md` whose body is readable (`> quoted text` then `**lena** · date: comment`)
+   with markers, and machine anchors in front matter.
+4. **Brainstorm boards are Obsidian Canvas files** (`boards/<slug>.canvas`, JSON Canvas 1.0: text
+   nodes = sticky notes, group nodes = clusters, colors mapped) plus `boards/<slug>.md` for the prompt,
+   status and dot votes (`votes: {<node-id>: {lena: 2}}`). Moving a note in Obsidian moves it in Cairn.
+5. **Never reformat a person's file.** When Cairn updates a file it changes only the fields that
+   changed: round-trip YAML (`ruamel.yaml`, installed) keeps key order, comments, quoting and
+   **unknown extra keys** (people may add their own properties; Cairn keeps them, shows them as
+   "Extra properties" and never drops them). The body is only touched in the section that changed.
+6. **Hand-created files just work.** A new `ideas/my-idea.md` with only `title:` (or even only a
+   heading) becomes an idea; id/number are assigned in the DB and written into the file **later**,
+   only when Cairn next writes that file (never while the person is typing; skip files modified in the
+   last 30 s). Missing fields get defaults. Rename/move in Obsidian is detected (same `id`, or same
+   content hash) and kept as the same entity; links still resolve because Cairn stores ids, not paths.
+7. **Friendly validation.** Each type has a small schema; problems (unknown status, bad date, broken
+   link) are shown on Vault health and on the entity page as "This file has a problem: status 'doing'
+   is unknown — use one of: …" with the line number. `cairn vault lint` prints the same. A bad file
+   never blocks other files.
+8. **Edit as file, everywhere.** Every entity page has "Open file" (shows the path, opens the raw
+   Markdown in the in-app editor with front-matter validation before saving). The in-app editor is a
+   **live-preview** Markdown editor (CodeMirror 6 with decorations, like Obsidian's live preview:
+   headings, bold, links, checkboxes, images rendered, syntax shown only on the active line), used
+   in place inside the document view (module N) — no separate edit page needed.
+9. **Docs for humans.** `docs/VAULT.md` shows each file type with a real-looking example, which
+   fields are required, and what is safe to edit; each project folder gets a short generated
+   `README.md` ("How this folder works") that Cairn keeps up to date (marked as generated).
+
 ### S.1 Location and layout
 - `CAIRN_VAULT_DIR` (default `./data/vault`; in tests a temp dir). One folder per project:
   `<vault>/<project-slug>/`, each a **git repository** (`git init` on creation; git is called with
@@ -242,7 +289,8 @@ Principles added:
 - Rendering: GFM, KaTeX math (`$…$`, `$$…$$`), code highlighting, Mermaid diagrams (lazy-loaded),
   images from attachments, wikilink chips, task-list checkboxes (toggle = edit for editors), heading
   anchors. Print CSS so "Print / Save as PDF" gives a clean document.
-- **Edit** button switches to the existing CodeMirror editor with live preview (v1); **History**
+- **Edit** switches the page in place to a **live-preview** Markdown editor (see S.0.8; CodeMirror 6
+  decorations, Obsidian-like; the v1 split editor stays available as "Source mode"); **History**
   opens the git history from module S (side-by-side diff, restore). **Presence**: avatars of people
   viewing the document now and a soft warning "Lena is editing" (heartbeat endpoint, 20 s TTL, in
   memory).
@@ -287,3 +335,16 @@ encryption, DOI/Zenodo snapshots, compute launching.
   errors. Simple English in all UI text.
 - No real project data in the repo; the demo seed stays fictional and gains v2 content (chapters,
   a submission with review points, a share link, a fictional repo record without network).
+
+## U. UI rules from the owner (apply to v1 and v2 pages)
+1. **Collapsible sidebars.** The left project navigation can collapse to an icon rail (tooltips on
+   hover; toggle button + keyboard shortcut `[`), and right-side columns can collapse too: the Home
+   feed side column (Start here, active discussions…), the side column of `EntityPageShell`, and the
+   comment margin of the document view (collapsed = a thin bar with a comment count). The state is
+   remembered per user in localStorage (wrapped in try/catch). On phones the left nav stays a drawer.
+2. **No duplicate navigation.** Every destination has one obvious way to reach it on a page. Remove
+   the Home/Overview tabs at the top of the project pages (`HomeTabs`) — the sidebar already has
+   both — and remove any other button, tab or link that goes to the same page as a control right
+   next to it (e.g. page-header buttons that repeat a sidebar item). Keep contextual links that go to
+   a specific filtered view or item. Hide "Sign up" when sign-up is off (show "Have an invite link?
+   Open it to join." on the login page instead).

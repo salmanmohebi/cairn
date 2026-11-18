@@ -39,7 +39,13 @@ from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
 from cairn.models.core import Attachment, Follow, Notification, Project, Reaction, actor_dict
-from cairn.permissions import project_role, refuse_if_archived, require_project_role, visible_to
+from cairn.permissions import (
+    PROJECT_WIDE,
+    require_comment_access,
+    require_project_role,
+    section_for_entity,
+    visible_to,
+)
 from cairn.schemas.core import (
     ActorOut,
     AttachmentOut,
@@ -119,7 +125,9 @@ def get_reactions(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ReactionsOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(target_type)
+    )
     row = _target_or_404(db, project, target_type, target_id)
     return reaction_counts(db, project.id, target_type, row.id, actor)
 
@@ -132,14 +140,14 @@ def toggle_reaction(
     db: Session = Depends(get_db),
 ) -> ReactionsOut:
     """Add the reaction, or remove it if the actor already has it."""
-    project = require_project_role(db, slug, actor, "viewer")
-    if actor.is_anonymous:
-        raise HTTPException(401, "Please log in to react")
-    if not actor.can_write:
-        raise HTTPException(403, "This token is read-only")
-    if project_role(db, project, actor) is None:
-        raise HTTPException(403, "Only project members can react")
-    refuse_if_archived(project)
+    project, _role = require_comment_access(
+        db,
+        slug,
+        actor,
+        section=section_for_entity(body.target_type),
+        login_message="Please log in to react",
+        member_message="Only project members can react",
+    )
     row = _target_or_404(db, project, body.target_type, body.target_id)
     agent_cond = (
         Reaction.agent_id.is_(None)
@@ -235,7 +243,9 @@ def get_follow(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> FollowOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(target_type or "project")
+    )
     if target_type is not None:
         target_id = _target_or_404(db, project, target_type, target_id or "").id
     return _follow_state(db, project.id, actor, target_type, target_id)
@@ -245,7 +255,9 @@ def get_follow(
 def toggle_follow(
     slug: str, body: FollowIn, actor: Actor = Depends(require_user), db: Session = Depends(get_db)
 ) -> FollowOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(body.target_type or "project")
+    )
     if not actor.can_write:
         raise HTTPException(403, "This token is read-only")
     target_id = body.target_id
@@ -337,7 +349,9 @@ async def upload_attachment(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> AttachmentOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(
+        db, slug, actor, "editor", section=section_for_entity(target_type)
+    )
     row = _target_or_404(db, project, target_type, target_id)
     limit = att_service.max_bytes()
     data = await file.read(limit + 1)
@@ -376,7 +390,9 @@ def list_attachments(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> Page[AttachmentOut]:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(
+        db, slug, actor, "viewer", section=section_for_entity(target_type)
+    )
     stmt = select(Attachment).where(Attachment.project_id == project.id)
     if target_type:
         stmt = stmt.where(Attachment.target_type == target_type)
@@ -396,7 +412,7 @@ def list_attachments(
 def get_attachment(
     slug: str, att_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> AttachmentOut:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section=PROJECT_WIDE)
     return attachment_out(project.slug, _attachment_or_404(db, project, att_id))
 
 
@@ -412,7 +428,7 @@ def update_attachment(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> AttachmentOut:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section=PROJECT_WIDE)
     a = _attachment_or_404(db, project, att_id)
     a.caption = body.caption
     record_event(
@@ -433,7 +449,7 @@ def update_attachment(
 def delete_attachment(
     slug: str, att_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> None:
-    project = require_project_role(db, slug, actor, "editor")
+    project = require_project_role(db, slug, actor, "editor", section=PROJECT_WIDE)
     a = _attachment_or_404(db, project, att_id)
     record_event(
         db,
@@ -459,7 +475,7 @@ def download_attachment(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> FileResponse:
-    project = require_project_role(db, slug, actor, "viewer")
+    project = require_project_role(db, slug, actor, "viewer", section=PROJECT_WIDE)
     a = _attachment_or_404(db, project, att_id)
     try:
         path = att_service.file_path(a)

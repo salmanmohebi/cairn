@@ -70,7 +70,10 @@ from cairn.events import record_event
 from cairn.links import LinkError, Ref, add_link, remove_link, remove_links_of
 from cairn.models.core import Link, Membership, Project, User
 from cairn.models.data import Annotation, Dataset, Issue, Location, Pointer
-from cairn.permissions import ProjectContext, project_editor, project_owner, project_viewer
+from cairn.permissions import (
+    ProjectContext,
+    project_dep,
+)
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
 from cairn.schemas.data import (
     AffectsOut,
@@ -185,7 +188,7 @@ def location_out(db: Session, loc: Location, count: int | None = None) -> Locati
 def list_locations(
     kind: str | None = Query(None, description="comma-separated location kinds"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "data")),
 ) -> Page[LocationOut]:
     db = ctx.db
     stmt = select(Location).where(Location.project_id == ctx.project.id)
@@ -205,20 +208,24 @@ def list_locations(
 
 
 @router.post("/locations", response_model=LocationOut, status_code=201)
-def post_location(body: LocationIn, ctx: ProjectContext = Depends(project_editor)) -> LocationOut:
+def post_location(
+    body: LocationIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
+) -> LocationOut:
     loc = create_location(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return location_out(ctx.db, loc, 0)
 
 
 @router.get("/locations/{key}", response_model=LocationOut)
-def get_location(key: str, ctx: ProjectContext = Depends(project_viewer)) -> LocationOut:
+def get_location(
+    key: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
+) -> LocationOut:
     return location_out(ctx.db, get_location_or_404(ctx.db, ctx.project.id, key))
 
 
 @router.patch("/locations/{key}", response_model=LocationOut)
 def patch_location(
-    key: str, body: LocationPatch, ctx: ProjectContext = Depends(project_editor)
+    key: str, body: LocationPatch, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> LocationOut:
     db = ctx.db
     loc = get_location_or_404(db, ctx.project.id, key)
@@ -253,7 +260,7 @@ def patch_location(
 
 
 @router.delete("/locations/{key}", status_code=204)
-def delete_location(key: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_location(key: str, ctx: ProjectContext = Depends(project_dep("editor", "data"))) -> None:
     db = ctx.db
     loc = get_location_or_404(db, ctx.project.id, key)
     n = db.execute(
@@ -443,7 +450,7 @@ def list_datasets(
     status: str | None = Query(None, description="comma-separated statuses"),
     sort: str = Query("name", pattern="^(name|new|updated)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "data")),
 ) -> Page[DatasetOut]:
     db = ctx.db
     stmt = select(Dataset).where(Dataset.project_id == ctx.project.id)
@@ -464,14 +471,18 @@ def list_datasets(
 
 
 @router.post("/datasets", response_model=DatasetOut, status_code=201)
-def post_dataset(body: DatasetIn, ctx: ProjectContext = Depends(project_editor)) -> DatasetOut:
+def post_dataset(
+    body: DatasetIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
+) -> DatasetOut:
     ds = create_dataset(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return dataset_out(ctx.db, ds)
 
 
 @router.get("/datasets/{key}", response_model=DatasetOut)
-def get_dataset(key: str, ctx: ProjectContext = Depends(project_viewer)) -> DatasetOut:
+def get_dataset(
+    key: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
+) -> DatasetOut:
     return dataset_out(ctx.db, get_dataset_or_404(ctx.db, ctx.project.id, key))
 
 
@@ -513,7 +524,7 @@ def update_dataset(
 
 @router.patch("/datasets/{key}", response_model=DatasetOut)
 def patch_dataset(
-    key: str, body: DatasetPatch, ctx: ProjectContext = Depends(project_editor)
+    key: str, body: DatasetPatch, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> DatasetOut:
     ds = get_dataset_or_404(ctx.db, ctx.project.id, key)
     if update_dataset(ctx.db, ctx.project, ctx.actor, ds, body):
@@ -539,7 +550,7 @@ def _delete_annotations_on(db: Session, target_type: str, ids: list[str]) -> int
 
 
 @router.delete("/datasets/{key}", status_code=204)
-def delete_dataset(key: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_dataset(key: str, ctx: ProjectContext = Depends(project_dep("editor", "data"))) -> None:
     db = ctx.db
     ds = get_dataset_or_404(db, ctx.project.id, key)
     pointers = list(
@@ -909,7 +920,7 @@ def list_pointers(
     status: str | None = Query(None, description="comma-separated statuses"),
     kind: str | None = Query(None, description="comma-separated kinds"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "data")),
 ) -> Page[PointerOut]:
     db = ctx.db
     stmt = select(Pointer).where(Pointer.project_id == ctx.project.id)
@@ -934,7 +945,9 @@ def list_pointers(
 
 
 @router.post("/pointers", response_model=PointerOut, status_code=201)
-def post_pointer(body: PointerIn, ctx: ProjectContext = Depends(project_editor)) -> PointerOut:
+def post_pointer(
+    body: PointerIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
+) -> PointerOut:
     p = add_pointer(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return pointers_out(ctx.db, [p])[0]
@@ -942,7 +955,7 @@ def post_pointer(body: PointerIn, ctx: ProjectContext = Depends(project_editor))
 
 @router.post("/pointers/bulk", response_model=PointerBulkOut, status_code=201)
 def post_pointers_bulk(
-    body: PointerBulkIn, ctx: ProjectContext = Depends(project_editor)
+    body: PointerBulkIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> PointerBulkOut:
     out = bulk_add_pointers(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
@@ -951,7 +964,7 @@ def post_pointers_bulk(
 
 @router.post("/pointers/check", response_model=CheckReportOut)
 def post_check_results(
-    body: CheckReportIn, ctx: ProjectContext = Depends(project_editor)
+    body: CheckReportIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> CheckReportOut:
     out = apply_check_results(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
@@ -959,13 +972,17 @@ def post_check_results(
 
 
 @router.get("/pointers/{pointer_id}", response_model=PointerOut)
-def get_pointer(pointer_id: str, ctx: ProjectContext = Depends(project_viewer)) -> PointerOut:
+def get_pointer(
+    pointer_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
+) -> PointerOut:
     return pointers_out(ctx.db, [get_pointer_or_404(ctx.db, ctx.project.id, pointer_id)])[0]
 
 
 @router.patch("/pointers/{pointer_id}", response_model=PointerOut)
 def patch_pointer(
-    pointer_id: str, body: PointerPatch, ctx: ProjectContext = Depends(project_editor)
+    pointer_id: str,
+    body: PointerPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "data")),
 ) -> PointerOut:
     db = ctx.db
     p = get_pointer_or_404(db, ctx.project.id, pointer_id)
@@ -1001,7 +1018,9 @@ def patch_pointer(
 
 
 @router.delete("/pointers/{pointer_id}", status_code=204)
-def delete_pointer(pointer_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_pointer(
+    pointer_id: str, ctx: ProjectContext = Depends(project_dep("editor", "data"))
+) -> None:
     db = ctx.db
     p = get_pointer_or_404(db, ctx.project.id, pointer_id)
     n_ann = _delete_annotations_on(db, "pointer", [p.id])
@@ -1429,7 +1448,7 @@ def list_issues(
     affects_id: str | None = Query(None, description="id, number or slug"),
     sort: str = Query("new", pattern="^(new|old|severity|updated)$"),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "issues")),
 ) -> Page[IssueOut]:
     db = ctx.db
     stmt = select(Issue).where(Issue.project_id == ctx.project.id)
@@ -1496,7 +1515,9 @@ def list_issues(
 
 
 @router.post("/issues", response_model=IssueOut, status_code=201)
-def post_issue(body: IssueIn, ctx: ProjectContext = Depends(project_editor)) -> IssueOut:
+def post_issue(
+    body: IssueIn, ctx: ProjectContext = Depends(project_dep("editor", "issues"))
+) -> IssueOut:
     issue = report_issue(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return issues_out(ctx.db, ctx.project, [issue])[0]
@@ -1510,7 +1531,7 @@ def get_similar_issues(
     ),
     exclude: str | None = Query(None, description="an issue to leave out (id or number)"),
     limit: int = Query(5, ge=1, le=20),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "issues")),
 ) -> list[SimilarIssueOut]:
     """Open issues that may be the same problem as a new one: a close title, or the same data.
     The issue form shows them before saving, so a bug is reported once. Unknown refs are ignored.
@@ -1543,14 +1564,14 @@ def get_similar_issues(
 
 
 @router.get("/issues/{key}", response_model=IssueOut)
-def get_issue(key: str, ctx: ProjectContext = Depends(project_viewer)) -> IssueOut:
+def get_issue(key: str, ctx: ProjectContext = Depends(project_dep("viewer", "issues"))) -> IssueOut:
     issue = get_issue_or_404(ctx.db, ctx.project.id, key)
     return issues_out(ctx.db, ctx.project, [issue])[0]
 
 
 @router.patch("/issues/{key}", response_model=IssueOut)
 def patch_issue(
-    key: str, body: IssuePatch, ctx: ProjectContext = Depends(project_editor)
+    key: str, body: IssuePatch, ctx: ProjectContext = Depends(project_dep("editor", "issues"))
 ) -> IssueOut:
     issue = get_issue_or_404(ctx.db, ctx.project.id, key)
     if update_issue(ctx.db, ctx.project, ctx.actor, issue, body):
@@ -1559,7 +1580,7 @@ def patch_issue(
 
 
 @router.delete("/issues/{key}", status_code=204)
-def delete_issue(key: str, ctx: ProjectContext = Depends(project_owner)) -> None:
+def delete_issue(key: str, ctx: ProjectContext = Depends(project_dep("owner", "issues"))) -> None:
     db = ctx.db
     issue = get_issue_or_404(db, ctx.project.id, key)
     record_event(
@@ -1580,7 +1601,9 @@ def delete_issue(key: str, ctx: ProjectContext = Depends(project_owner)) -> None
 
 
 @router.post("/issues/{key}/affects", response_model=IssueOut, status_code=201)
-def post_affects(key: str, body: RefIn, ctx: ProjectContext = Depends(project_editor)) -> IssueOut:
+def post_affects(
+    key: str, body: RefIn, ctx: ProjectContext = Depends(project_dep("editor", "issues"))
+) -> IssueOut:
     issue = get_issue_or_404(ctx.db, ctx.project.id, key)
     add_affects(ctx.db, ctx.project, ctx.actor, issue, body)
     _index_issue(ctx.db, issue)
@@ -1590,7 +1613,7 @@ def post_affects(key: str, body: RefIn, ctx: ProjectContext = Depends(project_ed
 
 @router.delete("/issues/{key}/affects/{link_id}", response_model=IssueOut)
 def delete_affects(
-    key: str, link_id: str, ctx: ProjectContext = Depends(project_editor)
+    key: str, link_id: str, ctx: ProjectContext = Depends(project_dep("editor", "issues"))
 ) -> IssueOut:
     db = ctx.db
     issue = get_issue_or_404(db, ctx.project.id, key)
@@ -1713,7 +1736,7 @@ def list_annotations(
         False, description="for a dataset or run: also annotations on its pointers"
     ),
     page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_viewer),
+    ctx: ProjectContext = Depends(project_dep("viewer", "data")),
 ) -> Page[AnnotationOut]:
     db = ctx.db
     stmt = select(Annotation).where(Annotation.project_id == ctx.project.id)
@@ -1746,7 +1769,7 @@ def list_annotations(
 
 @router.post("/annotations", response_model=AnnotationOut, status_code=201)
 def post_annotation(
-    body: AnnotationIn, ctx: ProjectContext = Depends(project_editor)
+    body: AnnotationIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> AnnotationOut:
     a = annotate(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
@@ -1755,7 +1778,7 @@ def post_annotation(
 
 @router.get("/annotations/{annotation_id}", response_model=AnnotationOut)
 def get_annotation(
-    annotation_id: str, ctx: ProjectContext = Depends(project_viewer)
+    annotation_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
 ) -> AnnotationOut:
     a = get_annotation_or_404(ctx.db, ctx.project.id, annotation_id)
     return annotations_out(ctx.db, ctx.project, [a])[0]
@@ -1763,7 +1786,9 @@ def get_annotation(
 
 @router.patch("/annotations/{annotation_id}", response_model=AnnotationOut)
 def patch_annotation(
-    annotation_id: str, body: AnnotationPatch, ctx: ProjectContext = Depends(project_editor)
+    annotation_id: str,
+    body: AnnotationPatch,
+    ctx: ProjectContext = Depends(project_dep("editor", "data")),
 ) -> AnnotationOut:
     db = ctx.db
     a = get_annotation_or_404(db, ctx.project.id, annotation_id)
@@ -1790,7 +1815,9 @@ def patch_annotation(
 
 
 @router.delete("/annotations/{annotation_id}", status_code=204)
-def delete_annotation(annotation_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+def delete_annotation(
+    annotation_id: str, ctx: ProjectContext = Depends(project_dep("editor", "data"))
+) -> None:
     db = ctx.db
     a = get_annotation_or_404(db, ctx.project.id, annotation_id)
     record_event(

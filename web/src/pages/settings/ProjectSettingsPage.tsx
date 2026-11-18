@@ -1,9 +1,10 @@
-import { Archive, ArchiveRestore, Bot, Globe, Lock, LogOut, MapPin, Trash2, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, Globe, Lock, LogOut, MapPin, Share2, Trash2, UserPlus } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMe, useMembers, useProject, useProjectSlug, type Member, type Project, type Role } from "@/api/core";
 import { useAddMember, useArchiveProject, useDeleteProject, useRemoveMember, useUpdateMember, useUpdateProject } from "@/api/overview";
 import { ImportCard } from "./ImportCard";
+import { VaultCard } from "./slots/VaultCard";
 import { Avatar, Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Textarea, TimeAgo } from "@/components";
 
 const ROLE_OPTIONS = [
@@ -28,6 +29,9 @@ export default function ProjectSettingsPage() {
       <GeneralCard project={project} />
       <MembersCard project={project} />
       <div className="grid gap-4 sm:grid-cols-2">
+        <ShortcutCard to={`/p/${slug}/settings/sharing`} icon={<Share2 size={16} />} title="Members and sharing">
+          Invite people, set roles, and share parts of the project with a link.
+        </ShortcutCard>
         <ShortcutCard to={`/p/${slug}/locations`} icon={<MapPin size={16} />} title="Data locations">
           Where your data lives (clusters, buckets, shares) and how to reach it.
         </ShortcutCard>
@@ -36,6 +40,7 @@ export default function ProjectSettingsPage() {
         </ShortcutCard>
       </div>
       {project.can_write && <ImportCard slug={slug} />}
+      <VaultCard projectSlug={slug} />
       {isOwner && <DangerZone project={project} />}
     </div>
   );
