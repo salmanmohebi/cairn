@@ -21,7 +21,8 @@ What it creates (idempotent, matched on natural keys):
 - a meeting per block (key: date + title); the raw block text is kept in `raw`
 - a task per action item (key: meeting + title); status `todo`, or `done` when the line says so
   ("[x]", "(done)", "done", "✅", "was done", ...). The owner ("Task - Owner", "Owner: task",
-  "(Owner)" or "@owner") is matched to project members by name.
+  "(Owner)", "@owner", an email, or a member's full name at the start of the line) is matched
+  to project members by name or email.
 - a decision per "Decision: ..." line (key: meeting + title), status `accepted`.
 
 Template placeholders such as "[Task] - [Owner]", "[Name]" or "[Date]" are skipped.
@@ -96,6 +97,7 @@ DONE_STRIP_RE = re.compile(
 )
 TRAILING_DONE_RE = re.compile(r"\s*[\-–—:,]\s*done\s*[.!]?\s*$", re.I)
 LEADING_DONE_RE = re.compile(r"^done\b\s*[:\-–—]?\s*", re.I)
+EMAIL_RE = re.compile(r"^[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+$")
 
 NOT_OWNERS = {
     "note",
@@ -264,7 +266,7 @@ def parse_action(text: str, known_names: set[str] | None = None) -> Action | Non
         parts = re.split(r"\s+[-–—]\s+", title)
         if len(parts) >= 2:
             cand = TRAILING_DONE_RE.sub("", parts[-1]).strip()
-            if _looks_like_names(cand):
+            if _looks_like_names(cand) or EMAIL_RE.match(cand):
                 owner = cand.lstrip("@")
                 title = " - ".join(parts[:-1]).strip()
     # "Task (Owner)"
@@ -273,13 +275,27 @@ def parse_action(text: str, known_names: set[str] | None = None) -> Action | Non
         if m and _looks_like_names(m.group(1)):
             owner = m.group(1).strip()
             title = title[: m.start()].strip()
-    # "Owner: task" (only for names we know, to avoid "Note: ...")
-    if not owner and known_names:
-        m = re.match(r"^([^:]{1,40}):\s+(.+)$", title)
-        if m and m.group(1).strip().lower() in known_names:
-            owner, title = m.group(1).strip(), m.group(2).strip()
+    # "Owner: task" (only for names we know, to avoid "Note: ...") or "owner@mail: task"
+    if not owner:
+        m = re.match(r"^([^:]{1,60}):\s+(.+)$", title)
+        if m:
+            cand = m.group(1).strip()
+            if EMAIL_RE.match(cand) or (known_names and cand.lower() in known_names):
+                owner, title = cand, m.group(2).strip()
+    # "owner@mail task" or "Full Name task" (a known name of two or more words, no separator)
+    if not owner:
+        first, _, rest = title.partition(" ")
+        if EMAIL_RE.match(first) and rest.strip():
+            owner, title = first, rest.strip()
+        elif known_names:
+            low = title.lower()
+            for name in sorted(known_names, key=len, reverse=True):
+                if len(name.split()) >= 2 and low.startswith(name + " "):
+                    owner, title = title[: len(name)], title[len(name) :].strip()
+                    break
     title = title.strip(" -–—:").strip()
-    if not title or is_placeholder(title):
+    # skip placeholders and stray fragments such as a single letter
+    if not title or is_placeholder(title) or len(re.sub(r"\W", "", title)) < 2:
         return None
     return Action(title=title[:500], owner=owner, done=done, line=text.strip())
 
@@ -418,6 +434,19 @@ def match_member(owner: str, members: list[User]) -> User | None:
     first = re.split(r"\s*(?:,|/|&|\band\b)\s*", owner.strip())[0].lstrip("@").strip().lower()
     if not first:
         return None
+    if EMAIL_RE.match(first):
+        # an email: the same email, else the same local part ("ada.lovelace" -> "Ada Lovelace")
+        local = first.split("@")[0]
+        for u in members:
+            if u.email.lower() == first:
+                return u
+        same = [
+            u
+            for u in members
+            if u.email.lower().split("@")[0] == local
+            or u.name.lower() == local.replace(".", " ").replace("_", " ")
+        ]
+        return same[0] if len(same) == 1 else None
     for u in members:
         if u.name.lower() == first or u.email.lower().split("@")[0] == first:
             return u

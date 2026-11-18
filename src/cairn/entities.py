@@ -218,6 +218,9 @@ def get_entity(db: Session, project_id: str, entity_type: str, key: str) -> Any 
         row = db.scalar(base.where(model.slug == key))
     if row is None and model is Doc:
         row = db.scalar(base.where(func.lower(Doc.title) == key.lower()))
+    if row is None and model is Run:
+        # runs have no slug; their name is the natural key ("run:baseline-01", as the CLI docs say)
+        row = db.scalar(base.where(Run.name == key).order_by(Run.created_at).limit(1))
     return row
 
 

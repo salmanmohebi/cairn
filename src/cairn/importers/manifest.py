@@ -14,6 +14,7 @@ Pointers and links are only added, never removed.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import yaml
@@ -410,7 +411,9 @@ def _import_dataset(c: _Ctx, raw: Any, where: str, default_loc: str) -> tuple[Da
 
 
 def _jsonable(value: Any) -> Any:
-    """YAML may give dates; make the value JSON-safe."""
+    """YAML may give dates or .nan; make the value JSON-safe (NaN/inf become null, as stored)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, list):

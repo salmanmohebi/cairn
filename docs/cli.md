@@ -137,7 +137,9 @@ Action items
 - A heading right before `Date` is the meeting title.
 - Each action item becomes a task. It is **done** when the line says so (`[x]`, `(done)`,
   `- done`, `✅`, "was done"), else **todo**. The owner (`Task - Owner`, `Owner: task`,
-  `Task (Owner)` or `@owner`) is matched to project members by name.
+  `Task (Owner)`, `@owner`, an email such as `ada@example.org: task`, or a member's full name at
+  the start of the line) is matched to project members by name or email.
+- Stray lines of one letter are skipped.
 - Lines starting with `Decision:` become decisions.
 - Template lines such as `[Task] - [Owner]` or `[Name]` are skipped.
 - The meeting keeps the original text. When you import an edited file again, the meeting is
@@ -225,6 +227,9 @@ python3 cairn_checker.py --pointers pointers.json --report report.json
 # 3. copy report.json back, then on your laptop:
 cairn check apply-report report.json
 ```
+
+The script needs Python 3.8 or newer. On some clusters `python3` is older (for example 3.6); then
+call a newer one directly, such as `python3.11 cairn_checker.py ...`.
 
 The checker script also has an online mode, so you do not need to install Cairn on the cluster:
 

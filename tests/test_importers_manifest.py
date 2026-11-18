@@ -174,3 +174,21 @@ def test_documented_example_imports_cleanly(db, make_user, make_project, actor_f
     issue = db.scalar(select(Issue))
     run = db.scalar(select(Run))
     assert Ref("run", run.id) in {i.ref for i in impact(db, Ref("issue", issue.id), p)}
+
+
+def test_manifest_nan_values_are_stable_on_reimport(db, make_user, make_project, actor_for):
+    """NaN is stored as null; a re-import must not see a change every time."""
+    u = make_user("ada@example.org")
+    p = make_project(u)
+    text = (
+        "runs:\n  - name: r1\n    metrics: {rmse: 0.5, skill: .nan}\n"
+        "    config: {lr: .inf, model: unet}\n"
+    )
+    run_import(db, p, actor_for(u), "manifest", text)
+    db.commit()
+    run = db.scalar(select(Run))
+    assert run.metrics == {"rmse": 0.5, "skill": None}
+    assert run.config == {"lr": None, "model": "unet"}
+    again = run_import(db, p, actor_for(u), "manifest", text)
+    db.commit()
+    assert _counts(again) == (0, 0, 1)

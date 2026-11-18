@@ -46,3 +46,16 @@ def test_resolve_keys_and_urls(client, db, make_user, make_project, actor_for, l
         f"/api/projects/p1/entities?refs=dataset:{ds.id},idea:{idea.id},doc:missing"
     ).json()
     assert [m["type"] for m in many] == ["dataset", "idea"]
+
+
+def test_run_ref_by_name(db, make_user, make_project, actor_for):
+    from cairn.models import Run
+
+    ana = make_user("ana@example.org")
+    p = make_project(ana, slug="p1")
+    run = Run(project_id=p.id, name="unet-baseline-01", **actor_for(ana).creator_fields())
+    db.add(run)
+    db.commit()
+    assert entities.resolve(db, p, "run", run.id).id == run.id
+    assert entities.resolve(db, p, "run", "unet-baseline-01").id == run.id
+    assert entities.resolve(db, p, "run", "no-such-run") is None

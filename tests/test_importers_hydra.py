@@ -30,7 +30,11 @@ def _run_dir(base: Path, rel: str, config: str, overrides: list[str], metrics=No
 def runs(tmp_path: Path) -> Path:
     base = tmp_path / "outputs"
     _run_dir(
-        base, "2026-11-03/10-22-01", "model: unet\nlr: 0.001\n", [], {"rmse": 0.2, "note": "x"}
+        base,
+        "2026-11-03/10-22-01",
+        "model: unet\nlr: 0.001\n",
+        [],
+        {"rmse": 0.2, "note": "x", "skill": float("nan")},
     )
     _run_dir(base, "multirun/2026-11-04/08-00-00/0", "model: unet\nlr: 0.01\n", ["lr=0.01"])
     _run_dir(base, "multirun/2026-11-04/08-00-00/1", "model: unet\nlr: 0.1\n", ["lr=0.1"])
@@ -50,7 +54,7 @@ def test_collect(runs: Path):
     ]
     first = bundle["runs"][0]
     assert first["config"] == {"model": "unet", "lr": 0.001}
-    assert first["metrics"] == {"rmse": 0.2}  # only numbers
+    assert first["metrics"] == {"rmse": 0.2}  # only finite numbers
     assert first["job_name"] == "train"
     assert first["started_at"] == "2026-11-03T10:22:01"
     assert bundle["runs"][1]["overrides"] == ["lr=0.01"]

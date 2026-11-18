@@ -18,6 +18,7 @@ updated; a name or intent you edited in Cairn is kept.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from datetime import UTC, datetime
@@ -75,7 +76,9 @@ def _read_metrics(run_dir: Path) -> dict[str, float]:
                 out = {
                     str(k)[:100]: v
                     for k, v in data.items()
-                    if isinstance(v, int | float) and not isinstance(v, bool)
+                    if isinstance(v, int | float)
+                    and not isinstance(v, bool)
+                    and math.isfinite(v)  # NaN would be stored as null and change every time
                 }
                 return dict(list(out.items())[:200])
     return {}
@@ -92,6 +95,8 @@ def _started_at(rel: str, cfg_path: Path) -> str:
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, list | tuple):

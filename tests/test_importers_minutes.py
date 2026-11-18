@@ -190,3 +190,43 @@ def test_bad_date_warns_and_no_meetings_errors(db, make_user, make_project, acto
     assert res.created == 0 and "could not read the date" in res.warnings[0]
     with pytest.raises(ImportFormatError):
         run_import(db, p, actor_for(ada), "minutes", "just some text\nwithout dates\n")
+
+
+def test_parse_actions_email_and_full_name_owners():
+    a = parse_action("ada@example.org: Build the global store")
+    assert (a.title, a.owner) == ("Build the global store", "ada@example.org")
+    a = parse_action("Run inference on the test region - ben.example@example.org")
+    assert (a.title, a.owner) == ("Run inference on the test region", "ben.example@example.org")
+    a = parse_action("ada@example.org Write the report")
+    assert (a.title, a.owner) == ("Write the report", "ada@example.org")
+    a = parse_action("Ada Lovelace Finish the evaluation", {"ada lovelace", "ada"})
+    assert (a.title, a.owner) == ("Finish the evaluation", "Ada Lovelace")
+    # a first name alone at the start is not taken as the owner (too ambiguous)
+    assert parse_action("Ada checks the data", {"ada"}).owner == ""
+    # stray fragments are skipped
+    assert parse_action("S") is None
+    assert parse_action("- x") is None
+
+
+def test_import_minutes_matches_owner_by_email_and_full_name(
+    db, make_user, make_project, add_member, actor_for
+):
+    ada = make_user("ada@example.org", "Ada Lovelace")
+    ben = make_user("ben@example.org", "Ben Example")
+    p = make_project(ada)
+    add_member(p, ben, "editor")
+    text = (
+        "Date\nNov 3, 2026\nAttendees\nAda, Ben\nNotes\nx\nAction items\n"
+        "ada@example.org: Build the global store\n"
+        "Check the gauges - ben.example@other.org\n"
+        "Ada Lovelace Finish the evaluation\n"
+        "S\n"
+    )
+    res = run_import(db, p, actor_for(ada), "minutes", text)
+    db.commit()
+    assert res.warnings == []
+    tasks = {t.title: t for t in db.scalars(select(Task).where(Task.project_id == p.id))}
+    assert set(tasks) == {"Build the global store", "Check the gauges", "Finish the evaluation"}
+    assert tasks["Build the global store"].assignee_user_id == ada.id
+    assert tasks["Check the gauges"].assignee_user_id == ben.id  # name from the email
+    assert tasks["Finish the evaluation"].assignee_user_id == ada.id
