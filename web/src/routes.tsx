@@ -86,6 +86,7 @@ export const routes: RouteObject[] = [
         children: [
           { index: true, element: page(() => import("./pages/projects/ProjectsPage")) },
           { path: "explore", element: page(() => import("./pages/projects/ExplorePage")) },
+          { path: "guide", element: page(() => import("./pages/guide/GuidePage")) },
           { path: "new", element: page(() => import("./pages/projects/NewProjectPage")) },
           { path: "inbox", element: page(() => import("./pages/talk/InboxPage")) },
           { path: "search", element: page(() => import("./pages/search/SearchPage")) },

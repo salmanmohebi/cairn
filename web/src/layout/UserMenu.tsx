@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Bot, Inbox, LogOut, Settings } from "lucide-react";
+import { BookOpen, Bot, Inbox, LogOut, Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe } from "@/api/core";
@@ -29,7 +29,7 @@ export function UserMenu() {
   const logout = async () => {
     await api.post("/auth/logout");
     qc.clear();
-    navigate("/explore");
+    navigate("/");
   };
   return (
     <Menu
@@ -40,6 +40,7 @@ export function UserMenu() {
         { label: "Inbox", icon: <Inbox size={15} />, to: "/inbox" },
         { label: "My agents", icon: <Bot size={15} />, to: "/agents" },
         { label: "Account settings", icon: <Settings size={15} />, to: "/settings" },
+        { label: "How Cairn works", icon: <BookOpen size={15} />, to: "/guide" },
         { divider: true },
         { label: "Log out", icon: <LogOut size={15} />, onClick: logout },
       ]}

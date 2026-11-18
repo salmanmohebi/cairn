@@ -1,4 +1,5 @@
-import { Menu as MenuIcon, Search } from "lucide-react";
+import { CircleHelp, Menu as MenuIcon, Search } from "lucide-react";
+import { Link } from "react-router";
 import { useMe } from "@/api/core";
 import { NotificationsBell } from "@/components/NotificationsBell";
 import { Logo } from "./Logo";
@@ -32,6 +33,9 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
         <span className="hidden flex-1 text-left sm:inline">Search…</span>
         <kbd className="hidden rounded border border-line px-1 text-[10px] sm:inline">{isMac ? "⌘K" : "Ctrl K"}</kbd>
       </button>
+      <Link to="/guide" className="rounded-md p-2 text-muted hover:bg-subtle hover:text-fg" aria-label="How Cairn works" title="How Cairn works">
+        <CircleHelp size={18} />
+      </Link>
       {me?.user && <NotificationsBell />}
       <ThemeToggle />
       <UserMenu />

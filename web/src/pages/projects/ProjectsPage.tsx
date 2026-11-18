@@ -1,5 +1,5 @@
-import { Compass, FolderPlus, Plus } from "lucide-react";
-import { Link, Navigate } from "react-router";
+import { BookOpen, Compass, FolderPlus, Plus } from "lucide-react";
+import { Link } from "react-router";
 import { useMe, useProjects } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -7,8 +7,9 @@ import { ErrorBox } from "@/components/ErrorBox";
 import { PageHeader } from "@/components/PageHeader";
 import { PageSpinner } from "@/components/Spinner";
 import { ProjectCard } from "./ProjectCard";
+import { WelcomePage } from "./WelcomePage";
 
-/** "/": your projects. Anonymous visitors go to Explore. */
+/** "/": your projects. Anonymous visitors see the welcome page. */
 export default function ProjectsPage() {
   const { data: me, isLoading: meLoading } = useMe();
   const { data, isLoading, error } = useProjects("mine");
@@ -16,7 +17,7 @@ export default function ProjectsPage() {
   const mineIds = new Set(data?.items.map((p) => p.id));
   const others = (publicProjects?.items ?? []).filter((p) => !mineIds.has(p.id)).slice(0, 6);
   if (meLoading) return <PageSpinner />;
-  if (!me?.user) return <Navigate to="/explore" replace />;
+  if (!me?.user) return <WelcomePage />;
   return (
     <div>
       <PageHeader
@@ -24,6 +25,9 @@ export default function ProjectsPage() {
         description="Spaces where your team and your agents think, share and work together."
         actions={
           <>
+            <ButtonLink to="/guide" variant="ghost" icon={<BookOpen size={15} />}>
+              How it works
+            </ButtonLink>
             <ButtonLink to="/explore" icon={<Compass size={15} />}>
               Explore
             </ButtonLink>
