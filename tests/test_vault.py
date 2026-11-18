@@ -417,6 +417,32 @@ def test_rebuild_after_deleting_rows(team, db) -> None:  # noqa: ANN001
     assert team["c"]["ed"].post("/api/projects/snow/vault/rebuild").status_code in (403, 404)
 
 
+def test_rebuild_keeps_hand_made_files_without_id(team, db) -> None:  # noqa: ANN001
+    """Found in the pilot: a hand-made file whose id is not written yet must stay the same item
+    on rebuild (no new id, and no clash on a unique key such as a repo's owner/name)."""
+    from cairn.models import Repo
+
+    _write(team, "ideas/by-hand.md", "---\ntitle: By hand\n---\n\nText.\n")
+    _write(team, "repos/example-lab__snow-model.md", "---\ntitle: example-lab/snow-model\n---\n")
+    _ingest(db, team, "ideas/by-hand.md")
+    _ingest(db, team, "repos/example-lab__snow-model.md")
+    idea = db.scalar(select(Idea).where(Idea.title == "By hand"))
+    repo = db.scalar(select(Repo).where(Repo.name == "snow-model"))
+    assert "id:" not in (team["dir"] / "ideas/by-hand.md").read_text()
+    # a second edit before the id is written keeps the item and its number
+    _write(team, "ideas/by-hand.md", "---\ntitle: By hand\n---\n\nMore text.\n")
+    out2 = _ingest(db, team, "ideas/by-hand.md")
+    assert db.get(Idea, idea.id).body == "More text.", out2 and db.get(Idea, idea.id).number == 1
+    project = db.get(Project, team["p"].id)
+    report = reader.rebuild_project(db, team["dir"], project)
+    db.commit()
+    db.expire_all()
+    assert report["problems"] == []
+    assert [i.id for i in db.scalars(select(Idea).where(Idea.title == "By hand"))] == [idea.id]
+    assert db.get(Idea, idea.id).number == 1
+    assert [r.id for r in db.scalars(select(Repo))] == [repo.id]
+
+
 def test_broken_hash_chain_is_reported(team, db) -> None:  # noqa: ANN001
     import json
 

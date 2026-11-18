@@ -430,6 +430,8 @@ def apply_entity(
             values["created_by_agent_id"] = aid
         elif created:
             values["created_by_user_id"] = None
+    if not created and values.get("number") is None and getattr(row, "number", None) is not None:
+        values.pop("number", None)  # a hand-made file without a number keeps the item's number
     set_values(db, row, values, deferred, problems)
     if ser.options.get("numbered") and hasattr(row, "number"):
         num = getattr(row, "number", None)
@@ -1078,7 +1080,13 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         files = walk(pdir)
         parsed: dict[str, tuple[Any, dict[str, Any], str, str]] = {}
         problems: dict[str, str] = {}
-        # 1. the file index (so links between files resolve), and parse every entity file
+        # 1. the file index (so links between files resolve), and parse every entity file.
+        # A hand-made file gets its id written only later; until then, the old index says
+        # which item it is (else a rebuild would make a second item, or clash on a unique key).
+        known = {
+            vf.path: (vf.entity_type, vf.entity_id)
+            for vf in db.scalars(select(VaultFile).where(VaultFile.project_id == project.id))
+        }
         db.execute(delete(VaultFile).where(VaultFile.project_id == project.id))
         db.execute(delete(VaultProblem).where(VaultProblem.project_id == project.id))
         db.flush()
@@ -1099,6 +1107,10 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
                 continue
             parsed[path] = (ser, efm, ebody, text)
             eid = str(efm.get("id") or "") or None
+            if eid is None and ser.model is not None:
+                et, old_id = known.get(path) or (None, None)
+                if et == ser.entity_type and old_id and db.get(ser.model, old_id) is not None:
+                    eid = old_id
             vctx.remember_path(db, project.id, path, ser.entity_type, eid)
             if eid:
                 pending_ids.add((ser.entity_type, eid))
