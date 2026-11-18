@@ -36,6 +36,8 @@ class RadarQuery(ProjectScopedMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     interval_days: Mapped[int] = mapped_column(Integer, default=7)
+    # result of the last run: {"fetched", "added", "duplicates", "errors": [...]}
+    last_result: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Suggestion(ProjectScopedMixin, Base):
@@ -44,9 +46,10 @@ class Suggestion(ProjectScopedMixin, Base):
     title: Mapped[str] = mapped_column(Text)
     authors: Mapped[list[str]] = mapped_column(JSON, default=list)
     year: Mapped[int | None] = mapped_column(Integer)
+    venue: Mapped[str] = mapped_column(String(300), default="")
     url: Mapped[str] = mapped_column(Text, default="")
     arxiv_id: Mapped[str] = mapped_column(String(50), default="", index=True)
-    doi: Mapped[str] = mapped_column(String(200), default="")
+    doi: Mapped[str] = mapped_column(String(200), default="", index=True)
     abstract: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(16), default="user")
     radar_query_id: Mapped[str | None] = mapped_column(
@@ -58,4 +61,7 @@ class Suggestion(ProjectScopedMixin, Base):
     decided_by_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # why it was rejected (or a note on acceptance)
+    decision_note: Mapped[str] = mapped_column(Text, default="")
     paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id", ondelete="SET NULL"))

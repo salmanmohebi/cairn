@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { useMemo } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link } from "react-router";
@@ -11,7 +12,32 @@ import { EntityLink } from "./EntityLink";
 export type MarkdownProps = { children: string | null | undefined; projectSlug?: string; className?: string; compact?: boolean };
 
 const WIKILINK = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+))?\]\]/g;
-const TYPED = /^([a-z]+):(.+)$/;
+const TYPED = /^([a-z_]+):(.+)$/;
+
+/** Same aliases as the backend (src/cairn/wikilinks.py). Keys like "#12" or "D3" are resolved by the API. */
+const TYPE_ALIASES: Record<string, string> = {
+  result: "finding",
+  results: "finding",
+  discussion: "thread",
+  issues: "issue",
+  tasks: "task",
+  decisions: "decision",
+  runs: "run",
+  datasets: "dataset",
+  papers: "paper",
+  ideas: "idea",
+  docs: "doc",
+};
+const KNOWN_TYPES = new Set([
+  "project", "location", "dataset", "pointer", "issue", "annotation", "step", "run", "finding", "decision", "task",
+  "meeting", "doc", "comment", "paper", "suggestion", "idea", "board", "note", "thread", "post", "attachment",
+]);
+
+function normalizeType(t: string): string | null {
+  const low = t.toLowerCase();
+  const n = TYPE_ALIASES[low] ?? low;
+  return KNOWN_TYPES.has(n) ? n : null;
+}
 
 /** Turn [[...]] into links with the cairn: scheme, outside fenced code blocks. */
 function linkify(md: string): string {
@@ -23,7 +49,8 @@ function linkify(md: string): string {
         : part.replace(WIKILINK, (_m, target: string, label?: string) => {
             const t = target.trim();
             const m = TYPED.exec(t);
-            const href = m ? `cairn:${m[1]}/${encodeURIComponent(m[2].trim())}` : `cairn:doc/${encodeURIComponent(t)}`;
+            const type = m ? normalizeType(m[1]) : null;
+            const href = m && type ? `cairn:${type}/${encodeURIComponent(m[2].trim())}` : `cairn:doc/${encodeURIComponent(t)}`;
             const text = (label ?? t).replace(/[[\]]/g, "");
             return `[${text}](${href})`;
           }),
@@ -38,7 +65,8 @@ function urlTransform(url: string): string {
 
 export function Markdown({ children, projectSlug, className, compact }: MarkdownProps) {
   const text = children ?? "";
-  const components: Components = {
+  // Memoized so react-markdown does not remount every link (and refetch every EntityLink) on each render.
+  const components = useMemo<Components>(() => ({
     a({ href, children: kids }) {
       if (href?.startsWith("cairn:")) {
         const [type, ...rest] = href.slice(6).split("/");
@@ -56,11 +84,12 @@ export function Markdown({ children, projectSlug, className, compact }: Markdown
     img({ src, alt }) {
       return <img src={typeof src === "string" ? src : undefined} alt={alt ?? ""} loading="lazy" className="rounded-md border border-line" />;
     },
-  };
+  }), [projectSlug]);
+  const source = useMemo(() => (projectSlug ? linkify(text) : text), [projectSlug, text]);
   return (
     <div className={clsx("prose prose-cairn max-w-none dark:prose-invert", compact ? "prose-sm" : "prose-sm sm:prose-base", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={urlTransform} components={components}>
-        {projectSlug ? linkify(text) : text}
+        {source}
       </ReactMarkdown>
     </div>
   );

@@ -124,7 +124,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
-        async with mcp.session_manager.run():
+        from cairn import radar
+
+        # The radar scheduler starts only when CAIRN_RADAR_ENABLED and CAIRN_BACKGROUND_JOBS are true.
+        async with mcp.session_manager.run(), radar.scheduler(settings):
             yield
 
     app = FastAPI(

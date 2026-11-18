@@ -1,37 +1,3534 @@
-"""Module F: MCP server (FastMCP, streamable HTTP), mounted at /mcp by cairn/app.py.
+"""Module F: the Cairn MCP server (FastMCP, streamable HTTP), mounted at /mcp by cairn/app.py.
 
 Contract with app.py (do not change the names): `build_mcp() -> FastMCP`. app.py calls it once per
 app, mounts `mcp.streamable_http_app()` at /mcp and runs `mcp.session_manager.run()` in the app
 lifespan. `streamable_http_path` is "/" so the endpoint is exactly /mcp.
 
-TODO(module F): Bearer token auth (cairn.auth.actor_for_token on the request's Authorization
-header), the tools listed in SPEC section 6.F, and the `cairn://guide` resource.
+Auth: every request needs `Authorization: Bearer cairn_...` (an API token, usually one made for an
+agent). Requests without a valid token get HTTP 401. Each tool call resolves the token to an Actor
+(the agent and the user it acts for), checks the project role (cairn.permissions), changes rows,
+records an event with that actor and updates the search index, all in one write transaction.
+
+How tools are built: every tool is a plain function `tool(db, actor, ...)` in this file (easy to
+test). `_register` wraps it in an async MCP tool that has the same JSON parameters (without db and
+actor), runs it in a worker thread with its own session, and turns permission errors into clear
+tool errors. Tools do not import other modules' routers; they use the models and core helpers.
 """
 
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.transport_security import TransportSecuritySettings
+import base64
+import binascii
+import inspect
+import json
+import logging
+import re
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Any, Literal
 
-INSTRUCTIONS = (
-    "Cairn is a shared space for a research team and their agents. "
-    "Log what you do (what / why / how), link inputs and outputs, and report issues you find."
+import anyio
+from fastapi import HTTPException
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy.orm import Session
+
+from cairn import entities
+from cairn import search as search_service
+from cairn.api import boards as boards_service
+from cairn.api import ideas as ideas_service
+from cairn.attachments import AttachmentError, save_attachment
+from cairn.auth import Actor, actor_for_token, bearer_from_header
+from cairn.config import get_settings
+from cairn.db import SessionLocal, begin_write, next_number, utcnow
+from cairn.enums import (
+    DatasetRole,
+    DecisionStatus,
+    DocKind,
+    Effort,
+    FindingStatus,
+    IdeaStatus,
+    IssueKind,
+    IssueStatus,
+    PaperStatus,
+    PointerKind,
+    Priority,
+    ReactionKind,
+    Rel,
+    Risk,
+    RunStatus,
+    Severity,
+    Stage,
+    StepStatus,
+    TaskStatus,
+    ThreadCategory,
 )
+from cairn.events import record_event
+from cairn.links import LinkError, Ref, links_of
+from cairn.links import add_link as _add_link
+from cairn.links import impact as _impact
+from cairn.models import (
+    Annotation,
+    Board,
+    BoardNote,
+    Comment,
+    Dataset,
+    Decision,
+    Doc,
+    DocVersion,
+    Event,
+    Finding,
+    Follow,
+    Idea,
+    IdeaVote,
+    Issue,
+    Location,
+    Meeting,
+    Membership,
+    Notification,
+    Paper,
+    Pointer,
+    Post,
+    Project,
+    Reaction,
+    Run,
+    Step,
+    Suggestion,
+    Task,
+    Thread,
+)
+from cairn.permissions import project_role, require_project_role
+from cairn.schemas.ideas import NoteIn
+from cairn.wikilinks import WIKILINK_NOTE, parse_wikilinks, resolve_wikilink
+
+log = logging.getLogger(__name__)
+
+SERVER_NAME = "cairn"
+
+INSTRUCTIONS = """\
+Cairn is a shared space where a research team and their AI agents think, talk and work together.
+You act for a person; everything you do is shown as "<agent> (for <person>)" and kept in the
+project log.
+
+Start with list_projects and get_project_state. While you work:
+- log each meaningful step with log_step (what / why / how; link inputs and outputs), or use
+  start_step + finish_step for long jobs;
+- report problems with report_issue, record choices with record_decision, share results with
+  share_result, and propose ideas with propose_idea;
+- refer to things as "type:key", for example "dataset:era5-hourly", "issue:12", "run:<id>".
+Read the cairn://guide resource for details.
+"""
+
+GUIDE = """\
+# How to work in Cairn (guide for agents)
+
+Cairn is the shared memory of a research project. People and agents use it to brainstorm ideas,
+discuss, share results, plan work and keep a clear trail of what was done, **why and how**.
+Data never lives in Cairn: only metadata and pointers to where the data is.
+
+## 1. Get your bearings
+
+1. `list_projects` - find the project slug.
+2. `get_project_state(project)` - open issues, tasks, recent steps, decisions, ideas.
+3. `search(query, project)` and `get_entity(project, ref)` - read before you write.
+
+## 2. Refer to things with refs
+
+A ref is `"type:key"`. The key is the id, or the number for issues, tasks, decisions, ideas and
+discussions (`"issue:12"`, `"task:3"`), or the slug for datasets and docs (`"dataset:era5"`).
+Types: dataset, pointer, issue, annotation, step, run, finding (a result), decision, task,
+meeting, doc, comment, paper, suggestion, idea, board, note, thread (a discussion), post.
+In Markdown text, write `[[issue:12]]` or `[[Doc title]]` to link.
+
+## 3. Log steps well
+
+A step is one meaningful piece of work (download data, clean it, train, evaluate, write).
+
+- **title (what)**: short and concrete. "Regrid ERA5 to 1 km", not "work on data".
+- **why**: the reason. What question does it answer, what problem does it fix? This is the
+  most important field: commands can be recovered, reasons cannot.
+- **how**: method, key parameters, anything surprising. Markdown is fine.
+- **command / cwd / git_repo / git_commit**: the facts to rerun it.
+- **inputs / outputs**: refs of what it used and what it produced. This builds the lineage
+  graph and the impact view ("what does this data bug break?").
+- **stage**: data, design, code, train, eval, write, submit, review, release or other.
+
+Use `log_step` when the work is done. For long jobs use `start_step`, then `finish_step` with
+the status (done / failed / abandoned) and the outputs. Failed steps are worth logging too.
+
+## 4. Other things you can do
+
+- Data: `add_dataset`, `add_pointer` (where the files are), `annotate`.
+- Problems: `report_issue` (say what it affects), `update_issue`, `impact`.
+- Runs and results: `register_run` (say why it exists), `log_finding`, `share_result`.
+- Work: `create_task`, `claim_task`, `update_task`, `record_decision`, `create_meeting_notes`.
+- Think: `propose_idea`, `critique_idea`, `vote_idea`, `list_ideas`, `add_board_note`.
+- Talk: `start_thread`, `reply_thread`, `add_comment`, `react`, `follow`, `get_notifications`.
+- Literature: `search_papers`, `add_paper`, `suggest_paper`, `add_paper_note`.
+- Docs: `read_doc`, `append_to_doc`.
+
+## 5. Good manners
+
+- Write for the next person: simple, clear English; short summaries.
+- Do not invent facts. If you are not sure, say so, or ask in a discussion.
+- Never paste secrets, tokens, passwords or personal data.
+- Do not upload data. Use pointers to say where the data is.
+"""
+
+LOG_MY_WORK = """\
+You are working in the Cairn project "{project}". Keep a clear trail of your work there, using the
+Cairn MCP tools, so the team (and the next agent) can follow it.
+
+1. First call get_project_state(project="{project}") and read the open issues and tasks.
+   If a task matches what you will do, call claim_task.
+2. For each meaningful step, call log_step with: title (what), why (the reason - the most
+   important field), how (method and key parameters), stage, command, git_repo / git_commit if
+   known, and inputs / outputs as refs ("dataset:...", "run:...").
+   For long jobs use start_step now and finish_step when it ends (also when it fails).
+3. When you find a problem in data or code, call report_issue and say what it affects.
+4. When you train or evaluate, call register_run with the intent, config and metrics.
+5. When you get a result worth sharing, call share_result with the claim and the evidence refs.
+6. When you make or follow a choice that others should know about, call record_decision.
+7. At the end, give the person a short summary with links to what you logged.
+{extra}"""
+
+
+# --------------------------------------------------------------------------- tool registry
+
+
+class _ToolSpec:
+    def __init__(
+        self, fn: Callable[..., dict[str, Any]], write: bool | Callable[..., bool], title: str
+    ):
+        self.fn = fn
+        self.write = write
+        self.title = title
+
+
+TOOLS: dict[str, _ToolSpec] = {}
+
+
+def tool(*, write: bool | Callable[..., bool], title: str) -> Callable:
+    """Register a tool function `fn(db, actor, **params) -> dict`."""
+
+    def deco(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        TOOLS[fn.__name__] = _ToolSpec(fn, write, title)
+        return fn
+
+    return deco
+
+
+class CairnToolError(ToolError):
+    """A clear error message for the agent."""
+
+
+def run_tool(tool_name: str, raw_token: str | None, /, **params: Any) -> dict[str, Any]:
+    """Run one tool synchronously with its own database session (used by the MCP wrapper and by
+    tests). Raises CairnToolError with a clear message on any expected failure."""
+    spec = TOOLS[tool_name]
+    write = spec.write(**params) if callable(spec.write) else spec.write
+    if not raw_token:
+        raise CairnToolError(
+            "Missing API token. Send the header 'Authorization: Bearer cairn_...'."
+        )
+    db = SessionLocal()
+    try:
+        if write:
+            begin_write(db)
+        actor = actor_for_token(db, raw_token, touch="session" if write else "separate")
+        if actor is None:
+            raise CairnToolError("Invalid or revoked API token.")
+        result = spec.fn(db, actor, **params)
+        db.commit()
+        return result
+    except HTTPException as e:
+        db.rollback()
+        raise CairnToolError(str(e.detail)) from None
+    except (LinkError, AttachmentError, ValueError) as e:
+        db.rollback()
+        raise CairnToolError(str(e)) from None
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
+    sig = inspect.signature(spec.fn, eval_str=True)
+    params = list(sig.parameters.values())[2:]  # drop db, actor
+
+    async def wrapper(ctx: Context, **kwargs: Any) -> dict[str, Any]:
+        request = getattr(ctx.request_context, "request", None)
+        header = request.headers.get("authorization") if request is not None else None
+        raw = bearer_from_header(header)
+        return await anyio.to_thread.run_sync(lambda: run_tool(name, raw, **kwargs))
+
+    ctx_param = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)
+    wrapper.__signature__ = sig.replace(  # type: ignore[attr-defined]
+        parameters=params + [ctx_param], return_annotation=dict[str, Any]
+    )
+    wrapper.__annotations__ = {p.name: p.annotation for p in params} | {
+        "ctx": Context,
+        "return": dict[str, Any],
+    }
+    wrapper.__name__ = name
+    wrapper.__qualname__ = name
+    wrapper.__doc__ = inspect.cleandoc(spec.fn.__doc__ or "")
+    write = spec.write
+    read_only = write is False
+    mcp.add_tool(
+        wrapper,
+        name=name,
+        title=spec.title,
+        description=wrapper.__doc__,
+        annotations=ToolAnnotations(
+            title=spec.title, readOnlyHint=read_only, destructiveHint=False, openWorldHint=False
+        ),
+        structured_output=True,
+    )
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _base_url() -> str:
+    return get_settings().base_url.rstrip("/")
+
+
+def _abs(path: str) -> str:
+    return f"{_base_url()}{path}" if path.startswith("/") else path
+
+
+def _project(db: Session, actor: Actor, slug: str, role: str = "viewer") -> Project:
+    return require_project_role(db, (slug or "").strip(), actor, role)
+
+
+def _require_member_writer(db: Session, project: Project, actor: Actor, what: str) -> None:
+    if not actor.can_write:
+        raise CairnToolError("This token is read-only")
+    if project_role(db, project, actor) is None:
+        raise CairnToolError(f"Only project members can {what}")
+
+
+def _iso(value: Any) -> Any:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def _info(
+    db: Session, project: Project, entity_type: str, row: Any, **extra: Any
+) -> dict[str, Any]:
+    """{type, id, ref, title, url (absolute), number?, status?} + extra."""
+    info = entities.info_for(db, project.slug, entity_type, row)
+    out: dict[str, Any] = {
+        "type": entity_type,
+        "id": row.id,
+        "ref": f"{entity_type}:{info.number if info.number is not None else row.id}",
+        "title": info.title,
+        "url": _abs(info.url),
+    }
+    if info.number is not None:
+        out["number"] = info.number
+    if info.status:
+        out["status"] = info.status
+    if info.stage:
+        out["stage"] = info.stage
+    out.update(extra)
+    return out
+
+
+def _actor_out(row: Any) -> dict[str, Any]:
+    created = getattr(row, "created_by", None)
+    return created or {"user": None, "agent": None}
+
+
+def _row_dict(row: Any, skip: tuple[str, ...] = ()) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for col in row.__table__.columns:
+        if col.key in skip or col.key in ("storage_path",):
+            continue
+        out[col.key] = _iso(getattr(row, col.key))
+    if hasattr(row, "created_by"):
+        out["created_by"] = row.created_by
+    return out
+
+
+_REF = re.compile(r"^\s*([a-z_]+)\s*:\s*(.+?)\s*$")
+
+
+def _parse_ref(ref: str) -> tuple[str, str]:
+    m = _REF.match(ref or "")
+    if not m or m.group(1) not in entities.REGISTRY:
+        raise CairnToolError(
+            f"Bad ref {ref!r}. Use 'type:key', for example 'dataset:era5', 'issue:12' or "
+            f"'run:<id>'. Types: {', '.join(t for t in entities.REGISTRY if t != 'project')}."
+        )
+    key = m.group(2).lstrip("#")
+    return m.group(1), key
+
+
+def _resolve(db: Session, project: Project, ref: str) -> tuple[str, Any]:
+    entity_type, key = _parse_ref(ref)
+    row = entities.get_entity(db, project.id, entity_type, key)
+    if row is None:
+        raise CairnToolError(f"Not found in project {project.slug}: {ref}")
+    return entity_type, row
+
+
+def _resolve_many(db: Session, project: Project, refs: list[str] | None) -> list[tuple[str, Any]]:
+    return [_resolve(db, project, r) for r in (refs or [])]
+
+
+def _get(db: Session, project: Project, entity_type: str, key: str | int) -> Any:
+    """Find an entity by id, number or slug; accepts 'type:key' too."""
+    key = str(key).strip()
+    if ":" in key and key.split(":", 1)[0] == entity_type:
+        key = key.split(":", 1)[1]
+    row = entities.get_entity(db, project.id, entity_type, key.lstrip("#"))
+    if row is None:
+        label = "result" if entity_type == "finding" else entity_type
+        raise CairnToolError(f"No {label} {key!r} in project {project.slug}")
+    return row
+
+
+def _dt(value: str | None, name: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise CairnToolError(
+            f"Bad {name}: use an ISO date/time like 2026-05-01T14:30:00Z"
+        ) from None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _date(value: str | None, name: str) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        raise CairnToolError(f"Bad {name}: use a date like 2026-05-01") from None
+
+
+def _required(value: str | None, name: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise CairnToolError(f"Please give {name}.")
+    return value
+
+
+def _limit(value: int, top: int = 200) -> int:
+    return max(1, min(int(value or 1), top))
+
+
+def _short(text: str | None, n: int = 80) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return (s or "item")[:80].strip("-")
+
+
+def _unique_slug(db: Session, model: Any, project_id: str, base: str) -> str:
+    slug, n = base, 2
+    while db.scalar(select(model.id).where(model.project_id == project_id, model.slug == slug)):
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+def _index(db: Session, project: Project, entity_type: str, row: Any, body: str = "") -> None:
+    search_service.index_entity(
+        db, project.id, entity_type, row.id, entities.entity_title(entity_type, row), body
+    )
+
+
+def _link(
+    db: Session,
+    project: Project,
+    actor: Actor,
+    src: tuple[str, str],
+    rel: str,
+    dst: tuple[str, str],
+    note: str = "",
+) -> None:
+    """Add a link without its own event (the caller's event describes it)."""
+    if src == dst:
+        return
+    _add_link(db, project.id, actor, src, rel, dst, note, record=False)
+
+
+def _mentions(
+    db: Session, project: Project, actor: Actor, src: tuple[str, str], text: str
+) -> list[str]:
+    """Turn wikilinks in `text` into `mentions` links (add only). Same syntax as the web and the
+    routers (cairn.wikilinks): [[Title]], [[issue:12]], [[task:#5]], [[result:...]], labels. Returns
+    the refs. Links carry note="wikilink", so a later full re-sync by the module keeps them in line.
+    """
+    found: list[str] = []
+    for ref in parse_wikilinks(text or ""):
+        hit = resolve_wikilink(db, project.id, ref)
+        if hit is None:
+            continue
+        t, row = hit
+        if (t, row.id) == tuple(src):
+            continue
+        _link(db, project, actor, src, "mentions", (t, row.id), WIKILINK_NOTE)
+        found.append(f"{t}:{row.id}")
+    return found
+
+
+def _signature(actor: Actor) -> str:
+    return f"{actor.display}, {utcnow().strftime('%Y-%m-%d %H:%M')} UTC"
+
+
+# --------------------------------------------------------------------------- who / projects
+
+
+@tool(write=False, title="Check the connection")
+def ping(db: Session, actor: Actor) -> dict[str, Any]:
+    """Check that the Cairn MCP server is reachable and your token works."""
+    return {"ok": True, "server": SERVER_NAME, "you": actor.display}
+
+
+@tool(write=False, title="Who am I")
+def whoami(db: Session, actor: Actor) -> dict[str, Any]:
+    """Who you act as: your agent, the person you act for, and your token scopes."""
+    return {
+        "display": actor.display,
+        "user": {"id": actor.user.id, "name": actor.user.name} if actor.user else None,
+        "agent": {"id": actor.agent.id, "name": actor.agent.name, "kind": actor.agent.kind}
+        if actor.agent
+        else None,
+        "scopes": sorted(actor.scopes),
+        "can_write": actor.can_write,
+        "base_url": _base_url(),
+    }
+
+
+@tool(write=False, title="List projects")
+def list_projects(db: Session, actor: Actor, include_public: bool = False) -> dict[str, Any]:
+    """List the projects you are a member of (with your role).
+
+    Args:
+        include_public: also list public projects you are not a member of (read-only for you).
+    """
+    roles = dict(
+        db.execute(
+            select(Membership.project_id, Membership.role).where(
+                Membership.user_id == actor.user_id
+            )
+        ).all()
+    )
+    stmt = select(Project)
+    stmt = (
+        stmt.where(or_(Project.id.in_(list(roles)), Project.visibility == "public"))
+        if include_public
+        else stmt.where(Project.id.in_(list(roles)))
+    )
+    items = []
+    for p in db.scalars(stmt.order_by(Project.name)):
+        role = roles.get(p.id)
+        items.append(
+            {
+                "slug": p.slug,
+                "name": p.name,
+                "description": _short(p.description, 200),
+                "visibility": p.visibility,
+                "role": role,
+                "can_write": bool(role in ("owner", "editor") and actor.can_write),
+                "url": _abs(f"/p/{p.slug}"),
+            }
+        )
+    return {"items": items, "total": len(items)}
+
+
+@tool(write=False, title="Project state")
+def get_project_state(db: Session, actor: Actor, project: str) -> dict[str, Any]:
+    """A short summary of a project to start work: "start here" notes, open issues, tasks by
+    status (and tasks assigned to you), recent steps, recent decisions, active ideas, open
+    discussions, recent results and pending paper suggestions.
+
+    Args:
+        project: the project slug (see list_projects).
+    """
+    p = _project(db, actor, project)
+    pid = p.id
+    open_issues = list(
+        db.scalars(
+            select(Issue)
+            .where(Issue.project_id == pid, Issue.status.in_(("open", "confirmed")))
+            .order_by(Issue.number.desc())
+            .limit(10)
+        )
+    )
+    by_status = dict(
+        db.execute(
+            select(Task.status, func.count()).where(Task.project_id == pid).group_by(Task.status)
+        ).all()
+    )
+    mine = select(Task).where(Task.project_id == pid, Task.status != "done")
+    mine = (
+        mine.where(Task.assignee_agent_id == actor.agent_id)
+        if actor.agent_id
+        else mine.where(Task.assignee_user_id == actor.user_id)
+    )
+    my_tasks = list(db.scalars(mine.order_by(Task.position).limit(10)))
+    active_tasks = list(
+        db.scalars(
+            select(Task)
+            .where(Task.project_id == pid, Task.status.in_(("doing", "review")))
+            .order_by(Task.position)
+            .limit(10)
+        )
+    )
+    steps = list(
+        db.scalars(
+            select(Step).where(Step.project_id == pid).order_by(Step.created_at.desc()).limit(10)
+        )
+    )
+    decisions = list(
+        db.scalars(
+            select(Decision)
+            .where(Decision.project_id == pid)
+            .order_by(Decision.number.desc())
+            .limit(5)
+        )
+    )
+    ideas = list(
+        db.scalars(
+            select(Idea)
+            .where(Idea.project_id == pid, Idea.status.notin_(("rejected", "parked", "validated")))
+            .order_by(Idea.score.desc(), Idea.number.desc())
+            .limit(5)
+        )
+    )
+    threads = list(
+        db.scalars(
+            select(Thread)
+            .where(Thread.project_id == pid, Thread.status.in_(("open", "answered")))
+            .order_by(Thread.pinned.desc(), Thread.updated_at.desc())
+            .limit(5)
+        )
+    )
+    results = list(
+        db.scalars(
+            select(Finding)
+            .where(Finding.project_id == pid, Finding.status != "retracted")
+            .order_by(Finding.created_at.desc())
+            .limit(5)
+        )
+    )
+    pending = select(Suggestion).where(Suggestion.project_id == pid, Suggestion.status == "pending")
+    n_pending = db.scalar(select(func.count()).select_from(pending.subquery())) or 0
+    suggestions = list(db.scalars(pending.order_by(Suggestion.created_at.desc()).limit(5)))
+
+    def brief(t: str, rows: list[Any], **fields: Callable[[Any], Any]) -> list[dict[str, Any]]:
+        return [_info(db, p, t, r, **{k: f(r) for k, f in fields.items()}) for r in rows]
+
+    return {
+        "project": {
+            "slug": p.slug,
+            "name": p.name,
+            "description": p.description,
+            "visibility": p.visibility,
+            "your_role": project_role(db, p, actor),
+            "url": _abs(f"/p/{p.slug}"),
+        },
+        "start_here": p.start_here,
+        "open_issues": brief(
+            "issue", open_issues, severity=lambda r: r.severity, kind=lambda r: r.kind
+        ),
+        "tasks_by_status": {
+            s: by_status.get(s, 0) for s in ("backlog", "todo", "doing", "review", "done")
+        },
+        "your_tasks": brief("task", my_tasks, priority=lambda r: r.priority),
+        "active_tasks": brief("task", active_tasks, priority=lambda r: r.priority),
+        "recent_steps": brief(
+            "step",
+            steps,
+            why=lambda r: _short(r.why, 160),
+            by=_actor_out,
+            at=lambda r: _iso(r.created_at),
+        ),
+        "recent_decisions": brief(
+            "decision", decisions, decision=lambda r: _short(r.decision, 200)
+        ),
+        "active_ideas": brief("idea", ideas, score=lambda r: r.score),
+        "open_discussions": brief("thread", threads, category=lambda r: r.category),
+        "recent_results": brief("finding", results, by=_actor_out),
+        "pending_paper_suggestions": {
+            "total": n_pending,
+            "items": brief("suggestion", suggestions, reason=lambda r: _short(r.reason, 160)),
+        },
+    }
+
+
+# --------------------------------------------------------------------------- read
+
+
+@tool(write=False, title="Search")
+def search(
+    db: Session,
+    actor: Actor,
+    query: str,
+    project: str | None = None,
+    types: list[str] | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Full-text search over everything in a project (or in all your projects).
+
+    Args:
+        query: search words; every word must match (prefix match).
+        project: a project slug; leave empty to search all projects you are a member of.
+        types: only these entity types, for example ["dataset", "issue", "step"].
+        limit: maximum number of hits (1-100).
+    """
+    if project:
+        projects = {p.id: p for p in [_project(db, actor, project)]}
+    else:
+        ids = select(Membership.project_id).where(Membership.user_id == actor.user_id)
+        projects = {p.id: p for p in db.scalars(select(Project).where(Project.id.in_(ids)))}
+    bad = [t for t in types or [] if t not in entities.REGISTRY]
+    if bad:
+        raise CairnToolError(f"Unknown types: {', '.join(bad)}")
+    hits, total = search_service.search(
+        db, list(projects), query, entity_types=types or None, limit=_limit(limit, 100)
+    )
+    resolved: dict[tuple[str, str], entities.EntityInfo] = {}
+    for pid, p in projects.items():
+        refs = [(h.entity_type, h.entity_id) for h in hits if h.project_id == pid]
+        if refs:
+            resolved.update(entities.resolve_many(db, p, refs))
+    items = []
+    for h in hits:
+        info = resolved.get((h.entity_type, h.entity_id))
+        if info is None:
+            continue
+        items.append(
+            {
+                "type": h.entity_type,
+                "id": h.entity_id,
+                "ref": f"{h.entity_type}:{info.number if info.number is not None else h.entity_id}",
+                "title": info.title,
+                "snippet": h.snippet,
+                "project": projects[h.project_id].slug,
+                "url": _abs(info.url),
+            }
+        )
+    return {"items": items, "total": total}
+
+
+@tool(write=False, title="Get an entity")
+def get_entity(
+    db: Session, actor: Actor, project: str, ref: str, include_links: bool = True
+) -> dict[str, Any]:
+    """Read one thing in full: all its fields, plus its links (inputs, outputs, evidence,
+    mentions...) and the number of comments.
+
+    Args:
+        project: the project slug.
+        ref: "type:key", for example "dataset:era5", "issue:12", "step:<id>", "doc:Methods".
+        include_links: also return incoming and outgoing links.
+    """
+    p = _project(db, actor, project)
+    entity_type, row = _resolve(db, p, ref)
+    out = _info(db, p, entity_type, row)
+    out["fields"] = _row_dict(row, skip=("password_hash",))
+    out["comment_count"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Comment)
+            .where(
+                Comment.project_id == p.id,
+                Comment.target_type == entity_type,
+                Comment.target_id == row.id,
+            )
+        )
+        or 0
+    )
+    if include_links:
+        lk = links_of(db, Ref(entity_type, row.id))
+        refs = [(link.dst_type, link.dst_id) for link in lk["outgoing"]] + [
+            (link.src_type, link.src_id) for link in lk["incoming"]
+        ]
+        infos = entities.resolve_many(db, p, refs)
+
+        def side(t: str, i: str) -> dict[str, Any]:
+            info = infos.get((t, i))
+            return {
+                "type": t,
+                "id": i,
+                "title": info.title if info else "(deleted)",
+                "url": _abs(info.url) if info else None,
+            }
+
+        out["links"] = {
+            "outgoing": [
+                {"rel": link.rel, "to": side(link.dst_type, link.dst_id), "note": link.note}
+                for link in lk["outgoing"]
+            ],
+            "incoming": [
+                {"rel": link.rel, "from": side(link.src_type, link.src_id), "note": link.note}
+                for link in lk["incoming"]
+            ],
+        }
+    return out
+
+
+def _event_out(db: Session, p: Project, ev: Event) -> dict[str, Any]:
+    return {
+        "seq": ev.seq,
+        "ts": _iso(ev.ts),
+        "kind": ev.kind,
+        "summary": ev.summary,
+        "entity": f"{ev.entity_type}:{ev.entity_id}",
+        "stage": ev.stage,
+        "actor": ev.actor,
+    }
+
+
+@tool(write=False, title="Read the project log")
+def read_log(
+    db: Session,
+    actor: Actor,
+    project: str,
+    what: Literal["events", "steps"] = "events",
+    kinds: list[str] | None = None,
+    entity: str | None = None,
+    stage: Stage | None = None,
+    actor_kind: Literal["user", "agent"] | None = None,
+    mine: bool = False,
+    since: str | None = None,
+    step_status: StepStatus | None = None,
+    q: str | None = None,
+    limit: int = 30,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Read the project log, newest first: every change (events) or only the logged steps.
+
+    Args:
+        project: the project slug.
+        what: "events" (all changes, e.g. issue.opened, task.moved) or "steps" (logged work).
+        kinds: events only: event kinds or prefixes, e.g. ["issue.", "step.logged"].
+        entity: events only: only events about this ref, e.g. "dataset:era5".
+        stage: only this lifecycle stage.
+        actor_kind: only people ("user") or only agents ("agent").
+        mine: only what you (this agent, or you as a person) did.
+        since: only after this ISO date/time.
+        step_status: steps only: planned, running, done, failed or abandoned.
+        q: text filter (event summary, or step title/why).
+        limit: 1-200. offset: for paging.
+    """
+    p = _project(db, actor, project)
+    since_dt = _dt(since, "since")
+    lim, off = _limit(limit), max(0, offset)
+    if what == "steps":
+        stmt = select(Step).where(Step.project_id == p.id)
+        if stage:
+            stmt = stmt.where(Step.stage == stage)
+        if step_status:
+            stmt = stmt.where(Step.status == step_status)
+        if since_dt:
+            stmt = stmt.where(Step.created_at >= since_dt)
+        if q:
+            stmt = stmt.where(or_(Step.title.ilike(f"%{q}%"), Step.why.ilike(f"%{q}%")))
+        if actor_kind == "agent":
+            stmt = stmt.where(Step.created_by_agent_id.is_not(None))
+        elif actor_kind == "user":
+            stmt = stmt.where(Step.created_by_agent_id.is_(None))
+        if mine:
+            stmt = (
+                stmt.where(Step.created_by_agent_id == actor.agent_id)
+                if actor.agent_id
+                else stmt.where(
+                    Step.created_by_user_id == actor.user_id, Step.created_by_agent_id.is_(None)
+                )
+            )
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        rows = db.scalars(stmt.order_by(Step.created_at.desc()).limit(lim).offset(off))
+        items = [
+            _info(
+                db,
+                p,
+                "step",
+                s,
+                why=s.why,
+                how=_short(s.how, 400),
+                command=s.command,
+                started_at=_iso(s.started_at),
+                ended_at=_iso(s.ended_at),
+                by=s.created_by,
+                at=_iso(s.created_at),
+            )
+            for s in rows
+        ]
+        return {"items": items, "total": total}
+
+    stmt = select(Event).where(Event.project_id == p.id)
+    if kinds:
+        stmt = stmt.where(
+            or_(
+                *[
+                    Event.kind.startswith(k.rstrip("*"))
+                    if k.endswith((".", "*"))
+                    else Event.kind == k
+                    for k in kinds
+                ]
+            )
+        )
+    if entity:
+        t, row = _resolve(db, p, entity)
+        stmt = stmt.where(Event.entity_type == t, Event.entity_id == row.id)
+    if stage:
+        stmt = stmt.where(Event.stage == stage)
+    if actor_kind == "agent":
+        stmt = stmt.where(Event.actor_agent_id.is_not(None))
+    elif actor_kind == "user":
+        stmt = stmt.where(Event.actor_agent_id.is_(None))
+    if mine:
+        stmt = (
+            stmt.where(Event.actor_agent_id == actor.agent_id)
+            if actor.agent_id
+            else stmt.where(Event.actor_user_id == actor.user_id, Event.actor_agent_id.is_(None))
+        )
+    if since_dt:
+        stmt = stmt.where(Event.ts >= since_dt)
+    if q:
+        stmt = stmt.where(Event.summary.ilike(f"%{q}%"))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(Event.seq.desc()).limit(lim).offset(off))
+    return {"items": [_event_out(db, p, ev) for ev in rows], "total": total}
+
+
+# --------------------------------------------------------------------------- steps
+
+
+def _step_index(db: Session, p: Project, s: Step) -> None:
+    _index(db, p, "step", s, "\n".join(x for x in (s.why, s.how, s.command) if x))
+
+
+def _new_step(
+    db: Session,
+    actor: Actor,
+    p: Project,
+    *,
+    title: str,
+    why: str,
+    how: str,
+    stage: str,
+    status: str,
+    inputs: list[str] | None,
+    outputs: list[str] | None,
+    command: str,
+    cwd: str,
+    git_repo: str,
+    git_commit: str,
+    env: dict[str, Any] | None,
+    exit_code: int | None,
+    started_at: datetime | None,
+    ended_at: datetime | None,
+    run: str | None,
+    fixes: list[str] | None,
+) -> tuple[Step, list[str], list[str]]:
+    ins = _resolve_many(db, p, inputs)
+    outs = _resolve_many(db, p, outputs)
+    fixed = _resolve_many(db, p, fixes)
+    for t, _row in fixed:
+        if t != "issue":
+            raise CairnToolError("fixes must be issue refs, e.g. 'issue:12'")
+    run_row = _get(db, p, "run", run) if run else None
+    step = Step(
+        project_id=p.id,
+        stage=stage,
+        title=title,
+        why=why,
+        how=how or "",
+        command=command or "",
+        cwd=cwd or "",
+        git_repo=git_repo or "",
+        git_commit=git_commit or "",
+        env=env or {},
+        status=status,
+        started_at=started_at,
+        ended_at=ended_at,
+        exit_code=exit_code,
+        run_id=run_row.id if run_row else None,
+        source="mcp",
+        **actor.creator_fields(),
+    )
+    db.add(step)
+    db.flush()
+    for t, row in ins:
+        _link(db, p, actor, ("step", step.id), "derived_from", (t, row.id))
+    for t, row in outs:
+        _link(db, p, actor, (t, row.id), "produced_by", ("step", step.id))
+    for _t, row in fixed:
+        _link(db, p, actor, ("step", step.id), "fixes", ("issue", row.id))
+    if run_row is not None:
+        _link(db, p, actor, ("step", step.id), "relates", ("run", run_row.id))
+    _mentions(db, p, actor, ("step", step.id), f"{why}\n{how}")
+    return (
+        step,
+        [f"{t}:{r.id}" for t, r in ins],
+        [f"{t}:{r.id}" for t, r in outs],
+    )
+
+
+@tool(write=True, title="Log a step")
+def log_step(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    why: str,
+    how: str = "",
+    stage: Stage = "other",
+    inputs: list[str] | None = None,
+    outputs: list[str] | None = None,
+    command: str = "",
+    cwd: str = "",
+    git_repo: str = "",
+    git_commit: str = "",
+    env: dict[str, Any] | None = None,
+    status: Literal["done", "failed", "abandoned"] = "done",
+    exit_code: int | None = None,
+    started_at: str | None = None,
+    ended_at: str | None = None,
+    run: str | None = None,
+    fixes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Log one finished piece of work: what you did, WHY, and how, with its inputs and outputs.
+
+    Args:
+        project: the project slug.
+        title: what you did, short and concrete ("Regrid ERA5 to 1 km").
+        why: the reason: what question it answers or what problem it fixes. Required.
+        how: method, key parameters, surprises (Markdown).
+        stage: data, design, code, train, eval, write, submit, review, release or other.
+        inputs: refs this step used, e.g. ["dataset:era5", "run:<id>"] (lineage: derived_from).
+        outputs: refs this step produced (lineage: produced_by).
+        command, cwd, git_repo, git_commit, env: facts to rerun it (no secrets in env!).
+        status: done, failed or abandoned.
+        exit_code, started_at, ended_at: optional facts (ISO date/time).
+        run: the run this step belongs to (run id or "run:<id>").
+        fixes: issue refs this step fixes, e.g. ["issue:12"].
+    """
+    p = _project(db, actor, project, "editor")
+    started = _dt(started_at, "started_at")
+    ended = _dt(ended_at, "ended_at") or utcnow()
+    step, ins, outs = _new_step(
+        db,
+        actor,
+        p,
+        title=_required(title, "a title (what you did)"),
+        why=_required(why, "the why (the reason for this step)"),
+        how=how,
+        stage=stage,
+        status=status,
+        inputs=inputs,
+        outputs=outputs,
+        command=command,
+        cwd=cwd,
+        git_repo=git_repo,
+        git_commit=git_commit,
+        env=env,
+        exit_code=exit_code,
+        started_at=started,
+        ended_at=ended,
+        run=run,
+        fixes=fixes,
+    )
+    record_event(
+        db,
+        p.id,
+        actor,
+        "step.logged",
+        "step",
+        step.id,
+        f'Logged step "{_short(step.title)}"',
+        {"stage": stage, "status": status, "inputs": ins, "outputs": outs, "source": "mcp"},
+    )
+    _step_index(db, p, step)
+    return _info(db, p, "step", step, inputs=ins, outputs=outs)
+
+
+@tool(write=True, title="Start a step")
+def start_step(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    why: str,
+    how: str = "",
+    stage: Stage = "other",
+    inputs: list[str] | None = None,
+    command: str = "",
+    cwd: str = "",
+    git_repo: str = "",
+    git_commit: str = "",
+    run: str | None = None,
+) -> dict[str, Any]:
+    """Start a long step (status "running"). Call finish_step with its id when it ends.
+
+    Args:
+        project: the project slug.
+        title: what you are doing. why: the reason (required). how: method (Markdown).
+        stage: lifecycle stage. inputs: refs it uses. command, cwd, git_repo, git_commit: facts.
+        run: the run this step belongs to.
+    """
+    p = _project(db, actor, project, "editor")
+    step, ins, _outs = _new_step(
+        db,
+        actor,
+        p,
+        title=_required(title, "a title (what you are doing)"),
+        why=_required(why, "the why (the reason for this step)"),
+        how=how,
+        stage=stage,
+        status="running",
+        inputs=inputs,
+        outputs=None,
+        command=command,
+        cwd=cwd,
+        git_repo=git_repo,
+        git_commit=git_commit,
+        env=None,
+        exit_code=None,
+        started_at=utcnow(),
+        ended_at=None,
+        run=run,
+        fixes=None,
+    )
+    record_event(
+        db,
+        p.id,
+        actor,
+        "step.started",
+        "step",
+        step.id,
+        f'Started step "{_short(step.title)}"',
+        {"stage": stage, "inputs": ins, "source": "mcp"},
+    )
+    _step_index(db, p, step)
+    return _info(db, p, "step", step, inputs=ins, hint="Call finish_step with this id when done.")
+
+
+@tool(write=True, title="Finish a step")
+def finish_step(
+    db: Session,
+    actor: Actor,
+    project: str,
+    step: str,
+    status: Literal["done", "failed", "abandoned"] = "done",
+    outputs: list[str] | None = None,
+    how: str = "",
+    exit_code: int | None = None,
+    fixes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Finish a step started with start_step: set its status, outputs and end time.
+
+    Args:
+        project: the project slug.
+        step: the step id (from start_step) or "step:<id>".
+        status: done, failed or abandoned.
+        outputs: refs the step produced.
+        how: text to add to the step's "how" (results, what went wrong).
+        exit_code: the command's exit code, if any.
+        fixes: issue refs this step fixes.
+    """
+    p = _project(db, actor, project, "editor")
+    row: Step = _get(db, p, "step", step)
+    outs = _resolve_many(db, p, outputs)
+    fixed = _resolve_many(db, p, fixes)
+    row.status = status
+    row.ended_at = utcnow()
+    if exit_code is not None:
+        row.exit_code = exit_code
+    if how.strip():
+        row.how = f"{row.how.rstrip()}\n\n{how.strip()}".strip()
+    for t, r in outs:
+        _link(db, p, actor, (t, r.id), "produced_by", ("step", row.id))
+    for t, r in fixed:
+        if t != "issue":
+            raise CairnToolError("fixes must be issue refs, e.g. 'issue:12'")
+        _link(db, p, actor, ("step", row.id), "fixes", ("issue", r.id))
+    record_event(
+        db,
+        p.id,
+        actor,
+        "step.finished",
+        "step",
+        row.id,
+        f'Finished step "{_short(row.title)}" ({status})',
+        {"stage": row.stage, "status": status, "outputs": [f"{t}:{r.id}" for t, r in outs]},
+    )
+    _step_index(db, p, row)
+    return _info(db, p, "step", row, outputs=[f"{t}:{r.id}" for t, r in outs])
+
+
+# --------------------------------------------------------------------------- data
+
+
+@tool(write=True, title="Report an issue")
+def report_issue(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str = "",
+    kind: IssueKind = "data_bug",
+    severity: Severity = "medium",
+    stage: Stage | None = None,
+    affects: list[str] | None = None,
+    workaround: str = "",
+) -> dict[str, Any]:
+    """Report a problem (data bug, code bug, erratum, question) and say what it affects, so the
+    team can see the impact.
+
+    Args:
+        project: the project slug.
+        title: one line. body: details, how to see it (Markdown).
+        kind: data_bug, code_bug, question, erratum or other.
+        severity: low, medium, high or critical.
+        stage: lifecycle stage where it shows.
+        affects: refs of what it affects, e.g. ["dataset:era5", "run:<id>"].
+        workaround: how to work around it for now (Markdown).
+    """
+    p = _project(db, actor, project, "editor")
+    targets = _resolve_many(db, p, affects)
+    issue = Issue(
+        project_id=p.id,
+        number=next_number(db, Issue, p.id),
+        title=_required(title, "a title"),
+        body=body or "",
+        kind=kind,
+        severity=severity,
+        status="open",
+        stage=stage,
+        workaround=workaround or "",
+        **actor.creator_fields(),
+    )
+    db.add(issue)
+    db.flush()
+    for t, r in targets:
+        _link(db, p, actor, ("issue", issue.id), "affects", (t, r.id))
+    _mentions(db, p, actor, ("issue", issue.id), body)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "issue.opened",
+        "issue",
+        issue.id,
+        f"Opened issue #{issue.number} {_short(issue.title)}",
+        {
+            "stage": stage,
+            "severity": severity,
+            "kind": kind,
+            "affects": [f"{t}:{r.id}" for t, r in targets],
+        },
+    )
+    _index(db, p, "issue", issue, f"{issue.body}\n{issue.workaround}")
+    return _info(db, p, "issue", issue, affects=[f"{t}:{r.id}" for t, r in targets])
+
+
+@tool(write=True, title="Update an issue")
+def update_issue(
+    db: Session,
+    actor: Actor,
+    project: str,
+    issue: str,
+    status: IssueStatus | None = None,
+    severity: Severity | None = None,
+    title: str | None = None,
+    note: str = "",
+    workaround: str | None = None,
+    add_affects: list[str] | None = None,
+    fixed_by: list[str] | None = None,
+) -> dict[str, Any]:
+    """Change an issue: status (open, confirmed, fixed, wontfix, closed), severity, workaround,
+    what it affects, and which step or run fixed it.
+
+    Args:
+        project: the project slug.
+        issue: the issue number ("12") or ref ("issue:12").
+        status, severity, title, workaround: new values (leave empty to keep).
+        note: text to add at the end of the issue body (signed with your name).
+        add_affects: more refs it affects.
+        fixed_by: step or run refs that fix it (adds a "fixes" link).
+    """
+    p = _project(db, actor, project, "editor")
+    row: Issue = _get(db, p, "issue", issue)
+    changes: dict[str, Any] = {}
+    old_status = row.status
+    for key, value in (
+        ("status", status),
+        ("severity", severity),
+        ("title", title),
+        ("workaround", workaround),
+    ):
+        if value is not None and value != getattr(row, key):
+            changes[key] = {"from": getattr(row, key), "to": value}
+            setattr(row, key, value)
+    if note.strip():
+        row.body = f"{row.body.rstrip()}\n\n---\n*{_signature(actor)}:* {note.strip()}".strip()
+        changes["note"] = True
+    added = _resolve_many(db, p, add_affects)
+    for t, r in added:
+        _link(db, p, actor, ("issue", row.id), "affects", (t, r.id))
+    fixers = _resolve_many(db, p, fixed_by)
+    for t, r in fixers:
+        if t not in ("step", "run"):
+            raise CairnToolError("fixed_by must be step or run refs")
+        _link(db, p, actor, (t, r.id), "fixes", ("issue", row.id))
+    if not changes and not added and not fixers:
+        raise CairnToolError("Nothing to change.")
+    resolved = status in ("fixed", "wontfix", "closed") and old_status != status
+    kind = "issue.resolved" if resolved else "issue.updated"
+    verb = (
+        f"Resolved issue #{row.number} as {status}" if resolved else f"Updated issue #{row.number}"
+    )
+    record_event(
+        db,
+        p.id,
+        actor,
+        kind,
+        "issue",
+        row.id,
+        f"{verb} {_short(row.title)}",
+        {
+            "stage": row.stage,
+            "changes": changes,
+            "affects_added": [f"{t}:{r.id}" for t, r in added],
+            "fixed_by": [f"{t}:{r.id}" for t, r in fixers],
+        },
+    )
+    _index(db, p, "issue", row, f"{row.body}\n{row.workaround}")
+    return _info(db, p, "issue", row, changes=changes)
+
+
+@tool(write=True, title="Annotate")
+def annotate(
+    db: Session,
+    actor: Actor,
+    project: str,
+    target: str,
+    body: str,
+    label: str = "",
+    selector: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Add an annotation to part of a dataset, pointer or run (e.g. bad samples, a region, a
+    column).
+
+    Args:
+        project: the project slug.
+        target: what you annotate, e.g. "dataset:era5" or "run:<id>".
+        body: the note (Markdown).
+        label: a short label, e.g. "cloud contamination".
+        selector: which part, e.g. {"samples": [3, 17]}, {"region": {"bbox": [5.9, 45.8, 10.5,
+            47.8]}, "time": ["2020-01-01", "2020-02-01"]} or {"column": "pp"}.
+    """
+    p = _project(db, actor, project, "editor")
+    t, target_row = _resolve(db, p, target)
+    ann = Annotation(
+        project_id=p.id,
+        target_type=t,
+        target_id=target_row.id,
+        selector=selector or {},
+        label=label or "",
+        body=_required(body, "the annotation text"),
+        **actor.creator_fields(),
+    )
+    db.add(ann)
+    db.flush()
+    record_event(
+        db,
+        p.id,
+        actor,
+        "annotation.added",
+        "annotation",
+        ann.id,
+        f"Annotated {entities.entity_title(t, target_row)}" + (f": {label}" if label else ""),
+        {"target": f"{t}:{target_row.id}", "target_type": t, "target_id": target_row.id},
+    )
+    _index(db, p, "annotation", ann, ann.body)
+    return _info(db, p, "annotation", ann, target=f"{t}:{target_row.id}")
+
+
+def _comment(
+    db: Session,
+    actor: Actor,
+    p: Project,
+    target: str,
+    body: str,
+    parent_id: str | None,
+    payload: dict[str, Any] | None = None,
+) -> Comment:
+    t, target_row = _resolve(db, p, target)
+    if t in ("comment",):
+        raise CairnToolError("To reply to a comment, comment on its target and give parent_id.")
+    if parent_id:
+        parent = db.get(Comment, parent_id)
+        if parent is None or parent.project_id != p.id or parent.target_id != target_row.id:
+            raise CairnToolError("parent_id is not a comment on this target")
+    c = Comment(
+        project_id=p.id,
+        target_type=t,
+        target_id=target_row.id,
+        parent_id=parent_id,
+        body=_required(body, "the comment text"),
+        **actor.creator_fields(),
+    )
+    db.add(c)
+    db.flush()
+    _mentions(db, p, actor, ("comment", c.id), body)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "comment.added",
+        "comment",
+        c.id,
+        f"Commented on {_short(entities.entity_title(t, target_row), 60)}",
+        {
+            "target": f"{t}:{target_row.id}",
+            "target_type": t,
+            "target_id": target_row.id,
+            "parent_id": parent_id,
+            **(payload or {}),
+        },
+    )
+    _index(db, p, "comment", c, c.body)
+    return c
+
+
+@tool(write=True, title="Add a comment")
+def add_comment(
+    db: Session,
+    actor: Actor,
+    project: str,
+    target: str,
+    body: str,
+    parent_id: str | None = None,
+) -> dict[str, Any]:
+    """Comment on anything (a dataset, run, result, idea, task, doc...). Use @name to mention a
+    project member and [[type:key]] to link.
+
+    Args:
+        project: the project slug.
+        target: what you comment on, e.g. "finding:<id>" or "idea:4".
+        body: the comment (Markdown).
+        parent_id: the id of a comment on the same target, to reply to it.
+    """
+    p = _project(db, actor, project, "editor")
+    c = _comment(db, actor, p, target, body, parent_id)
+    return _info(db, p, "comment", c, target=f"{c.target_type}:{c.target_id}")
+
+
+# --------------------------------------------------------------------------- tasks & decisions
+
+
+@tool(write=True, title="Create a task")
+def create_task(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str = "",
+    status: TaskStatus = "todo",
+    priority: Priority = "normal",
+    stage: Stage | None = None,
+    due_date: str | None = None,
+    assign_to_me: bool = False,
+    related: list[str] | None = None,
+) -> dict[str, Any]:
+    """Create a task on the project board.
+
+    Args:
+        project: the project slug.
+        title: what needs to be done. body: details (Markdown).
+        status: backlog, todo, doing, review or done. priority: low, normal or high.
+        stage: lifecycle stage. due_date: YYYY-MM-DD.
+        assign_to_me: assign it to you (this agent, acting for your person).
+        related: refs it relates to, e.g. ["issue:12", "idea:3"].
+    """
+    p = _project(db, actor, project, "editor")
+    rel = _resolve_many(db, p, related)
+    pos = db.scalar(
+        select(func.max(Task.position)).where(Task.project_id == p.id, Task.status == status)
+    )
+    task = Task(
+        project_id=p.id,
+        number=next_number(db, Task, p.id),
+        title=_required(title, "a title"),
+        body=body or "",
+        status=status,
+        priority=priority,
+        stage=stage,
+        due_date=_date(due_date, "due_date"),
+        position=(pos or 0.0) + 1.0,
+        assignee_user_id=actor.user_id if assign_to_me else None,
+        assignee_agent_id=actor.agent_id if assign_to_me else None,
+        **actor.creator_fields(),
+    )
+    db.add(task)
+    db.flush()
+    for t, r in rel:
+        _link(db, p, actor, ("task", task.id), "relates", (t, r.id))
+    _mentions(db, p, actor, ("task", task.id), body)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "task.created",
+        "task",
+        task.id,
+        f"Created task #{task.number} {_short(task.title)}",
+        {"stage": stage, "status": status, "priority": priority},
+    )
+    _index(db, p, "task", task, task.body)
+    return _info(db, p, "task", task)
+
+
+@tool(write=True, title="Update a task")
+def update_task(
+    db: Session,
+    actor: Actor,
+    project: str,
+    task: str,
+    status: TaskStatus | None = None,
+    title: str | None = None,
+    body: str | None = None,
+    note: str = "",
+    priority: Priority | None = None,
+    stage: Stage | None = None,
+    due_date: str | None = None,
+) -> dict[str, Any]:
+    """Change a task: move it to another status, or change its title, text, priority, stage or
+    due date.
+
+    Args:
+        project: the project slug.
+        task: the task number ("7") or ref ("task:7").
+        status: backlog, todo, doing, review or done.
+        title, body, priority, stage, due_date (YYYY-MM-DD): new values (empty = keep).
+        note: text to add at the end of the task body (signed with your name).
+    """
+    p = _project(db, actor, project, "editor")
+    row: Task = _get(db, p, "task", task)
+    changes: dict[str, Any] = {}
+    due = _date(due_date, "due_date") if due_date else None
+    for key, value in (
+        ("title", title),
+        ("body", body),
+        ("priority", priority),
+        ("stage", stage),
+        ("due_date", due),
+    ):
+        if value is not None and value != getattr(row, key):
+            changes[key] = {"from": _iso(getattr(row, key)), "to": _iso(value)}
+            setattr(row, key, value)
+    moved = status is not None and status != row.status
+    old = row.status
+    if moved:
+        pos = db.scalar(
+            select(func.max(Task.position)).where(Task.project_id == p.id, Task.status == status)
+        )
+        row.status = status
+        row.position = (pos or 0.0) + 1.0
+        changes["status"] = {"from": old, "to": status}
+    if note.strip():
+        row.body = f"{row.body.rstrip()}\n\n---\n*{_signature(actor)}:* {note.strip()}".strip()
+        changes["note"] = True
+    if not changes:
+        raise CairnToolError("Nothing to change.")
+    if moved and len(changes) == 1:
+        kind, summary = "task.moved", f"Moved task #{row.number} from {old} to {status}"
+    else:
+        kind, summary = "task.updated", f"Updated task #{row.number} {_short(row.title)}"
+    record_event(
+        db, p.id, actor, kind, "task", row.id, summary, {"stage": row.stage, "changes": changes}
+    )
+    _index(db, p, "task", row, row.body)
+    return _info(db, p, "task", row, changes=changes)
+
+
+@tool(write=True, title="Claim a task")
+def claim_task(db: Session, actor: Actor, project: str, task: str) -> dict[str, Any]:
+    """Assign a task to yourself (this agent, for your person). A task in backlog or todo moves
+    to "doing".
+
+    Args:
+        project: the project slug.
+        task: the task number ("7") or ref ("task:7").
+    """
+    p = _project(db, actor, project, "editor")
+    row: Task = _get(db, p, "task", task)
+    if row.status == "done":
+        raise CairnToolError(f"Task #{row.number} is already done.")
+    old = row.status
+    row.assignee_user_id = actor.user_id
+    row.assignee_agent_id = actor.agent_id
+    if row.status in ("backlog", "todo"):
+        row.status = "doing"
+    record_event(
+        db,
+        p.id,
+        actor,
+        "task.assigned",
+        "task",
+        row.id,
+        f"{actor.display} took task #{row.number} {_short(row.title)}",
+        {
+            "stage": row.stage,
+            "assignee": actor.as_dict(),
+            "assignee_user_id": actor.user_id,
+            "assignee_agent_id": actor.agent_id,
+            "status": {"from": old, "to": row.status},
+        },
+    )
+    _index(db, p, "task", row, row.body)
+    return _info(db, p, "task", row, assignee=actor.display)
+
+
+@tool(write=True, title="Record a decision")
+def record_decision(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    decision: str,
+    context: str = "",
+    alternatives: str = "",
+    status: DecisionStatus = "accepted",
+    decided_on: str | None = None,
+    supersedes: str | None = None,
+    meeting: str | None = None,
+    related: list[str] | None = None,
+) -> dict[str, Any]:
+    """Record a decision (ADR style): the context, what was decided, and the alternatives.
+
+    Args:
+        project: the project slug.
+        title: short name of the decision.
+        decision: what was decided (Markdown).
+        context: why a decision was needed (Markdown).
+        alternatives: options that were considered and why not (Markdown).
+        status: proposed, accepted, superseded or rejected.
+        decided_on: YYYY-MM-DD (default: today for accepted decisions).
+        supersedes: number or ref of an older decision this one replaces.
+        meeting: id of the meeting where it was decided.
+        related: refs it is about.
+    """
+    p = _project(db, actor, project, "editor")
+    old = _get(db, p, "decision", supersedes) if supersedes else None
+    mtg = _get(db, p, "meeting", meeting) if meeting else None
+    rel = _resolve_many(db, p, related)
+    when = _date(decided_on, "decided_on") or (utcnow().date() if status == "accepted" else None)
+    d = Decision(
+        project_id=p.id,
+        number=next_number(db, Decision, p.id),
+        title=_required(title, "a title"),
+        context=context or "",
+        decision=_required(decision, "the decision text"),
+        alternatives=alternatives or "",
+        status=status,
+        decided_on=when,
+        source_meeting_id=mtg.id if mtg else None,
+        **actor.creator_fields(),
+    )
+    db.add(d)
+    db.flush()
+    if old is not None:
+        old.superseded_by_id = d.id
+        old.status = "superseded"
+        _link(db, p, actor, ("decision", d.id), "relates", ("decision", old.id), "supersedes")
+    for t, r in rel:
+        _link(db, p, actor, ("decision", d.id), "relates", (t, r.id))
+    _mentions(db, p, actor, ("decision", d.id), f"{context}\n{decision}\n{alternatives}")
+    record_event(
+        db,
+        p.id,
+        actor,
+        "decision.created",
+        "decision",
+        d.id,
+        f"Recorded decision D{d.number} {_short(d.title)}",
+        {"status": status, "supersedes": old.id if old else None},
+    )
+    _index(db, p, "decision", d, f"{d.context}\n{d.decision}\n{d.alternatives}")
+    if old is not None:
+        record_event(
+            db,
+            p.id,
+            actor,
+            "decision.superseded",
+            "decision",
+            old.id,
+            f"Decision D{old.number} superseded by D{d.number}",
+            {"superseded_by": d.id},
+        )
+    return _info(db, p, "decision", d)
+
+
+# --------------------------------------------------------------------------- runs, data
+
+
+@tool(write=True, title="Register a run")
+def register_run(
+    db: Session,
+    actor: Actor,
+    project: str,
+    name: str,
+    intent: str = "",
+    group: str = "",
+    config: dict[str, Any] | None = None,
+    status: RunStatus = "running",
+    metrics: dict[str, Any] | None = None,
+    model_summary: str = "",
+    tracker_url: str = "",
+    started_at: str | None = None,
+    ended_at: str | None = None,
+    inputs: list[str] | None = None,
+    compare_to: list[str] | None = None,
+    stage: Stage = "train",
+) -> dict[str, Any]:
+    """Register a training/evaluation run, or update it: a run with the same name and group is
+    updated (status, metrics, end time...) instead of created twice.
+
+    Args:
+        project: the project slug.
+        name: run name (e.g. the tracker's run name).
+        intent: WHY this run exists: the question it answers (required for a new run).
+        group: sweep or experiment group.
+        config: the config (JSON object). metrics: final metrics (JSON object), merged.
+        status: planned, running, done, failed or discarded.
+        model_summary: short description of the model. tracker_url: W&B / MLflow link.
+        started_at, ended_at: ISO date/time.
+        inputs: refs of datasets/runs it uses (lineage: derived_from).
+        compare_to: ids of runs to compare with.
+        stage: lifecycle stage for the log (default "train").
+    """
+    p = _project(db, actor, project, "editor")
+    name = _required(name, "a run name")
+    ins = _resolve_many(db, p, inputs)
+    cmp_ids = [_get(db, p, "run", r).id for r in compare_to or []]
+    run = db.scalar(
+        select(Run).where(Run.project_id == p.id, Run.name == name, Run.group == (group or ""))
+    )
+    created = run is None
+    if created:
+        run = Run(
+            project_id=p.id,
+            name=name,
+            group=group or "",
+            intent=_required(intent, "the intent (why this run exists)"),
+            config=config or {},
+            model_summary=model_summary or "",
+            status=status,
+            started_at=_dt(started_at, "started_at") or (utcnow() if status == "running" else None),
+            ended_at=_dt(ended_at, "ended_at"),
+            metrics=metrics or {},
+            compare_to=cmp_ids,
+            tracker_url=tracker_url or "",
+            **actor.creator_fields(),
+        )
+        db.add(run)
+        db.flush()
+    else:
+        if intent:
+            run.intent = intent
+        if config is not None:
+            run.config = config
+        if metrics:
+            run.metrics = {**(run.metrics or {}), **metrics}
+        if model_summary:
+            run.model_summary = model_summary
+        if tracker_url:
+            run.tracker_url = tracker_url
+        if started_at:
+            run.started_at = _dt(started_at, "started_at")
+        if ended_at:
+            run.ended_at = _dt(ended_at, "ended_at")
+        elif status in ("done", "failed", "discarded") and run.ended_at is None:
+            run.ended_at = utcnow()
+        if cmp_ids:
+            run.compare_to = sorted(set(run.compare_to or []) | set(cmp_ids))
+        run.status = status
+    for t, r in ins:
+        _link(db, p, actor, ("run", run.id), "derived_from", (t, r.id))
+    record_event(
+        db,
+        p.id,
+        actor,
+        "run.registered" if created else "run.updated",
+        "run",
+        run.id,
+        f'{"Registered" if created else "Updated"} run "{_short(run.name)}" ({run.status})',
+        {"stage": stage, "status": run.status, "group": run.group, "metrics": metrics or {}},
+    )
+    _index(db, p, "run", run, f"{run.intent}\n{run.model_summary}\n{run.group}")
+    return _info(db, p, "run", run, created=created, group=run.group, metrics=run.metrics)
+
+
+@tool(write=True, title="Add a data pointer")
+def add_pointer(
+    db: Session,
+    actor: Actor,
+    project: str,
+    owner: str,
+    path: str,
+    kind: PointerKind = "file",
+    location: str | None = None,
+    size_bytes: int | None = None,
+    checksum: str = "",
+    meta: dict[str, Any] | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    """Say where data is (Cairn never stores data, only pointers). Attach the pointer to a
+    dataset or a run.
+
+    Args:
+        project: the project slug.
+        owner: "dataset:<slug>" or "run:<id>".
+        path: path relative to the location root (may use ${VAR}), or a full URL.
+        kind: file, dir, zarr, parquet, netcdf, geotiff, table, url or other.
+        location: name or id of a known location (e.g. a cluster storage); empty for none.
+        size_bytes, checksum: optional facts.
+        meta: light metadata (variables, shape, units, time range, crs...).
+        note: a short note.
+    """
+    p = _project(db, actor, project, "editor")
+    t, owner_row = _resolve(db, p, owner)
+    if t not in ("dataset", "run"):
+        raise CairnToolError("owner must be a dataset or a run")
+    loc = None
+    if location:
+        loc = db.scalar(
+            select(Location).where(
+                Location.project_id == p.id,
+                or_(Location.id == location, func.lower(Location.name) == location.lower()),
+            )
+        )
+        if loc is None:
+            known = list(db.scalars(select(Location.name).where(Location.project_id == p.id)))
+            raise CairnToolError(
+                f"Unknown location {location!r}. Known: {', '.join(known) or 'none yet'}."
+            )
+    ptr = Pointer(
+        project_id=p.id,
+        owner_type=t,
+        owner_id=owner_row.id,
+        location_id=loc.id if loc else None,
+        path=_required(path, "a path"),
+        kind=kind,
+        size_bytes=size_bytes,
+        checksum=checksum or "",
+        meta=meta or {},
+        note=note or "",
+        **actor.creator_fields(),
+    )
+    db.add(ptr)
+    db.flush()
+    record_event(
+        db,
+        p.id,
+        actor,
+        "pointer.added",
+        "pointer",
+        ptr.id,
+        f"Added pointer {_short(ptr.path, 60)} to {entities.entity_title(t, owner_row)}",
+        {"stage": "data", "owner": f"{t}:{owner_row.id}", "location": loc.name if loc else None},
+    )
+    _index(db, p, "pointer", ptr, ptr.note)
+    return _info(db, p, "pointer", ptr, owner=f"{t}:{owner_row.id}")
+
+
+@tool(write=True, title="Add a dataset")
+def add_dataset(
+    db: Session,
+    actor: Actor,
+    project: str,
+    name: str,
+    description: str = "",
+    role: DatasetRole = "input",
+    slug: str | None = None,
+    source_url: str = "",
+    license: str = "",
+    version: str = "",
+    card: dict[str, Any] | None = None,
+    derived_from: list[str] | None = None,
+) -> dict[str, Any]:
+    """Add a dataset (its metadata card; the data stays where it is - use add_pointer for paths).
+
+    Args:
+        project: the project slug.
+        name: dataset name. description: what it is (Markdown).
+        role: input, target, auxiliary, derived, output or other.
+        slug: short id used in refs (default: made from the name).
+        source_url, license, version: provenance facts.
+        card: Croissant-like fields: variables, units, temporal/spatial coverage, resolution,
+            known_limitations.
+        derived_from: refs of datasets/steps/runs it was made from.
+    """
+    p = _project(db, actor, project, "editor")
+    parents = _resolve_many(db, p, derived_from)
+    base = _slugify(slug or name)
+    if slug and db.scalar(
+        select(Dataset.id).where(Dataset.project_id == p.id, Dataset.slug == base)
+    ):
+        raise CairnToolError(f"A dataset with slug {base!r} already exists (dataset:{base}).")
+    ds = Dataset(
+        project_id=p.id,
+        name=_required(name, "a name"),
+        slug=_unique_slug(db, Dataset, p.id, base),
+        description=description or "",
+        role=role,
+        source_url=source_url or "",
+        license=license or "",
+        version=version or "",
+        status="active",
+        card=card or {},
+        **actor.creator_fields(),
+    )
+    db.add(ds)
+    db.flush()
+    for t, r in parents:
+        _link(db, p, actor, ("dataset", ds.id), "derived_from", (t, r.id))
+    record_event(
+        db,
+        p.id,
+        actor,
+        "dataset.created",
+        "dataset",
+        ds.id,
+        f'Added dataset "{_short(ds.name)}"',
+        {"stage": "data", "role": role, "derived_from": [f"{t}:{r.id}" for t, r in parents]},
+    )
+    _index(db, p, "dataset", ds, f"{ds.description}\n{ds.source_url}")
+    return _info(db, p, "dataset", ds, slug=ds.slug, ref=f"dataset:{ds.slug}")
+
+
+# --------------------------------------------------------------------------- results
+
+
+def _new_finding(
+    db: Session,
+    actor: Actor,
+    p: Project,
+    title: str,
+    body: str,
+    status: str,
+    stage: str | None,
+    evidence: list[str] | None,
+) -> tuple[Finding, list[str]]:
+    ev = _resolve_many(db, p, evidence)
+    f = Finding(
+        project_id=p.id,
+        title=_required(title, "the claim (title)"),
+        body=body or "",
+        status=status,
+        stage=stage,
+        **actor.creator_fields(),
+    )
+    db.add(f)
+    db.flush()
+    for t, r in ev:
+        _link(db, p, actor, ("finding", f.id), "evidence", (t, r.id))
+    _mentions(db, p, actor, ("finding", f.id), body)
+    return f, [f"{t}:{r.id}" for t, r in ev]
+
+
+@tool(write=True, title="Log a finding")
+def log_finding(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str = "",
+    status: FindingStatus = "draft",
+    stage: Stage | None = None,
+    evidence: list[str] | None = None,
+) -> dict[str, Any]:
+    """Record a finding (a claim) and the evidence behind it (runs, steps, datasets, papers).
+    It is shown as a Result.
+
+    Args:
+        project: the project slug.
+        title: the claim, one sentence ("Model B beats A by 3% RMSE on 2022 data").
+        body: details, caveats (Markdown).
+        status: draft, checked, published or retracted.
+        stage: lifecycle stage (often eval).
+        evidence: refs that support it.
+    """
+    p = _project(db, actor, project, "editor")
+    f, ev = _new_finding(db, actor, p, title, body, status, stage, evidence)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "finding.created",
+        "finding",
+        f.id,
+        f"Logged result: {_short(f.title)}",
+        {"stage": stage, "status": status, "evidence": ev},
+    )
+    _index(db, p, "finding", f, f.body)
+    return _info(db, p, "finding", f, evidence=ev)
+
+
+@tool(write=True, title="Share a result")
+def share_result(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str,
+    evidence: list[str] | None = None,
+    stage: Stage | None = None,
+    status: FindingStatus = "draft",
+    figures: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Share a result with the team: it shows in the project home feed, where people can react
+    and discuss it. Link the runs/datasets/ideas behind it, and attach small figures.
+
+    Args:
+        project: the project slug.
+        title: the claim, one sentence.
+        body: what you found, how, caveats (Markdown). Use [[type:key]] to link things.
+        evidence: refs that support it, e.g. ["run:<id>", "dataset:era5", "idea:3"].
+        stage: lifecycle stage. status: draft, checked, published or retracted.
+        figures: small images or PDFs: [{"filename": "rmse.png", "data_base64": "...",
+            "caption": "RMSE by month"}]. png, jpg, gif, webp, svg or pdf; size is limited.
+    """
+    p = _project(db, actor, project, "editor")
+    f, ev = _new_finding(db, actor, p, title, _required(body, "a body"), status, stage, evidence)
+    attached = []
+    for fig in figures or []:
+        try:
+            data = base64.b64decode(fig.get("data_base64", ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise CairnToolError(
+                f"Figure {fig.get('filename')!r}: data_base64 is not valid base64"
+            ) from None
+        att = save_attachment(
+            db,
+            p.id,
+            actor,
+            "finding",
+            f.id,
+            fig.get("filename") or "figure.png",
+            data,
+            fig.get("caption", ""),
+        )
+        record_event(
+            db,
+            p.id,
+            actor,
+            "attachment.added",
+            "attachment",
+            att.id,
+            f"Attached {att.filename} to result {_short(f.title, 60)}",
+            {"target": f"finding:{f.id}", "target_type": "finding", "target_id": f.id},
+        )
+        attached.append({"id": att.id, "filename": att.filename, "caption": att.caption})
+    record_event(
+        db,
+        p.id,
+        actor,
+        "finding.created",
+        "finding",
+        f.id,
+        f"Shared result: {_short(f.title)}",
+        {
+            "stage": stage,
+            "status": status,
+            "evidence": ev,
+            "shared": True,
+            "figures": len(attached),
+        },
+    )
+    _index(db, p, "finding", f, f.body)
+    return _info(db, p, "finding", f, evidence=ev, figures=attached)
+
+
+@tool(write=True, title="Add a link")
+def add_link(
+    db: Session,
+    actor: Actor,
+    project: str,
+    src: str,
+    rel: Rel,
+    dst: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """Link two things. rel meanings:
+    derived_from (src was made using dst), produced_by (src was produced by step dst),
+    affects (issue src affects dst), fixes (step/run src fixes issue dst),
+    evidence (finding src is supported by dst), mentions, relates (generic).
+
+    Args:
+        project: the project slug.
+        src: the source ref, e.g. "run:<id>". dst: the target ref, e.g. "dataset:era5".
+        rel: derived_from, produced_by, affects, fixes, mentions, evidence or relates.
+        note: optional short note.
+    """
+    p = _project(db, actor, project, "editor")
+    st, srow = _resolve(db, p, src)
+    dt, drow = _resolve(db, p, dst)
+    link = _add_link(db, p.id, actor, (st, srow.id), rel, (dt, drow.id), note)
+    return {
+        "id": link.id,
+        "src": _info(db, p, st, srow),
+        "rel": rel,
+        "dst": _info(db, p, dt, drow),
+    }
+
+
+@tool(write=False, title="Impact")
+def impact(db: Session, actor: Actor, project: str, ref: str) -> dict[str, Any]:
+    """What does this thing affect? For an issue: what it affects and everything derived from
+    those (datasets, steps, runs), results that use them as evidence, and docs/decisions that
+    mention them. For anything else: everything derived from it.
+
+    Args:
+        project: the project slug.
+        ref: e.g. "issue:12" or "dataset:era5".
+    """
+    p = _project(db, actor, project)
+    t, row = _resolve(db, p, ref)
+    items = []
+    for i in _impact(db, Ref(t, row.id), p):
+        d = i.as_dict()
+        d["url"] = _abs(d["url"])
+        items.append(d)
+    return {"source": _info(db, p, t, row), "items": items, "total": len(items)}
+
+
+# --------------------------------------------------------------------------- literature
+
+
+def _norm_arxiv(value: str) -> str:
+    v = (value or "").strip()
+    v = re.sub(r"^(https?://)?(www\.)?arxiv\.org/(abs|pdf)/", "", v, flags=re.I)
+    v = re.sub(r"^arxiv:", "", v, flags=re.I)
+    v = re.sub(r"\.pdf$", "", v)
+    return re.sub(r"v\d+$", "", v)
+
+
+def _norm_doi(value: str) -> str:
+    v = (value or "").strip()
+    v = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", v, flags=re.I)
+    return re.sub(r"^doi:", "", v, flags=re.I).lower()
+
+
+def _find_paper(db: Session, p: Project, title: str, arxiv_id: str, doi: str) -> Paper | None:
+    conds = []
+    if arxiv_id:
+        conds.append(Paper.arxiv_id == arxiv_id)
+    if doi:
+        conds.append(func.lower(Paper.doi) == doi)
+    if title:
+        conds.append(func.lower(Paper.title) == title.strip().lower())
+    if not conds:
+        return None
+    return db.scalar(select(Paper).where(Paper.project_id == p.id, or_(*conds)).limit(1))
+
+
+def _paper_out(db: Session, p: Project, paper: Paper, **extra: Any) -> dict[str, Any]:
+    return _info(
+        db,
+        p,
+        "paper",
+        paper,
+        authors=paper.authors,
+        year=paper.year,
+        venue=paper.venue,
+        arxiv_id=paper.arxiv_id,
+        doi=paper.doi,
+        tags=paper.tags,
+        why=paper.why,
+        **extra,
+    )
+
+
+@tool(write=False, title="Search papers")
+def search_papers(
+    db: Session,
+    actor: Actor,
+    project: str,
+    query: str = "",
+    status: PaperStatus | None = None,
+    tag: str | None = None,
+    include_suggestions: bool = False,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Search the project's paper library (title, authors, abstract, why, notes, tags).
+
+    Args:
+        project: the project slug.
+        query: words to look for (empty = all).
+        status: to_read, reading, read, relevant, used or not_relevant.
+        tag: only papers with this tag.
+        include_suggestions: also return pending suggestions that match.
+        limit: 1-100.
+    """
+    p = _project(db, actor, project)
+    stmt = select(Paper).where(Paper.project_id == p.id)
+    words = [w for w in re.findall(r"[\w\-.]+", query or "") if w]
+    for w in words:
+        like = f"%{w}%"
+        stmt = stmt.where(
+            or_(
+                Paper.title.ilike(like),
+                Paper.abstract.ilike(like),
+                Paper.why.ilike(like),
+                Paper.notes.ilike(like),
+                cast(Paper.authors, String).ilike(like),
+                cast(Paper.tags, String).ilike(like),
+                Paper.arxiv_id.ilike(like),
+                Paper.doi.ilike(like),
+            )
+        )
+    if status:
+        stmt = stmt.where(Paper.status == status)
+    rows = list(db.scalars(stmt.order_by(Paper.created_at.desc())))
+    if tag:
+        rows = [r for r in rows if tag.lower() in [t.lower() for t in r.tags or []]]
+    total = len(rows)
+    out: dict[str, Any] = {
+        "items": [_paper_out(db, p, r) for r in rows[: _limit(limit, 100)]],
+        "total": total,
+    }
+    if include_suggestions:
+        s_stmt = select(Suggestion).where(
+            Suggestion.project_id == p.id, Suggestion.status == "pending"
+        )
+        for w in words:
+            s_stmt = s_stmt.where(
+                or_(Suggestion.title.ilike(f"%{w}%"), Suggestion.abstract.ilike(f"%{w}%"))
+            )
+        out["suggestions"] = [
+            _info(db, p, "suggestion", s, reason=s.reason, source=s.source)
+            for s in db.scalars(s_stmt.limit(_limit(limit, 100)))
+        ]
+    return out
+
+
+@tool(write=True, title="Add a paper")
+def add_paper(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    url: str = "",
+    arxiv_id: str = "",
+    doi: str = "",
+    authors: list[str] | None = None,
+    year: int | None = None,
+    venue: str = "",
+    abstract: str = "",
+    tags: list[str] | None = None,
+    status: PaperStatus = "to_read",
+    why: str = "",
+) -> dict[str, Any]:
+    """Add a paper to the project library. If it is already there (same arXiv id, DOI or title),
+    the existing paper is returned.
+
+    Args:
+        project: the project slug.
+        title: paper title. url: link. arxiv_id: e.g. "2401.01234". doi: e.g. "10.1000/xyz".
+        authors: list of names. year, venue, abstract: metadata.
+        tags: labels. status: to_read, reading, read, relevant, used or not_relevant.
+        why: why it matters for this project (Markdown).
+    """
+    p = _project(db, actor, project, "editor")
+    title = _required(title, "a title")
+    ax, d = _norm_arxiv(arxiv_id), _norm_doi(doi)
+    if not ax and "arxiv.org/" in (url or ""):
+        ax = _norm_arxiv(url)
+    existing = _find_paper(db, p, title, ax, d)
+    if existing is not None:
+        return _paper_out(db, p, existing, already_in_library=True)
+    paper = Paper(
+        project_id=p.id,
+        title=title,
+        authors=authors or [],
+        year=year,
+        venue=venue or "",
+        url=url or (f"https://arxiv.org/abs/{ax}" if ax else (f"https://doi.org/{d}" if d else "")),
+        arxiv_id=ax,
+        doi=d,
+        abstract=abstract or "",
+        tags=sorted({t.strip() for t in tags or [] if t.strip()}),
+        status=status,
+        why=why or "",
+        **actor.creator_fields(),
+    )
+    db.add(paper)
+    db.flush()
+    # A matching pending suggestion is now in the library.
+    for s in db.scalars(
+        select(Suggestion).where(
+            Suggestion.project_id == p.id,
+            Suggestion.status == "pending",
+            or_(
+                *([Suggestion.arxiv_id == ax] if ax else []),
+                *([func.lower(Suggestion.doi) == d] if d else []),
+                func.lower(Suggestion.title) == title.lower(),
+            ),
+        )
+    ):
+        s.status, s.paper_id, s.decided_by_user_id = "accepted", paper.id, actor.user_id
+    record_event(
+        db,
+        p.id,
+        actor,
+        "paper.added",
+        "paper",
+        paper.id,
+        f'Added paper "{_short(paper.title)}"',
+        {"arxiv_id": ax, "doi": d, "status": status},
+    )
+    _index(
+        db,
+        p,
+        "paper",
+        paper,
+        "\n".join([paper.abstract, ", ".join(paper.authors), paper.why, " ".join(paper.tags)]),
+    )
+    return _paper_out(db, p, paper, already_in_library=False)
+
+
+@tool(write=True, title="Suggest a paper")
+def suggest_paper(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    reason: str,
+    url: str = "",
+    arxiv_id: str = "",
+    doi: str = "",
+    authors: list[str] | None = None,
+    year: int | None = None,
+    abstract: str = "",
+    score: float | None = None,
+) -> dict[str, Any]:
+    """Suggest a paper for the team to read. It goes to the suggestion queue, where a person
+    accepts or rejects it. Say why it is relevant.
+
+    Args:
+        project: the project slug.
+        title: paper title. reason: why it is relevant to this project (required).
+        url, arxiv_id, doi, authors, year, abstract: metadata.
+        score: your relevance score from 0 to 1 (optional).
+    """
+    p = _project(db, actor, project, "editor")
+    title = _required(title, "a title")
+    ax, d = _norm_arxiv(arxiv_id), _norm_doi(doi)
+    if not ax and "arxiv.org/" in (url or ""):
+        ax = _norm_arxiv(url)
+    paper = _find_paper(db, p, title, ax, d)
+    if paper is not None:
+        return {"already_in_library": True, "paper": _paper_out(db, p, paper)}
+    conds = [func.lower(Suggestion.title) == title.lower()]
+    if ax:
+        conds.append(Suggestion.arxiv_id == ax)
+    if d:
+        conds.append(func.lower(Suggestion.doi) == d)
+    dup = db.scalar(
+        select(Suggestion).where(
+            Suggestion.project_id == p.id, Suggestion.status == "pending", or_(*conds)
+        )
+    )
+    if dup is not None:
+        return {"already_suggested": True, "suggestion": _info(db, p, "suggestion", dup)}
+    s = Suggestion(
+        project_id=p.id,
+        title=title,
+        authors=authors or [],
+        year=year,
+        url=url or (f"https://arxiv.org/abs/{ax}" if ax else ""),
+        arxiv_id=ax,
+        doi=d,
+        abstract=abstract or "",
+        source="agent",
+        reason=_required(reason, "a reason (why it is relevant)"),
+        score=score,
+        status="pending",
+        **actor.creator_fields(),
+    )
+    db.add(s)
+    db.flush()
+    record_event(
+        db,
+        p.id,
+        actor,
+        "paper.suggested",
+        "suggestion",
+        s.id,
+        f'Suggested paper "{_short(s.title)}"',
+        {"source": "agent", "arxiv_id": ax, "doi": d},
+    )
+    _index(db, p, "suggestion", s, f"{s.abstract}\n{s.reason}")
+    return {
+        "already_suggested": False,
+        "suggestion": _info(db, p, "suggestion", s, reason=s.reason),
+    }
+
+
+@tool(write=True, title="Add a note to a paper")
+def add_paper_note(
+    db: Session,
+    actor: Actor,
+    project: str,
+    paper: str,
+    note: str,
+    why: str | None = None,
+    status: PaperStatus | None = None,
+    add_tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Add reading notes to a paper in the library (signed with your name), and optionally set
+    why it matters, its reading status and tags.
+
+    Args:
+        project: the project slug.
+        paper: paper id, "paper:<id>", arXiv id, DOI or exact title.
+        note: the note (Markdown): key points, how it relates to the project.
+        why: new "why it matters" text (replaces the old one).
+        status: to_read, reading, read, relevant, used or not_relevant.
+        add_tags: tags to add.
+    """
+    p = _project(db, actor, project, "editor")
+    key = paper.split(":", 1)[1] if paper.startswith("paper:") else paper
+    row = db.scalar(select(Paper).where(Paper.project_id == p.id, Paper.id == key))
+    if row is None:
+        row = _find_paper(db, p, key, _norm_arxiv(key), _norm_doi(key))
+    if row is None:
+        raise CairnToolError(f"No paper {paper!r} in project {p.slug}. Use search_papers.")
+    row.notes = f"{(row.notes or '').rstrip()}\n\n**{_signature(actor)}**\n\n{_required(note, 'a note')}".strip()
+    changes: dict[str, Any] = {"note": True}
+    if why is not None and why != row.why:
+        row.why, changes["why"] = why, True
+    if status is not None and status != row.status:
+        changes["status"] = {"from": row.status, "to": status}
+        row.status = status
+    if add_tags:
+        row.tags = sorted(set(row.tags or []) | {t.strip() for t in add_tags if t.strip()})
+        changes["tags"] = row.tags
+    _mentions(db, p, actor, ("paper", row.id), note)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "paper.updated",
+        "paper",
+        row.id,
+        f'Added notes to paper "{_short(row.title)}"',
+        {"changes": changes},
+    )
+    _index(
+        db,
+        p,
+        "paper",
+        row,
+        "\n".join(
+            [
+                row.abstract,
+                ", ".join(row.authors or []),
+                row.why,
+                row.notes,
+                " ".join(row.tags or []),
+            ]
+        ),
+    )
+    return _paper_out(db, p, row, changes=changes)
+
+
+# --------------------------------------------------------------------------- docs & meetings
+
+
+@tool(write=False, title="Read a doc")
+def read_doc(db: Session, actor: Actor, project: str, doc: str) -> dict[str, Any]:
+    """Read a doc (Markdown) and its version number.
+
+    Args:
+        project: the project slug.
+        doc: doc id, slug, exact title, or "doc:<key>".
+    """
+    p = _project(db, actor, project)
+    row: Doc = _get(db, p, "doc", doc)
+    backlinks = links_of(db, Ref("doc", row.id), "mentions")["incoming"]
+    return _info(
+        db,
+        p,
+        "doc",
+        row,
+        slug=row.slug,
+        kind=row.kind,
+        version=row.version,
+        body=row.body,
+        updated_at=_iso(row.updated_at),
+        updated_by=row.created_by,
+        backlinks=[f"{link.src_type}:{link.src_id}" for link in backlinks],
+    )
+
+
+@tool(write=True, title="Append to a doc")
+def append_to_doc(
+    db: Session,
+    actor: Actor,
+    project: str,
+    doc: str,
+    text: str,
+    heading: str = "",
+    base_version: int | None = None,
+    create: bool = False,
+    kind: DocKind = "note",
+) -> dict[str, Any]:
+    """Add text at the end of a doc (a new version is saved). Use [[type:key]] or [[Doc title]]
+    to link. Optionally create the doc when it does not exist.
+
+    Args:
+        project: the project slug.
+        doc: doc id, slug or exact title. With create=true and no match, this is the new title.
+        text: Markdown to append.
+        heading: optional "## heading" to put before the text.
+        base_version: the version you read; if the doc changed since, nothing is written and you
+            get an error (read it again first).
+        create: create the doc if it does not exist.
+        kind: for a new doc: note, report, paper, rebuttal, readme or other.
+    """
+    p = _project(db, actor, project, "editor")
+    text = _required(text, "the text to add")
+    key = doc.split(":", 1)[1] if doc.startswith("doc:") else doc
+    row = entities.get_entity(db, p.id, "doc", key.strip())
+    addition = (f"## {heading.strip()}\n\n" if heading.strip() else "") + text.strip()
+    if row is None:
+        if not create:
+            raise CairnToolError(f"No doc {doc!r} in project {p.slug}. Set create=true to make it.")
+        title = _required(key, "a doc title")
+        row = Doc(
+            project_id=p.id,
+            title=title,
+            slug=_unique_slug(db, Doc, p.id, _slugify(title)),
+            body=addition + "\n",
+            version=1,
+            kind=kind,
+            **actor.creator_fields(),
+        )
+        db.add(row)
+        db.flush()
+        kind_ev, summary = "doc.created", f'Created doc "{_short(row.title)}"'
+    else:
+        if base_version is not None and base_version != row.version:
+            raise CairnToolError(
+                f"The doc changed: it is now version {row.version}, you read {base_version}. "
+                "Read it again with read_doc, then append."
+            )
+        row.body = f"{row.body.rstrip()}\n\n{addition}\n" if row.body.strip() else addition + "\n"
+        row.version += 1
+        kind_ev, summary = "doc.edited", f'Added to doc "{_short(row.title)}" (v{row.version})'
+    db.add(
+        DocVersion(
+            doc_id=row.id,
+            version=row.version,
+            title=row.title,
+            body=row.body,
+            author_user_id=actor.user_id,
+            author_agent_id=actor.agent_id,
+        )
+    )
+    mentioned = _mentions(db, p, actor, ("doc", row.id), text)
+    record_event(
+        db,
+        p.id,
+        actor,
+        kind_ev,
+        "doc",
+        row.id,
+        summary,
+        {"version": row.version, "appended_chars": len(addition), "mentions": mentioned},
+    )
+    _index(db, p, "doc", row, row.body)
+    return _info(db, p, "doc", row, slug=row.slug, version=row.version)
+
+
+@tool(write=True, title="Create meeting notes")
+def create_meeting_notes(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    notes: str,
+    date: str | None = None,
+    attendees: list[str] | None = None,
+    raw: str = "",
+    action_items: list[str] | None = None,
+    decisions: list[str] | None = None,
+) -> dict[str, Any]:
+    """Save meeting notes. Action items become tasks and decisions become decision records, both
+    linked to the meeting.
+
+    Args:
+        project: the project slug.
+        title: meeting title. notes: the notes (Markdown).
+        date: YYYY-MM-DD (default today). attendees: names.
+        raw: the raw minutes, if you cleaned them up.
+        action_items: one task per item, e.g. ["Sara: rerun the baseline"].
+        decisions: one decision per item, e.g. ["Use 1 km grid for all experiments"].
+    """
+    p = _project(db, actor, project, "editor")
+    day = _date(date, "date") or utcnow().date()
+    m = Meeting(
+        project_id=p.id,
+        date=day,
+        title=_required(title, "a title"),
+        attendees=[a.strip() for a in attendees or [] if a.strip()],
+        notes=notes or "",
+        raw=raw or "",
+        **actor.creator_fields(),
+    )
+    db.add(m)
+    db.flush()
+    _mentions(db, p, actor, ("meeting", m.id), notes)
+    record_event(
+        db,
+        p.id,
+        actor,
+        "meeting.created",
+        "meeting",
+        m.id,
+        f'Added meeting notes "{_short(m.title)}" ({day.isoformat()})',
+        {"date": day.isoformat(), "attendees": m.attendees},
+    )
+    _index(db, p, "meeting", m, f"{m.notes}\n{m.raw}\n{', '.join(m.attendees)}")
+    tasks_out, decisions_out = [], []
+    for item in [i.strip() for i in action_items or [] if i.strip()]:
+        pos = db.scalar(
+            select(func.max(Task.position)).where(Task.project_id == p.id, Task.status == "todo")
+        )
+        t = Task(
+            project_id=p.id,
+            number=next_number(db, Task, p.id),
+            title=_short(item, 480),
+            body=f"From meeting [[meeting:{m.id}]].",
+            status="todo",
+            position=(pos or 0.0) + 1.0,
+            source_meeting_id=m.id,
+            **actor.creator_fields(),
+        )
+        db.add(t)
+        db.flush()
+        _link(db, p, actor, ("task", t.id), "relates", ("meeting", m.id))
+        record_event(
+            db,
+            p.id,
+            actor,
+            "task.created",
+            "task",
+            t.id,
+            f"Created task #{t.number} {_short(t.title)} (from meeting)",
+            {"status": "todo", "meeting": m.id},
+        )
+        _index(db, p, "task", t, t.body)
+        tasks_out.append(_info(db, p, "task", t))
+    for item in [i.strip() for i in decisions or [] if i.strip()]:
+        d = Decision(
+            project_id=p.id,
+            number=next_number(db, Decision, p.id),
+            title=_short(item, 200),
+            decision=item,
+            context=f"Decided in meeting [[meeting:{m.id}]].",
+            status="accepted",
+            decided_on=day,
+            source_meeting_id=m.id,
+            **actor.creator_fields(),
+        )
+        db.add(d)
+        db.flush()
+        _link(db, p, actor, ("decision", d.id), "relates", ("meeting", m.id))
+        record_event(
+            db,
+            p.id,
+            actor,
+            "decision.created",
+            "decision",
+            d.id,
+            f"Recorded decision D{d.number} {_short(d.title)} (from meeting)",
+            {"status": "accepted", "meeting": m.id},
+        )
+        _index(db, p, "decision", d, f"{d.context}\n{d.decision}")
+        decisions_out.append(_info(db, p, "decision", d))
+    return _info(db, p, "meeting", m, tasks=tasks_out, decisions=decisions_out)
+
+
+# --------------------------------------------------------------------------- feed
+
+
+FEED_KINDS: dict[str, tuple[str, ...]] = {
+    "idea": ("idea.created",),
+    "result": ("finding.created",),
+    "discussion": ("thread.created",),
+    "decision": ("decision.created",),
+    "issue": ("issue.opened",),
+    "paper": ("paper.suggested", "paper.added"),
+    "step": ("step.logged",),
+    "meeting": ("meeting.created",),
+}
+
+
+@tool(write=False, title="Project feed")
+def get_feed(
+    db: Session,
+    actor: Actor,
+    project: str,
+    types: list[
+        Literal["idea", "result", "discussion", "decision", "issue", "paper", "step", "meeting"]
+    ]
+    | None = None,
+    since: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """What is new in the project: new ideas, results, discussions, decisions, issues, paper
+    suggestions, steps and meetings, newest first, with reaction and comment counts.
+
+    Args:
+        project: the project slug.
+        types: only these kinds of items (default: all).
+        since: only after this ISO date/time.
+        limit: 1-100.
+    """
+    p = _project(db, actor, project)
+    kinds = [k for t in (types or list(FEED_KINDS)) for k in FEED_KINDS[t]]
+    stmt = select(Event).where(Event.project_id == p.id, Event.kind.in_(kinds))
+    if (dt := _dt(since, "since")) is not None:
+        stmt = stmt.where(Event.ts >= dt)
+    lim = _limit(limit, 100)
+    events: list[Event] = []
+    seen: set[tuple[str, str]] = set()
+    for ev in db.scalars(stmt.order_by(Event.seq.desc()).limit(lim * 3)):
+        key = (ev.entity_type, ev.entity_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        events.append(ev)
+        if len(events) >= lim:
+            break
+    infos = entities.resolve_many(db, p, list(seen))
+    ids = [e.entity_id for e in events]
+    reactions = dict(
+        db.execute(
+            select(Reaction.target_id, func.count())
+            .where(Reaction.project_id == p.id, Reaction.target_id.in_(ids))
+            .group_by(Reaction.target_id)
+        ).all()
+    )
+    comments = dict(
+        db.execute(
+            select(Comment.target_id, func.count())
+            .where(Comment.project_id == p.id, Comment.target_id.in_(ids))
+            .group_by(Comment.target_id)
+        ).all()
+    )
+    replies = dict(
+        db.execute(
+            select(Post.thread_id, func.count())
+            .where(Post.project_id == p.id, Post.thread_id.in_(ids))
+            .group_by(Post.thread_id)
+        ).all()
+    )
+    items = []
+    for ev in events:
+        info = infos.get((ev.entity_type, ev.entity_id))
+        if info is None:
+            continue  # deleted since
+        items.append(
+            {
+                "kind": ev.kind,
+                "type": ev.entity_type,
+                "id": ev.entity_id,
+                "ref": f"{ev.entity_type}:{info.number if info.number is not None else ev.entity_id}",
+                "title": info.title,
+                "status": info.status,
+                "summary": ev.summary,
+                "by": ev.actor,
+                "at": _iso(ev.ts),
+                "url": _abs(info.url),
+                "reactions": reactions.get(ev.entity_id, 0),
+                "comments": comments.get(ev.entity_id, 0)
+                + max(0, replies.get(ev.entity_id, 0) - 1),
+            }
+        )
+    return {"items": items, "total": len(items)}
+
+
+# --------------------------------------------------------------------------- ideas
+
+
+def _idea_out(
+    db: Session, p: Project, idea: Idea, actor: Actor | None = None, **extra: Any
+) -> dict[str, Any]:
+    out = _info(
+        db,
+        p,
+        "idea",
+        idea,
+        score=idea.score,
+        tags=idea.tags,
+        effort=idea.effort,
+        risk=idea.risk,
+        by=idea.created_by,
+        **extra,
+    )
+    if actor is not None and actor.user_id:
+        out["your_vote"] = (
+            db.scalar(
+                select(IdeaVote.value).where(
+                    IdeaVote.idea_id == idea.id, IdeaVote.user_id == actor.user_id
+                )
+            )
+            or 0
+        )
+    return out
+
+
+def _idea_index(db: Session, p: Project, idea: Idea) -> None:
+    _index(
+        db,
+        p,
+        "idea",
+        idea,
+        "\n".join(
+            [
+                idea.body,
+                idea.motivation,
+                idea.hypothesis,
+                idea.expected_outcome,
+                " ".join(idea.tags or []),
+            ]
+        ),
+    )
+
+
+@tool(write=True, title="Propose an idea")
+def propose_idea(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str,
+    motivation: str = "",
+    hypothesis: str = "",
+    expected_outcome: str = "",
+    effort: Effort | None = None,
+    risk: Risk | None = None,
+    tags: list[str] | None = None,
+    parent: str | None = None,
+    related: list[str] | None = None,
+) -> dict[str, Any]:
+    """Propose an idea for the team to discuss and vote on.
+
+    Args:
+        project: the project slug.
+        title: the idea in one line. body: the idea (Markdown).
+        motivation: why it could matter. hypothesis: what you expect to be true.
+        expected_outcome: what success looks like.
+        effort: s, m or l. risk: low, medium or high. tags: labels.
+        parent: number or ref of a parent idea (this becomes a sub-idea).
+        related: refs it builds on (papers, results, issues...).
+    """
+    p = _project(db, actor, project, "editor")
+    parent_row = _get(db, p, "idea", parent) if parent else None
+    rel = _resolve_many(db, p, related)
+    idea = Idea(
+        project_id=p.id,
+        number=next_number(db, Idea, p.id),
+        title=_required(title, "a title"),
+        body=_required(body, "the idea (body)"),
+        motivation=motivation or "",
+        hypothesis=hypothesis or "",
+        expected_outcome=expected_outcome or "",
+        effort=effort,
+        risk=risk,
+        status="raw",
+        owner_user_id=actor.user_id,
+        tags=sorted({t.strip() for t in tags or [] if t.strip()}),
+        score=0,
+        parent_idea_id=parent_row.id if parent_row else None,
+        source="agent" if actor.agent_id else "web",
+        **actor.creator_fields(),
+    )
+    db.add(idea)
+    db.flush()
+    for t, r in rel:
+        _link(db, p, actor, ("idea", idea.id), "relates", (t, r.id))
+    if parent_row is not None:
+        _link(db, p, actor, ("idea", idea.id), "relates", ("idea", parent_row.id), "sub-idea")
+    _mentions(db, p, actor, ("idea", idea.id), f"{body}\n{motivation}\n{hypothesis}")
+    record_event(
+        db,
+        p.id,
+        actor,
+        "idea.created",
+        "idea",
+        idea.id,
+        f"Proposed idea #{idea.number} {_short(idea.title)}",
+        {"tags": idea.tags, "parent": parent_row.id if parent_row else None},
+    )
+    _idea_index(db, p, idea)
+    return _idea_out(db, p, idea)
+
+
+@tool(write=True, title="Update an idea")
+def update_idea(
+    db: Session,
+    actor: Actor,
+    project: str,
+    idea: str,
+    status: IdeaStatus | None = None,
+    title: str | None = None,
+    body: str | None = None,
+    motivation: str | None = None,
+    hypothesis: str | None = None,
+    expected_outcome: str | None = None,
+    effort: Effort | None = None,
+    risk: Risk | None = None,
+    add_tags: list[str] | None = None,
+    evidence: list[str] | None = None,
+) -> dict[str, Any]:
+    """Change an idea: its status (raw, discussing, planned, testing, validated, rejected,
+    parked), text, effort, risk or tags, and link evidence (runs, results) that tests it.
+
+    Args:
+        project: the project slug.
+        idea: the idea number ("4") or ref ("idea:4").
+        status, title, body, motivation, hypothesis, expected_outcome, effort, risk: new values.
+        add_tags: tags to add.
+        evidence: refs of runs/results/papers that test or support it (adds "evidence" links).
+    """
+    p = _project(db, actor, project, "editor")
+    row: Idea = _get(db, p, "idea", idea)
+    changes: dict[str, Any] = {}
+    for key, value in (
+        ("status", status),
+        ("title", title),
+        ("body", body),
+        ("motivation", motivation),
+        ("hypothesis", hypothesis),
+        ("expected_outcome", expected_outcome),
+        ("effort", effort),
+        ("risk", risk),
+    ):
+        if value is not None and value != getattr(row, key):
+            changes[key] = {"from": getattr(row, key), "to": value} if key == "status" else True
+            setattr(row, key, value)
+    if add_tags:
+        new = sorted(set(row.tags or []) | {t.strip() for t in add_tags if t.strip()})
+        if new != row.tags:
+            row.tags, changes["tags"] = new, new
+    ev = _resolve_many(db, p, evidence)
+    for t, r in ev:
+        _link(db, p, actor, ("idea", row.id), "evidence", (t, r.id))
+    if not changes and not ev:
+        raise CairnToolError("Nothing to change.")
+    summary = (
+        f"Moved idea #{row.number} to {status}"
+        if "status" in changes
+        else f"Updated idea #{row.number} {_short(row.title)}"
+    )
+    record_event(
+        db,
+        p.id,
+        actor,
+        "idea.updated",
+        "idea",
+        row.id,
+        summary,
+        {"changes": changes, "evidence": [f"{t}:{r.id}" for t, r in ev]},
+    )
+    _idea_index(db, p, row)
+    return _idea_out(db, p, row, changes=changes)
+
+
+@tool(write=True, title="Vote on an idea")
+def vote_idea(
+    db: Session, actor: Actor, project: str, idea: str, value: Literal[1, -1, 0] = 1
+) -> dict[str, Any]:
+    """Vote on an idea for your person: 1 (up), -1 (down) or 0 (remove the vote). One vote per
+    person; a new vote replaces the old one.
+
+    Args:
+        project: the project slug.
+        idea: the idea number ("4") or ref ("idea:4").
+        value: 1, -1 or 0.
+    """
+    p = _project(db, actor, project)
+    _require_member_writer(db, p, actor, "vote")
+    row: Idea = _get(db, p, "idea", idea)
+    ideas_service.vote_idea(db, p, actor, row, value)
+    return _idea_out(db, p, row, actor)
+
+
+@tool(write=True, title="Critique an idea")
+def critique_idea(
+    db: Session,
+    actor: Actor,
+    project: str,
+    idea: str,
+    summary: str,
+    strengths: list[str] | None = None,
+    weaknesses: list[str] | None = None,
+    risks: list[str] | None = None,
+    questions: list[str] | None = None,
+    suggestions: list[str] | None = None,
+    verdict: Literal["promising", "needs_work", "not_convinced", "unsure"] = "unsure",
+) -> dict[str, Any]:
+    """Give a structured critique of an idea. It is posted as a comment on the idea so the team
+    can discuss it. Be fair and specific; say what would change your mind.
+
+    Args:
+        project: the project slug.
+        idea: the idea number ("4") or ref ("idea:4").
+        summary: your overall view in 1-3 sentences.
+        strengths, weaknesses, risks, questions, suggestions: short bullet points.
+        verdict: promising, needs_work, not_convinced or unsure.
+    """
+    p = _project(db, actor, project, "editor")
+    row: Idea = _get(db, p, "idea", idea)
+    labels = {
+        "promising": "Promising",
+        "needs_work": "Needs work",
+        "not_convinced": "Not convinced",
+        "unsure": "Unsure",
+    }
+    parts = [f"### Critique: {labels[verdict]}", "", _required(summary, "a summary")]
+    for head, items in (
+        ("Strengths", strengths),
+        ("Weaknesses", weaknesses),
+        ("Risks", risks),
+        ("Open questions", questions),
+        ("Suggestions", suggestions),
+    ):
+        items = [i.strip() for i in items or [] if i.strip()]
+        if items:
+            parts += ["", f"**{head}**", *[f"- {i}" for i in items]]
+    body = "\n".join(parts)
+    c = _comment(db, actor, p, f"idea:{row.id}", body, None, {"critique": True, "verdict": verdict})
+    return _info(db, p, "comment", c, target=f"idea:{row.id}", verdict=verdict, body=body)
+
+
+@tool(write=False, title="List ideas")
+def list_ideas(
+    db: Session,
+    actor: Actor,
+    project: str,
+    status: IdeaStatus | None = None,
+    tag: str | None = None,
+    q: str | None = None,
+    sort: Literal["score", "new"] = "score",
+    limit: int = 30,
+) -> dict[str, Any]:
+    """List the project's ideas with their score, status and tags.
+
+    Args:
+        project: the project slug.
+        status: raw, discussing, planned, testing, validated, rejected or parked.
+        tag: only ideas with this tag. q: words in the title or text.
+        sort: "score" (most votes first) or "new".
+        limit: 1-200.
+    """
+    p = _project(db, actor, project)
+    stmt = select(Idea).where(Idea.project_id == p.id)
+    if status:
+        stmt = stmt.where(Idea.status == status)
+    if q:
+        stmt = stmt.where(or_(Idea.title.ilike(f"%{q}%"), Idea.body.ilike(f"%{q}%")))
+    stmt = stmt.order_by(
+        *((Idea.score.desc(), Idea.number.desc()) if sort == "score" else (Idea.number.desc(),))
+    )
+    rows = list(db.scalars(stmt))
+    if tag:
+        rows = [r for r in rows if tag.lower() in [t.lower() for t in r.tags or []]]
+    return {
+        "items": [_idea_out(db, p, r, body=_short(r.body, 300)) for r in rows[: _limit(limit)]],
+        "total": len(rows),
+    }
+
+
+# --------------------------------------------------------------------------- brainstorm boards
+
+
+def _board(db: Session, p: Project, key: str) -> Board:
+    key = key.split(":", 1)[1] if key.startswith("board:") else key
+    row = db.scalar(
+        select(Board).where(
+            Board.project_id == p.id,
+            or_(Board.id == key, func.lower(Board.title) == key.strip().lower()),
+        )
+    )
+    if row is None:
+        raise CairnToolError(f"No board {key!r} in project {p.slug}. Use list_board to see boards.")
+    return row
+
+
+def _note_votes(n: BoardNote) -> int:
+    return sum(int(v) for v in (n.votes or {}).values() if isinstance(v, int | float))
+
+
+@tool(write=True, title="Add a brainstorm note")
+def add_board_note(
+    db: Session,
+    actor: Actor,
+    project: str,
+    board: str,
+    text: str,
+    color: Literal["yellow", "blue", "green", "pink", "purple", "orange", "gray"] = "yellow",
+    cluster: str = "",
+) -> dict[str, Any]:
+    """Add a sticky note to a brainstorm board (one idea per note, short).
+
+    Args:
+        project: the project slug.
+        board: board id or exact title.
+        text: the note.
+        color: yellow, blue, green, pink, purple, orange or gray.
+        cluster: an optional group label, e.g. "data ideas".
+    """
+    p = _project(db, actor, project, "editor")
+    b = _board(db, p, board)
+    if b.status == "closed":
+        raise CairnToolError("This board is closed.")
+    note = boards_service.add_note(
+        db, p, actor, b, NoteIn(text=_required(text, "the note text"), color=color, cluster=cluster)
+    )
+    return _info(db, p, "note", note, board=b.id, cluster=note.cluster)
+
+
+@tool(write=False, title="List boards or read one")
+def list_board(db: Session, actor: Actor, project: str, board: str | None = None) -> dict[str, Any]:
+    """Without `board`: list the brainstorm boards. With `board`: the board's prompt and all its
+    notes (text, cluster, votes, author), most voted first.
+
+    Args:
+        project: the project slug.
+        board: board id or exact title (optional).
+    """
+    p = _project(db, actor, project)
+    if not board:
+        boards = list(
+            db.scalars(
+                select(Board).where(Board.project_id == p.id).order_by(Board.created_at.desc())
+            )
+        )
+        counts = dict(
+            db.execute(
+                select(BoardNote.board_id, func.count())
+                .where(BoardNote.project_id == p.id)
+                .group_by(BoardNote.board_id)
+            ).all()
+        )
+        return {
+            "items": [
+                _info(db, p, "board", b, prompt=_short(b.prompt, 300), notes=counts.get(b.id, 0))
+                for b in boards
+            ],
+            "total": len(boards),
+        }
+    b = _board(db, p, board)
+    notes = list(db.scalars(select(BoardNote).where(BoardNote.board_id == b.id)))
+    notes.sort(key=lambda n: (-_note_votes(n), n.created_at))
+    return _info(
+        db,
+        p,
+        "board",
+        b,
+        prompt=b.prompt,
+        votes_per_person=b.votes_per_person,
+        notes=[
+            {
+                "id": n.id,
+                "text": n.text,
+                "cluster": n.cluster,
+                "color": n.color,
+                "votes": _note_votes(n),
+                "by": n.created_by,
+                "promoted_idea_id": n.promoted_idea_id,
+            }
+            for n in notes
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- discussions
+
+
+@tool(write=True, title="Start a discussion")
+def start_thread(
+    db: Session,
+    actor: Actor,
+    project: str,
+    title: str,
+    body: str,
+    category: ThreadCategory = "general",
+    about: str | None = None,
+) -> dict[str, Any]:
+    """Start a discussion thread. Use @name to mention members and [[type:key]] to link.
+
+    Args:
+        project: the project slug.
+        title: the topic or question. body: the first post (Markdown).
+        category: question, proposal, result, announcement, general or review.
+        about: optional ref the discussion is about, e.g. "idea:4" (it shows on that page).
+    """
+    from cairn.api import threads as threads_service
+    from cairn.schemas.talk import ThreadIn
+
+    p = _project(db, actor, project, "editor")
+    target = _resolve(db, p, about) if about else None
+    th = threads_service.start_thread(
+        db,
+        p,
+        actor,
+        ThreadIn(
+            title=_required(title, "a title"),
+            body=_required(body, "the first post (body)"),
+            category=category,
+            target_type=target[0] if target else None,
+            target_id=target[1].id if target else None,
+        ),
+    )
+    post = db.scalar(select(Post).where(Post.thread_id == th.id).order_by(Post.created_at).limit(1))
+    return _info(db, p, "thread", th, post_id=post.id if post else None, category=category)
+
+
+@tool(write=True, title="Reply in a discussion")
+def reply_thread(
+    db: Session,
+    actor: Actor,
+    project: str,
+    thread: str,
+    body: str,
+    parent_post_id: str | None = None,
+) -> dict[str, Any]:
+    """Reply in a discussion thread.
+
+    Args:
+        project: the project slug.
+        thread: the discussion number ("5") or ref ("thread:5").
+        body: your reply (Markdown, @mentions and [[type:key]] links work).
+        parent_post_id: id of a post in this thread to reply to (optional).
+    """
+    from cairn.api import threads as threads_service
+    from cairn.schemas.talk import PostIn
+
+    p = _project(db, actor, project, "editor")
+    th: Thread = _get(db, p, "thread", thread)
+    if th.status == "closed":
+        raise CairnToolError(f"Discussion #{th.number} is closed.")
+    if parent_post_id:
+        parent = db.get(Post, parent_post_id)
+        if parent is None or parent.thread_id != th.id:
+            raise CairnToolError("parent_post_id is not a post in this discussion")
+    post = threads_service.add_post(
+        db,
+        p,
+        actor,
+        th,
+        PostIn(body=_required(body, "the reply text"), parent_post_id=parent_post_id),
+    )
+    return _info(db, p, "post", post, thread=f"thread:{th.number}")
+
+
+# --------------------------------------------------------------------------- social
+
+
+@tool(write=True, title="React")
+def react(
+    db: Session, actor: Actor, project: str, target: str, kind: ReactionKind = "like"
+) -> dict[str, Any]:
+    """React to anything (toggle: reacting again with the same kind removes it).
+
+    Args:
+        project: the project slug.
+        target: e.g. "finding:<id>", "idea:4", "post:<id>".
+        kind: like, idea, question, agree, disagree or celebrate.
+    """
+    p = _project(db, actor, project)
+    _require_member_writer(db, p, actor, "react")
+    t, row = _resolve(db, p, target)
+    agent_cond = (
+        Reaction.agent_id.is_(None)
+        if actor.agent_id is None
+        else Reaction.agent_id == actor.agent_id
+    )
+    existing = db.scalar(
+        select(Reaction).where(
+            Reaction.target_type == t,
+            Reaction.target_id == row.id,
+            Reaction.kind == kind,
+            Reaction.user_id == actor.user_id,
+            agent_cond,
+        )
+    )
+    title = entities.entity_title(t, row)
+    if existing is not None:
+        db.delete(existing)
+        db.flush()
+        record_event(
+            db,
+            p.id,
+            actor,
+            "reaction.removed",
+            t,
+            row.id,
+            f"Removed {kind} reaction from {title}",
+            {"kind": kind},
+        )
+        added = False
+    else:
+        db.add(
+            Reaction(
+                project_id=p.id,
+                target_type=t,
+                target_id=row.id,
+                kind=kind,
+                user_id=actor.user_id,
+                agent_id=actor.agent_id,
+            )
+        )
+        db.flush()
+        record_event(
+            db,
+            p.id,
+            actor,
+            "reaction.added",
+            t,
+            row.id,
+            f"Reacted {kind} to {title}",
+            {"kind": kind},
+        )
+        added = True
+    counts = dict(
+        db.execute(
+            select(Reaction.kind, func.count())
+            .where(Reaction.target_type == t, Reaction.target_id == row.id)
+            .group_by(Reaction.kind)
+        ).all()
+    )
+    return {"target": f"{t}:{row.id}", "kind": kind, "added": added, "counts": counts}
+
+
+@tool(write=True, title="Follow")
+def follow(
+    db: Session, actor: Actor, project: str, target: str | None = None, on: bool = True
+) -> dict[str, Any]:
+    """Follow (or stop following) a thing or a whole project, for your person: they get
+    notifications about it.
+
+    Args:
+        project: the project slug.
+        target: a ref to follow, e.g. "issue:12"; empty = the whole project.
+        on: true to follow, false to stop following.
+    """
+    p = _project(db, actor, project)
+    if not actor.can_write:
+        raise CairnToolError("This token is read-only")
+    t, tid = (None, None)
+    if target:
+        t, row = _resolve(db, p, target)
+        tid = row.id
+    cond = (
+        (Follow.target_type.is_(None), Follow.target_id.is_(None))
+        if t is None
+        else (Follow.target_type == t, Follow.target_id == tid)
+    )
+    existing = db.scalar(
+        select(Follow).where(Follow.user_id == actor.user_id, Follow.project_id == p.id, *cond)
+    )
+    if on and existing is None:
+        db.add(Follow(user_id=actor.user_id, project_id=p.id, target_type=t, target_id=tid))
+    elif not on and existing is not None:
+        db.delete(existing)
+    db.flush()
+    followers = db.scalar(
+        select(func.count()).select_from(Follow).where(Follow.project_id == p.id, *cond)
+    )
+    return {
+        "target": f"{t}:{tid}" if t else f"project:{p.slug}",
+        "following": on,
+        "followers": followers or 0,
+    }
+
+
+@tool(write=lambda **kw: bool(kw.get("mark_read")), title="Notifications")
+def get_notifications(
+    db: Session,
+    actor: Actor,
+    project: str | None = None,
+    unread_only: bool = True,
+    limit: int = 20,
+    mark_read: bool = False,
+) -> dict[str, Any]:
+    """Your person's notifications (mentions, replies, assignments, followed things), newest
+    first.
+
+    Args:
+        project: only this project (slug); empty = all.
+        unread_only: only unread ones.
+        limit: 1-100.
+        mark_read: mark the returned notifications as read.
+    """
+    stmt = select(Notification).where(Notification.user_id == actor.user_id)
+    projects: dict[str, Project] = {}
+    if project:
+        p = _project(db, actor, project)
+        projects[p.id] = p
+        stmt = stmt.where(Notification.project_id == p.id)
+    if unread_only:
+        stmt = stmt.where(Notification.read_at.is_(None))
+    unread = (
+        db.scalar(
+            select(func.count())
+            .select_from(Notification)
+            .where(Notification.user_id == actor.user_id, Notification.read_at.is_(None))
+        )
+        or 0
+    )
+    rows = list(db.scalars(stmt.order_by(Notification.created_at.desc()).limit(_limit(limit, 100))))
+    if mark_read and rows and not actor.can_write:
+        raise CairnToolError("This token is read-only")
+    items = []
+    now = utcnow()
+    for n in rows:
+        p = projects.get(n.project_id) or db.get(Project, n.project_id)
+        if p is None:
+            continue
+        projects[p.id] = p
+        ev = n.event
+        info = entities.resolve(db, p, ev.entity_type, ev.entity_id)
+        items.append(
+            {
+                "id": n.id,
+                "project": p.slug,
+                "reason": n.reason,
+                "read": n.read_at is not None,
+                "at": _iso(n.created_at),
+                "summary": ev.summary,
+                "by": ev.actor,
+                "title": info.title if info else ev.summary,
+                "url": _abs(info.url) if info else _abs(f"/p/{p.slug}"),
+            }
+        )
+        if mark_read and n.read_at is None:
+            n.read_at = now
+    return {
+        "items": items,
+        "unread": unread - (len([i for i in items if not i["read"]]) if mark_read else 0),
+    }
+
+
+# --------------------------------------------------------------------------- server
+
+
+class _BearerGate:
+    """ASGI wrapper: refuse MCP requests without a valid API token (HTTP 401)."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+        header = None
+        for k, v in scope.get("headers") or []:
+            if k.lower() == b"authorization":
+                header = v.decode("latin-1")
+                break
+        raw = bearer_from_header(header)
+        ok = bool(raw) and await anyio.to_thread.run_sync(_token_ok, raw)
+        if ok:
+            await self.app(scope, receive, send)
+            return
+        detail = (
+            "Invalid or revoked API token."
+            if raw
+            else "Missing API token. Send 'Authorization: Bearer cairn_...'."
+        )
+        body = json.dumps({"detail": detail}).encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"www-authenticate", b'Bearer realm="cairn"'),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+def _token_ok(raw: str) -> bool:
+    try:
+        with SessionLocal() as db:
+            return actor_for_token(db, raw, touch=None) is not None
+    except Exception:  # noqa: BLE001
+        log.exception("MCP token check failed")
+        return False
 
 
 def build_mcp() -> FastMCP:
     mcp = FastMCP(
-        "cairn",
+        SERVER_NAME,
         instructions=INSTRUCTIONS,
         stateless_http=True,
         json_response=True,
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    for name, spec in TOOLS.items():
+        _register(mcp, name, spec)
 
-    @mcp.tool()
-    def ping() -> str:
-        """Check that the Cairn MCP server is reachable."""
-        return "pong"
+    @mcp.resource(
+        "cairn://guide",
+        name="guide",
+        title="How to work in Cairn",
+        description="How agents should log steps (what / why / how, inputs and outputs) and use Cairn.",
+        mime_type="text/markdown",
+    )
+    def guide() -> str:
+        return GUIDE
 
+    @mcp.prompt(
+        name="log-my-work",
+        title="Log my work in Cairn",
+        description="Tell the agent to keep a clear trail of its work in a Cairn project.",
+    )
+    def log_my_work(project: str, task: str = "") -> str:
+        extra = f"\nThe task you are about to do: {task}\n" if task.strip() else ""
+        return LOG_MY_WORK.format(project=project, extra=extra)
+
+    original = mcp.streamable_http_app
+
+    def gated_app() -> Any:
+        return _BearerGate(original())
+
+    mcp.streamable_http_app = gated_app  # type: ignore[method-assign]
     return mcp

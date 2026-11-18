@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import type { HTMLAttributes, ReactNode } from "react";
 
-export type CardProps = HTMLAttributes<HTMLDivElement> & {
+export type CardProps = Omit<HTMLAttributes<HTMLDivElement>, "title"> & {
   title?: ReactNode;
   /** right side of the card header (buttons, links) */
   actions?: ReactNode;

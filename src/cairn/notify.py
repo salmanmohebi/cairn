@@ -3,21 +3,295 @@
 `cairn.events.record_event` calls `on_event(db, event)` right after it inserts an event, inside a
 SAVEPOINT: if this function raises, its changes are rolled back and the write still succeeds.
 
-Module J implements here:
-- the @mention parser (`@name` of project members in Markdown bodies),
-- the fan-out rules: assignee -> "assigned", followers of the entity or the project -> "follow",
-  mentioned users -> "mention", replies -> "reply", review requests -> "review_requested".
-Create rows with `cairn.models.Notification(user_id, project_id, event_id, reason)`.
-Never notify the actor of the event about their own action.
+Who gets a notification for an event (one row per user and event, never the actor):
+
+- **mention**: project members named with `@Name`, `@email` or `@email-local-part` in the
+  Markdown fields of the event payload (`body`, `text`, `why`, ...). Code blocks are ignored.
+  Also users listed in `payload["mention_user_ids"]`. A user is told about a mention in the same
+  entity only once (editing a post does not notify again; `payload["is_first_post"]` with
+  `thread_id` marks the first post of a thread, announced by "thread.created").
+- **assigned**: `payload["assignee_user_id"]` (or the owner of `assignee_agent_id`) on
+  created/opened/assigned/claimed/reported events.
+- **review_requested**: `payload["reviewer_user_id(s)"]` / `payload["review_requested_user_ids"]`.
+- **reply**: `payload["reply_to_user_id(s)"]`, and the author of the thing that got a new
+  comment (`comment.added`).
+- **follow**: followers of the entity, of its parent (`payload["target_type"/"target_id"]`,
+  `payload["thread_id"]`) and of the whole project. Noisy kinds (reactions, links) are skipped.
+
+If a user matches several rules, the strongest reason wins
+(mention > assigned > review_requested > reply > follow). In a private project only members are
+notified; in a public project followers who are not members are notified too.
 """
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from cairn.models.core import Event
+from cairn.models.core import Agent, Event, Follow, Membership, Notification, Project, User
+
+REASON_RANK = {"mention": 5, "assigned": 4, "review_requested": 3, "reply": 2, "follow": 1}
+
+# payload keys that may hold Markdown written by a person or an agent
+TEXT_KEYS = (
+    "body",
+    "text",
+    "title",
+    "why",
+    "how",
+    "notes",
+    "motivation",
+    "hypothesis",
+    "expected_outcome",
+    "resolution",
+    "context",
+    "decision",
+    "alternatives",
+    "caption",
+    "reason",
+    "description",
+    "intent",
+    "workaround",
+    "prompt",
+    "critique",
+    "comment",
+)
+
+ASSIGN_VERBS = {"created", "opened", "assigned", "claimed", "reported", "logged", "proposed"}
+
+# kinds that never notify followers (too noisy)
+QUIET_FOR_FOLLOWERS = ("reaction.", "link.", "follow.", "notification.")
+# kinds that do not notify followers of the whole project (only followers of the entity)
+QUIET_FOR_PROJECT = ("attachment.updated", "attachment.removed", "pointer.", "annotation.updated")
+
+_FENCED = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+_AT = re.compile(r"(?<![\w@.+\-])@")
+
+
+# --------------------------------------------------------------------------- mention parser
+
+
+@dataclass(frozen=True)
+class Member:
+    user_id: str
+    name: str
+    email: str
+
+
+def _aliases(members: list[Member]) -> list[tuple[str, str]]:
+    """(alias, user_id), longest alias first. Aliases are lower case."""
+    first_names: dict[str, set[str]] = {}
+    for m in members:
+        parts = m.name.split()
+        if parts:
+            first_names.setdefault(parts[0].lower(), set()).add(m.user_id)
+    out: dict[str, set[str]] = {}
+    for m in members:
+        name = " ".join(m.name.split()).lower()
+        email = m.email.lower()
+        local = email.split("@", 1)[0]
+        cands = {name, name.replace(" ", ""), email, local}
+        parts = name.split()
+        if parts and len(first_names.get(parts[0], ())) == 1:
+            cands.add(parts[0])
+        for a in cands:
+            if a:
+                out.setdefault(a, set()).add(m.user_id)
+    # an alias shared by two people (e.g. two "Sam") is ambiguous: drop it
+    pairs = [(a, next(iter(ids))) for a, ids in out.items() if len(ids) == 1]
+    return sorted(pairs, key=lambda p: -len(p[0]))
+
+
+def strip_code(md: str) -> str:
+    return _INLINE_CODE.sub(" ", _FENCED.sub(" ", md or ""))
+
+
+def parse_mentions(texts: Iterable[str | None], members: list[Member]) -> set[str]:
+    """User ids of the members mentioned with @... in the texts (case-insensitive)."""
+    aliases = _aliases(members)
+    if not aliases:
+        return set()
+    found: set[str] = set()
+    for raw in texts:
+        if not raw or "@" not in raw:
+            continue
+        text = strip_code(raw)
+        low = text.lower()
+        for m in _AT.finditer(text):
+            rest = low[m.end() :]
+            for alias, user_id in aliases:
+                if not rest.startswith(alias):
+                    continue
+                nxt = rest[len(alias) : len(alias) + 1]
+                if nxt and (nxt.isalnum() or nxt in "_@"):
+                    continue
+                found.add(user_id)
+                break
+    return found
+
+
+def project_members(db: Session, project_id: str) -> list[Member]:
+    rows = db.execute(
+        select(User.id, User.name, User.email)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.project_id == project_id)
+    ).all()
+    return [Member(r[0], r[1] or "", r[2] or "") for r in rows]
+
+
+def mentioned_user_ids(db: Session, project_id: str, *texts: str | None) -> set[str]:
+    """Members of the project mentioned in the texts."""
+    return parse_mentions(texts, project_members(db, project_id))
+
+
+def texts_of(payload: dict[str, Any]) -> list[str]:
+    return [v for k in TEXT_KEYS if isinstance(v := payload.get(k), str) and v]
+
+
+# --------------------------------------------------------------------------- fan-out
+
+
+def _ids(payload: dict[str, Any], *keys: str) -> set[str]:
+    out: set[str] = set()
+    for k in keys:
+        v = payload.get(k)
+        if isinstance(v, str) and v:
+            out.add(v)
+        elif isinstance(v, list | tuple):
+            out.update(x for x in v if isinstance(x, str) and x)
+    return out
+
+
+def _follow_targets(ev: Event, payload: dict[str, Any]) -> set[tuple[str, str]]:
+    targets = {(ev.entity_type, ev.entity_id)}
+    tt, tid = payload.get("target_type"), payload.get("target_id")
+    if isinstance(tt, str) and isinstance(tid, str) and tt and tid:
+        targets.add((tt, tid))
+    if isinstance(payload.get("thread_id"), str):
+        targets.add(("thread", payload["thread_id"]))
+    return targets
+
+
+def _target_author(db: Session, project_id: str, payload: dict[str, Any]) -> str | None:
+    """Creator (user) of payload target_type/target_id, e.g. the author of a commented result."""
+    from cairn import entities
+
+    tt, tid = payload.get("target_type"), payload.get("target_id")
+    if not (isinstance(tt, str) and isinstance(tid, str)) or tt == "project":
+        return None
+    kind = entities.REGISTRY.get(tt)
+    if kind is None:
+        return None
+    row = db.get(kind.model, tid)
+    if row is None or getattr(row, "project_id", None) != project_id:
+        return None
+    return getattr(row, "created_by_user_id", None)
+
+
+def recipients(db: Session, ev: Event) -> dict[str, str]:
+    """{user_id: reason} for an event (see the module docstring)."""
+    payload: dict[str, Any] = ev.payload or {}
+    kind = ev.kind or ""
+    verb = kind.rsplit(".", 1)[-1]
+    out: dict[str, str] = {}
+
+    def give(user_ids: Iterable[str | None], reason: str) -> None:
+        for uid in user_ids:
+            if not uid:
+                continue
+            if REASON_RANK[reason] > REASON_RANK.get(out.get(uid, ""), 0):
+                out[uid] = reason
+
+    members = project_members(db, ev.project_id)
+    member_ids = {m.user_id for m in members}
+
+    # mentions (only members can be mentioned)
+    if not kind.startswith(("reaction.", "link.")):
+        mentioned = parse_mentions(texts_of(payload), members)
+        mentioned |= _ids(payload, "mention_user_ids") & member_ids
+        if mentioned:
+            same = [and_(Event.entity_type == ev.entity_type, Event.entity_id == ev.entity_id)]
+            if payload.get("is_first_post") and isinstance(payload.get("thread_id"), str):
+                # the first post of a thread was announced by "thread.created"
+                same.append(
+                    and_(Event.entity_type == "thread", Event.entity_id == payload["thread_id"])
+                )
+            already = set(
+                db.scalars(
+                    select(Notification.user_id)
+                    .join(Event, Event.id == Notification.event_id)
+                    .where(
+                        Notification.user_id.in_(mentioned),
+                        Notification.reason == "mention",
+                        Event.project_id == ev.project_id,
+                        or_(*same),
+                    )
+                )
+            )
+            give(mentioned - already, "mention")
+
+    # assignment
+    if verb in ASSIGN_VERBS:
+        assignees = _ids(payload, "assignee_user_id", "assignee_user_ids")
+        agent_ids = _ids(payload, "assignee_agent_id")
+        if agent_ids:
+            assignees |= set(db.scalars(select(Agent.owner_user_id).where(Agent.id.in_(agent_ids))))
+        give(assignees, "assigned")
+
+    # review requests
+    give(
+        _ids(payload, "reviewer_user_id", "reviewer_user_ids", "review_requested_user_ids"),
+        "review_requested",
+    )
+
+    # replies
+    replies = _ids(payload, "reply_to_user_id", "reply_to_user_ids")
+    if kind == "comment.added":
+        author = _target_author(db, ev.project_id, payload)
+        if author:
+            replies.add(author)
+    give(replies, "reply")
+
+    # followers
+    if not kind.startswith(QUIET_FOR_FOLLOWERS):
+        conds = [
+            and_(Follow.target_type == t, Follow.target_id == i)
+            for t, i in _follow_targets(ev, payload)
+        ]
+        if not kind.startswith(QUIET_FOR_PROJECT):
+            conds.append(and_(Follow.target_type.is_(None), Follow.target_id.is_(None)))
+        followers = db.scalars(
+            select(Follow.user_id).where(Follow.project_id == ev.project_id, or_(*conds))
+        )
+        give(followers, "follow")
+
+    # never the actor; in private projects only members
+    out.pop(ev.actor_user_id or "", None)
+    if out:
+        project = db.get(Project, ev.project_id)
+        if project is None or project.visibility != "public":
+            out = {u: r for u, r in out.items() if u in member_ids}
+        else:
+            # mentions/assignments only make sense for people who exist
+            known = set(db.scalars(select(User.id).where(User.id.in_(list(out)))))
+            out = {u: r for u, r in out.items() if u in known}
+    return out
 
 
 def on_event(db: Session, event: Event) -> None:
-    """Create Notification rows for this event. TODO(module J): implement."""
-    return None
+    """Create Notification rows for this event."""
+    if not event.project_id:
+        return
+    for user_id, reason in recipients(db, event).items():
+        db.add(
+            Notification(
+                user_id=user_id, project_id=event.project_id, event_id=event.id, reason=reason
+            )
+        )
+    db.flush()

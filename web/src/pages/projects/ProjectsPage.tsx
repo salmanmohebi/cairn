@@ -1,5 +1,5 @@
 import { Compass, FolderPlus, Plus } from "lucide-react";
-import { Navigate } from "react-router";
+import { Link, Navigate } from "react-router";
 import { useMe, useProjects } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -12,6 +12,9 @@ import { ProjectCard } from "./ProjectCard";
 export default function ProjectsPage() {
   const { data: me, isLoading: meLoading } = useMe();
   const { data, isLoading, error } = useProjects("mine");
+  const { data: publicProjects } = useProjects("public");
+  const mineIds = new Set(data?.items.map((p) => p.id));
+  const others = (publicProjects?.items ?? []).filter((p) => !mineIds.has(p.id)).slice(0, 6);
   if (meLoading) return <PageSpinner />;
   if (!me?.user) return <Navigate to="/explore" replace />;
   return (
@@ -51,6 +54,24 @@ export default function ProjectsPage() {
         >
           Create a project, invite your team, and connect your agents.
         </EmptyState>
+      )}
+      {others.length > 0 && (
+        <section className="mt-10">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-fg">Public projects</h2>
+              <p className="text-sm text-muted">Open projects from other teams. Anyone can read them.</p>
+            </div>
+            <Link to="/explore" className="shrink-0 text-sm text-accent hover:underline">
+              See all
+            </Link>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {others.map((p) => (
+              <ProjectCard key={p.id} project={p} />
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

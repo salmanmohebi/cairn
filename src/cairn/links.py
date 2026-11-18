@@ -82,10 +82,38 @@ def add_link(
             "link.added",
             "link",
             link.id,
-            f"Linked {src} {rel} {dst}",
+            f"Linked: {_label(db, project_id, src)} {_REL_WORDS.get(rel, rel)} "
+            f"{_label(db, project_id, dst)}",
             {"src": str(src), "rel": rel, "dst": str(dst)},
         )
     return link
+
+
+_REL_WORDS = {
+    "derived_from": "is derived from",
+    "produced_by": "was produced by",
+    "affects": "affects",
+    "fixes": "fixes",
+    "mentions": "mentions",
+    "evidence": "has evidence",
+    "relates": "relates to",
+}
+
+
+def _label(db: Session, project_id: str, ref: Ref) -> str:
+    """'run "baseline-v2"' for event summaries; falls back to 'type:id' when not found."""
+    from cairn.entities import entity_title, get_entity
+
+    try:
+        row = get_entity(db, project_id, ref.type, ref.id)
+    except Exception:  # noqa: BLE001 - a summary must never break a write
+        row = None
+    if row is None:
+        return str(ref)
+    title = entity_title(ref.type, row)
+    if len(title) > 60:
+        title = title[:57] + "..."
+    return f'{ref.type} "{title}"'
 
 
 def remove_link(

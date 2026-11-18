@@ -1,24 +1,50 @@
-"""Seed a small, fictional public demo project. Run: `uv run python -m cairn.demo`.
+"""Seed a fictional public demo project. Run: `uv run python -m cairn.demo` (or `make demo`).
 
-Everything here is made up. It never touches real project data. Running it twice does not create
-duplicates. Modules add richer demo content later (through the integrator).
+Everything here is made up ("Alpine snow cover downscaling"). It never touches real project data.
+
+How it works:
+- Three fictional people (Demo User, Lena Novak, Tom Berger) and one agent (Lena's claude-code)
+  are created directly in the database. Everything else is written through the real HTTP API
+  (in-process, no server needed), so every write follows the normal rules: permission check,
+  event, search index, notifications.
+- The demo shows every module: data (locations, datasets, pointers, an issue with impact),
+  log (steps, runs, results with figures), work (tasks, decisions, a meeting, docs, comments),
+  literature (papers, suggestions, a radar query), think (ideas, a brainstorm board, discussions)
+  and social (reactions, follows, notifications).
+- At the end the history is spread over the last two weeks, so the Home feed and the timeline look
+  like real work. This rewrites the timestamps of this new demo project only, and rebuilds its
+  hash chain (`verify_chain` stays ok). It never runs on a project that already has content.
+
+Running it twice does not create duplicates: the content is only added to an empty demo project.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import select
+import math
+import random
+import struct
+import zlib
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from cairn import search
 from cairn.auth import FULL_SCOPES, Actor, hash_password
-from cairn.config import get_settings
+from cairn.config import Settings, get_settings
 from cairn.db import create_all, init_engine, session_scope
-from cairn.events import record_event
-from cairn.models.core import Membership, Project, User
 
 DEMO_EMAIL = "demo@example.org"
 DEMO_PASSWORD = "demo-password"
 DEMO_SLUG = "alpine-snow-demo"
 DEMO_NAME = "Alpine snow cover downscaling (demo)"
+
+# Fictional team members (their password is the same as the demo user's).
+PEOPLE = [
+    ("lena@example.org", "Lena Novak", "editor"),
+    ("tom@example.org", "Tom Berger", "editor"),
+]
 
 START_HERE = """\
 Welcome! This is a **fictional demo project**. Nothing here is real data.
@@ -29,64 +55,1460 @@ a small U-Net trained against satellite snow maps.
 **Where to start**
 1. Read the latest results on the Home feed.
 2. Look at the open ideas and discussions.
-3. Check the data issues before you train anything.
+3. Check the data issues before you train anything (start with [[issue:1]]).
+4. The pipeline is described in [[Data pipeline]].
 """
 
 
-def seed() -> dict[str, str]:
-    settings = get_settings()
-    init_engine(settings.database_url)
-    create_all()
+# --------------------------------------------------------------------------- entry points
+
+
+def seed(settings: Settings | None = None) -> dict[str, Any]:
+    """Create (or complete) the demo project. Returns login info and what was done."""
+    settings = settings or get_settings()
+    _prepare_schema(settings)
     with session_scope(write=True) as db:
-        user = db.scalar(select(User).where(User.email == DEMO_EMAIL))
-        if user is None:
-            first = db.scalar(select(User.id).limit(1)) is None
-            user = User(
-                email=DEMO_EMAIL,
-                name="Demo User",
-                password_hash=hash_password(DEMO_PASSWORD),
-                is_admin=first,
-            )
-            db.add(user)
-            db.flush()
-        project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
-        if project is None:
-            actor = Actor(user=user, scopes=FULL_SCOPES)
-            project = Project(
-                slug=DEMO_SLUG,
-                name=DEMO_NAME,
-                description="A fictional example: downscaling Alpine snow cover from 25 km to 1 km.",
-                visibility="public",
-                start_here=START_HERE,
-                created_by_user_id=user.id,
-            )
-            db.add(project)
-            db.flush()
-            db.add(Membership(project_id=project.id, user_id=user.id, role="owner"))
-            record_event(
-                db,
-                project.id,
-                actor,
-                "project.created",
-                "project",
-                project.id,
-                f'Created project "{DEMO_NAME}"',
-            )
-            search.index_entity(
-                db,
-                project.id,
-                "project",
-                project.id,
-                project.name,
-                f"{project.description}\n{START_HERE}",
-            )
-        return {"email": DEMO_EMAIL, "password": DEMO_PASSWORD, "project": project.slug}
+        users = _ensure_people(db)
+        project_id, has_content = _ensure_project(db, users)
+    info: dict[str, Any] = {
+        "email": DEMO_EMAIL,
+        "password": DEMO_PASSWORD,
+        "project": DEMO_SLUG,
+        "created": False,
+    }
+    if has_content:
+        return info
+    _seed_content(settings)
+    with session_scope(write=True) as db:
+        _spread_history(db, project_id)
+    info["created"] = True
+    return info
 
 
 def main() -> None:
+    import logging
+
+    for name in ("httpx", "mcp", "cairn.radar"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     info = seed()
+    state = "Created the demo content." if info["created"] else "The demo project already exists."
+    print(state)
     print(f"Demo project: /p/{info['project']}")
     print(f"Log in as {info['email']} / {info['password']}")
+    print(f"Other demo people: {', '.join(e for e, _n, _r in PEOPLE)} (same password)")
+
+
+# --------------------------------------------------------------------------- setup (direct DB)
+
+
+def _prepare_schema(settings: Settings) -> None:
+    """Prepare the schema the same way the server does (CAIRN_DB_INIT)."""
+    from cairn.app import init_database
+
+    if settings.db_init == "none":
+        init_engine(settings.database_url)
+        create_all()
+    else:
+        init_database(settings)
+
+
+def _ensure_people(db: Session) -> dict[str, Any]:
+    from cairn.models.core import User
+
+    out: dict[str, Any] = {}
+    password_hash: str | None = None
+    for email, name in [(DEMO_EMAIL, "Demo User")] + [(e, n) for e, n, _r in PEOPLE]:
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None:
+            password_hash = password_hash or hash_password(DEMO_PASSWORD)
+            first = db.scalar(select(User.id).limit(1)) is None
+            user = User(email=email, name=name, password_hash=password_hash, is_admin=first)
+            db.add(user)
+            db.flush()
+        out[email] = user
+    return out
+
+
+def _ensure_project(db: Session, users: dict[str, Any]) -> tuple[str, bool]:
+    from cairn.events import record_event
+    from cairn.models.core import Membership, Project
+    from cairn.models.data import Dataset
+
+    demo = users[DEMO_EMAIL]
+    project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
+    if project is None:
+        actor = Actor(user=demo, scopes=FULL_SCOPES)
+        project = Project(
+            slug=DEMO_SLUG,
+            name=DEMO_NAME,
+            description="A fictional example: downscaling Alpine snow cover from 25 km to 1 km.",
+            visibility="public",
+            start_here=START_HERE,
+            created_by_user_id=demo.id,
+        )
+        db.add(project)
+        db.flush()
+        db.add(Membership(project_id=project.id, user_id=demo.id, role="owner"))
+        record_event(
+            db,
+            project.id,
+            actor,
+            "project.created",
+            "project",
+            project.id,
+            f'Created project "{DEMO_NAME}"',
+        )
+        search.index_entity(
+            db,
+            project.id,
+            "project",
+            project.id,
+            project.name,
+            f"{project.description}\n{START_HERE}",
+        )
+    for email, _name, role in PEOPLE:
+        user = users[email]
+        exists = db.scalar(
+            select(Membership.id).where(
+                Membership.project_id == project.id, Membership.user_id == user.id
+            )
+        )
+        if exists is None:
+            db.add(Membership(project_id=project.id, user_id=user.id, role=role))
+    db.flush()
+    has_content = (
+        db.scalar(select(Dataset.id).where(Dataset.project_id == project.id).limit(1)) is not None
+    )
+    return project.id, has_content
+
+
+# --------------------------------------------------------------------------- HTTP helpers
+
+
+class DemoSeedError(RuntimeError):
+    pass
+
+
+class _As:
+    """Calls the project API as one person (session cookie) or one agent (Bearer token)."""
+
+    def __init__(self, client: Any, headers: dict[str, str] | None = None):
+        self.c = client
+        self.headers = headers or {}
+
+    def _url(self, path: str) -> str:
+        if path.startswith("/api/"):
+            return path
+        return f"/api/projects/{DEMO_SLUG}{path}"
+
+    def _do(self, method: str, path: str, **kw: Any) -> Any:
+        r = self.c.request(method, self._url(path), headers=self.headers, **kw)
+        if r.status_code >= 400:
+            raise DemoSeedError(f"{method} {path} -> {r.status_code}: {r.text[:500]}")
+        return r.json() if r.content else None
+
+    def get(self, path: str, **params: Any) -> Any:
+        return self._do("GET", path, params=params)
+
+    def post(self, path: str, body: dict[str, Any] | None = None, **params: Any) -> Any:
+        return self._do("POST", path, json=body or {}, params=params)
+
+    def patch(self, path: str, body: dict[str, Any]) -> Any:
+        return self._do("PATCH", path, json=body)
+
+    def upload(self, target_type: str, target_id: str, name: str, data: bytes, caption: str) -> Any:
+        return self._do(
+            "POST",
+            "/attachments",
+            files={"file": (name, data, "image/png")},
+            data={"target_type": target_type, "target_id": target_id, "caption": caption},
+        )
+
+    # small conveniences
+    def react(self, ttype: str, tid: str, kind: str) -> None:
+        self.post("/reactions", {"target_type": ttype, "target_id": tid, "kind": kind})
+
+    def follow(self, ttype: str, tid: str) -> None:
+        self.post("/follows", {"target_type": ttype, "target_id": tid})
+
+    def comment(self, ttype: str, tid: str, body: str, **extra: Any) -> dict[str, Any]:
+        return self.post(
+            "/comments", {"target_type": ttype, "target_id": tid, "body": body, **extra}
+        )
+
+
+def _login(app: Any, email: str) -> _As:
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    r = client.post("/api/auth/login", json={"email": email, "password": DEMO_PASSWORD})
+    if r.status_code != 200:
+        raise DemoSeedError(f"Could not log in as {email}: {r.text[:200]}")
+    return _As(client)
+
+
+def _ref(ttype: str, tid: str) -> dict[str, str]:
+    return {"type": ttype, "id": tid}
+
+
+# --------------------------------------------------------------------------- the content
+
+
+def _seed_content(settings: Settings) -> None:
+    from fastapi.testclient import TestClient
+
+    from cairn.app import create_app
+
+    app = create_app(settings.model_copy(update={"background_jobs": False, "db_init": "none"}))
+    with TestClient(app):
+        demo = _login(app, DEMO_EMAIL)
+        lena = _login(app, "lena@example.org")
+        tom = _login(app, "tom@example.org")
+        created = lena.post(
+            "/api/agents",
+            {
+                "name": "claude-code",
+                "kind": "claude-code",
+                "description": "Lena's coding agent. Runs the data jobs and the evaluations.",
+                "create_token": True,
+            },
+        )
+        agent_id = created["agent"]["id"]
+        bot = _As(lena.c, {"Authorization": f"Bearer {created['token']['token']}"})
+        _Story(demo, lena, tom, bot, agent_id).run()
+
+
+class _Story:
+    """The demo, told in order. The order is also the order on the timeline."""
+
+    def __init__(self, demo: _As, lena: _As, tom: _As, bot: _As, agent_id: str):
+        self.demo, self.lena, self.tom, self.bot = demo, lena, tom, bot
+        self.agent_id = agent_id
+        self.ids: dict[str, Any] = {}
+        me = demo.get("/api/me")["user"]
+        self.demo_id = me["id"]
+        self.lena_id = lena.get("/api/me")["user"]["id"]
+        self.tom_id = tom.get("/api/me")["user"]["id"]
+
+    def run(self) -> None:
+        self.welcome()
+        self.data()
+        self.design_and_code()
+        self.literature()
+        self.ideas()
+        self.training()
+        self.issue()
+        self.meeting()
+        self.docs()
+        self.tasks_and_decisions()
+        self.brainstorm()
+        self.discussions()
+        self.results()
+        self.social()
+
+    # ---------------------------------------------------------------- 1. welcome
+
+    def welcome(self) -> None:
+        t = self.demo.post(
+            "/threads",
+            {
+                "title": "Welcome! How we work in this project",
+                "category": "announcement",
+                "pinned": True,
+                "body": (
+                    "Hi all, a few simple rules:\n\n"
+                    "- **Share results early** on the Home feed, even small ones.\n"
+                    "- **Log the why**: every step and run says why it exists.\n"
+                    "- **Data bugs are issues**, so we can see what they break.\n"
+                    "- Agents are welcome. They log their work like everyone else.\n\n"
+                    "Start with [[Data pipeline]] and the open ideas."
+                ),
+            },
+        )
+        self.ids["welcome"] = t
+        self.lena.react("thread", t["id"], "like")
+        self.tom.react("thread", t["id"], "celebrate")
+
+    # ---------------------------------------------------------------- 2. data
+
+    def data(self) -> None:
+        lena, tom = self.lena, self.tom
+        hpc = lena.post(
+            "/locations",
+            {
+                "name": "hpc-scratch",
+                "kind": "hpc",
+                "root": "/scratch/snow-demo",
+                "env_var": "SNOW_DEMO_ROOT",
+                "access_note": "Ask Lena to add you to the snow-demo group.",
+            },
+        )
+        bucket = lena.post(
+            "/locations",
+            {
+                "name": "open-bucket",
+                "kind": "s3",
+                "root": "s3://example-open-data/alpine-snow",
+                "access_note": "Public and read-only. No account needed.",
+            },
+        )
+        coarse = lena.post(
+            "/datasets",
+            {
+                "name": "Coarse reanalysis (25 km)",
+                "slug": "coarse-reanalysis",
+                "role": "input",
+                "description": "Daily fields from a (fictional) 25 km reanalysis: snow depth, "
+                "2 m temperature and precipitation.",
+                "license": "CC-BY-4.0 (fictional)",
+                "version": "v1",
+                "card": {
+                    "summary": "Daily coarse fields over the Alps, 2015-2022.",
+                    "variables": [
+                        {"name": "sd", "units": "m", "description": "snow depth"},
+                        {"name": "t2m", "units": "K", "description": "2 m temperature"},
+                        {"name": "tp", "units": "mm/day", "description": "precipitation"},
+                    ],
+                    "temporal_coverage": {"start": "2015-01-01", "end": "2022-12-31"},
+                    "spatial_coverage": {"bbox": [5.0, 43.5, 16.5, 48.5], "crs": "EPSG:4326"},
+                    "resolution": {"spatial": "25 km", "temporal": "1 day"},
+                    "format": "zarr",
+                    "size": "38 GB",
+                    "keywords": ["reanalysis", "snow", "Alps"],
+                    "known_limitations": "Valleys narrower than 25 km are not resolved.",
+                },
+            },
+        )
+        sat = tom.post(
+            "/datasets",
+            {
+                "name": "Satellite snow maps (1 km)",
+                "slug": "satellite-snow",
+                "role": "target",
+                "description": "Daily binary snow maps at 1 km (fictional product). "
+                "Cloudy pixels have their own flag.",
+                "license": "Open data (fictional)",
+                "version": "2.1",
+                "card": {
+                    "summary": "Daily snow / no-snow maps at 1 km, with a cloud flag.",
+                    "variables": [
+                        {"name": "snow", "units": "0/1", "description": "snow cover"},
+                        {"name": "cloud", "units": "0/1", "description": "cloud flag"},
+                    ],
+                    "temporal_coverage": {"start": "2015-01-01", "end": "2022-12-31"},
+                    "spatial_coverage": {"bbox": [5.0, 43.5, 16.5, 48.5], "crs": "EPSG:3035"},
+                    "resolution": {"spatial": "1 km", "temporal": "1 day"},
+                    "format": "GeoTIFF",
+                    "keywords": ["satellite", "snow cover"],
+                    "known_limitations": "In spring, up to 40% of the pixels can be cloudy.",
+                },
+            },
+        )
+        tiles = self.bot.post(
+            "/datasets",
+            {
+                "name": "Training tiles (256 px)",
+                "slug": "training-tiles",
+                "role": "derived",
+                "description": "Pairs of coarse inputs and 1 km targets, cut into 256 x 256 tiles.",
+                "card": {
+                    "summary": "Training, validation and test tiles.",
+                    "format": "zarr + parquet index",
+                    "size": "12 GB",
+                    "temporal_coverage": {"start": "2015-01-01", "end": "2021-12-31"},
+                },
+            },
+        )
+        self.ids.update(hpc=hpc, bucket=bucket, coarse=coarse, sat=sat, tiles=tiles)
+        for src, dst in ((tiles, coarse), (tiles, sat)):
+            self.bot.post(
+                "/links",
+                {
+                    "src_type": "dataset",
+                    "src_id": src["id"],
+                    "rel": "derived_from",
+                    "dst_type": "dataset",
+                    "dst_id": dst["id"],
+                },
+            )
+        pointers: list[dict[str, Any]] = []
+        for owner, loc, lines in (
+            (coarse, hpc, "reanalysis/coarse_25km.zarr zarr\nreanalysis/README.md file"),
+            (sat, bucket, "snow_1km/2019/ dir\nsnow_1km/2020/ dir\nsnow_1km/2021/ dir"),
+            (tiles, hpc, "tiles/train.zarr zarr\ntiles/val.zarr zarr\ntiles/index.parquet parquet"),
+        ):
+            res = lena.post(
+                "/pointers/bulk",
+                {
+                    "owner_type": "dataset",
+                    "owner_id": owner["id"],
+                    "location_id": loc["id"],
+                    "lines": lines,
+                },
+            )
+            pointers += res["created"]
+        results = []
+        for p in pointers:
+            status, meta = "ok", {"mtime": "2026-10-30T09:12:00Z"}
+            if p["path"].endswith(".zarr"):
+                meta |= {
+                    "format": "zarr",
+                    "zarr_format": 2,
+                    "variables": {"sd": {"shape": [2922, 20, 46], "dtype": "float32"}},
+                }
+            if p["path"] == "snow_1km/2021/":
+                status = "changed"
+            if p["path"] == "tiles/val.zarr":
+                status = "missing"
+            results.append({"id": p["id"], "status": status, "meta": meta})
+        self.bot.post("/pointers/check", {"results": results})
+        self.tom.post(
+            "/annotations",
+            {
+                "target_type": "dataset",
+                "target_id": sat["id"],
+                "selector": {
+                    "region": {"bbox": [9.5, 46.2, 10.4, 46.9]},
+                    "time": ["2020-03-01", "2020-04-30"],
+                },
+                "label": "Cloudy spring scenes",
+                "body": "Most days in this box are more than half cloudy in March and April.",
+            },
+        )
+
+    # ---------------------------------------------------------------- 3. design and code
+
+    def design_and_code(self) -> None:
+        coarse, sat, tiles = self.ids["coarse"], self.ids["sat"], self.ids["tiles"]
+        self.lena.post(
+            "/steps",
+            {
+                "stage": "data",
+                "title": "Download the coarse reanalysis for 2015-2022",
+                "why": "We need the coarse fields as model inputs for the whole study period.",
+                "how": "Daily means, three variables, cropped to the Alps.",
+                "command": "python -m snowdemo.download --years 2015-2022",
+                "outputs": [_ref("dataset", coarse["id"])],
+            },
+        )
+        self.tom.post(
+            "/steps",
+            {
+                "stage": "data",
+                "title": "Mirror the satellite snow maps",
+                "why": "The maps are our training target. A local copy makes training faster.",
+                "how": "Synced the yearly folders to the open bucket.",
+                "outputs": [_ref("dataset", sat["id"])],
+            },
+        )
+        self.demo.post(
+            "/steps",
+            {
+                "stage": "design",
+                "title": "Choose the 1 km target grid",
+                "why": "All inputs must be put on one grid before we cut tiles.",
+                "how": "Compared three grids by area error and file size. EPSG:3035 at 1 km wins.",
+            },
+        )
+        self.bot.post(
+            "/steps",
+            {
+                "stage": "data",
+                "title": "Cut 256 x 256 training tiles",
+                "why": "The U-Net trains on fixed-size tiles. Tiles overlap by 32 px so the borders "
+                "are seen twice.",
+                "how": "Regrid the coarse fields, pair them with the snow maps, cut tiles, write "
+                "an index.",
+                "command": "python -m snowdemo.tiles --size 256 --overlap 32",
+                "git_repo": "https://example.org/snow-demo.git",
+                "git_commit": "4f9c2a1",
+                "inputs": [_ref("dataset", coarse["id"]), _ref("dataset", sat["id"])],
+                "outputs": [_ref("dataset", tiles["id"])],
+            },
+        )
+        self.lena.post(
+            "/steps",
+            {
+                "stage": "code",
+                "title": "Implement the U-Net baseline",
+                "why": "A simple, well-known model first, so later changes have something to beat.",
+                "how": "4 levels, 32 base channels, upsampling by transposed convolutions.",
+                "git_repo": "https://example.org/snow-demo.git",
+                "git_commit": "9b13e70",
+            },
+        )
+
+    # ---------------------------------------------------------------- 4. literature
+
+    def literature(self) -> None:
+        from cairn import metadata_fetch as mf
+        from cairn.api.papers import create_paper, create_suggestion
+        from cairn.events import record_event
+        from cairn.models.core import Project, User
+        from cairn.models.lit import RadarQuery, Suggestion
+        from cairn.schemas.lit import PaperIn, SuggestionIn
+
+        radar = self.lena.post(
+            "/radar",
+            {"query": "snow cover downscaling deep learning", "sources": ["arxiv", "openalex"]},
+        )
+        with session_scope(write=True) as db:
+            project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
+            demo = db.get(User, self.demo_id)
+            lena = db.get(User, self.lena_id)
+            as_demo = Actor(user=demo, scopes=FULL_SCOPES)
+            as_lena = Actor(user=lena, scopes=FULL_SCOPES)
+            unet = create_paper(
+                db,
+                project,
+                as_lena,
+                PaperIn(
+                    title="U-Net: Convolutional Networks for Biomedical Image Segmentation",
+                    tags=["architecture", "segmentation"],
+                    status="used",
+                    why="Our baseline model. Its skip connections keep sharp snow lines.",
+                ),
+                mf.PaperMeta(
+                    authors=["Olaf Ronneberger", "Philipp Fischer", "Thomas Brox"],
+                    year=2015,
+                    venue="MICCAI",
+                    arxiv_id="1505.04597",
+                    url="https://arxiv.org/abs/1505.04597",
+                    abstract="(Short summary for the demo.) An encoder-decoder network with skip "
+                    "connections that works well with little training data.",
+                ),
+            )
+            create_paper(
+                db,
+                project,
+                as_demo,
+                PaperIn(
+                    title="Image Super-Resolution Using Deep Convolutional Networks",
+                    tags=["super-resolution"],
+                    status="read",
+                    why="Downscaling is close to super-resolution. Good ideas for the loss.",
+                    notes="See how they compare with simple interpolation. We should do the same "
+                    "in [[Evaluation plan]].",
+                ),
+                mf.PaperMeta(
+                    authors=["Chao Dong", "Chen Change Loy", "Kaiming He", "Xiaoou Tang"],
+                    year=2015,
+                    arxiv_id="1501.00092",
+                    url="https://arxiv.org/abs/1501.00092",
+                    abstract="(Short summary for the demo.) A small CNN learns the mapping from "
+                    "low- to high-resolution images end to end.",
+                ),
+            )
+            q = db.get(RadarQuery, radar["id"])
+            found = []
+            for title, reason, score in (
+                (
+                    "Demo paper: Learning snow lines from coarse climate fields",
+                    "Demo entry, not a real paper. Matches: snow, downscaling.",
+                    0.82,
+                ),
+                (
+                    "Demo paper: Gap filling of cloudy snow maps with temporal models",
+                    "Demo entry, not a real paper. Matches: snow cover, deep learning.",
+                    0.64,
+                ),
+            ):
+                s = Suggestion(
+                    project_id=project.id,
+                    title=title,
+                    authors=["A. Example", "B. Example"],
+                    year=2026,
+                    abstract="This is a made-up entry that shows how radar results look.",
+                    source="radar",
+                    radar_query_id=q.id,
+                    reason=reason,
+                    score=score,
+                    status="pending",
+                )
+                db.add(s)
+                db.flush()
+                search.index_entity(db, project.id, "suggestion", s.id, s.title, s.abstract)
+                found.append(s.id)
+            q.last_run_at = datetime.now(UTC)
+            q.last_result = {"new": len(found), "duplicates": 0, "errors": []}
+            record_event(
+                db,
+                project.id,
+                as_lena,
+                "radar.ran",
+                "project",
+                project.id,
+                f'Radar "{q.query}" found {len(found)} new papers',
+                {"radar_query_id": q.id, "suggestion_ids": found, "new": len(found)},
+            )
+            self.ids["unet_paper"] = unet.id
+        # The agent suggests two real, well-known papers; one is rejected later.
+        from cairn.models.core import Agent
+
+        with session_scope(write=True) as db:
+            project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
+            lena = db.get(User, self.lena_id)
+            agent = db.get(Agent, self.agent_id)
+            as_bot = Actor(user=lena, agent=agent, scopes=FULL_SCOPES)
+            res = create_suggestion(
+                db,
+                project,
+                as_bot,
+                SuggestionIn(
+                    title="Deep Residual Learning for Image Recognition",
+                    reason="Residual blocks could make a deeper U-Net train more stably.",
+                    score=0.7,
+                ),
+                mf.PaperMeta(
+                    authors=["Kaiming He", "Xiangyu Zhang", "Shaoqing Ren", "Jian Sun"],
+                    year=2015,
+                    arxiv_id="1512.03385",
+                    url="https://arxiv.org/abs/1512.03385",
+                ),
+            )
+            bn = create_suggestion(
+                db,
+                project,
+                as_bot,
+                SuggestionIn(
+                    title="Batch Normalization: Accelerating Deep Network Training by Reducing "
+                    "Internal Covariate Shift",
+                    reason="Might help with the unstable first epochs.",
+                    score=0.4,
+                ),
+                mf.PaperMeta(
+                    authors=["Sergey Ioffe", "Christian Szegedy"],
+                    year=2015,
+                    arxiv_id="1502.03167",
+                    url="https://arxiv.org/abs/1502.03167",
+                ),
+            )
+            self.ids["resnet_suggestion"] = res.id
+            self.ids["bn_suggestion"] = bn.id
+        self.demo.post(
+            f"/suggestions/{self.ids['bn_suggestion']}/reject",
+            {"reason": "We already use group norm, which works better with small batches."},
+        )
+
+    # ---------------------------------------------------------------- 5. ideas
+
+    def ideas(self) -> None:
+        demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
+        elevation = tom.post(
+            "/ideas",
+            {
+                "title": "Add elevation as an input channel",
+                "body": "Give the model a 1 km elevation map next to the coarse fields.",
+                "motivation": "Snow lines follow height. The coarse data cannot see valleys.",
+                "hypothesis": "With elevation, RMSE above 2,000 m drops by at least 10%.",
+                "expected_outcome": "Sharper snow lines in narrow valleys.",
+                "effort": "s",
+                "risk": "low",
+                "status": "planned",
+                "tags": ["model", "terrain"],
+            },
+        )
+        demo.follow("idea", elevation["id"])
+        gaps = demo.post(
+            "/ideas",
+            {
+                "title": "Fill cloud gaps with the days before and after",
+                "body": "Use the nearest clear days to guess the snow under clouds.",
+                "motivation": "Clouds hide up to 40% of the pixels in spring.",
+                "hypothesis": "A simple 5-day window fills most gaps with few errors.",
+                "effort": "m",
+                "risk": "medium",
+                "status": "discussing",
+                "tags": ["data", "clouds"],
+            },
+        )
+        prob = lena.post(
+            "/ideas",
+            {
+                "title": "Predict snow probability instead of a yes/no map",
+                "body": "Train with a soft target and report calibrated probabilities.",
+                "motivation": "Users want to know how sure the model is.",
+                "tags": ["model"],
+            },
+        )
+        synth = bot.post(
+            "/ideas",
+            {
+                "title": "Pretrain on synthetic snow scenes",
+                "body": "Make fake snow maps from elevation and temperature rules, pretrain on "
+                "them, then fine-tune on real tiles.",
+                "hypothesis": "Pretraining helps most in years with few clear days.",
+                "effort": "l",
+                "risk": "high",
+                "tags": ["model", "pretraining"],
+            },
+        )
+        lena.post(
+            "/ideas",
+            {
+                "title": "Use a 5-day window first, then try 11 days",
+                "body": "Start small and see where the error starts to grow.",
+                "parent": str(gaps["number"]),
+                "tags": ["clouds"],
+            },
+        )
+        for who, idea, value in (
+            (demo, elevation, 1),
+            (lena, elevation, 1),
+            (bot, elevation, 1),
+            (tom, gaps, 1),
+            (lena, gaps, 1),
+            (demo, prob, -1),
+            (tom, prob, 1),
+            (demo, synth, 1),
+        ):
+            who.post(f"/ideas/{idea['number']}/vote", {"value": value})
+        lena.comment(
+            "idea",
+            elevation["id"],
+            "Agree. We have a 1 km elevation map already, so this is cheap to try.",
+        )
+        bot.comment(
+            "idea",
+            elevation["id"],
+            "**Critique (claude-code)**\n\n"
+            "- *Strength:* cheap, and the hypothesis is easy to test.\n"
+            "- *Risk:* the model may learn height alone and ignore the coarse snow depth.\n"
+            "- *Suggestion:* also report RMSE per elevation band, not only the mean.",
+        )
+        tom.comment("idea", gaps["id"], "What do we do when the whole window is cloudy?")
+        demo.comment(
+            "idea",
+            gaps["id"],
+            "Then we keep it as missing. The loss already ignores missing pixels.",
+        )
+        demo.post(f"/ideas/{gaps['number']}/test", {"kind": "task", "priority": "high"})
+        self.ids.update(elevation=elevation, gaps=gaps, prob=prob, synth=synth)
+
+    # ---------------------------------------------------------------- 6. training
+
+    def training(self) -> None:
+        tiles = self.ids["tiles"]
+        now = datetime.now(UTC)
+        baseline = self.lena.post(
+            "/runs",
+            {
+                "name": "unet-baseline",
+                "group": "unet",
+                "intent": "The reference model: plain U-Net on the coarse fields only.",
+                "config": {
+                    "model": {"name": "unet", "depth": 4, "width": 32},
+                    "data": {"tile": 256, "train_years": "2015-2020", "test_year": 2021},
+                    "optim": {"lr": 0.001, "epochs": 40, "batch": 16},
+                },
+                "model_summary": "U-Net, 7.8 M parameters",
+                "status": "done",
+                "started_at": (now - timedelta(hours=7)).isoformat(),
+                "ended_at": (now - timedelta(hours=3)).isoformat(),
+                "metrics": {"val_rmse": 0.212, "val_iou_snow": 0.81, "test_rmse": 0.219},
+                "tracker_url": "https://example.org/tracker/unet-baseline",
+                "inputs": [_ref("dataset", tiles["id"])],
+            },
+        )
+        self.bot.post(
+            "/steps",
+            {
+                "stage": "train",
+                "title": "Train the U-Net baseline",
+                "why": "First reference numbers for the paper.",
+                "how": "40 epochs, early stopping on val RMSE. One GPU, about 4 hours.",
+                "command": "python -m snowdemo.train +run=unet-baseline",
+                "run_id": baseline["id"],
+                "inputs": [_ref("dataset", tiles["id"])],
+                "outputs": [_ref("run", baseline["id"])],
+                "exit_code": 0,
+            },
+        )
+        self.bot.post(
+            "/steps",
+            {
+                "stage": "eval",
+                "title": "Evaluate the baseline on the 2021 test year",
+                "why": "We need test numbers before we change anything.",
+                "how": "RMSE and snow IoU per month and per elevation band.",
+                "command": "python -m snowdemo.evaluate --run unet-baseline --year 2021",
+                "inputs": [_ref("run", baseline["id"])],
+                "exit_code": 0,
+            },
+        )
+        cloudmask = self.tom.post(
+            "/runs",
+            {
+                "name": "unet-cloudmask",
+                "group": "unet",
+                "intent": "Same as the baseline, but the cloud flag is an extra input and cloudy "
+                "pixels are left out of the loss.",
+                "config": {
+                    "model": {"name": "unet", "depth": 4, "width": 32},
+                    "data": {"tile": 256, "train_years": "2015-2020", "cloud_mask": True},
+                    "optim": {"lr": 0.001, "epochs": 40, "batch": 16},
+                },
+                "model_summary": "U-Net, 7.8 M parameters, 4 input channels",
+                "status": "done",
+                "started_at": (now - timedelta(hours=5)).isoformat(),
+                "ended_at": (now - timedelta(hours=1)).isoformat(),
+                "metrics": {"val_rmse": 0.174, "val_iou_snow": 0.86, "test_rmse": 0.181},
+                "compare_to": [baseline["id"]],
+                "inputs": [_ref("dataset", tiles["id"])],
+            },
+        )
+        self.tom.post(
+            "/steps",
+            {
+                "stage": "train",
+                "title": "Train with the cloud mask as input",
+                "why": "Cloudy pixels were counted as no-snow. Masking them should remove a big "
+                "error source.",
+                "how": "Added the cloud flag as a 4th channel and masked the loss.",
+                "run_id": cloudmask["id"],
+                "inputs": [_ref("dataset", tiles["id"])],
+                "outputs": [_ref("run", cloudmask["id"])],
+                "exit_code": 0,
+            },
+        )
+        self.lena.post(
+            "/runs",
+            {
+                "name": "unet-large",
+                "group": "unet",
+                "intent": "Does a wider network help once the cloud mask is in?",
+                "config": {"model": {"name": "unet", "depth": 5, "width": 64}},
+                "status": "planned",
+            },
+        )
+        self.bot.post(
+            "/steps",
+            {
+                "stage": "eval",
+                "title": "Evaluate on the 2022 hold-out year",
+                "why": "A second test year shows if the gain is stable.",
+                "how": "Same script as for 2021.",
+                "command": "python -m snowdemo.evaluate --run unet-cloudmask --year 2022",
+                "status": "failed",
+                "exit_code": 1,
+                "inputs": [_ref("run", cloudmask["id"])],
+            },
+        )
+        self.bot.post(
+            "/steps/start",
+            {
+                "stage": "eval",
+                "title": "Re-run the 2022 evaluation with the fixed date parser",
+                "why": "The first try failed on a date format in the 2022 files.",
+                "command": "python -m snowdemo.evaluate --run unet-cloudmask --year 2022",
+            },
+        )
+        self.ids.update(baseline=baseline, cloudmask=cloudmask)
+
+    # ---------------------------------------------------------------- 7. the data issue
+
+    def issue(self) -> None:
+        sat = self.ids["sat"]
+        issue = self.tom.post(
+            "/issues",
+            {
+                "title": "Cloudy pixels are stored as 'no snow' in the satellite maps",
+                "body": "In the 2019-2021 files the cloud flag is set, but the snow value under the "
+                "cloud is 0, not missing. Every model trained on these maps learns that clouds "
+                "mean no snow. @Demo User can you check the spring months?",
+                "kind": "data_bug",
+                "severity": "high",
+                "stage": "data",
+                "assignee_user_id": self.demo_id,
+                "affects": [_ref("dataset", sat["id"])],
+            },
+        )
+        self.demo.follow("issue", issue["id"])
+        self.lena.patch(
+            f"/issues/{issue['number']}",
+            {
+                "status": "confirmed",
+                "workaround": "Use the `cloud` band and treat cloudy pixels as missing. The "
+                "unet-cloudmask run already does this.",
+            },
+        )
+        self.ids["issue"] = issue
+
+    # ---------------------------------------------------------------- 8. meeting
+
+    def meeting(self) -> None:
+        day = date.today() - timedelta(days=6)
+        due = date.today() + timedelta(days=5)
+        raw = f"""# Weekly sync
+Date: {day.isoformat()}
+Attendees: Demo User, Lena Novak, Tom Berger
+
+## Notes
+- Cloud gaps explain most of the spring error (see [[issue:1]]).
+- The cloud-mask run is clearly better than the baseline.
+- Literature radar is on; two new suggestions to look at.
+
+## Action items
+- [ ] Tom Berger: ask the data provider about the cloud flag by {due.isoformat()}
+- [ ] Demo User: try elevation as an extra input channel
+- [x] Lena Novak: share the RMSE plot in Results
+
+## Decisions
+Decision: Treat cloudy pixels as missing, never as no-snow.
+"""
+        m = self.lena.post("/meetings", {"raw": raw})
+        self.lena.post(f"/meetings/{m['id']}/extract")
+        self.ids["meeting"] = m
+
+    # ---------------------------------------------------------------- 9. docs
+
+    def docs(self) -> None:
+        plan = self.tom.post(
+            "/docs",
+            {
+                "title": "Evaluation plan",
+                "kind": "report",
+                "body": "# Evaluation plan\n\n"
+                "- Test years: 2021 (main) and 2022 (hold-out).\n"
+                "- Metrics: RMSE of snow fraction, IoU of snow / no-snow.\n"
+                "- Always compare with bilinear interpolation and with [[run:unet-baseline]].\n"
+                "- Report errors per month and per 500 m elevation band.\n",
+            },
+        )
+        doc = self.demo.post(
+            "/docs",
+            {
+                "title": "Data pipeline",
+                "kind": "readme",
+                "body": "# Data pipeline\n\n"
+                "1. Download the coarse fields: [[dataset:coarse-reanalysis]].\n"
+                "2. Mirror the [[dataset:satellite-snow|satellite snow maps]].\n"
+                "3. Regrid everything to 1 km (EPSG:3035).\n"
+                "4. Cut tiles: tiles are cut with a 32 px overlap and written to "
+                "[[dataset:training-tiles]].\n\n"
+                "## Known problems\n\n"
+                "- Cloudy pixels: see [[issue:1]]. The fix is in [[run:unet-cloudmask]].\n\n"
+                "## How we evaluate\n\nSee [[Evaluation plan]].\n",
+                "message": "First version",
+            },
+        )
+        self.tom.comment(
+            "doc",
+            doc["id"],
+            "Why 32 px? With 256 px tiles, 16 px might be enough and saves space.",
+            anchor={
+                "quote": "tiles are cut with a 32 px overlap",
+                "prefix": "4. Cut tiles: ",
+                "suffix": " and written to",
+            },
+        )
+        self.lena.comment(
+            "doc",
+            doc["id"],
+            "Nice overview. I added the location names to the dataset pages.",
+        )
+        self.ids.update(doc=doc, plan=plan)
+
+    # ---------------------------------------------------------------- 10. tasks and decisions
+
+    def tasks_and_decisions(self) -> None:
+        lena, demo, tom = self.lena, self.demo, self.tom
+        lena.post(
+            "/tasks",
+            {
+                "title": "Re-cut the tiles with cloudy pixels as missing",
+                "body": "Fixes the training data for [[issue:1]].",
+                "status": "doing",
+                "priority": "high",
+                "stage": "data",
+                "labels": ["data"],
+                "assignee_user_id": self.lena_id,
+                "assignee_agent_id": self.agent_id,
+            },
+        )
+        lena.post(
+            "/tasks",
+            {
+                "title": "Compare with bilinear interpolation",
+                "body": "The simplest baseline, as in [[Evaluation plan]].",
+                "status": "todo",
+                "stage": "eval",
+                "labels": ["eval"],
+                "assignee_user_id": self.demo_id,
+            },
+        )
+        tom.post(
+            "/tasks",
+            {
+                "title": "Check the licence of the satellite maps",
+                "status": "review",
+                "priority": "low",
+                "labels": ["admin"],
+                "assignee_user_id": self.tom_id,
+            },
+        )
+        demo.post(
+            "/tasks",
+            {
+                "title": "Write the evaluation section",
+                "status": "backlog",
+                "stage": "write",
+                "labels": ["paper"],
+            },
+        )
+        lena.post(
+            "/tasks",
+            {
+                "title": "Set up the nightly pointer check",
+                "body": "Run `cairn check --location hpc-scratch` every night.",
+                "status": "done",
+                "stage": "code",
+                "labels": ["infra"],
+                "assignee_user_id": self.lena_id,
+            },
+        )
+        demo.post(
+            "/decisions",
+            {
+                "title": "Use a 1 km grid in EPSG:3035 as the target",
+                "context": "Inputs come on different grids. We need one target grid.",
+                "decision": "All targets and outputs use the 1 km EPSG:3035 grid.",
+                "alternatives": "- 500 m: four times the data, little gain.\n- Lat/lon grid: "
+                "area changes with latitude.",
+                "status": "accepted",
+            },
+        )
+        lena.post(
+            "/decisions",
+            {
+                "title": "Train on 2015-2020, test on 2021 and 2022",
+                "context": "We need a fixed split before we compare models.",
+                "decision": "Train 2015-2020, validate on a random 10% of the training days, "
+                "test on 2021, hold out 2022.",
+                "status": "accepted",
+            },
+        )
+
+    # ---------------------------------------------------------------- 11. brainstorm
+
+    def brainstorm(self) -> None:
+        demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
+        board = demo.post(
+            "/boards",
+            {
+                "title": "How do we deal with cloud gaps?",
+                "prompt": "Clouds hide up to 40% of the snow maps in spring. What can we do? "
+                "One idea per note.",
+                "votes_per_person": 3,
+            },
+        )
+        bid = board["id"]
+        notes = [
+            (demo, "Mask cloudy pixels in the loss", "Masking", "yellow"),
+            (lena, "Add the cloud flag as an input channel", "Masking", "yellow"),
+            (tom, "Use the day before and after", "Fill in time", "blue"),
+            (lena, "Use a 5-day median", "Fill in time", "blue"),
+            (bot, "Interpolate in time per pixel, then mark filled pixels", "Fill in time", "blue"),
+            (tom, "Use a second satellite with a different overpass time", "Other data", "green"),
+            (bot, "Use radar data, which sees through clouds", "Other data", "green"),
+            (demo, "Predict a cloud-free map directly", "Model", "pink"),
+            (lena, "Train a small model to fill the gaps first", "Model", "pink"),
+        ]
+        ids = []
+        for who, text, cluster, color in notes:
+            ids.append(
+                who.post(
+                    f"/boards/{bid}/notes", {"text": text, "cluster": cluster, "color": color}
+                )["id"]
+            )
+        demo.post(f"/boards/{bid}/arrange")
+        demo.patch(f"/boards/{bid}", {"status": "voting"})
+        for who, picks in (
+            (demo, [0, 2, 3]),
+            (lena, [0, 1, 4]),
+            (tom, [0, 2, 6]),
+        ):
+            for i in picks:
+                who.post(f"/boards/{bid}/notes/{ids[i]}/vote", {"delta": 1})
+        demo.post(
+            f"/boards/{bid}/promote",
+            {
+                "cluster": "Masking",
+                "title": "Mask cloudy pixels everywhere",
+                "body": "The top voted cluster on the board: mask clouds in the loss and give the "
+                "flag to the model.",
+            },
+        )
+        self.ids["board"] = board
+
+    # ---------------------------------------------------------------- 12. discussions
+
+    def discussions(self) -> None:
+        demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
+        grid = tom.post(
+            "/threads",
+            {
+                "title": "Should we move the target grid to 500 m?",
+                "category": "proposal",
+                "body": "The satellite product also exists at 500 m. Finer maps would look much "
+                "better in the paper figures. Costs: 4x the storage and slower training.",
+            },
+        )
+        p1 = lena.post(
+            f"/threads/{grid['number']}/posts",
+            {"body": "Storage is fine, but training time would go from 4 h to about 16 h."},
+        )
+        p2 = demo.post(
+            f"/threads/{grid['number']}/posts",
+            {
+                "body": "Let's stay at 1 km for this paper and try 500 m later as a follow-up. "
+                "The 1 km grid is also what users asked for.",
+                "parent_post_id": p1["id"],
+            },
+        )
+        tom.post(f"/threads/{grid['number']}/posts", {"body": "OK, fair. Agreed."})
+        demo.post(f"/threads/{grid['number']}/answer/{p2['id']}")
+        demo.post(
+            f"/threads/{grid['number']}/to-decision",
+            {
+                "title": "Keep the 1 km target grid for the first paper",
+                "decision": "We keep 1 km. 500 m is a follow-up project.",
+                "alternatives": "- 500 m now: 4x training time.",
+            },
+        )
+        demo.follow("run", self.ids["cloudmask"]["id"])
+        april = lena.post(
+            "/threads",
+            {
+                "title": "Why does the RMSE jump in April?",
+                "category": "question",
+                "target_type": "run",
+                "target_id": self.ids["cloudmask"]["id"],
+                "body": "Even with the cloud mask, April is much worse than March and May. "
+                "@Demo User you know the snow maps best: any idea?",
+            },
+        )
+        demo.follow("thread", april["id"])
+        bot.post(
+            f"/threads/{april['number']}/posts",
+            {
+                "body": "I looked at the errors by elevation band. Most of the April error is "
+                "between 1,500 and 2,200 m, where snow melts fast. Also, April has the most "
+                "cloudy days (see [[issue:1]]). Plot: see the latest result.",
+            },
+        )
+        tom.post(
+            f"/threads/{april['number']}/posts",
+            {"body": "So elevation as an input ([[idea:1]]) might help exactly there."},
+        )
+        self.ids.update(grid=grid, april=april)
+
+    # ---------------------------------------------------------------- 13. results
+
+    def results(self) -> None:
+        baseline, cloudmask = self.ids["baseline"], self.ids["cloudmask"]
+        main = self.lena.post(
+            "/findings",
+            {
+                "title": "The cloud mask cuts test RMSE by 17%",
+                "body": "Treating cloudy pixels as missing (and giving the flag to the model) "
+                "brings the 2021 test RMSE from **0.219** to **0.181**.\n\n"
+                "| run | val RMSE | test RMSE | snow IoU |\n|---|---|---|---|\n"
+                "| unet-baseline | 0.212 | 0.219 | 0.81 |\n"
+                "| unet-cloudmask | 0.174 | 0.181 | 0.86 |\n\n"
+                "The gain is largest in spring, when clouds are common. Data bug: [[issue:1]].",
+                "status": "published",
+                "stage": "eval",
+                "evidence": [_ref("run", baseline["id"]), _ref("run", cloudmask["id"])],
+            },
+        )
+        self.lena.upload(
+            "finding",
+            main["id"],
+            "rmse-by-month.png",
+            _bar_chart_png(),
+            "Test RMSE by month (Jan-Jun 2021). Grey: baseline. Teal: with cloud mask.",
+        )
+        elev = self.bot.post(
+            "/findings",
+            {
+                "title": "Most remaining error is between 1,500 and 2,200 m",
+                "body": "Error map of unet-cloudmask for April 2021 (darker = larger error). The "
+                "error follows the melt line. Elevation as an input ([[idea:1]]) should help.",
+                "status": "draft",
+                "stage": "eval",
+                "evidence": [_ref("run", cloudmask["id"])],
+            },
+        )
+        self.bot.upload(
+            "finding",
+            elev["id"],
+            "april-error-map.png",
+            _error_map_png(),
+            "Absolute error of unet-cloudmask, April 2021 (fictional data).",
+        )
+        coarse = self.tom.post(
+            "/findings",
+            {
+                "title": "The coarse fields alone cannot place snow lines in narrow valleys",
+                "body": "Valleys narrower than one coarse cell get the mean height of the cell, so "
+                "the snow line is off by several hundred metres.",
+                "status": "checked",
+                "stage": "data",
+                "evidence": [_ref("dataset", self.ids["coarse"]["id"])],
+            },
+        )
+        self.ids.update(main_result=main, elev_result=elev, coarse_result=coarse)
+
+    # ---------------------------------------------------------------- 14. social
+
+    def social(self) -> None:
+        demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
+        main = self.ids["main_result"]
+        elev = self.ids["elev_result"]
+        for who, kind in ((demo, "celebrate"), (tom, "like"), (bot, "agree")):
+            who.react("finding", main["id"], kind)
+        for who, kind in ((lena, "idea"), (tom, "like")):
+            who.react("finding", elev["id"], kind)
+        tom.react("idea", self.ids["elevation"]["id"], "like")
+        lena.react("idea", self.ids["gaps"]["id"], "agree")
+        demo.react("finding", self.ids["coarse_result"]["id"], "like")
+        demo.react("thread", self.ids["april"]["id"], "question")
+        tom.comment(
+            "finding",
+            main["id"],
+            "Great result. @Demo User should this go into the abstract?",
+        )
+        demo.comment("finding", main["id"], "Yes, with the per-month plot as figure 3.")
+        tom.comment("finding", elev["id"], "Can we get the same map for March?")
+        lena.post(
+            f"/threads/{self.ids['april']['number']}/posts",
+            {"body": "Thanks! I'll try elevation on the April tiles first."},
+        )
+        demo.follow("finding", main["id"])
+        bot.post(
+            "/steps",
+            {
+                "stage": "eval",
+                "title": "Make the April error map",
+                "why": "To see where the April error comes from (question in the April "
+                "discussion).",
+                "how": "Absolute error per pixel, mean over April 2021.",
+                "inputs": [_ref("run", self.ids["cloudmask"]["id"])],
+                "outputs": [_ref("finding", elev["id"])],
+            },
+        )
+
+
+# --------------------------------------------------------------------------- history
+
+
+def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
+    """Spread the demo's events over the last `days` days (work hours), keep their order, then set
+    the rows' created/updated times from their events and rebuild the hash chain."""
+    from cairn import entities
+    from cairn.events import compute_hash
+    from cairn.models.core import Event, Notification, Project
+    from cairn.models.data import Pointer
+    from cairn.models.log import Run, Step
+    from cairn.models.talk import Post, Thread
+
+    events = list(
+        db.scalars(select(Event).where(Event.project_id == project_id).order_by(Event.seq))
+    )
+    if not events:
+        return
+    rnd = random.Random(7)
+    now = datetime.now(UTC).replace(microsecond=0)
+    n = len(events)
+    recent = min(14, max(1, n // 10))  # the last few events happen "now" (Active now)
+    older = n - recent
+    start_day = (now - timedelta(days=days)).replace(hour=8, minute=30, second=0)
+    work_days = [start_day + timedelta(days=d) for d in range(days)]
+    work_days = [d for d in work_days if d.weekday() < 5] or work_days
+    stamps: list[datetime] = []
+    for i in range(older):
+        day = work_days[min(len(work_days) - 1, i * len(work_days) // max(older, 1))]
+        stamps.append(day + timedelta(minutes=rnd.randint(0, 9 * 60)))
+    for i in range(recent):
+        stamps.append(
+            now - timedelta(minutes=2 * (recent - i)) + timedelta(seconds=rnd.randint(0, 50))
+        )
+    stamps.sort()
+    for i in range(1, n):  # strictly increasing, never in the future
+        if stamps[i] <= stamps[i - 1]:
+            stamps[i] = stamps[i - 1] + timedelta(seconds=7)
+    stamps = [min(s, now - timedelta(seconds=10 * (n - i))) for i, s in enumerate(stamps)]
+
+    prev = ""
+    first: dict[tuple[str, str], datetime] = {}
+    last: dict[tuple[str, str], datetime] = {}
+    for ev, ts in zip(events, stamps, strict=True):
+        ev.ts = ts
+        ev.prev_hash = prev
+        ev.hash = compute_hash(prev, ev)
+        prev = ev.hash
+        key = (ev.entity_type, ev.entity_id)
+        first.setdefault(key, ts)
+        last[key] = ts
+        thread_id = (ev.payload or {}).get("thread_id")
+        if thread_id:
+            last[("thread", thread_id)] = ts
+        for sid in (ev.payload or {}).get("suggestion_ids") or []:  # radar results
+            first.setdefault(("suggestion", sid), ts)
+            last[("suggestion", sid)] = ts
+    db.flush()
+
+    end = stamps[-1]
+    for etype, kind in entities.REGISTRY.items():
+        model = kind.model
+        if model is Project:
+            continue
+        rows = db.execute(select(model.id).where(model.project_id == project_id)).all()
+        for (rid,) in rows:
+            created = first.get((etype, rid))
+            if created is None:
+                continue
+            db.execute(
+                update(model)
+                .where(model.id == rid)
+                .values(created_at=created, updated_at=last.get((etype, rid), created))
+            )
+    # rows without their own events: posts (first post of a thread), pointers
+    for post in db.scalars(select(Post).where(Post.project_id == project_id)):
+        if (("post", post.id)) not in first:
+            ts = first.get(("thread", post.thread_id), end)
+            db.execute(update(Post).where(Post.id == post.id).values(created_at=ts, updated_at=ts))
+    for ptr in db.scalars(select(Pointer).where(Pointer.project_id == project_id)):
+        if ("pointer", ptr.id) not in first:
+            ts = first.get((ptr.owner_type, ptr.owner_id), end)
+            db.execute(
+                update(Pointer)
+                .where(Pointer.id == ptr.id)
+                .values(created_at=ts, updated_at=last.get(("dataset", ptr.owner_id), ts))
+            )
+    for th in db.scalars(select(Thread).where(Thread.project_id == project_id)):
+        ts = last.get(("thread", th.id))
+        if ts is not None:
+            db.execute(update(Thread).where(Thread.id == th.id).values(last_activity_at=ts))
+    for model in (Step, Run):
+        for row in db.scalars(select(model).where(model.project_id == project_id)):
+            created = first.get(("step" if model is Step else "run", row.id))
+            if created is None:
+                continue
+            values: dict[str, Any] = {}
+            if row.started_at and row.ended_at:
+                values = {
+                    "ended_at": created,
+                    "started_at": created - (row.ended_at - row.started_at),
+                }
+            elif row.started_at:
+                values = {"started_at": created}
+            if values:
+                db.execute(update(model).where(model.id == row.id).values(**values))
+    by_event = {ev.id: ev.ts for ev in events}
+    for note in db.scalars(select(Notification).where(Notification.project_id == project_id)):
+        ts = by_event.get(note.event_id)
+        if ts is None:
+            continue
+        read = ts + timedelta(hours=1) if ts < now - timedelta(days=2) else None
+        db.execute(
+            update(Notification)
+            .where(Notification.id == note.id)
+            .values(created_at=ts, updated_at=ts, read_at=read)
+        )
+    project = db.get(Project, project_id)
+    if project is not None:
+        db.execute(
+            update(Project)
+            .where(Project.id == project_id)
+            .values(created_at=stamps[0], updated_at=end)
+        )
+
+
+# --------------------------------------------------------------------------- figures (stdlib PNG)
+
+
+def _png(width: int, height: int, rgb: bytearray) -> bytes:
+    """Encode an RGB buffer (width * height * 3 bytes) as PNG with the standard library."""
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    stride = width * 3
+    raw = b"".join(b"\x00" + bytes(rgb[y * stride : (y + 1) * stride]) for y in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+class _Canvas:
+    def __init__(self, width: int, height: int, bg: tuple[int, int, int] = (255, 255, 255)):
+        self.w, self.h = width, height
+        self.px = bytearray(bytes(bg) * (width * height))
+
+    def rect(self, x0: int, y0: int, x1: int, y1: int, color: tuple[int, int, int]) -> None:
+        x0, x1 = max(0, min(x0, x1)), min(self.w, max(x0, x1))
+        y0, y1 = max(0, min(y0, y1)), min(self.h, max(y0, y1))
+        row = bytes(color) * (x1 - x0)
+        for y in range(y0, y1):
+            i = (y * self.w + x0) * 3
+            self.px[i : i + len(row)] = row
+
+    def png(self) -> bytes:
+        return _png(self.w, self.h, self.px)
+
+
+def _bar_chart_png() -> bytes:
+    """Grouped bars: test RMSE by month for two runs (fictional numbers)."""
+    base = [0.15, 0.17, 0.21, 0.29, 0.26, 0.18]
+    mask = [0.14, 0.15, 0.17, 0.21, 0.20, 0.15]
+    w, h, left, bottom, top = 560, 320, 50, 280, 30
+    c = _Canvas(w, h)
+    scale = (bottom - top) / 0.32
+    for v in (0.1, 0.2, 0.3):
+        y = int(bottom - v * scale)
+        c.rect(left, y, w - 20, y + 1, (229, 231, 235))
+    c.rect(left, top, left + 2, bottom, (156, 163, 175))
+    c.rect(left, bottom, w - 20, bottom + 2, (156, 163, 175))
+    group = (w - 20 - left) // len(base)
+    for i, (b, m) in enumerate(zip(base, mask, strict=True)):
+        x = left + i * group + 14
+        c.rect(x, int(bottom - b * scale), x + 26, bottom, (100, 116, 139))
+        c.rect(x + 30, int(bottom - m * scale), x + 56, bottom, (13, 148, 136))
+    c.rect(w - 150, 12, w - 136, 26, (100, 116, 139))
+    c.rect(w - 80, 12, w - 66, 26, (13, 148, 136))
+    return c.png()
+
+
+def _error_map_png() -> bytes:
+    """A smooth, made-up error field over fake terrain (darker red = larger error)."""
+    w, h = 420, 280
+    c = _Canvas(w, h)
+    for y in range(h):
+        for x in range(w):
+            terrain = (
+                math.sin(x / 37.0) * math.cos(y / 29.0)
+                + 0.6 * math.sin((x + 2 * y) / 53.0)
+                + 0.3 * math.cos((x - y) / 17.0)
+            )
+            band = math.exp(-((terrain - 0.35) ** 2) / 0.08)  # the "melt line"
+            e = max(0.0, min(1.0, 0.15 + 0.85 * band))
+            r = int(255 - 70 * e)
+            g = int(250 - 200 * e)
+            b = int(245 - 210 * e)
+            i = (y * w + x) * 3
+            c.px[i : i + 3] = bytes((r, g, b))
+    return c.png()
 
 
 if __name__ == "__main__":

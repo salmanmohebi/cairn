@@ -1,6 +1,436 @@
-import { ModulePlaceholder } from "@/components/ModulePlaceholder";
+import clsx from "clsx";
+import { ArrowUpRight, Copy, FileText, History, Link2, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { ApiError, errorMessage } from "@/api/client";
+import { ENTITY_LABELS, useCanWrite, useMe, useProject, useProjectSlug, type EntityType } from "@/api/core";
+import {
+  conflictOf,
+  useBacklinks,
+  useComments,
+  useDeleteDoc,
+  useDoc,
+  useDocVersion,
+  useDocVersions,
+  useSaveDoc,
+  type Anchor,
+  type Doc,
+  type DocVersion,
+} from "@/api/docs";
+import {
+  ActorBadge,
+  actorName,
+  Badge,
+  Button,
+  ButtonLink,
+  CommentsPanel,
+  EmptyState,
+  EntityPageShell,
+  ErrorBox,
+  Markdown,
+  Menu,
+  PageSpinner,
+  Reactions,
+  SideProp,
+  Spinner,
+  Tabs,
+  TimeAgo,
+  useTabParam,
+} from "@/components";
+import { DocEditor } from "./DocEditor";
+import { DocReader } from "./DocReader";
+import { NewDocModal } from "./DocsPage";
+import { ConfirmDialog, DiffView, KindBadge, KIND_LABELS, Segmented } from "./shared";
 
-/** Doc. TODO: build this page (see docs/SPEC.md section 6). */
 export default function DocPage() {
-  return <ModulePlaceholder title="Doc" description="A document." />;
+  const slug = useProjectSlug();
+  const { docId } = useParams();
+  const { data: doc, isLoading, error } = useDoc(slug, docId);
+  const canWrite = useCanWrite(slug);
+  const [tab, setTab] = useTabParam("read");
+
+  if (isLoading) return <PageSpinner />;
+  if (error || !doc) {
+    if (error instanceof ApiError && error.status === 404)
+      return (
+        <EmptyState icon={<FileText />} title="Doc not found" action={<ButtonLink to={`/p/${slug}/docs`}>All docs</ButtonLink>}>
+          This doc does not exist or was deleted.
+        </EmptyState>
+      );
+    return <ErrorBox error={error ?? "Could not load this doc."} />;
+  }
+  if (tab === "edit" && canWrite) return <DocEditor key={doc.id} doc={doc} projectSlug={slug} onClose={() => setTab("read")} />;
+  return <DocView doc={doc} slug={slug} tab={tab === "history" ? "history" : "read"} setTab={setTab} canWrite={canWrite} />;
+}
+
+function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string; tab: "read" | "history"; setTab: (t: string) => void; canWrite: boolean }) {
+  const navigate = useNavigate();
+  const { data: me } = useMe();
+  const { data: project } = useProject(slug);
+  const comments = useComments(slug, "doc", doc.id);
+  const del = useDeleteDoc(slug);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [draftAnchor, setDraftAnchor] = useState<Anchor | null>(null);
+  const [orphans, setOrphans] = useState<Set<string>>(new Set());
+  const [copied, setCopied] = useState(false);
+  const canComment = !!me?.user && !!project?.my_role;
+  const threads = useMemo(() => (comments.data?.items ?? []).filter((c) => !c.parent_id), [comments.data]);
+  const onOrphans = useCallback((ids: Set<string>) => setOrphans(ids), []);
+
+  const copy = (text: string) => {
+    navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => undefined,
+    );
+  };
+
+  return (
+    <EntityPageShell
+      projectSlug={slug}
+      targetType="doc"
+      targetId={doc.id}
+      title={doc.title}
+      badges={
+        <>
+          <KindBadge kind={doc.kind} />
+          <Badge tone="neutral">v{doc.version}</Badge>
+        </>
+      }
+      subtitle={
+        <span>
+          Edited <TimeAgo date={doc.updated_at} />
+          {doc.last_edited_by && <> by {actorName(doc.last_edited_by)}</>} · {doc.words.toLocaleString()} words
+          {copied && <span className="ml-2 text-ok">Copied</span>}
+        </span>
+      }
+      breadcrumbs={[{ label: "Docs", to: `/p/${slug}/docs` }, { label: doc.title }]}
+      actions={
+        <>
+          {canWrite && (
+            <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setTab("edit")}>
+              Edit
+            </Button>
+          )}
+          <Menu
+            label="More actions"
+            trigger={
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
+                <MoreHorizontal size={16} />
+              </span>
+            }
+            items={[
+              { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
+              { label: "Copy page address", icon: <Copy size={14} />, onClick: () => copy(window.location.origin + `/p/${slug}/docs/${doc.id}`) },
+              { label: "Version history", icon: <History size={14} />, onClick: () => setTab("history") },
+              ...(canWrite ? [{ divider: true as const }, { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) }] : []),
+            ]}
+          />
+        </>
+      }
+      side={<DocSide doc={doc} slug={slug} canWrite={canWrite} />}
+      showComments={false}
+      showReactions={false}
+    >
+      <Tabs
+        tabs={[
+          { id: "read", label: "Read" },
+          { id: "history", label: "History", count: doc.version },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      {tab === "history" ? (
+        <DocHistory doc={doc} slug={slug} canWrite={canWrite} onRestored={() => setTab("read")} />
+      ) : doc.body.trim() ? (
+        <>
+          <DocReader
+            projectSlug={slug}
+            body={doc.body}
+            threads={threads}
+            activeId={activeId}
+            onActivate={setActiveId}
+            onComment={canComment ? (a) => setDraftAnchor(a) : null}
+            draftAnchor={draftAnchor}
+            onOrphans={onOrphans}
+          />
+          {canComment && <p className="text-xs text-muted">Tip: select text to comment on it.</p>}
+        </>
+      ) : (
+        <EmptyState
+          icon={<FileText />}
+          title="This doc is empty"
+          action={
+            canWrite && (
+              <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setTab("edit")}>
+                Start writing
+              </Button>
+            )
+          }
+        >
+          Write in Markdown. Link other docs with [[Title]] and other things with [[issue:12]] or [[run:name]].
+        </EmptyState>
+      )}
+
+      <Reactions projectSlug={slug} targetType="doc" targetId={doc.id} />
+      <div className="border-t border-line pt-6">
+        <CommentsPanel
+          projectSlug={slug}
+          targetType="doc"
+          targetId={doc.id}
+          activeId={activeId}
+          onActivate={setActiveId}
+          draftAnchor={draftAnchor}
+          onDraftDone={() => setDraftAnchor(null)}
+          orphanIds={orphans}
+        />
+      </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete "${doc.title}"?`}
+        loading={del.isPending}
+        error={del.error}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={() => del.mutate(doc.id, { onSuccess: () => navigate(`/p/${slug}/docs`, { replace: true }) })}
+      >
+        The doc, its {doc.version} version{doc.version === 1 ? "" : "s"} and its comments will be deleted. Links from other pages to it will stop working. This cannot be undone.
+      </ConfirmDialog>
+    </EntityPageShell>
+  );
+}
+
+// ---------------------------------------------------------------- side column
+
+function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: boolean }) {
+  const { data, isLoading } = useBacklinks(slug, doc.id);
+  const [newTitle, setNewTitle] = useState<string | null>(null);
+  const resolved = (data?.outgoing ?? []).filter((o) => o.resolved);
+  const missing = (data?.outgoing ?? []).filter((o) => !o.resolved);
+  return (
+    <>
+      <section>
+        <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>
+        <SideProp label="Kind">{KIND_LABELS[doc.kind]}</SideProp>
+        <SideProp label="Version">{doc.version}</SideProp>
+        <SideProp label="Words">{doc.words.toLocaleString()}</SideProp>
+        <SideProp label="Created">
+          <TimeAgo date={doc.created_at} />
+        </SideProp>
+        <SideProp label="By">
+          <ActorBadge actor={doc.created_by} size="sm" />
+        </SideProp>
+        <SideProp label="Link with">
+          <code className="rounded bg-subtle px-1 text-xs break-all">[[{doc.title}]]</code>
+        </SideProp>
+      </section>
+
+      <section>
+        <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
+          <ArrowUpRight size={13} className="rotate-180" aria-hidden /> Backlinks
+        </h3>
+        {isLoading ? (
+          <Spinner size={14} />
+        ) : !data?.backlinks.length ? (
+          <p className="text-sm text-muted">No page links here yet. Write [[{doc.title}]] in another doc, a meeting or a comment.</p>
+        ) : (
+          <ul className="space-y-1">
+            {data.backlinks.map((b) => (
+              <li key={b.link_id} className="flex items-baseline gap-1.5 text-sm">
+                <span className="shrink-0 text-xs text-muted">{ENTITY_LABELS[b.type as EntityType] ?? b.type}</span>
+                <Link to={b.url} className="min-w-0 truncate font-medium text-accent hover:underline" title={b.title}>
+                  {b.title}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {(resolved.length > 0 || missing.length > 0) && (
+        <section>
+          <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
+            <Link2 size={13} aria-hidden /> Links in this doc
+          </h3>
+          <ul className="space-y-1">
+            {resolved.map((o) => (
+              <li key={o.raw} className="flex items-baseline gap-1.5 text-sm">
+                <span className="shrink-0 text-xs text-muted">{ENTITY_LABELS[o.resolved!.type as EntityType] ?? o.type}</span>
+                <Link to={o.resolved!.url} className="min-w-0 truncate font-medium text-accent hover:underline" title={o.resolved!.title}>
+                  {o.label ?? o.resolved!.title}
+                </Link>
+              </li>
+            ))}
+            {missing.map((o) => (
+              <li key={o.raw} className="flex items-center gap-1.5 text-sm">
+                <span className="min-w-0 truncate text-muted line-through decoration-muted/50" title="Not found in this project">
+                  {o.type === "doc" ? o.key : `${o.type}:${o.key}`}
+                </span>
+                {canWrite && o.type === "doc" && (
+                  <button type="button" onClick={() => setNewTitle(o.key)} className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-accent hover:underline">
+                    <Plus size={12} aria-hidden /> Create
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {newTitle !== null && <NewDocModal key={newTitle} open onClose={() => setNewTitle(null)} slug={slug} initialTitle={newTitle} />}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- history
+
+function DocHistory({ doc, slug, canWrite, onRestored }: { doc: Doc; slug: string; canWrite: boolean; onRestored: () => void }) {
+  const { data, isLoading, error } = useDocVersions(slug, doc.id);
+  const [selected, setSelected] = useState<number>(doc.version);
+  const [mode, setMode] = useState<"changes" | "text">("changes");
+  const [against, setAgainst] = useState<"previous" | "current">("previous");
+  const sel = useDocVersion(slug, doc.id, selected);
+  const otherN = against === "previous" ? selected - 1 : doc.version;
+  const other = useDocVersion(slug, doc.id, otherN >= 1 && otherN !== selected ? otherN : null);
+  const restore = useSaveDoc(slug, doc.id);
+  const [confirm, setConfirm] = useState(false);
+  const versions = data?.items ?? [];
+
+  if (isLoading) return <Spinner label="Loading history" />;
+  if (error) return <ErrorBox error={error} />;
+
+  const meta = versions.find((v) => v.version === selected);
+  const restoreError = restore.error ? (conflictOf(restore.error) ? "Someone saved a new version meanwhile. Reload the page and try again." : errorMessage(restore.error)) : null;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
+      <ol className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-line bg-surface p-1 lg:max-h-[70vh]" aria-label="Versions">
+        {versions.map((v, i) => (
+          <li key={v.id}>
+            <VersionButton v={v} prev={versions[i + 1]} active={v.version === selected} current={v.version === doc.version} onClick={() => setSelected(v.version)} />
+          </li>
+        ))}
+      </ol>
+
+      <div className="min-w-0 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold">
+            Version {selected}
+            {selected === doc.version && <span className="font-normal text-muted"> (current)</span>}
+          </h3>
+          {meta && (
+            <span className="text-xs text-muted">
+              {actorName(meta.author)} · <TimeAgo date={meta.created_at} />
+            </span>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Segmented
+              label="Show"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { id: "changes", label: "Changes" },
+                { id: "text", label: "Text" },
+              ]}
+            />
+            {canWrite && selected !== doc.version && (
+              <Button size="sm" icon={<RotateCcw size={13} />} onClick={() => setConfirm(true)} disabled={!sel.data}>
+                Restore
+              </Button>
+            )}
+          </div>
+        </div>
+        {meta?.message && <p className="rounded-md bg-subtle px-3 py-1.5 text-sm text-fg">“{meta.message}”</p>}
+
+        {sel.isLoading ? (
+          <Spinner />
+        ) : sel.error ? (
+          <ErrorBox error={sel.error} />
+        ) : sel.data && mode === "text" ? (
+          <div className="rounded-lg border border-line bg-surface px-4 py-3 sm:px-6">
+            {sel.data.title !== doc.title && <p className="mb-2 text-xs text-muted">Title then: {sel.data.title}</p>}
+            {sel.data.body.trim() ? <Markdown projectSlug={slug}>{sel.data.body}</Markdown> : <p className="text-sm text-muted">Empty.</p>}
+          </div>
+        ) : sel.data ? (
+          <>
+            {selected !== doc.version && (
+              <Segmented
+                label="Compare with"
+                value={against}
+                onChange={setAgainst}
+                options={[
+                  { id: "previous", label: "vs previous version" },
+                  { id: "current", label: "vs current version" },
+                ]}
+              />
+            )}
+            {otherN < 1 ? (
+              <DiffView from="" to={sel.data.body} fromLabel="(nothing)" toLabel={`version ${selected}`} />
+            ) : other.isLoading ? (
+              <Spinner />
+            ) : other.data ? (
+              against === "previous" || selected === doc.version ? (
+                <DiffView from={other.data.body} to={sel.data.body} fromLabel={`version ${other.data.version}`} toLabel={`version ${selected}`} />
+              ) : (
+                <DiffView from={sel.data.body} to={other.data.body} fromLabel={`version ${selected}`} toLabel={`current (version ${doc.version})`} />
+              )
+            ) : (
+              <p className="text-sm text-muted">This is the current version.</p>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      <ConfirmDialog
+        open={confirm}
+        title={`Restore version ${selected}?`}
+        confirmLabel="Restore"
+        danger={false}
+        loading={restore.isPending}
+        error={restoreError}
+        onClose={() => setConfirm(false)}
+        onConfirm={() =>
+          sel.data &&
+          restore.mutate(
+            { base_version: doc.version, body: sel.data.body, title: sel.data.title, kind: sel.data.kind, message: `Restored version ${selected}` },
+            {
+              onSuccess: () => {
+                setConfirm(false);
+                onRestored();
+              },
+            },
+          )
+        }
+      >
+        This saves the text of version {selected} as a new version ({doc.version + 1}). Nothing is lost: the history keeps every version.
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+function VersionButton({ v, prev, active, current, onClick }: { v: DocVersion; prev?: DocVersion; active: boolean; current: boolean; onClick: () => void }) {
+  const delta = prev ? v.words - prev.words : v.words;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "true" : undefined}
+      className={clsx("w-full rounded-md px-2.5 py-1.5 text-left text-sm", active ? "bg-accent-soft text-fg" : "hover:bg-subtle")}
+    >
+      <span className="flex items-center gap-1.5">
+        <span className="font-medium">v{v.version}</span>
+        {current && <Badge tone="accent">current</Badge>}
+        <span className={clsx("ml-auto text-xs tabular-nums", delta > 0 ? "text-ok" : delta < 0 ? "text-danger" : "text-muted")}>
+          {delta > 0 ? `+${delta}` : delta} w
+        </span>
+      </span>
+      <span className="block truncate text-xs text-muted">
+        {actorName(v.author)} · <TimeAgo date={v.created_at} />
+      </span>
+      {v.message && <span className="block truncate text-xs text-muted italic">{v.message}</span>}
+    </button>
+  );
 }

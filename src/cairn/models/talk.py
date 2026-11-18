@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from cairn.db import Base, UTCDateTime
+from cairn.db import Base, UTCDateTime, utcnow
 from cairn.models.core import ProjectScopedMixin
 
 
@@ -32,6 +32,8 @@ class Thread(ProjectScopedMixin, Base):
     )
     target_type: Mapped[str | None] = mapped_column(String(32))
     target_id: Mapped[str | None] = mapped_column(String(64))
+    # time of the newest post (or of creation); the list and the home feed sort by it
+    last_activity_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
 
 
 class Post(ProjectScopedMixin, Base):

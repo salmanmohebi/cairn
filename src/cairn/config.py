@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     web_dist: str = "web/dist"
     # Background jobs (literature radar). Off in tests.
     background_jobs: bool = True
+    # Literature radar: run saved queries on a schedule (needs background_jobs too).
+    radar_enabled: bool = False
+    # How often the radar looks for due queries, in seconds (minimum 30).
+    radar_tick_seconds: float = 3600.0
     # Attachments: small figures/PDFs on results, ideas, discussions, docs (SPEC intro).
     attachments_enabled: bool = True
     attachments_dir: str = "./data/attachments"

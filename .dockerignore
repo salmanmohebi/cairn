@@ -1,0 +1,17 @@
+# Keep the build context small and free of local data and secrets.
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+web/node_modules
+web/dist
+/data
+*.db
+*.db-wal
+*.db-shm
+.env
+pilot/
+playwright-report/
+test-results/
+tests/

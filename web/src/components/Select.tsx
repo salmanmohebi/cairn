@@ -33,7 +33,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       })}
     </select>
   );
-  if (!label && !hint && !error) return el;
+  if (!label && !hint && !error) return wrapperClassName ? <div className={wrapperClassName}>{el}</div> : el;
   return (
     <Field label={label} hint={hint} error={error} htmlFor={sid} className={wrapperClassName}>
       {el}

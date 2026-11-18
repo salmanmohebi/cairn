@@ -135,6 +135,7 @@ class ProjectOut(ORMModel):
     my_role: str | None = None  # owner | editor | viewer | None (not a member)
     can_write: bool = False
     member_count: int = 0
+    archived_at: datetime | None = None  # archived projects are read-only
 
 
 class MemberIn(BaseModel):
@@ -148,7 +149,7 @@ class MemberPatch(BaseModel):
 
 class MemberOut(BaseModel):
     user: UserRef
-    email: str
+    email: str  # empty for callers who are not members of the project
     role: str
     created_at: datetime
 

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import JSON, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from cairn.db import Base, IdTimestampMixin
+from cairn.db import Base, IdTimestampMixin, UTCDateTime
 from cairn.models.core import ProjectScopedMixin
 
 
@@ -35,6 +35,8 @@ class DocVersion(IdTimestampMixin, Base):
     author_agent_id: Mapped[str | None] = mapped_column(
         ForeignKey("agents.id", ondelete="SET NULL")
     )
+    kind: Mapped[str] = mapped_column(String(16), default="note")
+    message: Mapped[str] = mapped_column(String(300), default="")  # short "what changed" note
 
 
 class Meeting(ProjectScopedMixin, Base):
@@ -56,3 +58,8 @@ class Comment(ProjectScopedMixin, Base):
     anchor: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # {quote, prefix, suffix}
     body: Mapped[str] = mapped_column(Text, default="")
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    resolved_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

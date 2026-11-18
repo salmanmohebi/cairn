@@ -1,18 +1,893 @@
-"""Module E (literature): papers router.
+"""Module E (literature): papers, suggestion queue and radar queries.
 
-Registered in cairn/app.py with prefix "/api/projects/{slug}" (do not change the prefix here or in app.py).
+Registered in cairn/app.py with prefix "/api/projects/{slug}".
 
-TODO(module E): build the endpoints, e.g.
-- GET/POST /papers (add by URL / arXiv id / DOI), GET/PATCH/DELETE /papers/{id}
-- GET/POST /suggestions, POST /suggestions/{id}/accept, POST /suggestions/{id}/reject
-- GET/POST /radar, PATCH/DELETE /radar/{id}, POST /radar/{id}/run
+Papers
+  GET    /papers                 list (?q=&tag=a,b&status=read,used&sort=new|updated|title|year)
+  GET    /papers/facets          counts per status and tag, pending suggestions
+  GET    /papers/lookup?q=       fetch metadata for a URL / arXiv id / DOI / OpenReview URL / title
+                                 (editor only: it calls outside services); never fails on a bad
+                                 source: ok=false + prefilled `meta`
+  POST   /papers                 add (fields, or only `identifier` -> server fetches details)
+  GET    /papers/{id}            paper + backlinks (runs, docs, meetings ... that link to it)
+  PATCH  /papers/{id}            edit (status, tags, why, notes, ...)
+  DELETE /papers/{id}
+Suggestions
+  GET    /suggestions            (?status=pending|accepted|rejected|all&source=&radar_query_id=&sort=score|new)
+  POST   /suggestions            suggest a paper (source = agent when an agent token is used)
+  GET    /suggestions/{id}
+  POST   /suggestions/{id}/accept   -> creates the paper (or links the existing one)
+  POST   /suggestions/{id}/reject   {reason}
+  POST   /suggestions/{id}/reopen   rejected -> pending
+Radar
+  GET    /radar  POST /radar  GET/PATCH/DELETE /radar/{id}  POST /radar/{id}/run
+  GET    /radar/status           is the background scheduler on?
 
-Rules (docs/SPEC.md section 5): every write does permission check -> change ->
-events.record_event -> search.index_entity -> commit. Use cairn.permissions.require_project_role.
+Every write: permission check -> change -> record_event -> index_entity -> commit.
+Network calls (metadata lookup, radar run) happen while the database write lock is released.
+
+Service functions for other modules (MCP tools): create_paper, update_paper, create_suggestion,
+accept_suggestion, reject_suggestion, paper_out, suggestions_out. They flush but do not commit.
+Duplicates raise DuplicateError.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, get_args
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
+from sqlalchemy import String, case, cast, func, or_, select
+from sqlalchemy.orm import Session
+
+from cairn import entities, radar, search
+from cairn import metadata_fetch as mf
+from cairn.auth import Actor
+from cairn.config import get_settings
+from cairn.db import PageParams, begin_write, get_or_404, page_params, utcnow
+from cairn.enums import PaperStatus
+from cairn.events import record_event
+from cairn.links import Ref, links_of, remove_links_of
+from cairn.models.core import Project, User
+from cairn.models.lit import Paper, RadarQuery, Suggestion
+from cairn.permissions import (
+    ProjectContext,
+    project_editor,
+    project_viewer,
+    require_project_role,
+)
+from cairn.schemas.core import EntityInfoOut, Page, UserRef
+from cairn.schemas.lit import (
+    AcceptIn,
+    AcceptOut,
+    Backlink,
+    FacetsOut,
+    LookupOut,
+    PaperDetailOut,
+    PaperIn,
+    PaperOut,
+    PaperPatch,
+    RadarQueryIn,
+    RadarQueryOut,
+    RadarQueryPatch,
+    RadarRunOut,
+    RejectIn,
+    SuggestionBrief,
+    SuggestionIn,
+    SuggestionOut,
+    TagCount,
+)
 
 router = APIRouter(tags=["lit"])
+
+PAPER_STATUSES: tuple[str, ...] = get_args(PaperStatus)
+STATUS_WORDS = {
+    "to_read": "to read",
+    "reading": "reading",
+    "read": "read",
+    "relevant": "relevant",
+    "used": "used",
+    "not_relevant": "not relevant",
+}
+
+
+class DuplicateError(Exception):
+    """The paper is already in the library (or already waiting in the queue)."""
+
+    def __init__(self, kind: str, row_id: str, title: str):
+        self.kind, self.row_id, self.title = kind, row_id, title
+        where = "in the library" if kind == "paper" else "in the suggestion queue"
+        super().__init__(f'This paper is already {where}: "{title}"')
+
+
+def _duplicate_response(e: DuplicateError) -> JSONResponse:
+    return JSONResponse(
+        {"detail": str(e), "existing_type": e.kind, "existing_id": e.row_id}, status_code=409
+    )
+
+
+@contextmanager
+def released_write_lock(db: Session) -> Iterator[None]:
+    """End the current transaction (and its SQLite write lock) while doing network calls, then
+    start a new write transaction. Rows loaded before are expired and reload on next access."""
+    db.rollback()
+    try:
+        yield
+    finally:
+        begin_write(db)
+
+
+# --------------------------------------------------------------------------- output helpers
+
+
+def paper_out(p: Paper) -> PaperOut:
+    return PaperOut.model_validate(p)
+
+
+def _paper_body(p: Paper) -> str:
+    return "\n".join(
+        [
+            ", ".join(p.authors or []),
+            " ".join(str(x) for x in (p.venue, p.year or "", p.arxiv_id, p.doi) if x),
+            " ".join(p.tags or []),
+            p.abstract or "",
+            p.why or "",
+            p.notes or "",
+        ]
+    )
+
+
+def _index_paper(db: Session, p: Paper) -> None:
+    search.index_entity(db, p.project_id, "paper", p.id, p.title, _paper_body(p))
+
+
+def suggestions_out(db: Session, rows: list[Suggestion]) -> list[SuggestionOut]:
+    user_ids = {s.decided_by_user_id for s in rows if s.decided_by_user_id}
+    query_ids = {s.radar_query_id for s in rows if s.radar_query_id}
+    users = (
+        {u.id: u for u in db.scalars(select(User).where(User.id.in_(user_ids)))} if user_ids else {}
+    )
+    queries = (
+        {q.id: q.query for q in db.scalars(select(RadarQuery).where(RadarQuery.id.in_(query_ids)))}
+        if query_ids
+        else {}
+    )
+    out = []
+    for s in rows:
+        o = SuggestionOut.model_validate(s)
+        u = users.get(s.decided_by_user_id or "")
+        o.decided_by = UserRef(id=u.id, name=u.name) if u else None
+        o.radar_query = queries.get(s.radar_query_id or "")
+        out.append(o)
+    return out
+
+
+def radar_out(db: Session, rows: list[RadarQuery]) -> list[RadarQueryOut]:
+    ids = [r.id for r in rows]
+    counts: dict[str, dict[str, int]] = {}
+    if ids:
+        stmt = (
+            select(Suggestion.radar_query_id, Suggestion.status, func.count())
+            .where(Suggestion.radar_query_id.in_(ids))
+            .group_by(Suggestion.radar_query_id, Suggestion.status)
+        )
+        for qid, status, n in db.execute(stmt):
+            counts.setdefault(qid, {})[status] = n
+    out = []
+    for r in rows:
+        o = RadarQueryOut.model_validate(r)
+        c = counts.get(r.id, {})
+        o.pending_count = c.get("pending", 0)
+        o.found_count = sum(c.values())
+        o.next_run_at = radar.next_run_at(r)
+        out.append(o)
+    return out
+
+
+def _like_json_item(col: Any, value: str) -> Any:
+    """`value` is one item of the JSON list in `col` (matches how SQLAlchemy stores JSON)."""
+    needle = json.dumps(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return cast(col, String).like(f"%{needle}%", escape="\\")
+
+
+# --------------------------------------------------------------------------- services
+
+
+def _merge(data: dict[str, Any], meta: mf.PaperMeta | None) -> dict[str, Any]:
+    """Given fields win; empty ones are filled from fetched metadata."""
+    if meta is None:
+        return data
+    for k in ("title", "authors", "year", "venue", "url", "arxiv_id", "doi", "abstract"):
+        if not data.get(k) and getattr(meta, k):
+            data[k] = getattr(meta, k)
+    return data
+
+
+def _normalized_ids(data: dict[str, Any]) -> dict[str, Any]:
+    data["arxiv_id"] = mf.normalize_arxiv_id(data.get("arxiv_id"))[:50]
+    data["doi"] = mf.normalize_doi(data.get("doi"))[:200]
+    data["title"] = " ".join((data.get("title") or "").split())[:1000]
+    return data
+
+
+def create_paper(
+    db: Session,
+    project: Project,
+    actor: Actor,
+    body: PaperIn,
+    meta: mf.PaperMeta | None = None,
+    *,
+    from_suggestion: Suggestion | None = None,
+) -> Paper:
+    data = _normalized_ids(_merge(body.model_dump(exclude={"identifier"}), meta))
+    if not data["title"]:
+        raise HTTPException(422, "title: Please give a title (we could not fetch one)")
+    dup = radar.DedupeIndex(db, project.id, suggestions="none").match(
+        data["arxiv_id"], data["doi"], data["title"]
+    )
+    if dup:
+        existing = db.get(Paper, dup[1])
+        raise DuplicateError("paper", dup[1], existing.title if existing else data["title"])
+    p = Paper(project_id=project.id, **data, **actor.creator_fields())
+    db.add(p)
+    db.flush()
+    payload: dict[str, Any] = {
+        "title": p.title,
+        "arxiv_id": p.arxiv_id,
+        "doi": p.doi,
+        "status": p.status,
+        "tags": p.tags,
+    }
+    if from_suggestion is not None:
+        payload["suggestion_id"] = from_suggestion.id
+    if p.why or p.notes:
+        payload.update(_sync_wikilinks(db, project, actor, p))
+    record_event(
+        db, project.id, actor, "paper.added", "paper", p.id, f'Added paper "{p.title}"', payload
+    )
+    _index_paper(db, p)
+    return p
+
+
+def update_paper(db: Session, project: Project, actor: Actor, p: Paper, patch: PaperPatch) -> Paper:
+    changes = patch.model_dump(exclude_unset=True)
+    if "arxiv_id" in changes:
+        changes["arxiv_id"] = mf.normalize_arxiv_id(changes["arxiv_id"])[:50]
+    if "doi" in changes:
+        changes["doi"] = mf.normalize_doi(changes["doi"])[:200]
+    if "title" in changes and changes["title"] is not None:
+        changes["title"] = " ".join(changes["title"].split())
+    changed = {k: v for k, v in changes.items() if v is not None and getattr(p, k) != v}
+    if "year" in changes and changes["year"] is None and p.year is not None:
+        changed["year"] = None  # year may be cleared
+    if not changed:
+        return p
+    if {"arxiv_id", "doi", "title"} & changed.keys():
+        index = radar.DedupeIndex(db, project.id, suggestions="none")
+        hit = index.match(
+            changed.get("arxiv_id", p.arxiv_id),
+            changed.get("doi", p.doi),
+            changed.get("title", p.title),
+        )
+        if hit and hit[1] != p.id:
+            other = db.get(Paper, hit[1])
+            raise DuplicateError("paper", hit[1], other.title if other else "")
+    old_status = p.status
+    for k, v in changed.items():
+        setattr(p, k, v)
+    fields = sorted(changed)
+    payload: dict[str, Any] = {"fields": fields}
+    if "status" in changed:
+        payload["status"] = {"from": old_status, "to": p.status}
+    if "tags" in changed:
+        payload["tags"] = p.tags
+    if {"why", "notes"} & changed.keys():
+        payload.update(_sync_wikilinks(db, project, actor, p))
+    if fields == ["status"]:
+        summary = f'Marked paper "{p.title}" as {STATUS_WORDS.get(p.status, p.status)}'
+    elif fields == ["notes"]:
+        summary = f'Edited notes on paper "{p.title}"'
+    elif fields == ["why"]:
+        summary = f'Wrote why paper "{p.title}" matters'
+    elif fields == ["tags"]:
+        summary = f'Changed tags of paper "{p.title}"'
+    else:
+        summary = f'Edited paper "{p.title}"'
+    record_event(db, project.id, actor, "paper.updated", "paper", p.id, summary, payload)
+    _index_paper(db, p)
+    return p
+
+
+def _sync_wikilinks(db: Session, project: Project, actor: Actor, p: Paper) -> dict[str, Any]:
+    """Turn [[...]] in why/notes into `mentions` links (module C helper). Returns event payload
+    data about the links ({} when nothing changed)."""
+    from cairn import wikilinks
+
+    res = wikilinks.sync_mentions(db, project.id, actor, ("paper", p.id), p.why, p.notes)
+    payload = res.as_payload() if hasattr(res, "as_payload") else {}
+    return payload if (getattr(res, "added", None) or getattr(res, "removed", None)) else {}
+
+
+def create_suggestion(
+    db: Session,
+    project: Project,
+    actor: Actor,
+    body: SuggestionIn,
+    meta: mf.PaperMeta | None = None,
+) -> Suggestion:
+    data = _normalized_ids(_merge(body.model_dump(exclude={"identifier"}), meta))
+    if not data["title"]:
+        raise HTTPException(422, "title: Please give a title (we could not fetch one)")
+    dup = radar.DedupeIndex(db, project.id, suggestions="pending").match(
+        data["arxiv_id"], data["doi"], data["title"]
+    )
+    if dup:
+        row = db.get(Paper if dup[0] == "paper" else Suggestion, dup[1])
+        raise DuplicateError(dup[0], dup[1], row.title if row else data["title"])
+    s = Suggestion(
+        project_id=project.id,
+        **data,
+        source="agent" if actor.agent is not None else "user",
+        status="pending",
+        **actor.creator_fields(),
+    )
+    db.add(s)
+    db.flush()
+    record_event(
+        db,
+        project.id,
+        actor,
+        "paper.suggested",
+        "suggestion",
+        s.id,
+        f'Suggested paper "{s.title}"',
+        {"title": s.title, "source": s.source, "reason": s.reason[:500], "score": s.score},
+    )
+    search.index_entity(db, project.id, "suggestion", s.id, s.title, radar._suggestion_body(s))
+    return s
+
+
+def accept_suggestion(
+    db: Session, project: Project, actor: Actor, s: Suggestion, body: AcceptIn
+) -> tuple[Paper, bool]:
+    if s.status != "pending":
+        raise HTTPException(409, f"This suggestion was already {s.status}")
+    created = True
+    paper_in = PaperIn(
+        title=s.title,
+        authors=s.authors or [],
+        year=s.year,
+        venue=s.venue or "",
+        url=s.url or "",
+        arxiv_id=s.arxiv_id or "",
+        doi=s.doi or "",
+        abstract=s.abstract or "",
+        tags=body.tags,
+        status=body.status,
+        why=body.why or "",
+    )
+    try:
+        p = create_paper(db, project, actor, paper_in, from_suggestion=s)
+    except DuplicateError as e:
+        p, created = db.get(Paper, e.row_id), False
+    s.status = "accepted"
+    s.paper_id = p.id
+    s.decided_by_user_id = actor.user_id
+    s.decided_at = utcnow()
+    s.decision_note = body.note
+    record_event(
+        db,
+        project.id,
+        actor,
+        "suggestion.accepted",
+        "suggestion",
+        s.id,
+        f'Accepted suggested paper "{s.title}"',
+        {"paper_id": p.id, "created": created, "source": s.source},
+    )
+    search.remove_entity(db, "suggestion", s.id)  # the paper is indexed instead
+    return p, created
+
+
+def reject_suggestion(
+    db: Session, project: Project, actor: Actor, s: Suggestion, reason: str
+) -> Suggestion:
+    if s.status != "pending":
+        raise HTTPException(409, f"This suggestion was already {s.status}")
+    s.status = "rejected"
+    s.decided_by_user_id = actor.user_id
+    s.decided_at = utcnow()
+    s.decision_note = reason.strip()
+    record_event(
+        db,
+        project.id,
+        actor,
+        "suggestion.rejected",
+        "suggestion",
+        s.id,
+        f'Rejected suggested paper "{s.title}"',
+        {"reason": s.decision_note[:500], "source": s.source},
+    )
+    search.remove_entity(db, "suggestion", s.id)
+    return s
+
+
+def _lookup(db: Session, project: Project, text: str) -> LookupOut:
+    """Fetch metadata (the caller makes sure no write lock is held) and check for duplicates."""
+    res = mf.fetch_metadata(text)
+    meta = res.meta
+    out = LookupOut(
+        ok=res.ok,
+        kind=res.identifier.kind,
+        source=res.source,
+        error=res.error,
+        meta=meta.as_dict(),
+    )
+    hit = radar.DedupeIndex(db, project.id, suggestions="pending").match(
+        meta.arxiv_id, meta.doi, meta.title if res.ok else ""
+    )
+    if hit:
+        if hit[0] == "paper":
+            out.existing_paper_id = hit[1]
+        else:
+            out.existing_suggestion_id = hit[1]
+    return out
+
+
+# --------------------------------------------------------------------------- papers
+
+
+@router.get("/papers", response_model=Page[PaperOut])
+def list_papers(
+    tag: str | None = Query(
+        None, description="One tag, or several separated by commas (all must match)"
+    ),
+    status: str | None = Query(None, description="One status, or several separated by commas"),
+    sort: str = Query("new", pattern="^(new|updated|title|year)$"),
+    page: PageParams = Depends(page_params),
+    ctx: ProjectContext = Depends(project_viewer),
+) -> Page[PaperOut]:
+    db = ctx.db
+    stmt = select(Paper).where(Paper.project_id == ctx.project.id)
+    if page.q:
+        like = f"%{page.q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Paper.title.ilike(like),
+                Paper.abstract.ilike(like),
+                Paper.venue.ilike(like),
+                Paper.why.ilike(like),
+                Paper.notes.ilike(like),
+                Paper.arxiv_id.ilike(like),
+                Paper.doi.ilike(like),
+                cast(Paper.authors, String).ilike(like),
+            )
+        )
+    for t in [t for t in (tag or "").split(",") if t.strip()]:
+        stmt = stmt.where(_like_json_item(Paper.tags, t.strip().lower()))
+    statuses = [s for s in (status or "").split(",") if s]
+    if statuses:
+        bad = [s for s in statuses if s not in PAPER_STATUSES]
+        if bad:
+            raise HTTPException(422, f"Unknown status: {', '.join(bad)}")
+        stmt = stmt.where(Paper.status.in_(statuses))
+    order = {
+        "new": [Paper.created_at.desc()],
+        "updated": [Paper.updated_at.desc()],
+        "title": [func.lower(Paper.title)],
+        "year": [
+            case((Paper.year.is_(None), 1), else_=0),
+            Paper.year.desc(),
+            Paper.created_at.desc(),
+        ],
+    }[sort]
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(*order, Paper.id).limit(page.limit).offset(page.offset))
+    return Page(items=[paper_out(p) for p in rows], total=total)
+
+
+@router.get("/papers/facets", response_model=FacetsOut)
+def paper_facets(ctx: ProjectContext = Depends(project_viewer)) -> FacetsOut:
+    db = ctx.db
+    statuses = {s: 0 for s in PAPER_STATUSES}
+    tags: dict[str, int] = {}
+    total = 0
+    for status, tag_list in db.execute(
+        select(Paper.status, Paper.tags).where(Paper.project_id == ctx.project.id)
+    ):
+        total += 1
+        statuses[status] = statuses.get(status, 0) + 1
+        for t in tag_list or []:
+            tags[t] = tags.get(t, 0) + 1
+    pending = (
+        db.scalar(
+            select(func.count())
+            .select_from(Suggestion)
+            .where(Suggestion.project_id == ctx.project.id, Suggestion.status == "pending")
+        )
+        or 0
+    )
+    return FacetsOut(
+        total=total,
+        statuses=statuses,
+        tags=[
+            TagCount(tag=t, count=n) for t, n in sorted(tags.items(), key=lambda x: (-x[1], x[0]))
+        ],
+        pending_suggestions=pending,
+    )
+
+
+@router.get("/papers/lookup", response_model=LookupOut)
+def lookup_paper(
+    q: str = Query(..., min_length=1, max_length=2000),
+    ctx: ProjectContext = Depends(project_editor),
+) -> LookupOut:
+    """Look up details for a URL / arXiv id / DOI / OpenReview URL / title. Editors only
+    (it calls outside services). Never fails because of a source: see `ok` and `error`."""
+    project_id = ctx.project.id
+    ctx.db.rollback()  # no open transaction while we wait for the network
+    project = ctx.db.get(Project, project_id)
+    return _lookup(ctx.db, project, q)
+
+
+@router.post("/papers", response_model=PaperOut, status_code=201)
+def add_paper(body: PaperIn, ctx: ProjectContext = Depends(project_editor)) -> Any:
+    db, actor = ctx.db, ctx.actor
+    project = ctx.project
+    meta = None
+    if body.identifier and not body.title.strip():
+        slug = project.slug
+        with released_write_lock(db):
+            res = mf.fetch_metadata(body.identifier)
+        project = require_project_role(db, slug, actor, "editor")
+        meta = res.meta
+        if not res.ok and not meta.title:
+            raise HTTPException(422, f"{res.error} Please give the title by hand.")
+    try:
+        p = create_paper(db, project, actor, body, meta)
+    except DuplicateError as e:
+        return _duplicate_response(e)
+    db.commit()
+    return paper_out(p)
+
+
+@router.get("/papers/{paper_id}", response_model=PaperDetailOut)
+def get_paper(paper_id: str, ctx: ProjectContext = Depends(project_viewer)) -> PaperDetailOut:
+    db = ctx.db
+    p = get_or_404(db, Paper, ctx.project.id, paper_id, "Paper")
+    out = PaperDetailOut.model_validate(p)
+    links = links_of(db, Ref("paper", p.id))
+    pairs = [("incoming", lk, (lk.src_type, lk.src_id)) for lk in links["incoming"]] + [
+        ("outgoing", lk, (lk.dst_type, lk.dst_id)) for lk in links["outgoing"]
+    ]
+    infos = entities.resolve_many(db, ctx.project, [ref for _d, _l, ref in pairs])
+    out.backlinks = [
+        Backlink(
+            rel=lk.rel,
+            direction=direction,
+            link_id=lk.id,
+            entity=EntityInfoOut(**infos[ref].as_dict()),
+        )
+        for direction, lk, ref in pairs
+        if ref in infos
+    ]
+    s = db.scalar(
+        select(Suggestion)
+        .where(Suggestion.project_id == ctx.project.id, Suggestion.paper_id == p.id)
+        .order_by(Suggestion.decided_at.desc())
+        .limit(1)
+    )
+    if s is not None:
+        out.from_suggestion = SuggestionBrief(
+            id=s.id, source=s.source, reason=s.reason, score=s.score
+        )
+    return out
+
+
+@router.patch("/papers/{paper_id}", response_model=PaperOut)
+def patch_paper(
+    paper_id: str, body: PaperPatch, ctx: ProjectContext = Depends(project_editor)
+) -> Any:
+    p = get_or_404(ctx.db, Paper, ctx.project.id, paper_id, "Paper")
+    try:
+        update_paper(ctx.db, ctx.project, ctx.actor, p, body)
+    except DuplicateError as e:
+        return _duplicate_response(e)
+    ctx.db.commit()
+    return paper_out(p)
+
+
+@router.delete("/papers/{paper_id}", status_code=204)
+def delete_paper(paper_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+    db = ctx.db
+    p = get_or_404(db, Paper, ctx.project.id, paper_id, "Paper")
+    record_event(
+        db,
+        ctx.project.id,
+        ctx.actor,
+        "paper.deleted",
+        "paper",
+        p.id,
+        f'Removed paper "{p.title}"',
+        {"title": p.title, "arxiv_id": p.arxiv_id, "doi": p.doi, "url": p.url},
+    )
+    for s in db.scalars(select(Suggestion).where(Suggestion.paper_id == p.id)):
+        s.paper_id = None
+    remove_links_of(db, Ref("paper", p.id))
+    search.remove_entity(db, "paper", p.id)
+    db.delete(p)
+    db.commit()
+
+
+# --------------------------------------------------------------------------- suggestions
+
+
+def _suggestion_or_404(db: Session, project: Project, sid: str) -> Suggestion:
+    return get_or_404(db, Suggestion, project.id, sid, "Suggestion")
+
+
+@router.get("/suggestions", response_model=Page[SuggestionOut])
+def list_suggestions(
+    status: str = Query("pending", pattern="^(pending|accepted|rejected|all)$"),
+    source: str | None = Query(None, pattern="^(radar|user|agent)$"),
+    radar_query_id: str | None = None,
+    sort: str = Query("score", pattern="^(score|new)$"),
+    page: PageParams = Depends(page_params),
+    ctx: ProjectContext = Depends(project_viewer),
+) -> Page[SuggestionOut]:
+    db = ctx.db
+    stmt = select(Suggestion).where(Suggestion.project_id == ctx.project.id)
+    if status != "all":
+        stmt = stmt.where(Suggestion.status == status)
+    if source:
+        stmt = stmt.where(Suggestion.source == source)
+    if radar_query_id:
+        stmt = stmt.where(Suggestion.radar_query_id == radar_query_id)
+    if page.q:
+        like = f"%{page.q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Suggestion.title.ilike(like),
+                Suggestion.abstract.ilike(like),
+                Suggestion.reason.ilike(like),
+                cast(Suggestion.authors, String).ilike(like),
+            )
+        )
+    if status in ("accepted", "rejected"):
+        order = [Suggestion.decided_at.desc(), Suggestion.created_at.desc()]
+    elif sort == "score":
+        order = [
+            case((Suggestion.score.is_(None), 1), else_=0),
+            Suggestion.score.desc(),
+            Suggestion.created_at.desc(),
+        ]
+    else:
+        order = [Suggestion.created_at.desc()]
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = list(
+        db.scalars(stmt.order_by(*order, Suggestion.id).limit(page.limit).offset(page.offset))
+    )
+    return Page(items=suggestions_out(db, rows), total=total)
+
+
+@router.post("/suggestions", response_model=SuggestionOut, status_code=201)
+def suggest_paper(body: SuggestionIn, ctx: ProjectContext = Depends(project_editor)) -> Any:
+    db, actor, project = ctx.db, ctx.actor, ctx.project
+    meta = None
+    if body.identifier and not body.title.strip():
+        slug = project.slug
+        with released_write_lock(db):
+            res = mf.fetch_metadata(body.identifier)
+        project = require_project_role(db, slug, actor, "editor")
+        meta = res.meta
+        if not res.ok and not meta.title:
+            raise HTTPException(422, f"{res.error} Please give the title by hand.")
+    try:
+        s = create_suggestion(db, project, actor, body, meta)
+    except DuplicateError as e:
+        return _duplicate_response(e)
+    db.commit()
+    return suggestions_out(db, [s])[0]
+
+
+@router.get("/suggestions/{suggestion_id}", response_model=SuggestionOut)
+def get_suggestion(
+    suggestion_id: str, ctx: ProjectContext = Depends(project_viewer)
+) -> SuggestionOut:
+    s = _suggestion_or_404(ctx.db, ctx.project, suggestion_id)
+    return suggestions_out(ctx.db, [s])[0]
+
+
+@router.post("/suggestions/{suggestion_id}/accept", response_model=AcceptOut)
+def accept(
+    suggestion_id: str, body: AcceptIn | None = None, ctx: ProjectContext = Depends(project_editor)
+) -> AcceptOut:
+    db = ctx.db
+    s = _suggestion_or_404(db, ctx.project, suggestion_id)
+    p, created = accept_suggestion(db, ctx.project, ctx.actor, s, body or AcceptIn())
+    db.commit()
+    return AcceptOut(suggestion=suggestions_out(db, [s])[0], paper=paper_out(p), created=created)
+
+
+@router.post("/suggestions/{suggestion_id}/reject", response_model=SuggestionOut)
+def reject(
+    suggestion_id: str, body: RejectIn | None = None, ctx: ProjectContext = Depends(project_editor)
+) -> SuggestionOut:
+    db = ctx.db
+    s = _suggestion_or_404(db, ctx.project, suggestion_id)
+    reject_suggestion(db, ctx.project, ctx.actor, s, (body or RejectIn()).reason)
+    db.commit()
+    return suggestions_out(db, [s])[0]
+
+
+@router.post("/suggestions/{suggestion_id}/reopen", response_model=SuggestionOut)
+def reopen(suggestion_id: str, ctx: ProjectContext = Depends(project_editor)) -> SuggestionOut:
+    db = ctx.db
+    s = _suggestion_or_404(db, ctx.project, suggestion_id)
+    if s.status != "rejected":
+        raise HTTPException(409, "Only rejected suggestions can be put back in the queue")
+    s.status = "pending"
+    s.decided_by_user_id = None
+    s.decided_at = None
+    s.decision_note = ""
+    record_event(
+        db,
+        ctx.project.id,
+        ctx.actor,
+        "suggestion.reopened",
+        "suggestion",
+        s.id,
+        f'Put suggested paper "{s.title}" back in the queue',
+    )
+    search.index_entity(db, ctx.project.id, "suggestion", s.id, s.title, radar._suggestion_body(s))
+    db.commit()
+    return suggestions_out(db, [s])[0]
+
+
+# --------------------------------------------------------------------------- radar
+
+
+def _radar_or_404(db: Session, project: Project, qid: str) -> RadarQuery:
+    return get_or_404(db, RadarQuery, project.id, qid, "Radar query")
+
+
+@router.get("/radar/status")
+def radar_status(ctx: ProjectContext = Depends(project_viewer)) -> dict[str, Any]:
+    return {
+        "scheduler_enabled": radar.radar_enabled(get_settings()),
+        "sources": list(radar.SOURCES),
+    }
+
+
+@router.get("/radar", response_model=Page[RadarQueryOut])
+def list_radar(ctx: ProjectContext = Depends(project_viewer)) -> Page[RadarQueryOut]:
+    rows = list(
+        ctx.db.scalars(
+            select(RadarQuery)
+            .where(RadarQuery.project_id == ctx.project.id)
+            .order_by(RadarQuery.created_at)
+        )
+    )
+    return Page(items=radar_out(ctx.db, rows), total=len(rows))
+
+
+@router.post("/radar", response_model=RadarQueryOut, status_code=201)
+def create_radar(
+    body: RadarQueryIn, ctx: ProjectContext = Depends(project_editor)
+) -> RadarQueryOut:
+    db = ctx.db
+    rq = RadarQuery(
+        project_id=ctx.project.id,
+        query=" ".join(body.query.split()),
+        sources=body.sources,
+        active=body.active,
+        interval_days=body.interval_days,
+        last_result={},
+        **ctx.actor.creator_fields(),
+    )
+    db.add(rq)
+    db.flush()
+    record_event(
+        db,
+        ctx.project.id,
+        ctx.actor,
+        "radar.created",
+        "project",
+        ctx.project.id,
+        f'Added radar query "{rq.query}"',
+        {
+            "radar_query_id": rq.id,
+            "query": rq.query,
+            "sources": rq.sources,
+            "interval_days": rq.interval_days,
+        },
+    )
+    db.commit()
+    return radar_out(db, [rq])[0]
+
+
+@router.get("/radar/{query_id}", response_model=RadarQueryOut)
+def get_radar(query_id: str, ctx: ProjectContext = Depends(project_viewer)) -> RadarQueryOut:
+    return radar_out(ctx.db, [_radar_or_404(ctx.db, ctx.project, query_id)])[0]
+
+
+@router.patch("/radar/{query_id}", response_model=RadarQueryOut)
+def patch_radar(
+    query_id: str, body: RadarQueryPatch, ctx: ProjectContext = Depends(project_editor)
+) -> RadarQueryOut:
+    db = ctx.db
+    rq = _radar_or_404(db, ctx.project, query_id)
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if "query" in changes:
+        changes["query"] = " ".join(changes["query"].split())
+    changed = {k: v for k, v in changes.items() if getattr(rq, k) != v}
+    if changed:
+        for k, v in changed.items():
+            setattr(rq, k, v)
+        if set(changed) == {"active"}:
+            summary = f'{"Turned on" if rq.active else "Paused"} radar query "{rq.query}"'
+        else:
+            summary = f'Edited radar query "{rq.query}"'
+        record_event(
+            db,
+            ctx.project.id,
+            ctx.actor,
+            "radar.updated",
+            "project",
+            ctx.project.id,
+            summary,
+            {"radar_query_id": rq.id, "changes": changed},
+        )
+        db.commit()
+    return radar_out(db, [rq])[0]
+
+
+@router.delete("/radar/{query_id}", status_code=204)
+def delete_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -> None:
+    db = ctx.db
+    rq = _radar_or_404(db, ctx.project, query_id)
+    record_event(
+        db,
+        ctx.project.id,
+        ctx.actor,
+        "radar.deleted",
+        "project",
+        ctx.project.id,
+        f'Removed radar query "{rq.query}"',
+        {"radar_query_id": rq.id, "query": rq.query},
+    )
+    for s in db.scalars(select(Suggestion).where(Suggestion.radar_query_id == rq.id)):
+        s.radar_query_id = None
+    db.delete(rq)
+    db.commit()
+
+
+@router.post("/radar/{query_id}/run", response_model=RadarRunOut)
+def run_radar(query_id: str, ctx: ProjectContext = Depends(project_editor)) -> RadarRunOut:
+    """Run a saved query now. Results go to the suggestion queue."""
+    db, actor = ctx.db, ctx.actor
+    slug = ctx.project.slug
+    rq = _radar_or_404(db, ctx.project, query_id)
+    query, sources, since = (
+        rq.query,
+        list(rq.sources or radar.SOURCES),
+        radar.since_for(rq.last_run_at),
+    )
+    with released_write_lock(db):
+        fetched = radar.fetch_for_query(query, sources, since)
+    project = require_project_role(db, slug, actor, "editor")
+    rq = _radar_or_404(db, project, query_id)
+    res = radar.store_results(db, project, rq, fetched, actor)
+    db.commit()
+    return RadarRunOut(
+        query=radar_out(db, [rq])[0],
+        fetched=res.fetched,
+        added=res.added,
+        duplicates=res.duplicates,
+        not_relevant=res.not_relevant,
+        errors=res.errors,
+        suggestion_ids=res.suggestion_ids,
+    )

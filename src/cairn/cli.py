@@ -1,17 +1,214 @@
-"""Module H: the `cairn` command line tool (Typer). Talks to the API with a token.
+"""Module H: the `cairn` command line tool (Typer). Talks to the Cairn API with a token.
 
-TODO(module H): login, run, step log, log, issue report, import ..., check.
+    cairn login --url https://cairn.example.org --token cairn_... [--project my-project]
+    cairn whoami | cairn logout | cairn use <project>
+    cairn run -m "why" --stage data --title "Download data" --in dataset:era5 --out out/ -- cmd ...
+    cairn step log --title "..." --stage train -m "why"
+    cairn log                         # print the project timeline
+    cairn issue report "Title" --affects dataset:era5
+    cairn import minutes|papers|manifest <file>    cairn import git <repo>    cairn import hydra <dir>
+    cairn pointers export -o pointers.json
+    cairn check [--location NAME]     cairn check apply-report report.json    cairn check script
+
+The config lives in ~/.config/cairn/config.toml (or the file in $CAIRN_CONFIG). $CAIRN_URL,
+$CAIRN_TOKEN and $CAIRN_PROJECT override it. See docs/cli.md.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import platform
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import time
+import tomllib
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, NoReturn
+
+import httpx
 import typer
 
 from cairn import __version__
+from cairn import checker as checker_mod
 
 app = typer.Typer(
     help="Cairn: a shared space for research teams and their agents.", no_args_is_help=True
 )
+step_app = typer.Typer(help="Log steps (what was done, why and how).", no_args_is_help=True)
+issue_app = typer.Typer(help="Report data bugs, code bugs and questions.", no_args_is_help=True)
+pointers_app = typer.Typer(help="Data pointers (where data lives).", no_args_is_help=True)
+check_app = typer.Typer(
+    help="Check data pointers on this machine and send the results to Cairn.",
+    invoke_without_command=True,
+)
+app.add_typer(step_app, name="step")
+app.add_typer(issue_app, name="issue")
+app.add_typer(pointers_app, name="pointers")
+app.add_typer(check_app, name="check")
+
+STAGES = (
+    "data",
+    "design",
+    "code",
+    "train",
+    "eval",
+    "write",
+    "submit",
+    "review",
+    "release",
+    "other",
+)
+IMPORT_KINDS = ("minutes", "papers", "manifest", "git", "hydra")
+ENTITY_TYPES = (
+    "project location dataset pointer issue annotation step run finding decision task meeting doc "
+    "comment paper suggestion idea board note thread post attachment"
+).split()
+SAFE_ENV = (
+    "SLURM_JOB_ID",
+    "SLURM_JOB_NAME",
+    "SLURM_CLUSTER_NAME",
+    "SLURM_JOB_PARTITION",
+    "SLURM_NNODES",
+    "SLURM_NTASKS",
+    "SLURM_GPUS",
+    "SLURM_GPUS_ON_NODE",
+    "CUDA_VISIBLE_DEVICES",
+    "CONDA_DEFAULT_ENV",
+    "VIRTUAL_ENV",
+)
+SECRET_RE = re.compile(r"token|secret|passw|pwd|key|credential|auth|cookie|session", re.I)
+MAX_FILE_BYTES = 5 * 1024 * 1024
+
+# Tests set this to route requests to the app: (base_url, headers) -> httpx.Client-like object.
+CLIENT_FACTORY: Callable[[str, dict[str, str]], httpx.Client] | None = None
+
+
+class CliError(Exception):
+    pass
+
+
+def fail(message: str, code: int = 1) -> NoReturn:
+    typer.secho(f"error: {message}", fg=typer.colors.RED, err=True)
+    raise typer.Exit(code)
+
+
+# --------------------------------------------------------------------------- config
+
+
+def config_path() -> Path:
+    if os.environ.get("CAIRN_CONFIG"):
+        return Path(os.environ["CAIRN_CONFIG"]).expanduser()
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "cairn" / "config.toml"
+
+
+def load_config() -> dict[str, Any]:
+    path = config_path()
+    if not path.is_file():
+        return {}
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        fail(f"Cannot read the config file {path}: {e}")
+
+
+def save_config(cfg: dict[str, Any]) -> Path:
+    import tomli_w
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    data = {k: v for k, v in cfg.items() if v not in (None, "")}
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        tomli_w.dump(data, fh)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+    return path
+
+
+class Api:
+    """A small JSON client for the Cairn API."""
+
+    def __init__(self, url: str, token: str):
+        self.url = url.rstrip("/")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": f"cairn-cli/{__version__}",
+            "Accept": "application/json",
+        }
+        if CLIENT_FACTORY is not None:
+            self.client = CLIENT_FACTORY(self.url, headers)
+        else:
+            self.client = httpx.Client(base_url=self.url, headers=headers, timeout=120)
+
+    def request(self, method: str, path: str, **kw: Any) -> Any:
+        try:
+            r = self.client.request(method, path, **kw)
+        except httpx.HTTPError as e:
+            raise CliError(f"Cannot reach {self.url}: {e}") from None
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            if isinstance(detail, list):  # validation errors
+                detail = "; ".join(
+                    f"{'.'.join(str(x) for x in d.get('loc', [])[1:])}: {d.get('msg')}"
+                    for d in detail
+                    if isinstance(d, dict)
+                )
+            raise CliError(f"{r.status_code}: {detail or r.reason_phrase}")
+        if r.status_code == 204 or not r.content:
+            return None
+        return r.json()
+
+    def get(self, path: str, **kw: Any) -> Any:
+        return self.request("GET", path, **kw)
+
+    def post(self, path: str, **kw: Any) -> Any:
+        return self.request("POST", path, **kw)
+
+
+def connection(project: str | None = None, need_project: bool = True) -> tuple[Api, str]:
+    cfg = load_config()
+    url = os.environ.get("CAIRN_URL") or cfg.get("url")
+    token = os.environ.get("CAIRN_TOKEN") or cfg.get("token")
+    if not url or not token:
+        fail("Not logged in. Run: cairn login --url URL --token TOKEN")
+    slug = project or os.environ.get("CAIRN_PROJECT") or cfg.get("project") or ""
+    if need_project and not slug:
+        fail("No project. Pass --project SLUG or run: cairn use SLUG")
+    return Api(url, token), slug
+
+
+def call(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except CliError as e:
+        fail(str(e))
+
+
+def proj(slug: str, tail: str = "") -> str:
+    return f"/api/projects/{slug}{tail}"
+
+
+def link(api: Api, path: str) -> str:
+    return f"{api.url}{path}" if path.startswith("/") else path
+
+
+ProjectOpt = Annotated[
+    str | None, typer.Option("--project", "-p", help="Project slug (default: from config)")
+]
+
+
+# --------------------------------------------------------------------------- account
 
 
 @app.command()
@@ -26,6 +223,687 @@ def serve(host: str = "127.0.0.1", port: int = 8810, reload: bool = False) -> No
     import uvicorn
 
     uvicorn.run("cairn.app:create_app", factory=True, host=host, port=port, reload=reload)
+
+
+@app.command()
+def login(
+    url: Annotated[str, typer.Option(help="Cairn server URL, e.g. https://cairn.example.org")],
+    token: Annotated[
+        str | None, typer.Option(help="API token (cairn_...). Asked for when not given.")
+    ] = None,
+    project: ProjectOpt = None,
+) -> None:
+    """Save the server URL and your API token (make a token in Cairn under Agents)."""
+    if not re.match(r"^https?://", url):
+        fail("The URL must start with http:// or https://")
+    if not token:
+        token = typer.prompt("API token", hide_input=True)
+    token = token.strip()
+    api = Api(url, token)
+    me = call(lambda: api.get("/api/me"))
+    if not me or not me.get("user"):
+        fail("The token was not accepted.")
+    if project:
+        call(lambda: api.get(proj(project)))
+    cfg = load_config()
+    cfg.update(url=url.rstrip("/"), token=token)
+    if project:
+        cfg["project"] = project
+    path = save_config(cfg)
+    who = me["user"]["name"]
+    if me.get("agent"):
+        who = f"{me['agent']['name']} (for {who})"
+    typer.echo(f"Logged in to {url} as {who}. Config saved in {path}.")
+    if "write" not in (me.get("scopes") or []):
+        typer.secho("Note: this token can only read.", fg=typer.colors.YELLOW)
+
+
+@app.command()
+def logout() -> None:
+    """Forget the API token."""
+    cfg = load_config()
+    if "token" not in cfg:
+        typer.echo("You are not logged in.")
+        return
+    cfg.pop("token", None)
+    save_config(cfg)
+    typer.echo("Logged out. The token was removed from the config (revoke it in Cairn if needed).")
+
+
+@app.command()
+def whoami() -> None:
+    """Show who you are logged in as."""
+    api, slug = connection(need_project=False)
+    me = call(lambda: api.get("/api/me"))
+    user = (me or {}).get("user")
+    if not user:
+        fail("The token was not accepted.")
+    agent = me.get("agent")
+    typer.echo(f"{user['name']} <{user['email']}>")
+    if agent:
+        typer.echo(f"agent: {agent['name']}")
+    typer.echo(f"server: {api.url}")
+    typer.echo(f"scopes: {', '.join(me.get('scopes') or [])}")
+    if slug:
+        typer.echo(f"project: {slug}")
+
+
+@app.command()
+def use(project: Annotated[str, typer.Argument(help="Project slug")]) -> None:
+    """Set the default project for other commands."""
+    api, _ = connection(need_project=False)
+    p = call(lambda: api.get(proj(project)))
+    cfg = load_config()
+    cfg["project"] = project
+    save_config(cfg)
+    typer.echo(f"Using project {p.get('name', project)} ({project}).")
+
+
+# --------------------------------------------------------------------------- run & steps
+
+
+def _git(cwd: Path, *args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=20
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def git_info(cwd: Path) -> dict[str, Any]:
+    """git repo (remote URL without credentials), commit, branch and dirty flag; {} outside git."""
+    from cairn.importers.git_log import clean_remote
+
+    commit = _git(cwd, "rev-parse", "HEAD")
+    if not commit:
+        return {}
+    remote = _git(cwd, "config", "--get", "remote.origin.url") or ""
+    top = _git(cwd, "rev-parse", "--show-toplevel") or str(cwd)
+    status = _git(cwd, "status", "--porcelain", "--untracked-files=no")
+    return {
+        "repo": clean_remote(remote) if remote else Path(top).name,
+        "commit": commit,
+        "branch": _git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or "",
+        "dirty": bool(status),
+    }
+
+
+def env_subset(extra: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """A safe subset of the environment (never anything that looks like a secret)."""
+    env: dict[str, Any] = {
+        "host": socket.gethostname().split(".")[0],
+        "python": platform.python_version(),
+        "platform": platform.platform(terse=True),
+    }
+    refused: list[str] = []
+    for name in [*SAFE_ENV, *(extra or [])]:
+        if SECRET_RE.search(name):
+            refused.append(name)
+            continue
+        if name in os.environ:
+            env[name] = os.environ[name][:500]
+    return env, refused
+
+
+def resolve_io(api: Api, slug: str, values: list[str]) -> tuple[list[dict[str, str]], list[str]]:
+    """'type:key' -> ref. A path -> the pointer with that path, if Cairn knows it."""
+    refs: list[dict[str, str]] = []
+    paths: list[str] = []
+    for v in values or []:
+        kind, sep, key = v.partition(":")
+        if sep and kind in ENTITY_TYPES and key and not key.startswith("//"):
+            refs.append({"type": kind, "id": key})
+            continue
+        found = _find_pointer(api, slug, v)
+        if found:
+            refs.append({"type": "pointer", "id": found})
+        else:
+            paths.append(v)
+    return refs, paths
+
+
+def _find_pointer(api: Api, slug: str, path: str) -> str | None:
+    name = path.rstrip("/").split("/")[-1] or path
+    try:
+        page = api.get(proj(slug, "/pointers"), params={"q": name, "limit": 100})
+    except CliError:
+        return None
+    absolute = str(Path(path).expanduser().resolve()) if "://" not in path else path
+    for p in (page or {}).get("items", []):
+        if path in (p.get("path"), p.get("full_path")) or absolute == p.get("full_path"):
+            return p["id"]
+    return None
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def run(
+    command: Annotated[list[str], typer.Argument(help="The command, after --", metavar="-- CMD")],
+    why: Annotated[str, typer.Option("--why", "-m", help="Why you run this")] = "",
+    title: Annotated[str, typer.Option(help="What this step does (default: the command)")] = "",
+    stage: Annotated[str, typer.Option(help="Lifecycle stage")] = "other",
+    inputs: Annotated[
+        list[str] | None, typer.Option("--in", help="Input: type:key or a path (repeat)")
+    ] = None,
+    outputs: Annotated[
+        list[str] | None, typer.Option("--out", help="Output: type:key or a path (repeat)")
+    ] = None,
+    run_id: Annotated[str | None, typer.Option("--run", help="Run id this step belongs to")] = None,
+    env_names: Annotated[
+        list[str] | None, typer.Option("--env", help="Also record this env variable (repeat)")
+    ] = None,
+    project: ProjectOpt = None,
+) -> None:
+    """Run a command and log it as a step (git commit, cwd, exit code, duration, env subset)."""
+    if stage not in STAGES:
+        fail(f"Unknown stage {stage!r}. Use one of: {', '.join(STAGES)}")
+    if not command:
+        fail("Give the command after --, for example: cairn run -m 'why' -- python prep.py")
+    api, slug = connection(project)
+    cwd = Path.cwd()
+    git = git_info(cwd)
+    env, refused = env_subset(env_names)
+    for name in refused:
+        typer.secho(f"Not recording ${name}: it looks like a secret.", fg=typer.colors.YELLOW)
+    if git.get("branch"):
+        env["git_branch"] = git["branch"]
+    if git:
+        env["git_dirty"] = git["dirty"]
+    in_refs, in_paths = resolve_io(api, slug, inputs or [])
+    out_refs, out_paths = resolve_io(api, slug, outputs or [])
+    cmd_text = shlex.join(command)
+    how_parts = []
+    if in_paths:
+        how_parts.append("Inputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in in_paths))
+    if out_paths:
+        how_parts.append("Outputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in out_paths))
+    if git.get("dirty"):
+        how_parts.append("The git working tree had uncommitted changes.")
+    body: dict[str, Any] = {
+        "stage": stage,
+        "title": (title or " ".join(command))[:500],
+        "why": why,
+        "how": "\n\n".join(how_parts),
+        "command": cmd_text,
+        "cwd": str(cwd),
+        "git_repo": git.get("repo", ""),
+        "git_commit": git.get("commit", ""),
+        "env": env,
+        "run_id": run_id,
+        "source": "cli",
+        "inputs": in_refs,
+        "outputs": out_refs,
+    }
+    started = _now()
+    step_id = None
+    try:
+        step = api.post(proj(slug, "/steps/start"), json={**body, "started_at": started})
+        step_id = step["id"]
+        typer.secho(f"Logging step {step_id} …", fg=typer.colors.BLUE, err=True)
+    except CliError as e:
+        typer.secho(
+            f"Could not start the step in Cairn ({e}); running anyway.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    t0 = time.monotonic()
+    try:
+        code = _run_child(command)
+    except FileNotFoundError:
+        code = 127
+        typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
+    duration = time.monotonic() - t0
+    status = "done" if code == 0 else "failed"
+    try:
+        if step_id:
+            api.post(
+                proj(slug, f"/steps/{step_id}/finish"),
+                json={"exit_code": code, "status": status, "ended_at": _now()},
+            )
+        else:
+            step = api.post(
+                proj(slug, "/steps"),
+                json={
+                    **body,
+                    "status": status,
+                    "exit_code": code,
+                    "started_at": started,
+                    "ended_at": _now(),
+                },
+            )
+            step_id = step["id"]
+        typer.secho(
+            f"Step {status} in {duration:.1f}s (exit code {code}): "
+            f"{link(api, f'/p/{slug}/steps/{step_id}')}",
+            fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
+            err=True,
+        )
+    except CliError as e:
+        typer.secho(f"Could not log the step: {e}", fg=typer.colors.RED, err=True)
+        typer.echo(json.dumps({**body, "exit_code": code, "status": status}), err=True)
+    raise typer.Exit(code)
+
+
+def _run_child(command: list[str]) -> int:
+    """Run the command with the terminal attached. Ctrl-C goes to the child; we wait for it."""
+    proc = subprocess.Popen(command)
+    while True:
+        try:
+            code = proc.wait()
+            break
+        except KeyboardInterrupt:
+            try:
+                proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+    return 128 + -code if code < 0 else code
+
+
+@step_app.command("log")
+def step_log(
+    title: Annotated[str, typer.Option("--title", "-t", help="What was done")],
+    why: Annotated[str, typer.Option("--why", "-m", help="Why it was done")] = "",
+    how: Annotated[str, typer.Option(help="How it was done (Markdown)")] = "",
+    stage: Annotated[str, typer.Option(help="Lifecycle stage")] = "other",
+    command: Annotated[str, typer.Option(help="The command that was run")] = "",
+    status: Annotated[str, typer.Option(help="planned, running, done, failed, abandoned")] = "done",
+    inputs: Annotated[
+        list[str] | None, typer.Option("--in", help="Input: type:key or path")
+    ] = None,
+    outputs: Annotated[
+        list[str] | None, typer.Option("--out", help="Output: type:key or path")
+    ] = None,
+    run_id: Annotated[str | None, typer.Option("--run", help="Run id")] = None,
+    no_git: Annotated[bool, typer.Option("--no-git", help="Do not record git info")] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Log a step that already happened (or is planned)."""
+    if stage not in STAGES:
+        fail(f"Unknown stage {stage!r}. Use one of: {', '.join(STAGES)}")
+    api, slug = connection(project)
+    git = {} if no_git else git_info(Path.cwd())
+    in_refs, in_paths = resolve_io(api, slug, inputs or [])
+    out_refs, out_paths = resolve_io(api, slug, outputs or [])
+    extra = []
+    if in_paths:
+        extra.append("Inputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in in_paths))
+    if out_paths:
+        extra.append("Outputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in out_paths))
+    body = {
+        "stage": stage,
+        "title": title,
+        "why": why,
+        "how": "\n\n".join([how, *extra]).strip(),
+        "command": command,
+        "cwd": str(Path.cwd()) if command else "",
+        "git_repo": git.get("repo", ""),
+        "git_commit": git.get("commit", ""),
+        "status": status,
+        "run_id": run_id,
+        "source": "cli",
+        "inputs": in_refs,
+        "outputs": out_refs,
+    }
+    step = call(lambda: api.post(proj(slug, "/steps"), json=body))
+    typer.echo(f"Logged step: {step['title']}  {link(api, f'/p/{slug}/steps/{step["id"]}')}")
+
+
+@app.command("log")
+def show_log(
+    stage: Annotated[str | None, typer.Option(help="Only these stages (comma-separated)")] = None,
+    kind: Annotated[str | None, typer.Option(help="Event kinds, e.g. issue.,step")] = None,
+    limit: Annotated[int, typer.Option(help="How many items")] = 50,
+    as_json: Annotated[bool, typer.Option("--json", help="Print raw JSON")] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Print the project timeline (newest first)."""
+    api, slug = connection(project)
+    params: dict[str, Any] = {"limit": limit}
+    if stage:
+        params["stage"] = stage
+    if kind:
+        params["kind"] = kind
+    data = call(lambda: api.get(proj(slug, "/timeline"), params=params))
+    if as_json:
+        typer.echo(json.dumps(data, indent=2, default=str))
+        return
+    days = (data or {}).get("days", [])
+    if not days:
+        typer.echo("Nothing in the timeline yet.")
+        return
+    for day in days:
+        typer.secho(day["date"], bold=True)
+        for item in day["items"]:
+            ts = str(item.get("ts", ""))[11:16]
+            stg = (item.get("stage") or "").ljust(7)
+            actor = _actor_name(item.get("actor") or {})
+            typer.echo(f"  {ts}  {stg} {actor:<24.24} {item.get('summary', '')}")
+
+
+def _actor_name(actor: dict[str, Any]) -> str:
+    user = (actor.get("user") or {}).get("name") or "someone"
+    agent = (actor.get("agent") or {}).get("name")
+    return f"{agent} (for {user})" if agent else user
+
+
+# --------------------------------------------------------------------------- issues
+
+
+@issue_app.command("report")
+def issue_report(
+    title: Annotated[str, typer.Argument(help="Short title of the problem")],
+    body: Annotated[str, typer.Option("--body", "-m", help="Details (Markdown)")] = "",
+    kind: Annotated[str, typer.Option(help="data_bug, code_bug, question, erratum, other")] = (
+        "data_bug"
+    ),
+    severity: Annotated[str, typer.Option(help="low, medium, high, critical")] = "medium",
+    stage: Annotated[str, typer.Option(help="Lifecycle stage")] = "data",
+    affects: Annotated[
+        list[str] | None, typer.Option("--affects", help="Affected entity type:key (repeat)")
+    ] = None,
+    workaround: Annotated[str, typer.Option(help="How to work around it")] = "",
+    project: ProjectOpt = None,
+) -> None:
+    """Report an issue (a data bug, code bug, question or erratum)."""
+    api, slug = connection(project)
+    refs = []
+    for a in affects or []:
+        t, sep, key = a.partition(":")
+        if not sep or t not in ENTITY_TYPES or not key:
+            fail(f"--affects takes type:key, e.g. dataset:era5 (got {a!r})")
+        refs.append({"type": t, "id": key})
+    payload = {
+        "title": title,
+        "body": body,
+        "kind": kind,
+        "severity": severity,
+        "stage": stage,
+        "workaround": workaround,
+        "affects": refs,
+    }
+    issue = call(lambda: api.post(proj(slug, "/issues"), json=payload))
+    typer.echo(
+        f"Reported issue #{issue['number']}: {issue['title']}  "
+        f"{link(api, f'/p/{slug}/issues/{issue["number"]}')}"
+    )
+
+
+# --------------------------------------------------------------------------- import
+
+
+def _read_text_file(path: Path) -> str:
+    if not path.is_file():
+        fail(f"No such file: {path}")
+    if path.stat().st_size > MAX_FILE_BYTES:
+        fail(f"{path} is too large (at most {MAX_FILE_BYTES // (1024 * 1024)} MB)")
+    data = path.read_bytes()
+    if b"\x00" in data[:65536]:
+        fail(f"{path} is not a text file")
+    try:
+        return data.decode("utf-8").lstrip("﻿")
+    except UnicodeDecodeError:
+        fail(f"{path} is not UTF-8 text")
+
+
+@app.command("import")
+def import_(
+    kind: Annotated[str, typer.Argument(help="minutes, papers, manifest, git or hydra")],
+    path: Annotated[Path, typer.Argument(help="File (minutes/papers/manifest) or folder")],
+    since: Annotated[str | None, typer.Option(help="git: only commits since, e.g. 2026-01-01")] = (
+        None
+    ),
+    group: Annotated[str, typer.Option(help="git: one step per 'commit' or per 'day'")] = "commit",
+    location: Annotated[
+        str | None, typer.Option(help="hydra: store run folders relative to this location")
+    ] = None,
+    fetch: Annotated[
+        bool, typer.Option("--fetch", help="papers: fetch titles/authors from arXiv, DOI")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would happen; change nothing")
+    ] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the summary")] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Import meetings, a reading list, a manifest, git history or Hydra runs."""
+    from cairn.importers import ImportFormatError, git_log, hydra
+
+    if kind not in IMPORT_KINDS:
+        fail(f"Unknown kind {kind!r}. Use one of: {', '.join(IMPORT_KINDS)}")
+    api, slug = connection(project)
+    options: dict[str, Any] = {}
+    try:
+        if kind == "git":
+            if group not in ("commit", "day"):
+                fail("--group must be 'commit' or 'day'")
+            text = git_log.collect(path, since=since)
+            options["group"] = group
+        elif kind == "hydra":
+            text = hydra.collect(path)
+            if location:
+                options["location"] = location
+        else:
+            text = _read_text_file(path)
+            if kind == "papers" and fetch:
+                options["fetch"] = True
+    except ImportFormatError as e:
+        fail(str(e))
+    res = call(
+        lambda: api.post(
+            proj(slug, f"/import/{kind}"),
+            json={"text": text, "options": options},
+            params={"dry_run": "true"} if dry_run else None,
+        )
+    )
+    if not quiet:
+        for item in res["items"]:
+            if item["action"] == "skipped":
+                continue
+            typer.echo(f"  {item['action']:<8} {item['type']:<9} {item['title']}")
+    for w in res["warnings"]:
+        typer.secho(f"  warning: {w}", fg=typer.colors.YELLOW)
+    prefix = "Dry run (nothing saved): would import" if res["dry_run"] else "Imported"
+    typer.echo(
+        f"{prefix} {res['created']} new, {res['updated']} updated, {res['skipped']} unchanged."
+    )
+
+
+# --------------------------------------------------------------------------- pointers & check
+
+
+def fetch_all_pointers(api: Api, slug: str, location: str | None = None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        params: dict[str, Any] = {"limit": 500, "offset": offset}
+        if location:
+            params["location_id"] = location
+        page = call(lambda p=params: api.get(proj(slug, "/pointers"), params=p))
+        items = page.get("items", [])
+        out.extend(items)
+        offset += len(items)
+        if not items or offset >= page.get("total", 0):
+            return out
+
+
+def _export_item(p: dict[str, Any]) -> dict[str, Any]:
+    loc = p.get("location") or None
+    meta = p.get("meta") or {}
+    return {
+        "id": p["id"],
+        "path": p["path"],
+        "kind": p.get("kind", "file"),
+        "size_bytes": p.get("size_bytes"),
+        "checksum": p.get("checksum", ""),
+        "status": p.get("status", "unknown"),
+        "meta": {"mtime": meta["mtime"]} if meta.get("mtime") else {},
+        "owner_type": p.get("owner_type"),
+        "location": (
+            {"name": loc["name"], "root": loc.get("root", ""), "env_var": loc.get("env_var", "")}
+            if loc
+            else None
+        ),
+    }
+
+
+@pointers_app.command("export")
+def pointers_export(
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="File to write (default: print)")
+    ] = None,
+    location: Annotated[str | None, typer.Option(help="Only this location (name)")] = None,
+    project: ProjectOpt = None,
+) -> None:
+    """Export pointers as JSON for an offline check (python checker.py --pointers FILE)."""
+    api, slug = connection(project)
+    pointers = fetch_all_pointers(api, slug, location)
+    doc = {
+        "format": checker_mod.POINTERS_FORMAT,
+        "version": 1,
+        "project": slug,
+        "server": api.url,
+        "exported_at": _now(),
+        "pointers": [_export_item(p) for p in pointers],
+    }
+    text = json.dumps(doc, indent=2)
+    if output is None:
+        typer.echo(text)
+        return
+    output.write_text(text + "\n", encoding="utf-8")
+    typer.echo(f"Wrote {len(pointers)} pointers to {output}.", err=True)
+
+
+def _roots(values: list[str] | None) -> dict[str, str]:
+    try:
+        return checker_mod._roots(values or [])
+    except checker_mod.CheckerError as e:
+        fail(str(e))
+
+
+def _post_report(api: Api, slug: str, report: dict[str, Any]) -> dict[str, int]:
+    totals = {"updated": 0, "changed": 0, "unknown": 0}
+    for body in checker_mod.post_results_payload(report):
+        res = call(lambda b=body: api.post(proj(slug, "/pointers/check"), json=b)) or {}
+        totals["updated"] += int(res.get("updated", 0))
+        totals["changed"] += int(res.get("changed", 0))
+        totals["unknown"] += len(res.get("unknown_ids") or [])
+    return totals
+
+
+def _print_check_line(p: dict[str, Any], res: dict[str, Any] | None, reason: str) -> None:
+    if res is None:
+        typer.echo(f"  {'skip':<10} {p.get('path')}  ({reason})")
+        return
+    color = {
+        "ok": typer.colors.GREEN,
+        "changed": typer.colors.YELLOW,
+        "missing": typer.colors.RED,
+        "no_access": typer.colors.RED,
+    }.get(res["status"])
+    note = f"  ({res['note']})" if res.get("note") else ""
+    typer.secho(f"  {res['status']:<10} {p.get('path')}{note}", fg=color)
+
+
+@check_app.callback()
+def check(
+    ctx: typer.Context,
+    location: Annotated[str | None, typer.Option(help="Only this location (name)")] = None,
+    pointers_file: Annotated[
+        Path | None,
+        typer.Option("--pointers", help="Check pointers from this export instead of the server"),
+    ] = None,
+    report: Annotated[Path | None, typer.Option(help="Also write the report to this file")] = None,
+    root: Annotated[
+        list[str] | None, typer.Option(help="Local root of a location: NAME=PATH (repeat)")
+    ] = None,
+    allow_absolute: Annotated[
+        bool, typer.Option("--allow-absolute", help="Check absolute paths too")
+    ] = False,
+    follow_symlinks: Annotated[
+        bool,
+        typer.Option("--follow-symlinks", help="Allow symlinks that leave the location root"),
+    ] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Do not send results")] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the summary")] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Check data pointers on this machine (exists, size, time, light metadata) and send the
+    results to Cairn. Data never leaves this machine."""
+    if ctx.invoked_subcommand is not None:
+        return
+    roots = _roots(root)
+    if pointers_file is not None:
+        try:
+            pointers = checker_mod.load_pointers(str(pointers_file))
+        except checker_mod.CheckerError as e:
+            fail(str(e))
+        api, slug = None, ""
+    else:
+        api, slug = connection(project)
+        pointers = fetch_all_pointers(api, slug, location)
+    rep = checker_mod.check_all(
+        pointers,
+        location=location,
+        roots=roots,
+        allow_absolute=allow_absolute,
+        follow_symlinks=follow_symlinks,
+        progress=None if quiet else _print_check_line,
+    )
+    rep["project"] = slug or None
+    if report is not None:
+        report.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+    typer.echo(checker_mod.summary_line(rep))
+    if api is None:
+        if report is not None:
+            typer.echo(
+                f"Report written to {report}. Send it with: cairn check apply-report {report}"
+            )
+        return
+    if dry_run:
+        typer.echo("Dry run: nothing was sent.")
+        return
+    totals = _post_report(api, slug, rep)
+    typer.echo(f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status.")
+
+
+@check_app.command("apply-report")
+def check_apply_report(
+    report: Annotated[Path, typer.Argument(help="report.json from the checker")],
+    project: ProjectOpt = None,
+) -> None:
+    """Send a report made by an offline check (python checker.py --pointers ...) to Cairn."""
+    try:
+        rep = checker_mod.load_report(str(report))
+    except checker_mod.CheckerError as e:
+        fail(str(e))
+    slug_hint = rep.get("project")
+    api, slug = connection(project or slug_hint)
+    totals = _post_report(api, slug, rep)
+    typer.echo(checker_mod.summary_line(rep))
+    msg = f"Sent to Cairn: {totals['updated']} updated, {totals['changed']} changed status."
+    if totals["unknown"]:
+        msg += f" {totals['unknown']} pointers are not in this project any more."
+    typer.echo(msg)
+
+
+@check_app.command("script")
+def check_script(
+    output: Annotated[Path, typer.Option("--output", "-o", help="Where to write the checker")] = (
+        Path("cairn_checker.py")
+    ),
+) -> None:
+    """Write the standalone checker (one file, standard library only) to copy to a cluster."""
+    src = Path(checker_mod.__file__).read_text(encoding="utf-8")
+    output.write_text(src, encoding="utf-8")
+    output.chmod(0o755)
+    typer.echo(f"Wrote {output}. Copy it to the data machine and run: python3 {output} --help")
 
 
 if __name__ == "__main__":

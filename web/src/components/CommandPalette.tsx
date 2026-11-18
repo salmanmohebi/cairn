@@ -1,8 +1,252 @@
 /**
  * Cmd-K command palette (module G owns this file). Mounted once in App.tsx.
- * Open it when the "cairn:open-palette" window event fires (see layout/palette.ts) or on Cmd/Ctrl-K.
- * TODO(module G): implement with cmdk (search, go to page, create things).
+ * Opens on Cmd/Ctrl-K, on "/" (outside text fields) and on the "cairn:open-palette" window event
+ * (see layout/palette.ts). Inside a project it searches that project and lists its pages;
+ * elsewhere it searches all your projects.
  */
+import clsx from "clsx";
+import { Command } from "cmdk";
+import { Compass, CornerDownLeft, FolderOpen, Home, Inbox, LogIn, Plus, Search, Settings, Bot, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLocation, useNavigate } from "react-router";
+import { ENTITY_LABELS, useMe, useProjects, type SearchHit } from "@/api/core";
+import { useSearch } from "@/api/overview";
+import { PROJECT_NAV } from "@/layout/nav";
+import { OPEN_PALETTE_EVENT } from "@/layout/palette";
+import { Spinner } from "./Spinner";
+
+type Action = { id: string; label: string; icon: LucideIcon; to: string; keywords?: string[]; hint?: string };
+
+const itemClass =
+  "flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm text-fg select-none data-[selected=true]:bg-subtle data-[disabled=true]:opacity-50";
+const groupClass =
+  "px-2 pb-1 [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-muted";
+
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || !!el.closest?.(".cm-editor");
+}
+
 export function CommandPalette() {
-  return null;
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpen((o) => !o);
+      } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && !isTyping(e.target)) {
+        e.preventDefault();
+        setOpen(true);
+      }
+    };
+    const onOpen = () => setOpen(true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener(OPEN_PALETTE_EVENT, onOpen);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(OPEN_PALETTE_EVENT, onOpen);
+    };
+  }, []);
+  if (!open) return null;
+  return createPortal(<Palette onClose={() => setOpen(false)} />, document.body);
+}
+
+function Palette({ onClose }: { onClose: () => void }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const slug = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
+  const { data: me } = useMe();
+  const loggedIn = !!me?.user;
+  const { data: projects } = useProjects(loggedIn ? "all" : "public");
+  const [query, setQuery] = useState("");
+  const [debounced, setDebounced] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(query), 150);
+    return () => clearTimeout(t);
+  }, [query]);
+  const searching = debounced.trim().length >= 2;
+  const search = useSearch(slug, { q: searching ? debounced : "", limit: 8, includePublic: !loggedIn });
+  const hits = searching ? (search.data?.items ?? []) : [];
+
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, []);
+
+  const go = (to: string) => {
+    onClose();
+    navigate(to);
+  };
+
+  const pageActions: Action[] = useMemo(() => {
+    if (!slug) return [];
+    return PROJECT_NAV.flatMap((g) =>
+      g.items.map((i) => ({
+        id: `nav:${i.path}`,
+        label: i.label,
+        icon: i.icon,
+        to: `/p/${slug}${i.path ? `/${i.path}` : ""}`,
+        keywords: [g.title ?? "", i.path],
+        hint: g.title,
+      })),
+    );
+  }, [slug]);
+
+  const globalActions: Action[] = [
+    ...(loggedIn
+      ? [
+          { id: "g:home", label: "Your projects", icon: Home, to: "/" },
+          { id: "g:new", label: "New project", icon: Plus, to: "/new", keywords: ["create"] },
+          { id: "g:inbox", label: "Inbox", icon: Inbox, to: "/inbox", keywords: ["notifications"] },
+        ]
+      : [{ id: "g:login", label: "Log in", icon: LogIn, to: "/login" }]),
+    { id: "g:explore", label: "Explore public projects", icon: Compass, to: "/explore" },
+    { id: "g:search", label: "Search all projects", icon: Search, to: "/search" },
+    ...(loggedIn
+      ? [
+          { id: "g:agents", label: "Agents and tokens", icon: Bot, to: "/agents" },
+          { id: "g:settings", label: "Account settings", icon: Settings, to: "/settings", keywords: ["password", "name"] },
+        ]
+      : []),
+  ];
+
+  const searchPage = slug ? `/p/${slug}/search` : "/search";
+  const projectActions: Action[] = (projects?.items ?? [])
+    .filter((p) => p.slug !== slug)
+    .slice(0, 50)
+    .map((p) => ({ id: `p:${p.slug}`, label: p.name, icon: FolderOpen, to: `/p/${p.slug}`, keywords: [p.slug, "project", "switch"], hint: p.my_role ?? p.visibility }));
+  const pages = matching(pageActions, query);
+  const projectsShown = matching(projectActions, query);
+  const globals = matching(globalActions, query);
+  const seeAll = searching ? `__search` : "";
+  // same order as the groups below: matching pages first, then search results
+  const order = [...pages.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
+  const [selected, setSelected] = useState("");
+  const first = order[0] ?? "";
+  // keep a valid item selected while results change (search results arrive later than typing)
+  useEffect(() => {
+    setSelected(first);
+  }, [first, query]);
+  const nothing = order.length === 0;
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-start justify-center p-0 sm:p-4 sm:pt-[12vh]">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
+      <Command
+        label="Command palette"
+        loop
+        shouldFilter={false}
+        value={selected}
+        onValueChange={setSelected}
+        className="relative flex max-h-[100dvh] w-full flex-col overflow-hidden border border-line bg-surface shadow-xl sm:max-h-[70vh] sm:max-w-xl sm:rounded-xl"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+      >
+        <div className="flex items-center gap-2 border-b border-line px-4">
+          <Search size={16} className="shrink-0 text-muted" aria-hidden />
+          <Command.Input
+            autoFocus
+            value={query}
+            onValueChange={setQuery}
+            placeholder={slug ? "Search this project or jump to a page…" : "Search your projects or jump to a page…"}
+            style={{ outline: "none" }}
+            className="h-12 w-full bg-transparent text-base text-fg placeholder:text-muted sm:text-sm"
+          />
+          {search.isFetching && searching && <Spinner size={14} />}
+          <button type="button" onClick={onClose} className="rounded border border-line px-1.5 text-[10px] text-muted hover:text-fg">
+            Esc
+          </button>
+        </div>
+        <Command.List className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+          {nothing && <div className="px-4 py-8 text-center text-sm text-muted">{search.isFetching ? "Searching…" : "No matches."}</div>}
+
+          <ActionGroup heading="Go to" actions={pages} go={go} />
+          {hits.length > 0 && (
+            <Command.Group heading={slug ? "In this project" : "In your projects"} className={groupClass}>
+              {hits.map((h) => (
+                <HitItem key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} showProject={!slug} onSelect={() => go(h.url)} />
+              ))}
+            </Command.Group>
+          )}
+          {searching && (
+            <Command.Group className={groupClass}>
+              <Command.Item value={seeAll} onSelect={() => go(`${searchPage}?q=${encodeURIComponent(query.trim())}`)} className={itemClass}>
+                <Search size={15} className="shrink-0 text-muted" />
+                <span className="min-w-0 flex-1 truncate">
+                  See all results for “<span className="font-medium">{query.trim()}</span>”
+                </span>
+                {search.data && <span className="text-xs text-muted">{search.data.total}</span>}
+              </Command.Item>
+            </Command.Group>
+          )}
+
+          <ActionGroup heading="Projects" actions={projectsShown} go={go} />
+          <ActionGroup heading="Cairn" actions={globals} go={go} />
+        </Command.List>
+        <div className="hidden items-center gap-3 border-t border-line px-4 py-2 text-[11px] text-muted sm:flex">
+          <span>↑↓ to move</span>
+          <span className="inline-flex items-center gap-1">
+            <CornerDownLeft size={11} /> to open
+          </span>
+          <span>Esc to close</span>
+        </div>
+      </Command>
+    </div>
+  );
+}
+
+/** Actions whose label or keywords contain every typed word. */
+function matching(actions: Action[], query: string): Action[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return actions;
+  return actions.filter((a) => {
+    const text = [a.label, ...(a.keywords ?? [])].join(" ").toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+
+const hitValue = (h: SearchHit) => `hit:${h.project_slug}:${h.type}:${h.id}`.toLowerCase();
+
+function ActionGroup({ heading, actions, go }: { heading: string; actions: Action[]; go: (to: string) => void }) {
+  if (!actions.length) return null;
+  return (
+    <Command.Group heading={heading} className={groupClass}>
+      {actions.map((a) => (
+        <ActionItem key={a.id} action={a} onSelect={() => go(a.to)} />
+      ))}
+    </Command.Group>
+  );
+}
+
+function ActionItem({ action, onSelect }: { action: Action; onSelect: () => void }) {
+  const Icon = action.icon;
+  return (
+    <Command.Item value={action.id} onSelect={onSelect} className={itemClass}>
+      <Icon size={15} className="shrink-0 text-muted" aria-hidden />
+      <span className="min-w-0 flex-1 truncate">{action.label}</span>
+      {action.hint && <span className="shrink-0 text-xs text-muted">{action.hint}</span>}
+    </Command.Item>
+  );
+}
+
+function HitItem({ hit, showProject, onSelect }: { hit: SearchHit; showProject: boolean; onSelect: () => void }) {
+  return (
+    <Command.Item value={hitValue(hit)} onSelect={onSelect} className={clsx(itemClass, "items-start")}>
+      <span className="mt-0.5 w-16 shrink-0 truncate rounded bg-subtle px-1.5 py-0.5 text-center text-[10px] font-medium text-muted">{ENTITY_LABELS[hit.type] ?? hit.type}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{hit.title}</span>
+        {hit.snippet && <span className="block truncate text-xs text-muted">{hit.snippet}</span>}
+      </span>
+      {showProject && hit.project_slug && <span className="shrink-0 text-xs text-muted">{hit.project_slug}</span>}
+    </Command.Item>
+  );
 }

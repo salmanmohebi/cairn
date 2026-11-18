@@ -1,6 +1,234 @@
-"""Module C (docs). Wikilinks in Markdown: `[[Title]]`, `[[issue:12]]` -> `mentions` links + backlinks.
+"""Wikilinks in Markdown (module C).
 
-TODO(module C): implement.
+Syntax (the same as the web Markdown component):
+
+    [[Title]]              a doc, by title (case-insensitive) or slug
+    [[issue:12]]           any entity type with a key: id, number, slug or a name/title
+    [[task:#5]]            "#" before a number is allowed
+    [[run:baseline-v2]]    runs, datasets, steps, ... are also found by name or title
+    [[paper:2401.01234]]   papers are also found by arXiv id or DOI
+    [[dataset:era5]]       datasets by slug
+    [[result:3f2a...]]     aliases: result -> finding, discussion -> thread
+    [[issue:12|the bug]]   text after "|" is the label shown in the UI
+
+Wikilinks inside code (fenced blocks and `inline code`) are ignored.
+
+`sync_mentions(...)` keeps the `mentions` links of a source entity (doc, meeting, comment, ...)
+in line with its text: it adds links for new wikilinks and removes links it created earlier
+that are no longer in the text. Links it creates carry note="wikilink"; links people added
+by hand are never removed.
 """
 
 from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from cairn.auth import Actor
+from cairn.entities import REGISTRY, get_entity
+from cairn.enums import ENTITY_TYPES
+from cairn.links import LinkError, Ref, add_link
+from cairn.models.core import Link
+
+WIKILINK_NOTE = "wikilink"
+
+WIKILINK = re.compile(r"\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+))?\]\]")
+_TYPED = re.compile(r"^([a-z_]+):(.+)$")
+_FENCED = re.compile(r"(^|\n)[ \t]*(```|~~~)[\s\S]*?(\n[ \t]*\2[^\n]*|$)")
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+TYPE_ALIASES = {
+    "result": "finding",
+    "results": "finding",
+    "discussion": "thread",
+    "issues": "issue",
+    "tasks": "task",
+    "decisions": "decision",
+    "runs": "run",
+    "datasets": "dataset",
+    "papers": "paper",
+    "ideas": "idea",
+    "docs": "doc",
+}
+
+# Extra columns to try (case-insensitive exact match) after id / number / slug.
+_NAME_COLUMNS: dict[str, tuple[str, ...]] = {
+    "paper": ("arxiv_id", "doi", "title"),
+    "meeting": ("title",),
+}
+
+
+@dataclass(frozen=True)
+class WikiRef:
+    """One `[[...]]` in a text. `type` is None for a plain `[[Title]]` (a doc)."""
+
+    raw: str
+    type: str | None
+    key: str
+    label: str | None = None
+
+    @property
+    def target_type(self) -> str:
+        return self.type or "doc"
+
+
+@dataclass
+class SyncResult:
+    targets: list[Ref] = field(default_factory=list)
+    added: list[Ref] = field(default_factory=list)
+    removed: list[Ref] = field(default_factory=list)
+    unresolved: list[WikiRef] = field(default_factory=list)
+
+    def as_payload(self) -> dict[str, Any]:
+        """Short form for event payloads."""
+        return {
+            "mentions_added": [str(r) for r in self.added],
+            "mentions_removed": [str(r) for r in self.removed],
+            "unresolved": [w.raw for w in self.unresolved],
+        }
+
+
+def strip_code(md: str) -> str:
+    """Remove fenced code blocks and inline code, so wikilinks inside code are ignored."""
+    md = _FENCED.sub(r"\1", md or "")
+    return _INLINE_CODE.sub("", md)
+
+
+def normalize_type(t: str) -> str | None:
+    t = t.strip().lower()
+    t = TYPE_ALIASES.get(t, t)
+    return t if t in ENTITY_TYPES else None
+
+
+def parse_wikilinks(md: str | None) -> list[WikiRef]:
+    """All wikilinks in a Markdown text, in order, without duplicates.
+
+    `[[foo:bar]]` with an unknown type "foo" is read as a doc title "foo:bar".
+    """
+    out: list[WikiRef] = []
+    seen: set[tuple[str | None, str]] = set()
+    for m in WIKILINK.finditer(strip_code(md or "")):
+        target = m.group(1).strip()
+        label = (m.group(2) or "").strip() or None
+        if not target:
+            continue
+        typed = _TYPED.match(target)
+        etype = normalize_type(typed.group(1)) if typed else None
+        key = typed.group(2).strip() if typed and etype else target
+        if not key:
+            continue
+        ident = (etype, key.lower())
+        if ident in seen:
+            continue
+        seen.add(ident)
+        out.append(WikiRef(raw=m.group(0), type=etype, key=key, label=label))
+    return out
+
+
+def _number_key(key: str) -> str | None:
+    """'#12' -> '12', 'D3' -> '3' (decision), 'T5' -> '5'. None if not that shape."""
+    m = re.fullmatch(r"(?:#|[A-Za-z]{1,2}-?)(\d+)", key.strip())
+    return m.group(1) if m else None
+
+
+def resolve_wikilink(db: Session, project_id: str, ref: WikiRef) -> tuple[str, Any] | None:
+    """Find the row a wikilink points to inside the project, or None."""
+    etype = ref.target_type
+    kind = REGISTRY.get(etype)
+    if kind is None:
+        return None
+    key = ref.key.strip()
+    row = get_entity(db, project_id, etype, key)
+    if row is None and hasattr(kind.model, "number"):
+        num = _number_key(key)
+        if num:
+            row = get_entity(db, project_id, etype, num)
+    if row is None and etype != "project":
+        model = kind.model
+        cols = _NAME_COLUMNS.get(etype) or tuple(c for c in ("name", "title") if hasattr(model, c))
+        for col in cols:
+            column = getattr(model, col, None)
+            if column is None:
+                continue
+            row = db.scalar(
+                select(model)
+                .where(model.project_id == project_id, func.lower(column) == key.lower())
+                .order_by(model.created_at)
+                .limit(1)
+            )
+            if row is not None:
+                break
+        if row is None and etype == "doc":
+            # [[my-doc]] by slug is handled by get_entity; also try a title with dashes.
+            row = db.scalar(
+                select(model).where(
+                    model.project_id == project_id,
+                    func.lower(model.title) == key.replace("-", " ").lower(),
+                )
+            )
+    return (etype, row) if row is not None else None
+
+
+def resolve_all(
+    db: Session, project_id: str, md: str | None
+) -> tuple[list[tuple[WikiRef, Ref]], list[WikiRef]]:
+    """([(wikiref, resolved ref)], [unresolved wikirefs])."""
+    found: list[tuple[WikiRef, Ref]] = []
+    missing: list[WikiRef] = []
+    for w in parse_wikilinks(md):
+        hit = resolve_wikilink(db, project_id, w)
+        if hit is None:
+            missing.append(w)
+        else:
+            found.append((w, Ref(hit[0], hit[1].id)))
+    return found, missing
+
+
+def sync_mentions(
+    db: Session,
+    project_id: str,
+    actor: Actor | None,
+    src: Ref | tuple[str, str],
+    *texts: str | None,
+) -> SyncResult:
+    """Make the auto-created `mentions` links of `src` match the wikilinks in `texts`.
+
+    Does not record events (the caller's event, e.g. "doc.edited", carries `as_payload()`).
+    """
+    src = Ref(*src)
+    result = SyncResult()
+    wanted: dict[Ref, None] = {}
+    for text in texts:
+        found, missing = resolve_all(db, project_id, text)
+        for _w, ref in found:
+            if ref != src:
+                wanted.setdefault(ref, None)
+        result.unresolved.extend(missing)
+    result.targets = list(wanted)
+
+    existing = list(
+        db.scalars(
+            select(Link).where(
+                Link.src_type == src.type, Link.src_id == src.id, Link.rel == "mentions"
+            )
+        )
+    )
+    have = {Ref(link.dst_type, link.dst_id): link for link in existing}
+    for ref in wanted:
+        if ref in have:
+            continue
+        try:
+            add_link(db, project_id, actor, src, "mentions", ref, WIKILINK_NOTE, record=False)
+            result.added.append(ref)
+        except LinkError:
+            continue
+    for ref, link in have.items():
+        if ref not in wanted and link.note == WIKILINK_NOTE:
+            db.delete(link)
+            result.removed.append(ref)
+    db.flush()
+    return result

@@ -2,7 +2,7 @@
 
 Revision ID: 0001
 Revises: 
-Create Date: 2026-11-18 10:40:37.999368
+Create Date: 2026-11-18 11:57:38.260517
 
 """
 from typing import Sequence, Union
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-import cairn.db
+import cairn.db  # noqa: F401  (custom column types, e.g. cairn.db.UTCDateTime)
 from cairn.search import _FTS_DDL, _PLAIN_DDL
 
 
@@ -42,6 +42,7 @@ def upgrade() -> None:
     sa.Column('name', sa.String(length=200), nullable=False),
     sa.Column('kind', sa.String(length=50), nullable=False),
     sa.Column('description', sa.Text(), nullable=False),
+    sa.Column('archived_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
     sa.Column('id', sa.String(), nullable=False),
     sa.Column('created_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
     sa.Column('updated_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
@@ -58,6 +59,7 @@ def upgrade() -> None:
     sa.Column('visibility', sa.String(length=10), nullable=False),
     sa.Column('start_here', sa.Text(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
+    sa.Column('archived_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
     sa.Column('id', sa.String(), nullable=False),
     sa.Column('created_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
     sa.Column('updated_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
@@ -174,6 +176,9 @@ def upgrade() -> None:
     sa.Column('anchor', sa.JSON(), nullable=True),
     sa.Column('body', sa.Text(), nullable=False),
     sa.Column('resolved', sa.Boolean(), nullable=False),
+    sa.Column('resolved_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
+    sa.Column('resolved_by_user_id', sa.String(), nullable=True),
+    sa.Column('edited_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
     sa.Column('project_id', sa.String(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
     sa.Column('created_by_agent_id', sa.String(), nullable=True),
@@ -184,6 +189,7 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['created_by_user_id'], ['users.id'], ondelete='SET NULL'),
     sa.ForeignKeyConstraint(['parent_id'], ['comments.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['resolved_by_user_id'], ['users.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('comments', schema=None) as batch_op:
@@ -446,6 +452,7 @@ def upgrade() -> None:
     sa.Column('active', sa.Boolean(), nullable=False),
     sa.Column('last_run_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
     sa.Column('interval_days', sa.Integer(), nullable=False),
+    sa.Column('last_result', sa.JSON(), nullable=False),
     sa.Column('project_id', sa.String(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
     sa.Column('created_by_agent_id', sa.String(), nullable=True),
@@ -542,6 +549,8 @@ def upgrade() -> None:
     sa.Column('body', sa.Text(), nullable=False),
     sa.Column('author_user_id', sa.String(), nullable=True),
     sa.Column('author_agent_id', sa.String(), nullable=True),
+    sa.Column('kind', sa.String(length=16), nullable=False),
+    sa.Column('message', sa.String(length=300), nullable=False),
     sa.Column('id', sa.String(), nullable=False),
     sa.Column('created_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
     sa.Column('updated_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
@@ -673,6 +682,7 @@ def upgrade() -> None:
     sa.Column('title', sa.Text(), nullable=False),
     sa.Column('authors', sa.JSON(), nullable=False),
     sa.Column('year', sa.Integer(), nullable=True),
+    sa.Column('venue', sa.String(length=300), nullable=False),
     sa.Column('url', sa.Text(), nullable=False),
     sa.Column('arxiv_id', sa.String(length=50), nullable=False),
     sa.Column('doi', sa.String(length=200), nullable=False),
@@ -683,6 +693,8 @@ def upgrade() -> None:
     sa.Column('score', sa.Float(), nullable=True),
     sa.Column('status', sa.String(length=16), nullable=False),
     sa.Column('decided_by_user_id', sa.String(), nullable=True),
+    sa.Column('decided_at', cairn.db.UTCDateTime(timezone=True), nullable=True),
+    sa.Column('decision_note', sa.Text(), nullable=False),
     sa.Column('paper_id', sa.String(), nullable=True),
     sa.Column('project_id', sa.String(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
@@ -700,6 +712,7 @@ def upgrade() -> None:
     )
     with op.batch_alter_table('suggestions', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_suggestions_arxiv_id'), ['arxiv_id'], unique=False)
+        batch_op.create_index(batch_op.f('ix_suggestions_doi'), ['doi'], unique=False)
         batch_op.create_index(batch_op.f('ix_suggestions_project_id'), ['project_id'], unique=False)
 
     op.create_table('tasks',
@@ -713,6 +726,7 @@ def upgrade() -> None:
     sa.Column('due_date', sa.Date(), nullable=True),
     sa.Column('stage', sa.String(length=16), nullable=True),
     sa.Column('position', sa.Float(), nullable=False),
+    sa.Column('labels', sa.JSON(), nullable=False),
     sa.Column('source_meeting_id', sa.String(), nullable=True),
     sa.Column('project_id', sa.String(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
@@ -784,6 +798,7 @@ def upgrade() -> None:
     sa.Column('resolved_decision_id', sa.String(), nullable=True),
     sa.Column('target_type', sa.String(length=32), nullable=True),
     sa.Column('target_id', sa.String(length=64), nullable=True),
+    sa.Column('last_activity_at', cairn.db.UTCDateTime(timezone=True), nullable=False),
     sa.Column('project_id', sa.String(), nullable=False),
     sa.Column('created_by_user_id', sa.String(), nullable=True),
     sa.Column('created_by_agent_id', sa.String(), nullable=True),
@@ -798,6 +813,7 @@ def upgrade() -> None:
     sa.UniqueConstraint('project_id', 'number')
     )
     with op.batch_alter_table('threads', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_threads_last_activity_at'), ['last_activity_at'], unique=False)
         batch_op.create_index(batch_op.f('ix_threads_project_id'), ['project_id'], unique=False)
         batch_op.create_index('ix_threads_target', ['target_type', 'target_id'], unique=False)
 
@@ -830,6 +846,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     op.execute(_FTS_DDL if bind.dialect.name == "sqlite" else _PLAIN_DDL)
 
+
 def downgrade() -> None:
     """Downgrade schema."""
     # ### commands auto generated by Alembic - please adjust! ###
@@ -841,6 +858,7 @@ def downgrade() -> None:
     with op.batch_alter_table('threads', schema=None) as batch_op:
         batch_op.drop_index('ix_threads_target')
         batch_op.drop_index(batch_op.f('ix_threads_project_id'))
+        batch_op.drop_index(batch_op.f('ix_threads_last_activity_at'))
 
     op.drop_table('threads')
     with op.batch_alter_table('notes', schema=None) as batch_op:
@@ -859,6 +877,7 @@ def downgrade() -> None:
     op.drop_table('tasks')
     with op.batch_alter_table('suggestions', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_suggestions_project_id'))
+        batch_op.drop_index(batch_op.f('ix_suggestions_doi'))
         batch_op.drop_index(batch_op.f('ix_suggestions_arxiv_id'))
 
     op.drop_table('suggestions')

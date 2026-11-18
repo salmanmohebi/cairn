@@ -81,13 +81,30 @@ Hooks between modules:
 
 - `notify.on_event(db, event)` is called by `record_event` (inside a savepoint) — module J.
 - `CommentsPanel` (C), `Reactions`, `FollowButton`, `MentionTextarea`, `AttachmentUploader`,
-  `NotificationsBell`, `pages/talk/DiscussionsAbout` (J) and `CommandPalette` (G) are stubs with
-  fixed props, already used by `EntityPageShell` and the top bar.
-- `mcp_server.build_mcp()` returns the FastMCP app — module F adds tools.
+  `NotificationsBell`, `pages/talk/DiscussionsAbout` (J) and `CommandPalette` (G) have fixed props
+  and are used by `EntityPageShell` and the top bar.
+- `mcp_server.build_mcp()` returns the FastMCP app (module F). Tools reuse module services where
+  that keeps behaviour the same (threads and posts from `api/threads.py`, idea votes from
+  `api/ideas.py`, board notes from `api/boards.py`, wikilinks from `wikilinks.py`).
+- Module services that other modules call (they do not check permissions and do not commit):
+  `api/data.py` (create_location, create_dataset, add_pointer, report_issue, ...),
+  `api/tasks.py` and `api/decisions.py` (create_task, create_decision, ...), `api/papers.py`
+  (create_paper, create_suggestion), `api/ideas.py`, `api/boards.py`, `api/threads.py`,
+  `api/docs.py`, `api/comments.py`, `api/meetings.py`.
+- The literature radar scheduler (`radar.scheduler`) runs in the app lifespan when
+  `CAIRN_RADAR_ENABLED=true` and `CAIRN_BACKGROUND_JOBS=true`.
 
 ## Database schema
 
-Dev and tests: `CAIRN_DB_INIT=create_all` (default) creates tables on startup. Docker:
-`CAIRN_DB_INIT=migrate` runs `alembic upgrade head` (it stamps an existing create_all database
-first). The initial migration is `migrations/versions/0001_initial_schema.py`; when models change,
-add a migration with `uv run alembic revision --autogenerate -m "..."`.
+The schema is prepared when the app starts (`create_app`), and the same way by `cairn.demo`:
+
+| `CAIRN_DB_INIT` | What happens on startup | Used by |
+|---|---|---|
+| `create_all` (default) | SQLAlchemy `create_all` + the search index. New tables are added; changed columns are not. | dev, tests |
+| `migrate` | `alembic upgrade head` (a database made by `create_all` is stamped first), then `create_all` as a safety net | Docker image |
+| `none` | nothing | special setups |
+
+The only migration today is `migrations/versions/0001_initial_schema.py` (nothing is deployed
+yet, so it was regenerated from the models). When models change, add a migration:
+`uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py` fails when
+the models and the migrations differ.

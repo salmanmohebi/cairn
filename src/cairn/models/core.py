@@ -51,6 +51,9 @@ class Agent(IdTimestampMixin, Base):
         String(50), default="custom"
     )  # claude-code, codex, cursor, custom
     description: Mapped[str] = mapped_column(Text, default="")
+    # Set when the owner "deletes" an agent that has history: it is kept for the record (events
+    # point to it and are hash-chained), hidden from lists and can get no new tokens.
+    archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     owner: Mapped[User] = relationship(lazy="joined")
 
@@ -82,6 +85,8 @@ class Project(IdTimestampMixin, Base):
     created_by_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    # An archived project is read-only: editor writes give 409 until an owner unarchives it.
+    archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class Membership(IdTimestampMixin, Base):

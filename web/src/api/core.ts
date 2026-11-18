@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
-import { api, type QueryParams } from "./client";
+import { api, ApiError, type QueryParams } from "./client";
 
 // ---------------------------------------------------------------- shared types
 
@@ -65,6 +65,8 @@ export type Project = {
   my_role: Role | null;
   can_write: boolean;
   member_count: number;
+  /** set when the project is archived (read-only) */
+  archived_at?: string | null;
 };
 export type Member = { user: UserRef; email: string; role: Role; created_at: string };
 
@@ -221,6 +223,9 @@ export function useEntity(slug: string, type: string, id: string) {
     enabled: !!slug && !!type && !!id,
     staleTime: 60_000,
     retry: false,
+    // A missing ref (404) is cached like a result: do not ask again on every mount.
+    retryOnMount: false,
+    refetchOnMount: (q) => !(q.state.error instanceof ApiError && q.state.error.status === 404),
   });
 }
 

@@ -1,3 +1,4 @@
+import { Archive } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useParams } from "react-router";
 import { ApiError } from "@/api/client";
@@ -50,6 +51,12 @@ export function ProjectLayout() {
           )}
           <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-6xl">
+              {project.archived_at && (
+                <div className="mb-4 flex items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">
+                  <Archive size={15} className="shrink-0 text-warn" />
+                  <span>This project is archived. It is read-only.</span>
+                </div>
+              )}
               <Suspense fallback={<PageSpinner />}>
                 <Outlet />
               </Suspense>

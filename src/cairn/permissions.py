@@ -5,6 +5,7 @@
 - Private projects you cannot see give 404 (never 403), so their existence is not leaked.
 - A token with only the `read` scope can never write.
 - An agent has the same role as the user it acts for.
+- An archived project is read-only: editor writes give 409 (owners can still manage it).
 """
 
 from __future__ import annotations
@@ -60,6 +61,8 @@ def require_project_role(db: Session, slug: str, actor: Actor, role: str = "view
         raise HTTPException(403, "This token is read-only")
     if actual is None or ROLE_RANK[actual] < ROLE_RANK[role]:
         raise HTTPException(403, f"You need the {role} role in this project")
+    if project.archived_at is not None and role == "editor":
+        raise HTTPException(409, "This project is archived. An owner can unarchive it in Settings.")
     return project
 
 

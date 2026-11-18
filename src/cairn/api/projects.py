@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from cairn import search
 from cairn.attachments import delete_file
 from cairn.auth import Actor, current_actor, require_writer
-from cairn.db import PageParams, get_db, page_params
+from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.events import record_event
 from cairn.models.core import Attachment, Membership, Project, User
 from cairn.permissions import project_role, require_project_role
@@ -46,7 +46,7 @@ def project_out(db: Session, project: Project, actor: Actor) -> ProjectOut:
     role = project_role(db, project, actor)
     out = ProjectOut.model_validate(project)
     out.my_role = role
-    out.can_write = role in ("owner", "editor") and actor.can_write
+    out.can_write = role in ("owner", "editor") and actor.can_write and project.archived_at is None
     out.member_count = (
         db.scalar(
             select(func.count()).select_from(Membership).where(Membership.project_id == project.id)
@@ -56,10 +56,10 @@ def project_out(db: Session, project: Project, actor: Actor) -> ProjectOut:
     return out
 
 
-def _member_out(m: Membership) -> MemberOut:
+def _member_out(m: Membership, show_email: bool = True) -> MemberOut:
     return MemberOut(
         user=UserRef(id=m.user.id, name=m.user.name),
-        email=m.user.email,
+        email=m.user.email if show_email else "",
         role=m.role,
         created_at=m.created_at,
     )
@@ -208,10 +208,53 @@ def list_members(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> list[MemberOut]:
     project = require_project_role(db, slug, actor, "viewer")
+    # Emails are only for members; visitors of a public project see names and roles.
+    show_email = project_role(db, project, actor) is not None
     rows = db.scalars(
         select(Membership).join(User).where(Membership.project_id == project.id).order_by(User.name)
     )
-    return [_member_out(m) for m in rows]
+    return [_member_out(m, show_email) for m in rows]
+
+
+def _set_archived(db: Session, slug: str, actor: Actor, archived: bool) -> ProjectOut:
+    project = require_project_role(db, slug, actor, "owner")
+    if (project.archived_at is not None) != archived:
+        project.archived_at = utcnow() if archived else None
+        verb = "archived" if archived else "unarchived"
+        record_event(
+            db,
+            project.id,
+            actor,
+            f"project.{verb}",
+            "project",
+            project.id,
+            f'{verb.capitalize()} project "{project.name}"',
+        )
+        search.index_entity(
+            db,
+            project.id,
+            "project",
+            project.id,
+            project.name,
+            f"{project.description}\n{project.start_here}",
+        )
+        db.commit()
+    return project_out(db, project, actor)
+
+
+@router.post("/{slug}/archive", response_model=ProjectOut)
+def archive_project(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> ProjectOut:
+    """Make the project read-only (owner only). Nothing is deleted; unarchive to write again."""
+    return _set_archived(db, slug, actor, True)
+
+
+@router.post("/{slug}/unarchive", response_model=ProjectOut)
+def unarchive_project(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> ProjectOut:
+    return _set_archived(db, slug, actor, False)
 
 
 def _owner_count(db: Session, project_id: str) -> int:

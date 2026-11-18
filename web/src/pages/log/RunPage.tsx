@@ -1,6 +1,383 @@
-import { ModulePlaceholder } from "@/components/ModulePlaceholder";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ExternalLink, GitBranch, MoreHorizontal, Pencil, Plus, Trash } from "lucide-react";
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { api, errorMessage } from "@/api/client";
+import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityInfo, type ImpactItem, type Page } from "@/api/core";
+import {
+  RUN_STATUSES,
+  useDeleteRun,
+  useLogMetrics,
+  useRun,
+  useRunGroups,
+  useUpdateRun,
+  type RunDetail,
+  type RunStatus,
+} from "@/api/log";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  EntityPageShell,
+  ErrorBox,
+  Markdown,
+  Menu,
+  Modal,
+  PageSpinner,
+  SideProp,
+  StageBadge,
+  StatusBadge,
+  Tabs,
+  Textarea,
+  TimeAgo,
+  buttonClass,
+  formatDate,
+  useTabParam,
+  type MenuItem,
+} from "@/components";
+import { AnnotationsPanel } from "@/pages/data/AnnotationsPanel";
+import { PointersPanel } from "@/pages/data/PointersPanel";
+import { RunFormModal } from "./RunForm";
+import { JsonView, LogStepModal, Section, formatDuration, formatValue, parseJsonObject } from "./shared";
 
-/** Run. TODO: build this page (see docs/SPEC.md section 6). */
+function EntityList({ items, empty }: { items: EntityInfo[]; empty: string }) {
+  if (items.length === 0) return <p className="text-sm text-muted">{empty}</p>;
+  return (
+    <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+      {items.map((i) => (
+        <li key={`${i.type}:${i.id}`} className="flex items-center gap-2 px-3 py-2 text-sm">
+          <span className="w-16 shrink-0 text-xs text-muted">{ENTITY_LABELS[i.type] ?? i.type}</span>
+          <Link to={i.url} className="min-w-0 flex-1 truncate font-medium text-accent hover:underline">
+            {i.title}
+          </Link>
+          {i.stage && <StageBadge stage={i.stage} />}
+          {i.status && <StatusBadge status={i.status} />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function MetricsTable({ metrics }: { metrics: Record<string, unknown> }) {
+  const entries = Object.entries(metrics ?? {});
+  if (entries.length === 0) return <p className="text-sm text-muted">No metrics yet.</p>;
+  const simple = entries.filter(([, v]) => typeof v !== "object" || v === null);
+  const nested = Object.fromEntries(entries.filter(([, v]) => typeof v === "object" && v !== null));
+  return (
+    <div className="space-y-3">
+      {simple.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {simple.map(([k, v]) => (
+            <div key={k} className="rounded-lg border border-line bg-surface px-3 py-2">
+              <div className="truncate font-mono text-xs text-muted" title={k}>
+                {k}
+              </div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-fg">{formatValue(v)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {Object.keys(nested).length > 0 && <JsonView value={nested} />}
+    </div>
+  );
+}
+
+function LogMetricsForm({ slug, runId }: { slug: string; runId: string }) {
+  const m = useLogMetrics(slug, runId);
+  const [text, setText] = useState("");
+  const [value, err] = parseJsonObject(text);
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value && Object.keys(value).length) m.mutate(value, { onSuccess: () => setText("") });
+      }}
+    >
+      <Textarea label="Add or update metrics (JSON)" rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder='{"val_rmse": 0.38, "test_rmse": 0.41}' className="font-mono text-xs" error={text.trim() ? (err ?? undefined) : undefined} />
+      <ErrorBox error={m.error} />
+      <Button type="submit" size="sm" loading={m.isPending} disabled={!value || !Object.keys(value).length}>
+        Save metrics
+      </Button>
+    </form>
+  );
+}
+
+function Pointers({ slug, runId }: { slug: string; runId: string }) {
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted">Where the outputs of this run live (checkpoints, predictions, logs). Cairn stores only the path, never the data.</p>
+      <PointersPanel projectSlug={slug} ownerType="run" ownerId={runId} />
+    </div>
+  );
+}
+
+function Downstream({ slug, runId }: { slug: string; runId: string }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["project", slug, "log", "impact", "run", runId],
+    queryFn: () => api.get<Page<ImpactItem>>(`/projects/${slug}/impact/run/${runId}`),
+  });
+  if (isLoading) return <p className="text-sm text-muted">Loading…</p>;
+  if (error) return <ErrorBox error={error} />;
+  const items = data?.items ?? [];
+  if (items.length === 0) return <p className="text-sm text-muted">Nothing uses this run yet.</p>;
+  return (
+    <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+      {items.map((i) => (
+        <li key={`${i.type}:${i.id}`} className="flex items-center gap-2 px-3 py-2 text-sm">
+          <span className="w-16 shrink-0 text-xs text-muted">{ENTITY_LABELS[i.type] ?? i.type}</span>
+          <Link to={i.url} className="min-w-0 flex-1 truncate font-medium text-accent hover:underline">
+            {i.title}
+          </Link>
+          <span className="text-xs text-muted">{i.via.replace("_", " ")}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function IssuesAlert({ run }: { run: RunDetail }) {
+  if (run.issues.length === 0) return null;
+  return (
+    <div role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm">
+      <div className="mb-1 flex items-center gap-2 font-medium text-warn">
+        <AlertTriangle size={15} />
+        {run.issues.length === 1 ? "1 known issue may affect this run" : `${run.issues.length} known issues may affect this run`}
+      </div>
+      <ul className="space-y-1">
+        {run.issues.map((h) => (
+          <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
+            <Link to={h.issue.url} className="font-medium text-accent hover:underline">
+              {h.issue.title}
+            </Link>
+            {h.issue.status && <StatusBadge status={h.issue.status} />}
+            <span className="text-muted">
+              {h.depth === 0 ? "affects this run directly" : (
+                <>
+                  via {ENTITY_LABELS[h.via.type] ?? h.via.type}{" "}
+                  <Link to={h.via.url} className="hover:underline">
+                    {h.via.title}
+                  </Link>
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function RunPage() {
-  return <ModulePlaceholder title="Run" description="Config, intent, metrics and lineage of a run." />;
+  const slug = useProjectSlug();
+  const { runId = "" } = useParams();
+  const navigate = useNavigate();
+  const canWrite = useCanWrite(slug);
+  const { data: run, isLoading, error } = useRun(slug, runId);
+  const groups = useRunGroups(slug);
+  const update = useUpdateRun(slug, runId);
+  const del = useDeleteRun(slug);
+  const [tab, setTab] = useTabParam("overview");
+  const [editing, setEditing] = useState(false);
+  const [loggingStep, setLoggingStep] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  if (isLoading) return <PageSpinner />;
+  if (error || !run) return <ErrorBox error={error ?? "Run not found"} />;
+
+  const statusItems: MenuItem[] = [
+    { heading: "Set status" },
+    ...RUN_STATUSES.filter((s) => s !== run.status).map((s) => ({ label: s, onClick: () => update.mutate({ status: s as RunStatus }) })),
+    { divider: true },
+    { label: "Log a step for this run", icon: <Plus size={14} />, onClick: () => setLoggingStep(true) },
+    { label: "Delete run", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+  ];
+
+  const tabs = [
+    { id: "overview", label: "Overview" },
+    { id: "config", label: "Config", count: Object.keys(run.config ?? {}).length || undefined },
+    { id: "metrics", label: "Metrics", count: Object.keys(run.metrics ?? {}).length || undefined },
+    { id: "lineage", label: "Lineage" },
+    { id: "pointers", label: "Pointers" },
+    { id: "annotations", label: "Annotations" },
+    { id: "steps", label: "Steps", count: run.steps.length || undefined },
+  ];
+
+  return (
+    <EntityPageShell
+      projectSlug={slug}
+      targetType="run"
+      targetId={run.id}
+      breadcrumbs={[{ label: "Runs", to: `/p/${slug}/runs` }, ...(run.group ? [{ label: run.group, to: `/p/${slug}/runs?group=${encodeURIComponent(run.group)}` }] : [])]}
+      title={<span className="break-all">{run.name}</span>}
+      badges={
+        <>
+          <StatusBadge status={run.status} />
+          {run.group && <Badge tone="accent">{run.group}</Badge>}
+          {run.issues.length > 0 && (
+            <Badge tone="warn" icon={<AlertTriangle size={11} />}>
+              {run.issues.length} issue{run.issues.length > 1 ? "s" : ""}
+            </Badge>
+          )}
+        </>
+      }
+      subtitle={
+        <>
+          Registered <TimeAgo date={run.created_at} />
+        </>
+      }
+      actions={
+        <>
+          {run.tracker_url && (
+            <a href={run.tracker_url} target="_blank" rel="noreferrer noopener" className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-subtle">
+              <ExternalLink size={14} /> Tracker
+            </a>
+          )}
+          {canWrite && (
+            <>
+              <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
+                Edit
+              </Button>
+              <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={statusItems} />
+            </>
+          )}
+        </>
+      }
+      side={
+        <section className="space-y-0.5">
+          <SideProp label="Status">
+            <StatusBadge status={run.status} />
+          </SideProp>
+          <SideProp label="Group">{run.group || <span className="text-muted">—</span>}</SideProp>
+          <SideProp label="Started">{run.started_at ? formatDate(run.started_at, "d MMM yyyy HH:mm") : <span className="text-muted">—</span>}</SideProp>
+          <SideProp label="Ended">{run.ended_at ? formatDate(run.ended_at, "d MMM yyyy HH:mm") : <span className="text-muted">—</span>}</SideProp>
+          {run.duration_s !== null && <SideProp label="Duration">{formatDuration(run.duration_s)}</SideProp>}
+          {run.compare_runs.length > 0 && (
+            <SideProp label="Compare to">
+              <span className="flex flex-col items-end gap-0.5">
+                {run.compare_runs.map((c) => (
+                  <Link key={c.id} to={c.url} className="text-accent hover:underline">
+                    {c.title}
+                  </Link>
+                ))}
+                <Link to={`/p/${slug}/runs?compare=${[run.id, ...run.compare_to.slice(0, 2)].join(",")}`} className="text-xs text-muted hover:text-fg">
+                  side by side
+                </Link>
+              </span>
+            </SideProp>
+          )}
+        </section>
+      }
+    >
+      <IssuesAlert run={run} />
+      {update.error && <ErrorBox error={errorMessage(update.error)} />}
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+
+      {tab === "overview" && (
+        <div className="space-y-6">
+          <Section title="Why this run exists">
+            {run.intent ? <Markdown projectSlug={slug}>{run.intent}</Markdown> : <p className="text-sm text-muted">No intent written yet. {canWrite && "Edit the run to say what question it answers."}</p>}
+          </Section>
+          <Section title="Metrics">
+            <MetricsTable metrics={run.metrics} />
+          </Section>
+          {run.model_summary && (
+            <Section title="Model">
+              <p className="text-sm whitespace-pre-wrap text-fg">{run.model_summary}</p>
+            </Section>
+          )}
+          <Section title="Made from">
+            <EntityList items={run.inputs} empty="No inputs linked yet." />
+          </Section>
+          <Section title="Results that use this run">
+            <EntityList items={run.results} empty="No result points to this run yet." />
+          </Section>
+        </div>
+      )}
+
+      {tab === "config" && <JsonView value={run.config} empty="No config recorded." />}
+
+      {tab === "metrics" && (
+        <div className="space-y-6">
+          <MetricsTable metrics={run.metrics} />
+          {canWrite && <LogMetricsForm slug={slug} runId={run.id} />}
+        </div>
+      )}
+
+      {tab === "lineage" && (
+        <div className="space-y-6">
+          <Section title="Made from (direct inputs)">
+            <EntityList items={run.inputs} empty="No inputs linked." />
+          </Section>
+          <Section title={<span className="inline-flex items-center gap-1"><GitBranch size={12} /> Full upstream</span>}>
+            <EntityList items={run.upstream} empty="Nothing upstream." />
+          </Section>
+          <Section title="Downstream (what uses this run)">
+            <Downstream slug={slug} runId={run.id} />
+          </Section>
+          <p className="text-sm text-muted">
+            See everything as a graph on the <Link to={`/p/${slug}/graph?focus=run:${run.id}`} className="text-accent hover:underline">Graph page</Link>.
+          </p>
+        </div>
+      )}
+
+      {tab === "pointers" && <Pointers slug={slug} runId={run.id} />}
+
+      {tab === "annotations" && <AnnotationsPanel projectSlug={slug} targetType="run" targetId={run.id} />}
+
+      {tab === "steps" && (
+        <div className="space-y-3">
+          {run.steps.length === 0 ? (
+            <EmptyState title="No steps for this run" action={canWrite && <Button size="sm" icon={<Plus size={14} />} onClick={() => setLoggingStep(true)}>Log a step</Button>}>
+              Steps say what was done for this run, why and how.
+            </EmptyState>
+          ) : (
+            <>
+              <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+                {run.steps.map((s) => (
+                  <li key={s.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                    <StageBadge stage={s.stage} />
+                    <Link to={`/p/${slug}/steps/${s.id}`} className="min-w-0 flex-1 truncate font-medium text-accent hover:underline">
+                      {s.title}
+                    </Link>
+                    <StatusBadge status={s.status} />
+                    <span className="text-xs text-muted">
+                      <TimeAgo date={s.started_at ?? s.created_at} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {canWrite && (
+                <Button size="sm" icon={<Plus size={14} />} onClick={() => setLoggingStep(true)}>
+                  Log a step
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <RunFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} run={run} groups={(groups.data ?? []).map((g) => g.group)} />
+      <LogStepModal projectSlug={slug} open={loggingStep} onClose={() => setLoggingStep(false)} defaults={{ stage: "train", run_id: run.id }} />
+      <Modal
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title="Delete this run?"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(run.id, { onSuccess: () => navigate(`/p/${slug}/runs`) })}>
+              Delete
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">Its links are removed too. The project log keeps a record that it existed. Setting the status to "discarded" is often better.</p>
+        <ErrorBox error={del.error} />
+      </Modal>
+    </EntityPageShell>
+  );
 }

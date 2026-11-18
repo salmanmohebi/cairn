@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from cairn import entities, search
 from cairn.auth import Actor, current_actor
 from cairn.db import PageParams, get_db, page_params
-from cairn.enums import ENTITY_TYPES, RELS
+from cairn.enums import RELS
 from cairn.events import verify_chain
 from cairn.links import LinkError, Ref, add_link, impact, links_of, remove_link
 from cairn.models.core import Event, Link, Membership, Project
@@ -327,11 +327,22 @@ def resolve_entity(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> EntityInfoOut:
-    """Resolve a ref (id, number, slug or doc title) to {type, id, title, url, status, number, stage}."""
+    """Resolve a ref to {type, id, title, url, status, number, stage}.
+
+    The key may be anything a wikilink accepts (cairn.wikilinks): id, number, "#12", "D3", slug,
+    name or title. Type aliases like result -> finding and discussion -> thread work too.
+    """
+    from cairn.wikilinks import WikiRef, normalize_type, resolve_wikilink
+
     project = require_project_role(db, slug, actor, "viewer")
-    if entity_type not in ENTITY_TYPES:
+    etype = normalize_type(entity_type)
+    if etype is None:
         raise HTTPException(404, f"Unknown entity type {entity_type!r}")
-    info = entities.resolve(db, project, entity_type, key)
+    info = entities.resolve(db, project, etype, key)
+    if info is None:
+        found = resolve_wikilink(db, project.id, WikiRef(raw=key, type=etype, key=key))
+        if found is not None:
+            info = entities.info_for(db, project.slug, found[0], found[1])
     if info is None:
         raise HTTPException(404, "Entity not found")
     return EntityInfoOut(**info.as_dict())
