@@ -1,0 +1,258 @@
+/**
+ * Core API types and React Query hooks (core owns this file).
+ * Module files (api/<module>.ts) import shared types from here.
+ */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useParams } from "react-router";
+import { api, type QueryParams } from "./client";
+
+// ---------------------------------------------------------------- shared types
+
+export type Page<T> = { items: T[]; total: number };
+
+export type UserRef = { id: string; name: string };
+export type AgentRef = { id: string; name: string; kind: string };
+/** Who did something: a user, or an agent acting for a user. */
+export type ActorRef = { user: UserRef | null; agent: AgentRef | null };
+
+/** Fields every project-scoped entity response has. */
+export type EntityBase = {
+  id: string;
+  project_id: string;
+  created_at: string;
+  updated_at: string;
+  created_by: ActorRef;
+};
+
+export const STAGES = ["data", "design", "code", "train", "eval", "write", "submit", "review", "release", "other"] as const;
+export type Stage = (typeof STAGES)[number];
+
+export const ENTITY_TYPES = [
+  "project", "location", "dataset", "pointer", "issue", "annotation", "step", "run", "finding",
+  "decision", "task", "meeting", "doc", "comment", "paper", "suggestion", "idea", "board", "note",
+  "thread", "post", "attachment",
+] as const;
+export type EntityType = (typeof ENTITY_TYPES)[number];
+
+/** Display names (finding is shown as "Result"). */
+export const ENTITY_LABELS: Record<EntityType, string> = {
+  project: "Project", location: "Location", dataset: "Dataset", pointer: "Pointer", issue: "Issue",
+  annotation: "Annotation", step: "Step", run: "Run", finding: "Result", decision: "Decision",
+  task: "Task", meeting: "Meeting", doc: "Doc", comment: "Comment", paper: "Paper",
+  suggestion: "Suggestion", idea: "Idea", board: "Board", note: "Note", thread: "Discussion",
+  post: "Post", attachment: "Attachment",
+};
+
+export const RELS = ["derived_from", "produced_by", "affects", "fixes", "mentions", "evidence", "relates"] as const;
+export type Rel = (typeof RELS)[number];
+
+export const REACTION_KINDS = ["like", "idea", "question", "agree", "disagree", "celebrate"] as const;
+export type ReactionKind = (typeof REACTION_KINDS)[number];
+
+export type User = { id: string; email: string; name: string; is_admin: boolean; created_at: string };
+export type Me = { user: User | null; agent: AgentRef | null; scopes: string[] };
+
+export type Role = "owner" | "editor" | "viewer";
+export type Project = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  visibility: "private" | "public";
+  start_here: string;
+  created_at: string;
+  updated_at: string;
+  my_role: Role | null;
+  can_write: boolean;
+  member_count: number;
+};
+export type Member = { user: UserRef; email: string; role: Role; created_at: string };
+
+export type CairnEvent = {
+  id: string;
+  project_id: string;
+  seq: number;
+  ts: string;
+  actor: ActorRef;
+  kind: string;
+  entity_type: string;
+  entity_id: string;
+  stage: string | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  hash: string;
+  prev_hash: string;
+};
+
+export type EntityInfo = {
+  type: EntityType;
+  id: string;
+  title: string;
+  url: string;
+  status: string | null;
+  number: number | null;
+  stage: string | null;
+};
+
+export type LinkItem = {
+  id: string;
+  rel: Rel;
+  note: string;
+  src: EntityInfo;
+  dst: EntityInfo;
+  created_at: string;
+  created_by: ActorRef;
+};
+export type LinksOf = { outgoing: LinkItem[]; incoming: LinkItem[] };
+
+export type ImpactItem = {
+  type: EntityType;
+  id: string;
+  title: string;
+  depth: number;
+  via: string;
+  url: string;
+  path: { type: string; id: string }[];
+};
+
+export type SearchHit = { type: EntityType; id: string; title: string; snippet: string; url: string; project_slug: string | null; score: number };
+
+export type GraphNode = { id: string; type: EntityType; entity_id: string; title: string; url: string; status: string | null; stage: string | null };
+export type GraphEdge = { id: string; source: string; target: string; rel: Rel };
+export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
+
+export type ReactionCount = { kind: ReactionKind; count: number; mine: boolean; actors: ActorRef[] };
+export type Reactions = { target_type: string; target_id: string; counts: ReactionCount[] };
+export type FollowState = { following: boolean; followers: number };
+export type Attachment = EntityBase & {
+  target_type: string;
+  target_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  caption: string;
+  url: string;
+};
+export type Notification = {
+  id: string;
+  project_id: string;
+  project_slug: string;
+  reason: "mention" | "follow" | "assigned" | "reply" | "review_requested";
+  read_at: string | null;
+  created_at: string;
+  event: CairnEvent;
+  url: string;
+  title: string;
+};
+
+// ---------------------------------------------------------------- query keys
+
+export const qk = {
+  me: ["me"] as const,
+  projects: (scope: string, q?: string) => ["projects", scope, q ?? ""] as const,
+  project: (slug: string) => ["project", slug] as const,
+  members: (slug: string) => ["project", slug, "members"] as const,
+  events: (slug: string, params?: QueryParams) => ["project", slug, "events", params ?? {}] as const,
+  entity: (slug: string, type: string, id: string) => ["project", slug, "entity", type, id] as const,
+  links: (slug: string, type: string, id: string) => ["project", slug, "links", type, id] as const,
+  reactions: (slug: string, type: string, id: string) => ["project", slug, "reactions", type, id] as const,
+  follow: (slug: string, type?: string, id?: string) => ["project", slug, "follow", type ?? "", id ?? ""] as const,
+  attachments: (slug: string, type: string, id: string) => ["project", slug, "attachments", type, id] as const,
+  notifications: ["notifications"] as const,
+};
+
+// ---------------------------------------------------------------- hooks
+
+/** The current user (null when anonymous). */
+export function useMe() {
+  return useQuery({ queryKey: qk.me, queryFn: () => api.get<Me>("/me"), staleTime: 60_000 });
+}
+
+/** The `:slug` route param of the current project page. */
+export function useProjectSlug(): string {
+  const { slug } = useParams();
+  return slug ?? "";
+}
+
+export function useProject(slug: string | undefined) {
+  return useQuery({
+    queryKey: qk.project(slug ?? ""),
+    queryFn: () => api.get<Project>(`/projects/${slug}`),
+    enabled: !!slug,
+    staleTime: 30_000,
+  });
+}
+
+/** Can the current actor write in this project? (editor/owner and a write-capable session) */
+export function useCanWrite(slug: string | undefined): boolean {
+  const { data } = useProject(slug);
+  return !!data?.can_write;
+}
+
+export function useProjects(scope: "mine" | "public" | "all" | "default" = "default", q?: string) {
+  return useQuery({
+    queryKey: qk.projects(scope, q),
+    queryFn: () => api.get<Page<Project>>("/projects", { scope, q, limit: 200 }),
+  });
+}
+
+export function useMembers(slug: string | undefined) {
+  return useQuery({
+    queryKey: qk.members(slug ?? ""),
+    queryFn: () => api.get<Member[]>(`/projects/${slug}/members`),
+    enabled: !!slug,
+  });
+}
+
+export function useEvents(slug: string, params?: QueryParams) {
+  return useQuery({
+    queryKey: qk.events(slug, params),
+    queryFn: () => api.get<Page<CairnEvent>>(`/projects/${slug}/events`, params),
+    enabled: !!slug,
+  });
+}
+
+/** Resolve one entity ref (id, number, slug, or doc title) to {title, url, ...}. */
+export function useEntity(slug: string, type: string, id: string) {
+  return useQuery({
+    queryKey: qk.entity(slug, type, id),
+    queryFn: () => api.get<EntityInfo>(`/projects/${slug}/entities/${type}/${encodeURIComponent(id)}`),
+    enabled: !!slug && !!type && !!id,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useLinks(slug: string, type: string, id: string) {
+  return useQuery({
+    queryKey: qk.links(slug, type, id),
+    queryFn: () => api.get<LinksOf>(`/projects/${slug}/links`, { type, id }),
+    enabled: !!slug && !!type && !!id,
+  });
+}
+
+export function useAddLink(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { src_type: string; src_id: string; rel: Rel; dst_type: string; dst_id: string; note?: string }) =>
+      api.post<LinkItem>(`/projects/${slug}/links`, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["project", slug, "links"] }),
+  });
+}
+
+export function useRemoveLink(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => api.del(`/projects/${slug}/links/${linkId}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["project", slug, "links"] }),
+  });
+}
+
+export function useAttachments(slug: string, type: string, id: string) {
+  return useQuery({
+    queryKey: qk.attachments(slug, type, id),
+    queryFn: () => api.get<Page<Attachment>>(`/projects/${slug}/attachments`, { target_type: type, target_id: id }),
+    enabled: !!slug && !!type && !!id,
+  });
+}

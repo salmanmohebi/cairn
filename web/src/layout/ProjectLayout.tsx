@@ -1,0 +1,62 @@
+import { Suspense, useEffect, useState } from "react";
+import { Outlet, useLocation, useParams } from "react-router";
+import { ApiError } from "@/api/client";
+import { useProject } from "@/api/core";
+import { ButtonLink } from "@/components/Button";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorBox } from "@/components/ErrorBox";
+import { PageSpinner } from "@/components/Spinner";
+import { Sidebar } from "./Sidebar";
+import { TopBar } from "./TopBar";
+
+/** Layout for /p/:slug/*: top bar, project sidebar (drawer on small screens) and the page. */
+export function ProjectLayout() {
+  const { slug } = useParams();
+  const { data: project, error, isLoading } = useProject(slug);
+  const [drawer, setDrawer] = useState(false);
+  const location = useLocation();
+  useEffect(() => setDrawer(false), [location.pathname]);
+  useEffect(() => {
+    if (project) document.title = `${project.name} · Cairn`;
+  }, [project]);
+
+  return (
+    <div className="min-h-screen bg-bg">
+      <TopBar onMenu={() => setDrawer(true)} />
+      {isLoading && <PageSpinner />}
+      {error && (
+        <main className="mx-auto max-w-xl px-4 py-16">
+          {error instanceof ApiError && error.status === 404 ? (
+            <EmptyState title="Project not found" action={<ButtonLink to="/explore">Explore public projects</ButtonLink>}>
+              This project does not exist, or it is private and you are not a member. Try logging in.
+            </EmptyState>
+          ) : (
+            <ErrorBox error={error} />
+          )}
+        </main>
+      )}
+      {project && (
+        <div className="flex">
+          <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-56 shrink-0 border-r border-line bg-surface lg:block">
+            <Sidebar project={project} />
+          </aside>
+          {drawer && (
+            <div className="fixed inset-0 z-40 lg:hidden">
+              <div className="absolute inset-0 bg-black/40" onClick={() => setDrawer(false)} aria-hidden />
+              <aside className="absolute inset-y-0 left-0 w-64 border-r border-line bg-surface shadow-xl">
+                <Sidebar project={project} onNavigate={() => setDrawer(false)} />
+              </aside>
+            </div>
+          )}
+          <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
+            <div className="mx-auto max-w-6xl">
+              <Suspense fallback={<PageSpinner />}>
+                <Outlet />
+              </Suspense>
+            </div>
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

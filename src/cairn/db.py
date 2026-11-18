@@ -1,0 +1,226 @@
+"""Database engine, sessions, base model and small shared query helpers.
+
+SQLite notes: we use WAL, foreign keys and a busy timeout. Write requests (POST/PUT/PATCH/DELETE)
+open their transaction with BEGIN IMMEDIATE, so two writers never read stale data and then fail.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import Query, Request
+from sqlalchemy import DateTime, Engine, Select, create_engine, event, func, or_, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.types import TypeDecorator
+
+from cairn.ids import new_id
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_IMMEDIATE = "cairn_immediate"
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class UTCDateTime(TypeDecorator):
+    """Store UTC datetimes; always return timezone-aware UTC values (also on SQLite)."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        value = value.astimezone(UTC)
+        if dialect.name == "sqlite":
+            return value.replace(tzinfo=None)
+        return value
+
+    def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class IdTimestampMixin:
+    """id (sortable string), created_at, updated_at."""
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+# --------------------------------------------------------------------------- engine / sessions
+
+SessionLocal = sessionmaker(autoflush=True, expire_on_commit=False)
+_engine: Engine | None = None
+
+
+def make_engine(url: str) -> Engine:
+    if url.startswith("sqlite"):
+        path = url.split("///", 1)[-1] if "///" in url else ""
+        if path and path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+
+        @event.listens_for(engine, "connect")
+        def _on_connect(dbapi_conn: Any, _record: Any) -> None:
+            # Let SQLAlchemy (not pysqlite) control transactions, so we can BEGIN IMMEDIATE.
+            dbapi_conn.isolation_level = None
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA busy_timeout=30000")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.close()
+
+        @event.listens_for(engine, "begin")
+        def _on_begin(conn: Any) -> None:
+            if conn.get_execution_options().get(_IMMEDIATE):
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            else:
+                conn.exec_driver_sql("BEGIN")
+
+        return engine
+    return create_engine(url, pool_pre_ping=True)
+
+
+def init_engine(url: str) -> Engine:
+    """Create the global engine and bind SessionLocal to it. Called by create_app()."""
+    global _engine
+    if _engine is not None:
+        _engine.dispose()
+    _engine = make_engine(url)
+    SessionLocal.configure(bind=_engine)
+    return _engine
+
+
+def get_engine() -> Engine:
+    if _engine is None:
+        raise RuntimeError("Database engine is not initialised; call init_engine() first")
+    return _engine
+
+
+def begin_write(db: Session) -> None:
+    """Start the session's transaction as a write transaction (BEGIN IMMEDIATE on SQLite).
+
+    Call before the first query in code that writes outside a web request (CLI, MCP, jobs).
+    """
+    if not db.in_transaction():
+        db.connection(execution_options={_IMMEDIATE: True})
+
+
+def get_db(request: Request) -> Iterator[Session]:
+    """FastAPI dependency: one session per request. Endpoints call db.commit() themselves."""
+    db = SessionLocal()
+    try:
+        if request.method not in SAFE_METHODS:
+            begin_write(db)
+        yield db
+    finally:
+        db.close()
+
+
+@contextmanager
+def session_scope(write: bool = False) -> Iterator[Session]:
+    """Session for code outside a request (MCP tools, jobs, scripts). Commits on success."""
+    db = SessionLocal()
+    try:
+        if write:
+            begin_write(db)
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def create_all(engine: Engine | None = None) -> None:
+    """Create all tables for all modules plus the search index."""
+    import cairn.models  # noqa: F401  (registers every model)
+    from cairn.search import ensure_search_index
+
+    engine = engine or get_engine()
+    Base.metadata.create_all(engine)
+    ensure_search_index(engine)
+
+
+# --------------------------------------------------------------------------- query helpers
+
+
+@dataclass
+class PageParams:
+    q: str | None = None
+    limit: int = 50
+    offset: int = 0
+
+
+def page_params(
+    q: str | None = Query(None, description="Free text filter"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> PageParams:
+    """FastAPI dependency for ?q=&limit=&offset=."""
+    return PageParams(q=q or None, limit=limit, offset=offset)
+
+
+def paginate(db: Session, stmt: Select, page: PageParams) -> dict[str, Any]:
+    """Run a select with limit/offset. Returns {"items": [rows], "total": n}.
+
+    `stmt` must select one ORM entity, e.g. select(Dataset).where(...).order_by(...).
+    """
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    items = list(db.scalars(stmt.limit(page.limit).offset(page.offset)).unique())
+    return {"items": items, "total": total}
+
+
+def apply_text_filter(stmt: Select, q: str | None, *columns: Any) -> Select:
+    """Add a case-insensitive "contains" filter on any of the given columns."""
+    if not q:
+        return stmt
+    like = f"%{q.strip()}%"
+    return stmt.where(or_(*[col.ilike(like) for col in columns]))
+
+
+def next_number(db: Session, model: Any, project_id: str) -> int:
+    """Next per-project sequence number (issues, tasks, decisions). Model needs a `number` column."""
+    current = db.scalar(select(func.max(model.number)).where(model.project_id == project_id))
+    return (current or 0) + 1
+
+
+def get_in_project(db: Session, model: Any, project_id: str, key: str) -> Any | None:
+    """Find a row of `model` in a project by id, or by `number` when key is digits and the
+    model has a number column, or by `slug` when the model has one."""
+    stmt = select(model).where(model.project_id == project_id)
+    if key.isdigit() and hasattr(model, "number"):
+        return db.scalar(stmt.where(model.number == int(key)))
+    row = db.scalar(stmt.where(model.id == key))
+    if row is None and hasattr(model, "slug"):
+        row = db.scalar(stmt.where(model.slug == key))
+    return row
+
+
+def get_or_404(db: Session, model: Any, project_id: str, key: str, what: str | None = None) -> Any:
+    """Like get_in_project, but raises HTTP 404 "<What> not found" when missing."""
+    from fastapi import HTTPException
+
+    row = get_in_project(db, model, project_id, key)
+    if row is None:
+        raise HTTPException(404, f"{what or model.__name__} not found")
+    return row

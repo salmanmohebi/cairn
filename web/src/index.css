@@ -1,0 +1,131 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+/* Dark mode follows the `dark` class on <html> (set by ThemeToggle / index.html). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  Design tokens. Use these utilities in every module instead of raw colors, so light and dark both
+  work: bg-bg, bg-surface, bg-subtle, text-fg, text-muted, border-line, bg-accent, text-accent,
+  bg-accent-soft, text-accent-fg, text-danger, bg-danger-soft, text-warn, bg-warn-soft, text-ok, bg-ok-soft.
+*/
+:root {
+  --c-bg: #f7f7f5;
+  --c-surface: #ffffff;
+  --c-subtle: #f1f0ed;
+  --c-fg: #1c1b19;
+  --c-muted: #6f6b66;
+  --c-line: #e4e2de;
+  --c-line-strong: #cfccc6;
+  --c-accent: #0f766e;
+  --c-accent-hover: #115e59;
+  --c-accent-fg: #ffffff;
+  --c-accent-soft: #e6f4f1;
+  --c-danger: #b42318;
+  --c-danger-soft: #fdecea;
+  --c-warn: #a15c07;
+  --c-warn-soft: #fdf3e1;
+  --c-ok: #1f7a3d;
+  --c-ok-soft: #e7f5ec;
+  --c-info: #2559b8;
+  --c-info-soft: #e8effc;
+  --c-violet: #6b3fb8;
+  --c-violet-soft: #f1ebfb;
+}
+
+.dark {
+  --c-bg: #121211;
+  --c-surface: #1a1a18;
+  --c-subtle: #23221f;
+  --c-fg: #ebe9e5;
+  --c-muted: #a09b94;
+  --c-line: #2d2c29;
+  --c-line-strong: #403e3a;
+  --c-accent: #2dbfae;
+  --c-accent-hover: #5fd4c6;
+  --c-accent-fg: #06201d;
+  --c-accent-soft: #12302c;
+  --c-danger: #f2877e;
+  --c-danger-soft: #3a1c19;
+  --c-warn: #e8b25c;
+  --c-warn-soft: #362812;
+  --c-ok: #6fcf8f;
+  --c-ok-soft: #15301f;
+  --c-info: #8db3f5;
+  --c-info-soft: #172640;
+  --c-violet: #c0a3f0;
+  --c-violet-soft: #281d3d;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--c-bg);
+  --color-surface: var(--c-surface);
+  --color-subtle: var(--c-subtle);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-fg: var(--c-accent-fg);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-danger: var(--c-danger);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-info: var(--c-info);
+  --color-info-soft: var(--c-info-soft);
+  --color-violet: var(--c-violet);
+  --color-violet-soft: var(--c-violet-soft);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  background: var(--c-bg);
+  color: var(--c-fg);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+/* Markdown (prose) colors follow the tokens. */
+.prose-cairn {
+  --tw-prose-body: var(--c-fg);
+  --tw-prose-headings: var(--c-fg);
+  --tw-prose-links: var(--c-accent);
+  --tw-prose-bold: var(--c-fg);
+  --tw-prose-counters: var(--c-muted);
+  --tw-prose-bullets: var(--c-line-strong);
+  --tw-prose-hr: var(--c-line);
+  --tw-prose-quotes: var(--c-fg);
+  --tw-prose-quote-borders: var(--c-line-strong);
+  --tw-prose-captions: var(--c-muted);
+  --tw-prose-code: var(--c-fg);
+  --tw-prose-pre-code: var(--c-fg);
+  --tw-prose-pre-bg: var(--c-subtle);
+  --tw-prose-th-borders: var(--c-line-strong);
+  --tw-prose-td-borders: var(--c-line);
+}
+.prose-cairn :where(code):not(:where(pre *))::before,
+.prose-cairn :where(code):not(:where(pre *))::after {
+  content: "";
+}
+.prose-cairn :where(code):not(:where(pre *)) {
+  background: var(--c-subtle);
+  padding: 0.1em 0.35em;
+  border-radius: 0.3em;
+  font-weight: 500;
+}

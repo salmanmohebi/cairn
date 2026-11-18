@@ -1,0 +1,316 @@
+"""Core schemas and base classes every module uses.
+
+- `ORMModel`: base for response models read from ORM rows (from_attributes=True).
+- `EntityOut`: base for every entity response: id, project_id, created_at, updated_at, created_by.
+- `Page[T]`: list response `{items: [...], total: n}`.
+- `ActorOut`: `{user: {id, name} | None, agent: {id, name, kind} | None}`.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from cairn.enums import EntityType, ReactionKind, Rel, Role, Visibility
+
+
+class ORMModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserRef(BaseModel):
+    id: str
+    name: str
+
+
+class AgentRef(BaseModel):
+    id: str
+    name: str
+    kind: str
+
+
+class ActorOut(BaseModel):
+    user: UserRef | None = None
+    agent: AgentRef | None = None
+
+
+class EntityOut(ORMModel):
+    """Base for every project-scoped entity response. Subclass and add your fields."""
+
+    id: str
+    project_id: str
+    created_at: datetime
+    updated_at: datetime
+    created_by: ActorOut
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    total: int
+
+
+# --------------------------------------------------------------------------- users / auth
+
+
+class UserOut(ORMModel):
+    id: str
+    email: str
+    name: str
+    is_admin: bool
+    created_at: datetime
+
+
+class MeOut(BaseModel):
+    user: UserOut | None
+    agent: AgentRef | None = None
+    scopes: list[str]
+
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_email(value: str) -> str:
+    value = (value or "").strip().lower()
+    if not _EMAIL.match(value) or len(value) > 320:
+        raise ValueError("Please give a valid email address")
+    return value
+
+
+class RegisterIn(BaseModel):
+    email: str
+    name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return normalize_email(v)
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class MePatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    password: str | None = Field(None, min_length=8, max_length=200)
+    current_password: str | None = None
+
+
+# --------------------------------------------------------------------------- projects
+
+
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$"
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    slug: str | None = Field(None, pattern=SLUG_PATTERN)
+    description: str = ""
+    visibility: Visibility = "private"
+    start_here: str = ""
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    slug: str | None = Field(None, pattern=SLUG_PATTERN)
+    description: str | None = None
+    visibility: Visibility | None = None
+    start_here: str | None = None
+
+
+class ProjectOut(ORMModel):
+    id: str
+    slug: str
+    name: str
+    description: str
+    visibility: str
+    start_here: str
+    created_at: datetime
+    updated_at: datetime
+    my_role: str | None = None  # owner | editor | viewer | None (not a member)
+    can_write: bool = False
+    member_count: int = 0
+
+
+class MemberIn(BaseModel):
+    email: str
+    role: Role = "viewer"
+
+
+class MemberPatch(BaseModel):
+    role: Role
+
+
+class MemberOut(BaseModel):
+    user: UserRef
+    email: str
+    role: str
+    created_at: datetime
+
+
+# --------------------------------------------------------------------------- events, links, entities
+
+
+class EventOut(ORMModel):
+    id: str
+    project_id: str
+    seq: int
+    ts: datetime
+    actor: ActorOut
+    kind: str
+    entity_type: str
+    entity_id: str
+    stage: str | None
+    summary: str
+    payload: dict[str, Any]
+    hash: str
+    prev_hash: str
+
+
+class EntityInfoOut(BaseModel):
+    type: str
+    id: str
+    title: str
+    url: str
+    status: str | None = None
+    number: int | None = None
+    stage: str | None = None
+
+
+class LinkIn(BaseModel):
+    src_type: EntityType
+    src_id: str
+    rel: Rel
+    dst_type: EntityType
+    dst_id: str
+    note: str = ""
+
+
+class LinkOut(BaseModel):
+    id: str
+    rel: str
+    note: str
+    src: EntityInfoOut
+    dst: EntityInfoOut
+    created_at: datetime
+    created_by: ActorOut
+
+
+class LinksOfOut(BaseModel):
+    outgoing: list[LinkOut]
+    incoming: list[LinkOut]
+
+
+class ImpactItemOut(BaseModel):
+    type: str
+    id: str
+    title: str
+    depth: int
+    via: str
+    url: str
+    path: list[dict[str, str]]
+
+
+class SearchHitOut(BaseModel):
+    type: str
+    id: str
+    title: str
+    snippet: str
+    url: str
+    project_slug: str | None = None
+    score: float = 0.0
+
+
+class GraphNode(BaseModel):
+    id: str  # "<type>:<id>"
+    type: str
+    entity_id: str
+    title: str
+    url: str
+    status: str | None = None
+    stage: str | None = None
+
+
+class GraphEdge(BaseModel):
+    id: str
+    source: str  # "<type>:<id>"
+    target: str
+    rel: str
+
+
+class GraphOut(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+
+
+# --------------------------------------------------------------------------- social
+
+
+class TargetIn(BaseModel):
+    target_type: EntityType
+    target_id: str
+
+
+class ReactionIn(TargetIn):
+    kind: ReactionKind
+
+
+class ReactionCount(BaseModel):
+    kind: str
+    count: int
+    mine: bool  # the current actor (user + agent) reacted with this kind
+    actors: list[ActorOut] = []
+
+
+class ReactionsOut(BaseModel):
+    target_type: str
+    target_id: str
+    counts: list[ReactionCount]
+
+
+class FollowIn(BaseModel):
+    target_type: EntityType | None = None  # None = follow the whole project
+    target_id: str | None = None
+
+    @model_validator(mode="after")
+    def _both_or_none(self) -> FollowIn:
+        if (self.target_id is None) != (self.target_type is None):
+            raise ValueError("Give both target_type and target_id, or neither")
+        return self
+
+
+class FollowOut(BaseModel):
+    following: bool
+    followers: int
+
+
+class AttachmentOut(EntityOut):
+    target_type: str
+    target_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    caption: str
+    url: str = ""  # download URL (API path)
+
+
+class NotificationOut(BaseModel):
+    id: str
+    project_id: str
+    project_slug: str
+    reason: str
+    read_at: datetime | None
+    created_at: datetime
+    event: EventOut
+    url: str  # frontend URL of the entity the event is about
+    title: str  # title of that entity (or the event summary)
+
+
+class MarkReadIn(BaseModel):
+    ids: list[str] | None = None  # None = all

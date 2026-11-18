@@ -1,0 +1,429 @@
+"""Generic project endpoints: links, impact, events, search, entity resolver, graph. Prefix: /api.
+
+Routes:
+  GET    /api/projects/{slug}/links?type=&id=&rel=     links of one entity (outgoing + incoming)
+  POST   /api/projects/{slug}/links                     add a link
+  DELETE /api/projects/{slug}/links/{link_id}
+  GET    /api/projects/{slug}/impact/{type}/{key}
+  GET    /api/projects/{slug}/events?kind=&entity_type=&entity_id=&actor=&stage=&since=&until=
+  GET    /api/projects/{slug}/events/verify             check the hash chain
+  GET    /api/projects/{slug}/search?q=&types=
+  GET    /api/projects/{slug}/entities/{type}/{key}     resolve one ref -> title + url
+  GET    /api/projects/{slug}/entities?refs=type:id,type:id
+  GET    /api/projects/{slug}/graph?types=&rels=&focus=type:id&depth=
+  GET    /api/search?q=                                  search all projects you can see
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from cairn import entities, search
+from cairn.auth import Actor, current_actor
+from cairn.db import PageParams, get_db, page_params
+from cairn.enums import ENTITY_TYPES, RELS
+from cairn.events import verify_chain
+from cairn.links import LinkError, Ref, add_link, impact, links_of, remove_link
+from cairn.models.core import Event, Link, Membership, Project
+from cairn.permissions import require_project_role
+from cairn.schemas.core import (
+    EntityInfoOut,
+    EventOut,
+    GraphEdge,
+    GraphNode,
+    GraphOut,
+    ImpactItemOut,
+    LinkIn,
+    LinkOut,
+    LinksOfOut,
+    Page,
+    SearchHitOut,
+)
+
+router = APIRouter(tags=["core"])
+
+
+def _split(value: str | None) -> list[str]:
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
+def _info_or_ref(
+    infos: dict[tuple[str, str], entities.EntityInfo], slug: str, t: str, i: str
+) -> EntityInfoOut:
+    info = infos.get((t, i))
+    if info is not None:
+        return EntityInfoOut(**info.as_dict())
+    return EntityInfoOut(type=t, id=i, title=f"{t}:{i} (missing)", url=f"/p/{slug}")
+
+
+def links_out(db: Session, project: Project, rows: list[Link]) -> list[LinkOut]:
+    """Turn Link rows into LinkOut with both ends resolved (title + url)."""
+    refs = [(r.src_type, r.src_id) for r in rows] + [(r.dst_type, r.dst_id) for r in rows]
+    infos = entities.resolve_many(db, project, refs)
+    return [
+        LinkOut(
+            id=r.id,
+            rel=r.rel,
+            note=r.note,
+            src=_info_or_ref(infos, project.slug, r.src_type, r.src_id),
+            dst=_info_or_ref(infos, project.slug, r.dst_type, r.dst_id),
+            created_at=r.created_at,
+            created_by=r.created_by,
+        )
+        for r in rows
+    ]
+
+
+# --------------------------------------------------------------------------- links
+
+
+@router.get("/projects/{slug}/links", response_model=LinksOfOut)
+def get_links(
+    slug: str,
+    type: str = Query(..., description="entity type"),
+    id: str = Query(..., description="entity id or key"),
+    rel: str | None = None,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> LinksOfOut:
+    project = require_project_role(db, slug, actor, "viewer")
+    row = entities.get_entity(db, project.id, type, id)
+    if row is None:
+        raise HTTPException(404, "Entity not found")
+    lo = links_of(db, Ref(type, row.id), rel)
+    return LinksOfOut(
+        outgoing=links_out(db, project, lo["outgoing"]),
+        incoming=links_out(db, project, lo["incoming"]),
+    )
+
+
+@router.post("/projects/{slug}/links", response_model=LinkOut, status_code=201)
+def create_link(
+    slug: str, body: LinkIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> LinkOut:
+    project = require_project_role(db, slug, actor, "editor")
+    src = entities.get_entity(db, project.id, body.src_type, body.src_id)
+    dst = entities.get_entity(db, project.id, body.dst_type, body.dst_id)
+    if src is None or dst is None:
+        raise HTTPException(404, "Source or target entity not found in this project")
+    try:
+        link = add_link(
+            db,
+            project.id,
+            actor,
+            (body.src_type, src.id),
+            body.rel,
+            (body.dst_type, dst.id),
+            body.note,
+        )
+    except LinkError as e:
+        raise HTTPException(400, str(e)) from e
+    db.commit()
+    return links_out(db, project, [link])[0]
+
+
+@router.delete("/projects/{slug}/links/{link_id}", status_code=204)
+def delete_link(
+    slug: str, link_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> None:
+    project = require_project_role(db, slug, actor, "editor")
+    link = db.scalar(select(Link).where(Link.id == link_id, Link.project_id == project.id))
+    if link is None:
+        raise HTTPException(404, "Link not found")
+    remove_link(db, project.id, actor, link)
+    db.commit()
+
+
+# --------------------------------------------------------------------------- impact
+
+
+@router.get("/projects/{slug}/impact/{entity_type}/{key}", response_model=Page[ImpactItemOut])
+def get_impact(
+    slug: str,
+    entity_type: str,
+    key: str,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> Page[ImpactItemOut]:
+    """Everything this entity affects (SPEC section 3). For an issue: its `affects` targets and all
+    that derive from them, plus findings with them as evidence and docs/decisions mentioning them."""
+    project = require_project_role(db, slug, actor, "viewer")
+    row = entities.get_entity(db, project.id, entity_type, key)
+    if row is None:
+        raise HTTPException(404, "Entity not found")
+    items = [ImpactItemOut(**i.as_dict()) for i in impact(db, Ref(entity_type, row.id), project)]
+    return Page(items=items, total=len(items))
+
+
+# --------------------------------------------------------------------------- events
+
+
+def _parse_dt(value: str | None, name: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as e:
+        raise HTTPException(422, f"Bad {name}: use an ISO date or datetime") from e
+
+
+@router.get("/projects/{slug}/events", response_model=Page[EventOut])
+def list_events(
+    slug: str,
+    kind: str | None = Query(
+        None, description="exact kinds or prefixes, comma-separated: 'issue.', 'task.moved'"
+    ),
+    entity_type: str | None = Query(None, description="comma-separated"),
+    entity_id: str | None = None,
+    actor_id: str | None = Query(None, alias="actor", description="user id or agent id"),
+    actor_kind: str | None = Query(
+        None, pattern="^(user|agent)$", description="only people or only agents"
+    ),
+    stage: str | None = Query(None, description="comma-separated"),
+    since: str | None = None,
+    until: str | None = None,
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+    page: PageParams = Depends(page_params),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> Page[EventOut]:
+    project = require_project_role(db, slug, actor, "viewer")
+    stmt = select(Event).where(Event.project_id == project.id)
+    kinds = _split(kind)
+    if kinds:
+        stmt = stmt.where(
+            or_(
+                *[
+                    Event.kind.startswith(k)
+                    if k.endswith(".") or k.endswith("*")
+                    else Event.kind == k
+                    for k in (k.rstrip("*") for k in kinds)
+                ]
+            )
+        )
+    if types := _split(entity_type):
+        stmt = stmt.where(Event.entity_type.in_(types))
+    if entity_id:
+        stmt = stmt.where(Event.entity_id == entity_id)
+    if actor_id:
+        stmt = stmt.where(or_(Event.actor_user_id == actor_id, Event.actor_agent_id == actor_id))
+    if actor_kind == "agent":
+        stmt = stmt.where(Event.actor_agent_id.is_not(None))
+    elif actor_kind == "user":
+        stmt = stmt.where(Event.actor_agent_id.is_(None))
+    if stages := _split(stage):
+        stmt = stmt.where(Event.stage.in_(stages))
+    if (dt := _parse_dt(since, "since")) is not None:
+        stmt = stmt.where(Event.ts >= dt)
+    if (dt := _parse_dt(until, "until")) is not None:
+        stmt = stmt.where(Event.ts < dt)
+    if page.q:
+        stmt = stmt.where(Event.summary.ilike(f"%{page.q}%"))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    stmt = stmt.order_by(Event.seq.desc() if order == "desc" else Event.seq.asc())
+    rows = list(db.scalars(stmt.limit(page.limit).offset(page.offset)))
+    return Page(items=[EventOut.model_validate(r) for r in rows], total=total)
+
+
+@router.get("/projects/{slug}/events/verify")
+def verify_events(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Check that no event was changed or removed (hash chain)."""
+    project = require_project_role(db, slug, actor, "viewer")
+    return verify_chain(db, project.id)
+
+
+# --------------------------------------------------------------------------- search
+
+
+def _hits_out(
+    db: Session, projects: dict[str, Project], hits: list[search.SearchHit]
+) -> list[SearchHitOut]:
+    out: list[SearchHitOut] = []
+    by_project: dict[str, list[search.SearchHit]] = {}
+    for h in hits:
+        by_project.setdefault(h.project_id, []).append(h)
+    resolved: dict[tuple[str, str], entities.EntityInfo] = {}
+    for pid, phits in by_project.items():
+        resolved.update(
+            entities.resolve_many(db, projects[pid], [(h.entity_type, h.entity_id) for h in phits])
+        )
+    for h in hits:
+        info = resolved.get((h.entity_type, h.entity_id))
+        if info is None:
+            continue  # stale index row
+        out.append(
+            SearchHitOut(
+                type=h.entity_type,
+                id=h.entity_id,
+                title=info.title,
+                snippet=h.snippet,
+                url=info.url,
+                project_slug=projects[h.project_id].slug,
+                score=h.score,
+            )
+        )
+    return out
+
+
+@router.get("/projects/{slug}/search", response_model=Page[SearchHitOut])
+def search_project(
+    slug: str,
+    q: str = Query("", description="search words"),
+    types: str | None = Query(None, description="comma-separated entity types"),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> Page[SearchHitOut]:
+    project = require_project_role(db, slug, actor, "viewer")
+    hits, total = search.search(
+        db, project.id, q, entity_types=_split(types) or None, limit=limit, offset=offset
+    )
+    return Page(items=_hits_out(db, {project.id: project}, hits), total=total)
+
+
+@router.get("/search", response_model=Page[SearchHitOut])
+def search_all(
+    q: str = Query(""),
+    types: str | None = None,
+    include_public: bool = Query(
+        False, description="also search public projects you are not a member of"
+    ),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> Page[SearchHitOut]:
+    conds = []
+    if actor.user_id:
+        conds.append(
+            Project.id.in_(select(Membership.project_id).where(Membership.user_id == actor.user_id))
+        )
+    if include_public or actor.is_anonymous:
+        conds.append(Project.visibility == "public")
+    projects = {p.id: p for p in db.scalars(select(Project).where(or_(*conds)))} if conds else {}
+    hits, total = search.search(
+        db, list(projects), q, entity_types=_split(types) or None, limit=limit, offset=offset
+    )
+    return Page(items=_hits_out(db, projects, hits), total=total)
+
+
+# --------------------------------------------------------------------------- entity resolver
+
+
+@router.get("/projects/{slug}/entities/{entity_type}/{key}", response_model=EntityInfoOut)
+def resolve_entity(
+    slug: str,
+    entity_type: str,
+    key: str,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> EntityInfoOut:
+    """Resolve a ref (id, number, slug or doc title) to {type, id, title, url, status, number, stage}."""
+    project = require_project_role(db, slug, actor, "viewer")
+    if entity_type not in ENTITY_TYPES:
+        raise HTTPException(404, f"Unknown entity type {entity_type!r}")
+    info = entities.resolve(db, project, entity_type, key)
+    if info is None:
+        raise HTTPException(404, "Entity not found")
+    return EntityInfoOut(**info.as_dict())
+
+
+@router.get("/projects/{slug}/entities", response_model=list[EntityInfoOut])
+def resolve_entities(
+    slug: str,
+    refs: str = Query(..., description="comma-separated type:id"),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> list[EntityInfoOut]:
+    project = require_project_role(db, slug, actor, "viewer")
+    pairs = [tuple(r.split(":", 1)) for r in _split(refs) if ":" in r][:500]
+    infos = entities.resolve_many(db, project, pairs)  # type: ignore[arg-type]
+    return [EntityInfoOut(**infos[p].as_dict()) for p in pairs if p in infos]
+
+
+# --------------------------------------------------------------------------- graph
+
+
+@router.get("/projects/{slug}/graph", response_model=GraphOut)
+def get_graph(
+    slug: str,
+    types: str | None = Query(
+        None, description="only nodes of these entity types (comma-separated)"
+    ),
+    rels: str | None = Query(None, description="only these rels (comma-separated)"),
+    focus: str | None = Query(None, description="type:id; only the neighbourhood of this entity"),
+    depth: int = Query(2, ge=1, le=6),
+    limit: int = Query(2000, ge=1, le=10000),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> GraphOut:
+    """Nodes and edges built from links (lineage, evidence, mentions, ...)."""
+    project = require_project_role(db, slug, actor, "viewer")
+    rel_list = [r for r in _split(rels) if r in RELS]
+    type_list = _split(types)
+    stmt = select(Link).where(Link.project_id == project.id)
+    if rel_list:
+        stmt = stmt.where(Link.rel.in_(rel_list))
+    if type_list:
+        stmt = stmt.where(and_(Link.src_type.in_(type_list), Link.dst_type.in_(type_list)))
+    rows = list(db.scalars(stmt.order_by(Link.created_at).limit(limit)))
+
+    if focus and ":" in focus:
+        ftype, fkey = focus.split(":", 1)
+        frow = entities.get_entity(db, project.id, ftype, fkey)
+        if frow is None:
+            raise HTTPException(404, "Focus entity not found")
+        adj: dict[tuple[str, str], list[Link]] = {}
+        for r in rows:
+            adj.setdefault((r.src_type, r.src_id), []).append(r)
+            adj.setdefault((r.dst_type, r.dst_id), []).append(r)
+        start = (ftype, frow.id)
+        seen = {start}
+        keep: dict[str, Link] = {}
+        queue = deque([(start, 0)])
+        while queue:
+            node, d = queue.popleft()
+            if d >= depth:
+                continue
+            for r in adj.get(node, []):
+                keep[r.id] = r
+                for other in ((r.src_type, r.src_id), (r.dst_type, r.dst_id)):
+                    if other not in seen:
+                        seen.add(other)
+                        queue.append((other, d + 1))
+        rows = list(keep.values())
+        node_refs = seen
+    else:
+        node_refs = {(r.src_type, r.src_id) for r in rows} | {(r.dst_type, r.dst_id) for r in rows}
+
+    infos = entities.resolve_many(db, project, list(node_refs))
+    nodes = [
+        GraphNode(
+            id=f"{t}:{i}",
+            type=t,
+            entity_id=i,
+            title=info.title,
+            url=info.url,
+            status=info.status,
+            stage=info.stage,
+        )
+        for (t, i), info in infos.items()
+    ]
+    present = {n.id for n in nodes}
+    edges = [
+        GraphEdge(
+            id=r.id, source=f"{r.src_type}:{r.src_id}", target=f"{r.dst_type}:{r.dst_id}", rel=r.rel
+        )
+        for r in rows
+        if f"{r.src_type}:{r.src_id}" in present and f"{r.dst_type}:{r.dst_id}" in present
+    ]
+    return GraphOut(nodes=nodes, edges=edges)

@@ -1,0 +1,18 @@
+services:
+  cairn:
+    build: .
+    image: cairn:latest
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CAIRN_DATABASE_URL: sqlite:////data/cairn.db
+      CAIRN_ATTACHMENTS_DIR: /data/attachments
+    volumes:
+      - cairn-data:/data
+    restart: unless-stopped
+
+volumes:
+  cairn-data:

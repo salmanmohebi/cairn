@@ -1,0 +1,24 @@
+import clsx from "clsx";
+import type { HTMLAttributes, ReactNode } from "react";
+
+export type CardProps = HTMLAttributes<HTMLDivElement> & {
+  title?: ReactNode;
+  /** right side of the card header (buttons, links) */
+  actions?: ReactNode;
+  /** no inner padding (for tables and lists) */
+  flush?: boolean;
+};
+
+export function Card({ title, actions, flush, className, children, ...rest }: CardProps) {
+  return (
+    <div className={clsx("rounded-lg border border-line bg-surface shadow-xs", className)} {...rest}>
+      {(title || actions) && (
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+          <h3 className="text-sm font-semibold text-fg">{title}</h3>
+          {actions && <div className="flex items-center gap-2">{actions}</div>}
+        </div>
+      )}
+      <div className={clsx(!flush && "p-4")}>{children}</div>
+    </div>
+  );
+}

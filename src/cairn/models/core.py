@@ -1,0 +1,271 @@
+"""Core tables: users, sessions, projects, memberships, agents, API tokens, events, links."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
+
+from cairn.db import Base, IdTimestampMixin, UTCDateTime, utcnow
+
+
+class User(IdTimestampMixin, Base):
+    __tablename__ = "users"
+
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class UserSession(IdTimestampMixin, Base):
+    __tablename__ = "sessions"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    user: Mapped[User] = relationship(lazy="joined")
+
+
+class Agent(IdTimestampMixin, Base):
+    __tablename__ = "agents"
+
+    owner_user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(
+        String(50), default="custom"
+    )  # claude-code, codex, cursor, custom
+    description: Mapped[str] = mapped_column(Text, default="")
+
+    owner: Mapped[User] = relationship(lazy="joined")
+
+
+class ApiToken(IdTimestampMixin, Base):
+    __tablename__ = "api_tokens"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    prefix: Mapped[str] = mapped_column(String(32))
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["read", "write"])
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    user: Mapped[User] = relationship(lazy="joined")
+    agent: Mapped[Agent | None] = relationship(lazy="joined")
+
+
+class Project(IdTimestampMixin, Base):
+    __tablename__ = "projects"
+
+    slug: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    visibility: Mapped[str] = mapped_column(String(10), default="private")  # private | public
+    start_here: Mapped[str] = mapped_column(Text, default="")  # markdown
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class Membership(IdTimestampMixin, Base):
+    __tablename__ = "memberships"
+    __table_args__ = (UniqueConstraint("project_id", "user_id"),)
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(10))  # owner | editor | viewer
+
+    user: Mapped[User] = relationship(lazy="joined")
+
+
+def actor_dict(user: User | None, agent: Agent | None) -> dict[str, Any]:
+    """JSON shape of an actor: {"user": {id, name} | None, "agent": {id, name, kind} | None}."""
+    return {
+        "user": {"id": user.id, "name": user.name} if user else None,
+        "agent": {"id": agent.id, "name": agent.name, "kind": agent.kind} if agent else None,
+    }
+
+
+class ProjectScopedMixin(IdTimestampMixin):
+    """Columns every project-scoped row has: project_id and the creating actor.
+
+    Rows get a `created_by` property ({user, agent}) used by the response schemas.
+    Set the creator with `Model(..., **actor.creator_fields())`.
+    """
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_by_agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL")
+    )
+
+    @declared_attr
+    def created_by_user(cls) -> Mapped[User | None]:
+        return relationship(
+            User, foreign_keys=f"{cls.__name__}.created_by_user_id", lazy="selectin", viewonly=True
+        )
+
+    @declared_attr
+    def created_by_agent(cls) -> Mapped[Agent | None]:
+        return relationship(
+            Agent,
+            foreign_keys=f"{cls.__name__}.created_by_agent_id",
+            lazy="selectin",
+            viewonly=True,
+        )
+
+    @property
+    def created_by(self) -> dict[str, Any]:
+        return actor_dict(self.created_by_user, self.created_by_agent)
+
+
+class Event(IdTimestampMixin, Base):
+    """Append-only, hash-chained log row. Only events.record_event() writes these."""
+
+    __tablename__ = "events"
+    __table_args__ = (UniqueConstraint("project_id", "seq"),)
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer)  # 1, 2, 3 ... per project
+    ts: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    actor_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(64), index=True)  # e.g. dataset.created
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)
+    entity_id: Mapped[str] = mapped_column(String(64), index=True)
+    stage: Mapped[str | None] = mapped_column(String(16))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    prev_hash: Mapped[str] = mapped_column(String(64), default="")
+    hash: Mapped[str] = mapped_column(String(64))
+
+    actor_user: Mapped[User | None] = relationship(
+        foreign_keys=[actor_user_id], lazy="selectin", viewonly=True
+    )
+    actor_agent: Mapped[Agent | None] = relationship(
+        foreign_keys=[actor_agent_id], lazy="selectin", viewonly=True
+    )
+
+    @property
+    def actor(self) -> dict[str, Any]:
+        return actor_dict(self.actor_user, self.actor_agent)
+
+
+class Link(ProjectScopedMixin, Base):
+    """Typed edge between two entity refs. See SPEC section 3 for the meaning of each rel."""
+
+    __tablename__ = "links"
+    __table_args__ = (UniqueConstraint("src_type", "src_id", "rel", "dst_type", "dst_id"),)
+
+    src_type: Mapped[str] = mapped_column(String(32))
+    src_id: Mapped[str] = mapped_column(String(64), index=True)
+    rel: Mapped[str] = mapped_column(String(32), index=True)
+    dst_type: Mapped[str] = mapped_column(String(32))
+    dst_id: Mapped[str] = mapped_column(String(64), index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+# --------------------------------------------------------------------------- social (core)
+
+
+class Reaction(IdTimestampMixin, Base):
+    """A reaction (like, idea, question, agree, disagree, celebrate) on any entity.
+
+    One row per (target, kind, user, agent). Toggle with cairn.api.social. Note: SQL NULLs do not
+    collide in unique constraints, so the API also checks for duplicates itself.
+    """
+
+    __tablename__ = "reactions"
+    __table_args__ = (
+        UniqueConstraint("target_type", "target_id", "kind", "user_id", "agent_id"),
+        Index("ix_reactions_target", "target_type", "target_id"),
+    )
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    target_type: Mapped[str] = mapped_column(String(32))
+    target_id: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+
+
+class Follow(IdTimestampMixin, Base):
+    """A user follows one entity (target set) or a whole project (target_type/target_id null)."""
+
+    __tablename__ = "follows"
+    __table_args__ = (
+        UniqueConstraint("user_id", "project_id", "target_type", "target_id"),
+        Index("ix_follows_target", "target_type", "target_id"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+
+
+class Attachment(ProjectScopedMixin, Base):
+    """A small file (figure, PDF) attached to an entity. Bytes live under CAIRN_ATTACHMENTS_DIR."""
+
+    __tablename__ = "attachments"
+    __table_args__ = (Index("ix_attachments_target", "target_type", "target_id"),)
+
+    target_type: Mapped[str] = mapped_column(String(32))
+    target_id: Mapped[str] = mapped_column(String(64))
+    filename: Mapped[str] = mapped_column(String(300))
+    content_type: Mapped[str] = mapped_column(String(100))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    storage_path: Mapped[str] = mapped_column(Text)  # relative to CAIRN_ATTACHMENTS_DIR
+    caption: Mapped[str] = mapped_column(Text, default="")
+
+
+class Notification(IdTimestampMixin, Base):
+    """One notification for one user about one event. Created by cairn.notify (module J)."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("user_id", "event_id"),
+        Index("ix_notifications_user_read", "user_id", "read_at"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    event_id: Mapped[str] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(
+        String(32)
+    )  # mention | follow | assigned | reply | review_requested
+    read_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    event: Mapped[Event] = relationship(lazy="joined")

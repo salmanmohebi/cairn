@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+# ---- 1. build the web app
+FROM node:22-alpine AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# ---- 2. python runtime
+FROM python:3.12-slim AS runtime
+COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
+WORKDIR /app
+
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src/ src/
+COPY migrations/ migrations/
+COPY alembic.ini ./
+RUN uv sync --frozen --no-dev
+COPY --from=web /web/dist web/dist
+
+ENV CAIRN_DATABASE_URL=sqlite:////data/cairn.db \
+    CAIRN_ATTACHMENTS_DIR=/data/attachments \
+    CAIRN_DB_INIT=migrate \
+    CAIRN_WEB_DIST=/app/web/dist
+VOLUME ["/data"]
+EXPOSE 8000
+CMD ["uvicorn", "cairn.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

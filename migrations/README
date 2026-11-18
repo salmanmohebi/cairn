@@ -1,0 +1,5 @@
+Alembic migrations for Cairn.
+
+- Create: `uv run alembic revision --autogenerate -m "what changed"` (uses CAIRN_DATABASE_URL).
+- Apply:  `uv run alembic upgrade head`, or start the server with CAIRN_DB_INIT=migrate.
+Dev and tests use create_all (CAIRN_DB_INIT=create_all, the default).
