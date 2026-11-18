@@ -500,7 +500,11 @@ def check_pointer(
 
 
 def _compare(p: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
-    """ok -> changed when size or mtime differ from what Cairn knew before."""
+    """ok -> changed when size or mtime differ from the pointer list it was given.
+
+    Offline, that list may be an old pointers.json. The server compares again with the values
+    it stored when the report is applied (cairn.api.data._status_against_stored), so this is
+    only a first guess for the report and the printed summary."""
     old_size = p.get("size_bytes")
     new_size = result.get("size_bytes")
     old_meta = p.get("meta") if isinstance(p.get("meta"), dict) else {}

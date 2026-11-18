@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     attachments_enabled: bool = True
     attachments_dir: str = "./data/attachments"
     max_attachment_mb: float = 10.0
+    # The largest request body the server reads, in MB (counted while it streams in, so a body
+    # without Content-Length is limited too). Imports and attachment uploads have their own,
+    # larger limits (the import text limit, and max_attachment_mb).
+    max_body_mb: float = 2.0
 
     @property
     def cors_origins(self) -> list[str]:

@@ -1,4 +1,4 @@
-import { Check, Copy, FileStack, MoreHorizontal, Pencil, Plus, StickyNote, Trash, Upload } from "lucide-react";
+import { Bug, Check, Copy, FileStack, MoreHorizontal, Pencil, Plus, StickyNote, Trash, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useCanWrite } from "@/api/core";
@@ -19,6 +19,7 @@ import {
   type PointerStatus,
 } from "@/api/data";
 import { Badge, Button, EmptyState, ErrorBox, Input, Menu, Modal, PageSpinner, Select, Table, Textarea, TimeAgo, type BadgeTone, type Column } from "@/components";
+import { openReportIssue } from "@/layout/reportIssue";
 import { AnnotationFormModal } from "./AnnotationsPanel";
 
 const STATUS_TONE: Record<PointerStatus, BadgeTone> = { unknown: "neutral", ok: "ok", missing: "danger", changed: "warn", no_access: "warn" };
@@ -138,6 +139,7 @@ export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug
           items={[
             { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(p) },
             { label: "Annotate", icon: <StickyNote size={14} />, onClick: () => setAnnotating(p) },
+            { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "pointer", id: p.id, title: p.path }] }) },
             { divider: true },
             { label: "Remove", icon: <Trash size={14} />, danger: true, onClick: () => window.confirm(`Remove the pointer ${p.path}? The data itself is not touched.`) && del.mutate(p.id) },
           ]}

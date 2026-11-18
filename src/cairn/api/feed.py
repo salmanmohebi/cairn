@@ -9,6 +9,13 @@ decisions, issues, notable steps (written intent, or failed; not imported), pend
 suggestions and brainstorm boards. Each item has its author (person or agent for person),
 reaction counts, comment count (replies for discussions) and up to 4 figure thumbnails.
 
+The feed is not a log. In the default stream (no `types` filter) only important steps get their
+own card: failed steps, steps a person wrote in the web app, and steps that fix an issue. Routine
+steps (from agents over MCP, the CLI, scripts) are grouped: one card per actor and day, with
+`group` set ("claude-code logged 5 steps"). `group_steps=false` shows every step as its own card;
+`group_steps=true` groups also when `types` is given. When `types` is given, steps are not
+grouped by default (the person asked for steps).
+
 Pagination is by cursor: pass `next_cursor` from the last page to get the next one.
 Sharing a result is done with the results API (POST /api/projects/{slug}/findings) plus
 attachments; this router only reads.
@@ -25,14 +32,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities
-from cairn.api.steps import known_issues
+from cairn.api.steps import fixed_issues, known_issues
 from cairn.api.threads import plain, threads_out
 from cairn.links import Ref
-from cairn.models.core import Agent, Attachment, Reaction, User, actor_dict
+from cairn.models.core import Agent, Attachment, Link, Reaction, User, actor_dict
 from cairn.models.data import Issue
 from cairn.models.docs import Comment
 from cairn.models.ideas import Board, Idea
@@ -42,7 +49,14 @@ from cairn.models.talk import Thread
 from cairn.models.tasks import Decision
 from cairn.permissions import ProjectContext, project_viewer
 from cairn.schemas.core import ActorOut, ReactionCount
-from cairn.schemas.talk import FEED_TYPES, FeedFigure, FeedItem, FeedOut
+from cairn.schemas.talk import (
+    FEED_TYPES,
+    FeedFigure,
+    FeedItem,
+    FeedOut,
+    FeedStepGroup,
+    FeedStepRef,
+)
 
 router = APIRouter(tags=["talk"])
 
@@ -247,6 +261,159 @@ def _figures(
     return figs, counts
 
 
+# --------------------------------------------------------------------------- step groups
+
+GROUP_PREVIEW = 5  # step titles shown in a group card
+
+
+def important_step() -> Any:
+    """SQL condition: a step that gets its own card in the default stream. Failed steps, steps
+    a person wrote in the web app, and steps that fix an issue. The rest is routine work of
+    agents and scripts (MCP, CLI, API) and is grouped per actor and day."""
+    fixes = (
+        select(Link.id)
+        .where(Link.src_type == "step", Link.src_id == Step.id, Link.rel == "fixes")
+        .exists()
+    )
+    return or_(Step.status == "failed", Step.source == "web", fixes)
+
+
+@dataclass
+class StepGroupRow:
+    user_id: str | None
+    agent_id: str | None
+    day: str
+    count: int
+    first_ts: dt.datetime
+    last_ts: dt.datetime
+    sort_id: str
+    steps: list[Step]  # the newest few
+
+    @property
+    def key(self) -> str:
+        return f"step-group:{self.user_id or '-'}:{self.agent_id or '-'}:{self.day}"
+
+
+def _actor_filter(model: Any, actor_kind: str | None) -> list[Any]:
+    if actor_kind == "agent":
+        return [model.created_by_agent_id.is_not(None)]
+    if actor_kind == "person":
+        return [model.created_by_agent_id.is_(None)]
+    return []
+
+
+def _same(col: Any, value: str | None) -> Any:
+    return col.is_(None) if value is None else col == value
+
+
+def _step_groups(
+    db: Session,
+    project_id: str,
+    actor_kind: str | None,
+    after: tuple[dt.datetime, str] | None,
+    limit: int,
+) -> list[tuple[dt.datetime, str, str, Any]]:
+    """Routine steps, one row per (actor, UTC day), newest first; a group of one is the step."""
+    base = [
+        Step.project_id == project_id,
+        *SOURCES["step"].where(),
+        not_(important_step()),
+        *_actor_filter(Step, actor_kind),
+    ]
+    day = func.date(Step.created_at)
+    last_ts = func.max(Step.created_at)
+    first_ts = func.min(Step.created_at)
+    sort_id = func.max(Step.id)
+    stmt = (
+        select(
+            Step.created_by_user_id,
+            Step.created_by_agent_id,
+            day,
+            func.count(),
+            first_ts,
+            last_ts,
+            sort_id,
+        )
+        .where(*base)
+        .group_by(Step.created_by_user_id, Step.created_by_agent_id, day)
+    )
+    if after is not None:
+        c_ts, c_id = after
+        stmt = stmt.having(or_(last_ts < c_ts, and_(last_ts == c_ts, sort_id < c_id)))
+    stmt = stmt.order_by(last_ts.desc(), sort_id.desc()).limit(limit + 1)
+    out: list[tuple[dt.datetime, str, str, Any]] = []
+    for user_id, agent_id, d, n, first, last, sid in db.execute(stmt).all():
+        members = list(
+            db.scalars(
+                select(Step)
+                .where(
+                    *base,
+                    _same(Step.created_by_user_id, user_id),
+                    _same(Step.created_by_agent_id, agent_id),
+                    day == d,
+                )
+                .order_by(Step.created_at.desc(), Step.id.desc())
+                .limit(1 if n == 1 else GROUP_PREVIEW)
+            )
+        )
+        if not members:
+            continue
+        last = _aware(last)
+        if n == 1:
+            out.append((last, sid, "step", members[0]))
+            continue
+        group = StepGroupRow(
+            user_id=user_id,
+            agent_id=agent_id,
+            day=str(d)[:10],
+            count=int(n),
+            first_ts=_aware(first),
+            last_ts=last,
+            sort_id=sid,
+            steps=members,
+        )
+        out.append((last, sid, "step-group", group))
+    return out
+
+
+def _group_item(db: Session, slug: str, g: StepGroupRow) -> FeedItem:
+    newest = g.steps[0]
+    refs = [
+        FeedStepRef(
+            id=s.id,
+            title=s.title,
+            url=entities.info_for(db, slug, "step", s).url,
+            status=s.status,
+        )
+        for s in g.steps
+    ]
+    titles = " · ".join(s.title for s in g.steps)
+    more = g.count - len(g.steps)
+    who = "agent" if g.agent_id else "user"
+    stages = {s.stage for s in g.steps if s.stage}
+    return FeedItem(
+        key=g.key,
+        type="step",
+        id=newest.id,
+        ts=g.last_ts,
+        created_at=g.last_ts,
+        actor=ActorOut.model_validate(newest.created_by),
+        title=f"{g.count} steps",
+        snippet=titles + (f" and {more} more" if more > 0 else ""),
+        url=f"/p/{slug}/steps?who={who}",
+        stage=stages.pop() if len(stages) == 1 else None,
+        category="group",
+        group=FeedStepGroup(
+            count=g.count,
+            day=g.day,
+            first_ts=g.first_ts,
+            last_ts=g.last_ts,
+            steps=refs,
+            url=f"/p/{slug}/steps?who={who}",
+        ),
+    )
+
+
 # --------------------------------------------------------------------------- route
 
 
@@ -254,6 +421,10 @@ def _figures(
 def get_feed(
     types: str | None = Query(None, description="comma-separated: " + ",".join(FEED_TYPES)),
     actor_kind: str | None = Query(None, pattern="^(person|agent)$"),
+    group_steps: bool | None = Query(
+        None,
+        description="group routine steps per actor and day (default: yes when no types filter)",
+    ),
     cursor: str | None = None,
     limit: int = Query(20, ge=1, le=100),
     ctx: ProjectContext = Depends(project_viewer),
@@ -264,16 +435,17 @@ def get_feed(
     if unknown:
         raise HTTPException(422, f"Unknown feed type(s): {', '.join(unknown)}")
     after = decode_cursor(cursor) if cursor else None
+    grouping = (not types) if group_steps is None else group_steps
 
     picked: list[tuple[dt.datetime, str, str, Any]] = []  # (ts, id, type, row)
     for t in wanted:
         src = SOURCES[t]
         col = src.ts()
         stmt = select(src.model).where(src.model.project_id == project.id, *src.where())
-        if actor_kind == "agent":
-            stmt = stmt.where(src.model.created_by_agent_id.is_not(None))
-        elif actor_kind == "person":
-            stmt = stmt.where(src.model.created_by_agent_id.is_(None))
+        stmt = stmt.where(*_actor_filter(src.model, actor_kind))
+        if t == "step" and grouping:
+            stmt = stmt.where(important_step())
+            picked += _step_groups(db, project.id, actor_kind, after, limit)
         if after is not None:
             c_ts, c_id = after
             stmt = stmt.where(or_(col < c_ts, and_(col == c_ts, src.model.id < c_id)))
@@ -285,16 +457,21 @@ def get_feed(
     more = len(picked) > limit
     picked = picked[:limit]
 
-    refs = [(t, rid) for _ts, rid, t, _row in picked]
+    refs = [(t, rid) for _ts, rid, t, _row in picked if t != "step-group"]
     reactions = _reactions(db, project.id, refs, ctx)
     comments = _comment_counts(db, project.id, [r for r in refs if r[0] != "thread"])
     figs, fig_counts = _figures(db, project.slug, project.id, refs)
     thread_rows = [row for _ts, _id, t, row in picked if t == "thread"]
     thread_info = {o.id: o for o in threads_out(db, project, thread_rows)}
-    open_issues = known_issues(db, project, [r for r in refs if r[0] in ("finding", "step")])
+    issue_refs = [r for r in refs if r[0] in ("finding", "step")]
+    open_issues = known_issues(db, project, issue_refs)
+    old_issues = fixed_issues(db, project, issue_refs)
 
     items: list[FeedItem] = []
     for ts, rid, t, row in picked:
+        if t == "step-group":
+            items.append(_group_item(db, project.slug, row))
+            continue
         info = entities.info_for(db, project.slug, t, row)
         it = FeedItem(
             key=f"{t}:{rid}",
@@ -313,6 +490,7 @@ def get_feed(
             figures=figs.get((t, rid), []),
             figure_count=fig_counts.get((t, rid), 0),
             open_issues=open_issues.get(Ref(t, rid), []),
+            fixed_issues=old_issues.get(Ref(t, rid), []),
         )
         SOURCES[t].fill(row, it)
         if t == "thread" and (th := thread_info.get(rid)) is not None:

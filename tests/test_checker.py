@@ -318,6 +318,75 @@ def test_online_mode_posts_results(
     )
 
 
+def test_offline_report_from_old_pointers_export_still_finds_changes(
+    client, make_user, make_project, make_user_token, db, tmp_path: Path
+):
+    """Regression: the offline checker compares with the (maybe old) pointers.json only. The
+    server must compare with the size and change time it stored, so a change is not lost."""
+    owner = make_user("ada@example.org")
+    p = make_project(owner)
+    data = tmp_path / "store"
+    (data / "raw").mkdir(parents=True)
+    (data / "raw" / "a.nc").write_bytes(b"x" * 3000)
+    loc = Location(project_id=p.id, name="store", kind="local", root=str(data), env_var="")
+    ds = Dataset(project_id=p.id, name="Snow", slug="snow")
+    db.add_all([loc, ds])
+    db.flush()
+    ptr = Pointer(
+        project_id=p.id,
+        owner_type="dataset",
+        owner_id=ds.id,
+        location_id=loc.id,
+        path="raw/*.nc",
+        kind="netcdf",
+    )
+    db.add(ptr)
+    db.commit()
+    headers = make_user_token(owner)
+    # the export is made once, before any check, and reused for every later run
+    export = [{"id": ptr.id, "path": ptr.path, "kind": "netcdf", "location": _loc(str(data))}]
+
+    def run_and_apply(pointers: list[dict]) -> dict:
+        report = checker.check_all(pointers)
+        totals = {"updated": 0, "changed": 0}
+        for body in checker.post_results_payload(report):
+            r = client.post(f"/api/projects/{p.slug}/pointers/check", json=body, headers=headers)
+            assert r.status_code == 200, r.text
+            totals["updated"] += r.json()["updated"]
+            totals["changed"] += r.json()["changed"]
+        db.rollback()
+        db.expire_all()  # read what the server stored
+        return totals
+
+    assert run_and_apply(export) == {"updated": 1, "changed": 1}  # unknown -> ok
+    row = db.get(Pointer, ptr.id)
+    assert (row.status, row.size_bytes) == ("ok", 3000)
+    first_mtime = row.meta["mtime"]
+
+    # the file grows; the same old export is used again: the checker alone says "ok"
+    with open(data / "raw" / "a.nc", "ab") as f:
+        f.write(b"y" * 2000)
+    later = os.stat(data / "raw" / "a.nc").st_mtime + 120
+    os.utime(data / "raw" / "a.nc", (later, later))
+    assert checker.check_all(export)["results"][0]["status"] == "ok"
+    assert run_and_apply(export) == {"updated": 1, "changed": 1}
+    row = db.get(Pointer, ptr.id)
+    assert (row.status, row.size_bytes) == ("changed", 5000)
+    assert "size was 3000, now 5000" in row.note and row.meta["mtime"] != first_mtime
+
+    # an export from after the first check (size 3000) makes the checker say "changed", but
+    # Cairn already knows 5000: nothing changed since the last check, so it is ok again
+    newer_export = [{**export[0], "size_bytes": 3000, "meta": {"mtime": first_mtime}}]
+    assert checker.check_all(newer_export)["results"][0]["status"] == "changed"
+    assert run_and_apply(newer_export) == {"updated": 1, "changed": 1}
+    row = db.get(Pointer, ptr.id)
+    assert (row.status, row.size_bytes, row.note) == ("ok", 5000, "")
+    # missing stays missing, whatever was stored
+    (data / "raw" / "a.nc").unlink()
+    run_and_apply(export)
+    assert db.get(Pointer, ptr.id).status == "missing"
+
+
 # --------------------------------------------------------------------------- old Pythons
 
 

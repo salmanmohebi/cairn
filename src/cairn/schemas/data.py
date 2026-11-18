@@ -271,6 +271,9 @@ class IssuePatch(BaseModel):
     stage: Stage | None = None
     assignee_user_id: str | None = None
     workaround: str | None = None
+    # Steps or runs that fix the issue (adds a "fixes" link from each; `note` says how). Send it
+    # with status "fixed" so the issue page shows what fixed it.
+    fixed_by: list[RefIn] | None = Field(None, max_length=50)
     # Fields sent as null clear the value (assignee_user_id, stage). Fields left out stay as they are.
 
 

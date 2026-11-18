@@ -283,6 +283,18 @@ OPEN_ISSUE_STATUSES = ("open", "confirmed")
 
 def open_issue_impact(db: Session, project_id: str) -> dict[Ref, list[tuple[str, int, Ref]]]:
     """What the unresolved issues of a project may break, for warnings on pages and in writes.
+    See issue_impact."""
+    return issue_impact(db, project_id)
+
+
+def issue_impact(
+    db: Session,
+    project_id: str,
+    statuses: tuple[str, ...] = OPEN_ISSUE_STATUSES,
+    issue_ids: list[str] | None = None,
+) -> dict[Ref, list[tuple[str, int, Ref]]]:
+    """What the issues with these statuses (default: unresolved) may break. `issue_ids` limits
+    it to some issues.
 
     Returns {entity: [(issue_id, depth, via)]}: depth 0 means the issue affects the entity
     itself; `via` is the entity the issue affects directly. Lineage (derived_from, produced_by)
@@ -292,14 +304,12 @@ def open_issue_impact(db: Session, project_id: str) -> dict[Ref, list[tuple[str,
     from cairn.models.data import Issue, Pointer
 
     out: dict[Ref, list[tuple[str, int, Ref]]] = {}
-    issue_ids = list(
-        db.scalars(
-            select(Issue.id)
-            .where(Issue.project_id == project_id, Issue.status.in_(OPEN_ISSUE_STATUSES))
-            .order_by(Issue.number)
-        )
-    )
-    for issue_id in issue_ids:
+    stmt = select(Issue.id).where(Issue.project_id == project_id, Issue.status.in_(statuses))
+    if issue_ids is not None:
+        if not issue_ids:
+            return out
+        stmt = stmt.where(Issue.id.in_(issue_ids))
+    for issue_id in list(db.scalars(stmt.order_by(Issue.number))):
         for item in impact(db, Ref("issue", issue_id)):
             if item.via == "mentions" or len(item.path) < 2:
                 continue

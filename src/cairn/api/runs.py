@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from cairn import search
 from cairn.api.steps import (
     duration_s,
+    fixed_issues,
     infos,
     known_issues,
     parse_dt,
@@ -94,10 +95,12 @@ def run_out(row: Run) -> RunOut:
 def runs_out(db: Session, project: Project, rows: list[Run]) -> list[RunOut]:
     """RunOut for a list, with the unresolved issues that may affect each run."""
     issues = known_issues(db, project, [Ref("run", r.id) for r in rows])
+    old_issues = fixed_issues(db, project, [Ref("run", r.id) for r in rows])
     out = []
     for r in rows:
         o = run_out(r)
         o.open_issues = issues.get(Ref("run", r.id), [])
+        o.fixed_issues = old_issues.get(Ref("run", r.id), [])
         out.append(o)
     return out
 
@@ -393,6 +396,7 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     detail.steps = steps_out(db, project, steps)
     detail.issues = issues_affecting(db, project, me, upstream)
     detail.open_issues = known_issues(db, project, [me]).get(me, [])
+    detail.fixed_issues = fixed_issues(db, project, [me]).get(me, [])
     return detail
 
 

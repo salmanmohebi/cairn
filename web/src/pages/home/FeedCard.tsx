@@ -10,12 +10,12 @@ import { AttachmentThumb } from "@/components/AttachmentUploader";
 import { Badge } from "@/components/Badge";
 import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
-import { IssueBadge } from "@/components/IssueWarning";
+import { FixedIssueBadge, IssueBadge } from "@/components/IssueWarning";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Reactions } from "@/components/Reactions";
 import { StageBadge } from "@/components/StageBadge";
 import { StatusBadge } from "@/components/StatusBadge";
-import { TimeAgo } from "@/components/TimeAgo";
+import { formatDate, TimeAgo } from "@/components/TimeAgo";
 
 export const FEED_META: Record<FeedType, { icon: LucideIcon; label: string; verb: string; tone: string }> = {
   idea: { icon: Lightbulb, label: "Ideas", verb: "proposed an idea", tone: "bg-warn-soft text-warn" },
@@ -28,7 +28,65 @@ export const FEED_META: Record<FeedType, { icon: LucideIcon; label: string; verb
   board: { icon: StickyNote, label: "Brainstorms", verb: "opened a brainstorm", tone: "bg-warn-soft text-warn" },
 };
 
+/**
+ * Routine steps (from agents and the CLI) of one actor on one day, as one card. It has no
+ * reactions or replies: `item.id` is only the newest step of the group.
+ */
+function StepGroupCard({ item }: { item: FeedItem }) {
+  const meta = FEED_META.step;
+  const group = item.group!;
+  const more = group.count - group.steps.length;
+  return (
+    <article className="rounded-lg border border-line bg-surface shadow-xs">
+      <div className="flex gap-3 p-3 sm:p-4">
+        <span className={clsx("hidden h-9 w-9 shrink-0 items-center justify-center rounded-full sm:inline-flex", meta.tone)} aria-hidden>
+          <meta.icon size={17} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted">
+            <span className={clsx("inline-flex rounded-full p-1 sm:hidden", meta.tone)} aria-hidden>
+              <meta.icon size={11} />
+            </span>
+            <ActorBadge actor={item.actor} size="sm" />
+            <span>
+              logged {group.count} {group.count === 1 ? "step" : "steps"}
+            </span>
+            <span>·</span>
+            <span title={`${formatDate(group.first_ts, "d MMM yyyy HH:mm")} to ${formatDate(group.last_ts, "d MMM yyyy HH:mm")}`}>{formatDate(new Date(`${group.day}T00:00:00`))}</span>
+            {item.stage && <StageBadge stage={item.stage} />}
+            <IssueBadge hits={item.open_issues} />
+            <FixedIssueBadge hits={item.fixed_issues} />
+          </p>
+          <ul className="mt-2 space-y-1">
+            {group.steps.map((st) => (
+              <li key={st.id} className="flex min-w-0 items-center gap-2 text-sm">
+                <Footprints size={12} className="shrink-0 text-muted" aria-hidden />
+                <Link to={st.url} className="min-w-0 flex-1 truncate text-fg hover:text-accent hover:underline">
+                  {st.title}
+                </Link>
+                {st.status && st.status !== "done" && <StatusBadge status={st.status} />}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            {more > 0 && <span className="text-muted">and {more} more</span>}
+            <span className="flex-1" />
+            <Link to={group.url} className="rounded px-1.5 py-1 font-medium text-accent hover:bg-subtle">
+              See all steps
+            </Link>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export function FeedCard({ slug, item, canTalk }: { slug: string; item: FeedItem; canTalk: boolean }) {
+  if (item.group && item.group.count > 1) return <StepGroupCard item={item} />;
+  return <SingleFeedCard slug={slug} item={item} canTalk={canTalk} />;
+}
+
+function SingleFeedCard({ slug, item, canTalk }: { slug: string; item: FeedItem; canTalk: boolean }) {
   const meta = FEED_META[item.type];
   const [replying, setReplying] = useState(false);
   const [body, setBody] = useState("");
@@ -92,6 +150,7 @@ export function FeedCard({ slug, item, canTalk }: { slug: string; item: FeedItem
             ))}
             {item.type === "idea" && item.score !== null && item.score !== 0 && <Badge tone="accent">{item.score > 0 ? `+${item.score}` : item.score} votes</Badge>}
             <IssueBadge hits={item.open_issues} />
+            <FixedIssueBadge hits={item.fixed_issues} />
           </div>
           {item.snippet && <p className="mt-2 line-clamp-3 text-sm text-fg/80">{item.snippet}</p>}
 

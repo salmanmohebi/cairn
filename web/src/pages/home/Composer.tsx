@@ -1,10 +1,11 @@
 /**
- * Composer at the top of the home feed: share a result, new idea, start a discussion, log a step.
+ * Composer at the top of the home feed: share a result, new idea, start a discussion, log a step,
+ * report an issue.
  * `?compose=result|idea|thread` in the URL opens it on that tab (used by the Cmd-K palette). Module J.
  */
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Footprints, Lightbulb, MessagesSquare, Sparkles, type LucideIcon } from "lucide-react";
+import { Bug, Footprints, Lightbulb, MessagesSquare, Sparkles, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
@@ -16,6 +17,7 @@ import { Input } from "@/components/Input";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Select } from "@/components/Select";
 import { openLogStep } from "@/layout/logStep";
+import { openReportIssue } from "@/layout/reportIssue";
 import { NewThreadForm } from "@/pages/talk/shared";
 import { RefPicker, type PickedRef } from "./RefPicker";
 
@@ -83,6 +85,16 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
             className="-mb-px ml-auto inline-flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-sm whitespace-nowrap text-muted hover:text-fg"
           >
             <Footprints size={15} aria-hidden /> Log a step
+          </button>
+        )}
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => openReportIssue()}
+            title="Found something wrong in the data or code? Report it once, so everyone sees what it affects."
+            className="-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-sm whitespace-nowrap text-muted hover:text-fg"
+          >
+            <Bug size={15} aria-hidden /> Report an issue
           </button>
         )}
       </div>

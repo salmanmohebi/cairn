@@ -30,6 +30,7 @@ from starlette.datastructures import URL
 
 from cairn import __version__
 from cairn.auth import LoginThrottle
+from cairn.body_limit import BodyLimitMiddleware
 from cairn.config import (
     Settings,
     get_settings,
@@ -224,15 +225,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.mount("/mcp", mcp_app)
     _mount_spa(app, Path(settings.web_dist))
-    return _wrap(app)
+    return _wrap(app, settings)
 
 
-def _wrap(app: FastAPI) -> FastAPI:
-    """Install the /mcp path fix and the request base URL as the outermost ASGI layers while still returning the FastAPI app."""
+def _wrap(app: FastAPI, settings: Settings) -> FastAPI:
+    """Install the /mcp path fix, the request base URL and the body size limit as the outermost
+    ASGI layers while still returning the FastAPI app. The body limit is outside every other
+    layer, so no code (auth, the CSRF check, the routers, /mcp) can read more than the limit."""
     original = app.build_middleware_stack
 
     def build() -> Any:
-        return _MCPPathFix(_RequestBaseUrl(original()))
+        return _MCPPathFix(_RequestBaseUrl(BodyLimitMiddleware(original(), settings)))
 
     app.build_middleware_stack = build  # type: ignore[method-assign]
     return app

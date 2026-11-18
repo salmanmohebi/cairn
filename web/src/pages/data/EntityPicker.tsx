@@ -29,17 +29,20 @@ export function EntityPicker({
   types = AFFECTABLE_TYPES,
   exclude = [],
   placeholder = "Search datasets, runs, results…",
+  manualTypes,
 }: {
   projectSlug: string;
   onPick: (e: PickedEntity) => void;
   types?: EntityType[];
   exclude?: string[];
   placeholder?: string;
+  /** Types offered when entering an id by hand (default: all types). */
+  manualTypes?: EntityType[];
 }) {
   const [q, setQ] = useState("");
   const [type, setType] = useState<string>("");
   const [manual, setManual] = useState(false);
-  const [manualType, setManualType] = useState<EntityType>(types[0] ?? "dataset");
+  const [manualType, setManualType] = useState<EntityType>((manualTypes ?? types)[0] ?? "dataset");
   const [manualId, setManualId] = useState("");
   const dq = useDebounced(q.trim());
   const { data, isFetching, isError } = useQuery({
@@ -54,7 +57,7 @@ export function EntityPicker({
     return (
       <div className="space-y-2">
         <div className="grid gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
-          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={ENTITY_TYPES.filter((t) => t !== "project").map((t) => ({ value: t, label: ENTITY_LABELS[t] }))} />
+          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={(manualTypes ?? ENTITY_TYPES.filter((t) => t !== "project")).map((t) => ({ value: t, label: ENTITY_LABELS[t] }))} />
           <Input aria-label="Id, number or slug" placeholder="Id, number or slug" value={manualId} onChange={(e) => setManualId(e.target.value)} />
           <Button
             disabled={!manualId.trim()}

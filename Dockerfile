@@ -32,6 +32,11 @@ ENV CAIRN_DATABASE_URL=sqlite:////data/cairn.db \
     CAIRN_WEB_DIST=/app/web/dist
 # CAIRN_BASE_URL is not set: links in MCP results use the URL of each request
 # (e.g. http://localhost:8000). Behind a proxy, set it to the public https URL.
+# Request bodies are limited inside the app (counted as they stream in, also without a
+# Content-Length): CAIRN_MAX_BODY_MB (default 2) for most requests, the import text limit (5 MB)
+# for imports and check reports, CAIRN_MAX_ATTACHMENT_MB for figure uploads. A proxy in front can
+# limit them too (e.g. nginx client_max_body_size 16m).
+ENV CAIRN_MAX_BODY_MB=2
 VOLUME ["/data"]
 EXPOSE 8000
 CMD ["uvicorn", "cairn.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

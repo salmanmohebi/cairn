@@ -80,6 +80,7 @@ from cairn.schemas.data import (
     BulkLineError,
     CheckReportIn,
     CheckReportOut,
+    CheckResultIn,
     DatasetIn,
     DatasetOut,
     DatasetPatch,
@@ -791,6 +792,39 @@ CHECKER_META_KEYS = frozenset(
 )
 
 
+def _status_against_stored(p: Pointer, r: CheckResultIn) -> tuple[str, str | None]:
+    """The status to store for a check result, and its note.
+
+    The checker compares with the size and change time it was given (a fresh list online, but
+    maybe an old pointers.json offline). Cairn holds the newest known values, so it compares
+    again here: a result that says "ok" but whose size or change time differs from what Cairn
+    stored becomes "changed"; a "changed" result that matches what Cairn stored (it already
+    knows this change) becomes "ok". Without stored values the checker's status is kept.
+    """
+    if r.status not in ("ok", "changed"):
+        return r.status, r.note
+    notes: list[str] = []
+    known = False
+    new_size = r.size_bytes
+    if p.size_bytes is not None and new_size is not None:
+        known = True
+        if int(p.size_bytes) != int(new_size):
+            notes.append(f"size was {p.size_bytes}, now {new_size}")
+    old_mtime = (p.meta or {}).get("mtime") if p.last_checked_at is not None else None
+    new_mtime = (r.meta or {}).get("mtime")
+    if old_mtime and new_mtime:
+        known = True
+        if str(old_mtime) != str(new_mtime):
+            notes.append(f"modified {new_mtime} (was {old_mtime})")
+    if not known:
+        return r.status, r.note
+    if notes:
+        return "changed", "; ".join(notes)
+    if r.status == "changed":
+        return "ok", ""
+    return r.status, r.note
+
+
 def apply_check_results(
     db: Session, project: Project, actor: Actor, report: CheckReportIn
 ) -> CheckReportOut:
@@ -819,7 +853,8 @@ def apply_check_results(
             stale.append(r.id)  # a newer check is already stored
             continue
         old = p.status
-        p.status = r.status
+        status, note = _status_against_stored(p, r)
+        p.status = status
         p.last_checked_at = checked_at
         if r.size_bytes is not None:
             p.size_bytes = r.size_bytes
@@ -830,11 +865,11 @@ def apply_check_results(
             # when a zarr store became a plain file); keys people wrote by hand are kept.
             kept = {k: v for k, v in (p.meta or {}).items() if k not in CHECKER_META_KEYS}
             p.meta = {**kept, **r.meta}
-        if r.note is not None:
-            p.note = r.note
+        if note is not None:
+            p.note = note
         updated += 1
-        statuses[r.status] += 1
-        if old != r.status:
+        statuses[status] += 1
+        if old != status:
             changed += 1
             db.flush()
             record_event(
@@ -844,8 +879,8 @@ def apply_check_results(
                 "pointer.status_changed",
                 "pointer",
                 p.id,
-                f"Pointer {_short(p.path, 60)} is now {r.status.replace('_', ' ')} (was {old})",
-                {"from": old, "to": r.status, "path": p.path},
+                f"Pointer {_short(p.path, 60)} is now {status.replace('_', ' ')} (was {old})",
+                {"from": old, "to": status, "path": p.path, **({"note": note} if note else {})},
                 stage="data",
             )
         _index_pointer(db, p)
@@ -1224,19 +1259,24 @@ def update_issue(
     db: Session, project: Project, actor: Actor, issue: Issue, patch: IssuePatch
 ) -> list[str]:
     changes = patch.model_dump(exclude_unset=True)
+    changes.pop("fixed_by", None)
     for k in ("title", "body", "kind", "severity", "status", "workaround"):
         if k in changes and changes[k] is None:
             changes.pop(k)
     if "assignee_user_id" in changes:
         _check_assignee(db, project.id, changes["assignee_user_id"])
+    fixers = _fixers(db, project, patch.fixed_by or [])
     old_status = issue.status
     changed = [k for k, v in changes.items() if getattr(issue, k) != v]
     for k in changed:
         setattr(issue, k, changes[k])
-    if not changed:
+    new_fixes = _add_fixes(db, project, actor, issue, fixers)
+    if not changed and not new_fixes:
         return []
     db.flush()
     payload: dict[str, Any] = {"number": issue.number, "changes": changed}
+    if new_fixes:
+        payload["fixed_by"] = [f"{t}:{i}" for t, i in new_fixes]
     if "body" in changed or "workaround" in changed:
         payload.update({k: getattr(issue, k) for k in ("body", "workaround") if k in changed})
         payload.update(
@@ -1269,13 +1309,60 @@ def update_issue(
             kind, summary = "issue.unassigned", f"Unassigned issue #{issue.number}"
     elif changed == ["workaround"]:
         kind, summary = "issue.workaround_added", f"Wrote a workaround for issue #{issue.number}"
+    elif not changed:
+        kind, summary = "issue.fix_linked", f"Linked a fix to issue #{issue.number}: {title}"
     if "assignee_user_id" in changed:
         payload["assignee_user_id"] = issue.assignee_user_id
     record_event(
         db, project.id, actor, kind, "issue", issue.id, summary, payload, stage=issue.stage
     )
     _index_issue(db, issue)
-    return changed
+    return changed or ["fixed_by"]
+
+
+def _fixers(db: Session, project: Project, refs: list[RefIn]) -> list[tuple[RefIn, Any]]:
+    """Check the `fixed_by` refs: only steps and runs of this project can fix an issue."""
+    out = []
+    for ref in refs:
+        if ref.type not in ("step", "run"):
+            raise HTTPException(422, "fixed_by: only a step or a run can fix an issue")
+        out.append((ref, _resolve_ref(db, project, ref)))
+    return out
+
+
+def _add_fixes(
+    db: Session, project: Project, actor: Actor, issue: Issue, fixers: list[tuple[RefIn, Any]]
+) -> list[tuple[str, str]]:
+    """Add a `fixes` link from each step/run to the issue (no own event: the issue event says
+    it). Returns the refs that were not linked before."""
+    added: list[tuple[str, str]] = []
+    for ref, row in fixers:
+        exists = db.scalar(
+            select(Link.id).where(
+                Link.src_type == ref.type,
+                Link.src_id == row.id,
+                Link.rel == "fixes",
+                Link.dst_type == "issue",
+                Link.dst_id == issue.id,
+            )
+        )
+        if exists:
+            continue
+        try:
+            add_link(
+                db,
+                project.id,
+                actor,
+                (ref.type, row.id),
+                "fixes",
+                ("issue", issue.id),
+                ref.note,
+                record=False,
+            )
+        except LinkError as e:
+            raise HTTPException(400, str(e)) from e
+        added.append((ref.type, row.id))
+    return added
 
 
 def issues_out(db: Session, project: Project, rows: list[Issue]) -> list[IssueOut]:

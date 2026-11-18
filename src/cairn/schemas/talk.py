@@ -150,6 +150,24 @@ class FeedFigure(BaseModel):
     url: str
 
 
+class FeedStepRef(BaseModel):
+    id: str
+    title: str
+    url: str
+    status: str | None = None
+
+
+class FeedStepGroup(BaseModel):
+    """Routine steps of one actor on one day, shown as one card ("claude-code logged 5 steps")."""
+
+    count: int
+    day: str  # YYYY-MM-DD (UTC)
+    first_ts: dt.datetime
+    last_ts: dt.datetime
+    steps: list[FeedStepRef] = []  # the newest few
+    url: str  # the Steps page, filtered
+
+
 class FeedItem(BaseModel):
     key: str  # "<type>:<id>"
     type: str
@@ -172,6 +190,9 @@ class FeedItem(BaseModel):
     figure_count: int = 0
     last_post: dict | None = None  # threads: {actor, snippet, ts}
     open_issues: list[IssueHit] = []  # results and steps: unresolved issues that may affect them
+    # results and steps made before an issue that affects them was fixed: they may need a re-run
+    fixed_issues: list[IssueHit] = []
+    group: FeedStepGroup | None = None  # set when the item is a group of routine steps
 
 
 class FeedOut(BaseModel):

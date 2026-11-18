@@ -136,6 +136,8 @@ class StepOut(EntityOut):
     outputs: list[EntityInfoOut] = []
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []
+    # issues that affected it and were fixed after it was made: it may need a re-run
+    fixed_issues: list[IssueHit] = []
 
 
 # --------------------------------------------------------------------------- runs
@@ -192,6 +194,8 @@ class RunOut(EntityOut):
     duration_s: float | None = None
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []
+    # issues that affected it and were fixed after it was made: it may need a re-run
+    fixed_issues: list[IssueHit] = []
 
 
 class RunDetailOut(RunOut):
@@ -264,6 +268,8 @@ class FindingOut(EntityOut):
     figures: list[FigureOut] = []
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []
+    # issues that affected it and were fixed after it was made: it may need a re-run
+    fixed_issues: list[IssueHit] = []
 
 
 # --------------------------------------------------------------------------- timeline / activity

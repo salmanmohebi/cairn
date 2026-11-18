@@ -8,7 +8,7 @@ import { useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { STAGES, useCanWrite, useProjectSlug, type Stage } from "@/api/core";
 import { STEP_STATUSES, useSteps, type Step } from "@/api/log";
-import { ActorBadge, Button, ButtonLink, EmptyState, ErrorBox, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, ButtonLink, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { FilterSelect, formatDuration } from "./shared";
 
@@ -65,6 +65,7 @@ export default function StepsPage() {
             <StageBadge stage={s.stage} />
             <StatusBadge status={s.status} />
             <IssueBadge hits={s.open_issues} />
+            <FixedIssueBadge hits={s.fixed_issues} />
             <span className="text-xs text-muted">
               <TimeAgo date={s.started_at ?? s.created_at} />
             </span>
@@ -82,6 +83,7 @@ export default function StepsPage() {
           <StatusBadge status={s.status} />
           {s.exit_code !== null && s.exit_code !== 0 && <span className="text-xs text-danger">exit {s.exit_code}</span>}
           <IssueBadge hits={s.open_issues} />
+          <FixedIssueBadge hits={s.fixed_issues} />
         </span>
       ),
     },

@@ -25,7 +25,16 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
-from cairn.db import released_write_lock
+from cairn.auth import (
+    ANONYMOUS_SCOPES,
+    FULL_SCOPES,
+    SESSION_COOKIE,
+    Actor,
+    actor_for_token,
+    bearer_from_header,
+    user_for_session,
+)
+from cairn.db import SessionLocal, released_write_lock
 from cairn.importers import IMPORTERS, ImportFormatError, record_summary, run_import
 from cairn.importers import papers as papers_importer
 from cairn.importers.common import MAX_TEXT_BYTES, ImportResult, is_text
@@ -102,14 +111,31 @@ def _parse_options(raw: Any) -> dict[str, Any]:
     return raw
 
 
+# The largest body read for one import: the text plus room for JSON quoting or form fields.
+MAX_BODY_BYTES = MAX_TEXT_BYTES + 64 * 1024
+
+
+async def _read_capped(request: Request, limit: int = MAX_BODY_BYTES) -> bytes:
+    """Read the body as it streams in and stop as soon as it passes `limit` (also when the
+    client sends no Content-Length), so a huge body is never held in memory."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise _too_big()
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _read_input(request: Request) -> tuple[str, dict[str, Any]]:
     length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > MAX_TEXT_BYTES + 64 * 1024:
+    if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
         raise _too_big()
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if ctype == "application/json":
         try:
-            body = json.loads(await request.body() or b"null")
+            body = json.loads(await _read_capped(request) or b"null")
         except json.JSONDecodeError as e:
             raise HTTPException(422, "The body is not valid JSON") from e
         if not isinstance(body, dict) or not isinstance(body.get("text"), str):
@@ -119,6 +145,8 @@ async def _read_input(request: Request) -> tuple[str, dict[str, Any]]:
             raise _too_big()
         return text, _parse_options(body.get("options"))
     if ctype == "multipart/form-data":
+        # The body limit middleware (cairn.body_limit) stops the multipart stream at the same
+        # limit, so a file part cannot grow without end either.
         form = await request.form(max_files=1, max_fields=20)
         upload = form.get("file")
         options = _parse_options(form.get("options"))
@@ -129,7 +157,7 @@ async def _read_input(request: Request) -> tuple[str, dict[str, Any]]:
         if isinstance(text, str):
             return _decode(text.encode("utf-8")), options
         raise HTTPException(422, 'Upload a text file in the "file" field')
-    return _decode(await request.body()), {}
+    return _decode(await _read_capped(request)), {}
 
 
 def _options(request: Request, body_options: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -173,10 +201,36 @@ def _do_import(
     return result
 
 
+def import_access(slug: str, request: Request) -> None:
+    """Dependency, run before the body is read: the caller must be able to write to the project.
+
+    It uses its own short read-only session (no write gate, no token touch), so anonymous
+    callers, unknown projects and viewers get their 401/403/404 without sending a body.
+    `project_editor` checks again after the body is read."""
+    with SessionLocal() as db:
+        raw = bearer_from_header(request.headers.get("authorization"))
+        if raw is not None:
+            actor = actor_for_token(db, raw, touch=None)
+            if actor is None:
+                raise HTTPException(401, "Invalid or revoked API token")
+        else:
+            user = None
+            cookie = request.cookies.get(SESSION_COOKIE)
+            if cookie:
+                user = user_for_session(db, cookie)
+            actor = (
+                Actor(user=user, agent=None, scopes=FULL_SCOPES)
+                if user is not None
+                else Actor(user=None, agent=None, scopes=ANONYMOUS_SCOPES)
+            )
+        require_project_role(db, slug, actor, "editor")
+
+
 async def import_input(request: Request) -> tuple[str, dict[str, Any]]:
     """Dependency: read and check the request body. It is declared before `project_editor`, so
     the body is read before the request takes the write gate: a client that sends its body slowly
-    must not block the writes of everyone else (see cairn.db.request_write_gate)."""
+    must not block the writes of everyone else (see cairn.db.request_write_gate). It comes after
+    `import_access`, so only people who may import can send a body."""
     return await _read_input(request)
 
 
@@ -184,6 +238,7 @@ async def import_input(request: Request) -> tuple[str, dict[str, Any]]:
 async def import_kind(
     kind: str,
     request: Request,
+    _access: None = Depends(import_access),
     payload: tuple[str, dict[str, Any]] = Depends(import_input),
     ctx: ProjectContext = Depends(project_editor),
 ) -> ImportOut:

@@ -69,6 +69,34 @@ default, also in the Docker image) the URL comes from each request: scheme and `
 (`config.public_base_url()`; behind a proxy, uvicorn `--proxy-headers` gives the scheme). Set it
 when the server is reached under a different name than the one in requests.
 
+## Request body limits
+
+`body_limit.BodyLimitMiddleware` is the outermost ASGI layer. It counts the bytes of every request
+body while they stream in (also chunked bodies without `Content-Length`) and answers 413 as soon
+as a body passes its limit, so nothing big is held in memory. Limits: imports, check reports and
+bulk pointers 5 MB (the import text limit) + 64 KB; attachment uploads `CAIRN_MAX_ATTACHMENT_MB`
++ 64 KB; everything else `CAIRN_MAX_BODY_MB` (default 2). The import endpoint also checks the
+editor role before it reads the body (`api/imports.import_access`), so anonymous callers and
+unknown projects get 401/404 without sending anything.
+
+## Issues that were fixed
+
+"Mark fixed" can say what fixed the issue: `PATCH .../issues/{n}` takes
+`fixed_by: [{type: "step"|"run", id, note}]` and adds a `fixes` link from each (MCP
+`update_issue(fixed_by=...)` does the same). A fixed issue does not disappear from the work made
+with the bug: runs, steps and results made before the fix (`started_at`, else `created_at`,
+compared with the time of the "fixed" event) list it in `fixed_issues` (an `IssueHit` with
+`fixed_at`), so pages can say "made before the fix, re-run needed". The steps and runs that fix
+the issue are left out. `open_issues` keeps only unresolved issues.
+
+## Home feed and steps
+
+The Home feed is for ideas, results and discussions, not a log. In the default stream (no
+`types` filter) only important steps get their own card: failed steps, steps written in the web
+app, and steps that fix an issue. Routine steps (agents over MCP, the CLI) are grouped: one item
+per actor and day with `group: {count, day, first_ts, last_ts, steps, url}` and
+`key = "step-group:<user>:<agent>:<day>"`. `group_steps=true|false` overrides this.
+
 ## Duplicate issues
 
 A data bug should be reported once. `GET /api/projects/{slug}/issues/similar?title=&affects=`

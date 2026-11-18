@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
 import { LogStepHost } from "./LogStepHost";
+import { ReportIssueHost } from "./ReportIssueHost";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -65,6 +66,7 @@ export function ProjectLayout() {
                 <Outlet />
               </Suspense>
               <LogStepHost slug={project.slug} />
+              <ReportIssueHost slug={project.slug} />
             </div>
           </main>
         </div>

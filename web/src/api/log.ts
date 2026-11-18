@@ -51,6 +51,8 @@ export type Step = EntityBase & {
   outputs: EntityInfo[];
   /** Open or confirmed issues that may affect this step (directly or through its inputs). */
   open_issues?: IssueHit[];
+  /** Fixed issues that affected this step when it was made: it may need a re-run. */
+  fixed_issues?: IssueHit[];
 };
 
 export type StepInput = {
@@ -87,6 +89,8 @@ export type Run = EntityBase & {
   duration_s: number | null;
   /** Open or confirmed issues that may affect this run. */
   open_issues?: IssueHit[];
+  /** Fixed issues that affected this run when it was made: it may need a re-run. */
+  fixed_issues?: IssueHit[];
 };
 
 export type { IssueHit };
@@ -130,6 +134,8 @@ export type Result = EntityBase & {
   figures: Figure[];
   /** Open or confirmed issues that may affect this result (through its evidence). */
   open_issues?: IssueHit[];
+  /** Fixed issues that affected this result when it was made: it may need a re-run. */
+  fixed_issues?: IssueHit[];
 };
 export type ResultInput = {
   title: string;

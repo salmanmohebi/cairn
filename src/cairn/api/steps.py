@@ -31,8 +31,16 @@ from cairn import entities, search
 from cairn.auth import Actor
 from cairn.db import PageParams, page_params, utcnow
 from cairn.events import record_event
-from cairn.links import LinkError, Ref, add_link, open_issue_impact, remove_link, remove_links_of
-from cairn.models.core import Link, Project
+from cairn.links import (
+    LinkError,
+    Ref,
+    add_link,
+    issue_impact,
+    open_issue_impact,
+    remove_link,
+    remove_links_of,
+)
+from cairn.models.core import Event, Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_editor, project_viewer
 from cairn.schemas.core import EntityInfoOut, IssueHit, Page
@@ -205,6 +213,133 @@ def known_issues(
     return out
 
 
+# Work that is made from data or code at one point in time: when it was made before an issue that
+# affects it was fixed, it was made with the bug.
+MADE_AT_TYPES = ("run", "step", "finding")
+
+
+def issue_fixed_times(
+    db: Session, project_id: str, issue_ids: Iterable[str]
+) -> dict[str, datetime]:
+    """When each (now fixed) issue was last marked fixed, from the event log. Falls back to the
+    issue's updated_at when no event says so (e.g. an issue reported as already fixed)."""
+    from cairn.models.data import Issue
+
+    ids = list(set(issue_ids))
+    if not ids:
+        return {}
+    out: dict[str, datetime] = {}
+    events = db.scalars(
+        select(Event)
+        .where(
+            Event.project_id == project_id,
+            Event.entity_type == "issue",
+            Event.entity_id.in_(ids),
+            Event.kind.in_(("issue.resolved", "issue.status_changed", "issue.updated")),
+        )
+        .order_by(Event.seq)
+    )
+    for ev in events:
+        payload = ev.payload or {}
+        change = payload.get("status")  # REST: {"status": {"from", "to"}}
+        changes = payload.get("changes")
+        if not isinstance(change, dict) and isinstance(changes, dict):
+            change = changes.get("status")  # MCP: {"changes": {"status": {"from", "to"}}}
+        if isinstance(change, dict) and change.get("to") == "fixed":
+            out[ev.entity_id] = ev.ts
+    for issue_id, updated_at in db.execute(
+        select(Issue.id, Issue.updated_at).where(Issue.id.in_([i for i in ids if i not in out]))
+    ):
+        out[issue_id] = updated_at
+    return out
+
+
+def _made_at(db: Session, refs: list[Ref]) -> dict[Ref, datetime]:
+    """When the work behind each ref was done: started_at for runs and steps (an imported run
+    may be recorded later than it ran), else created_at."""
+    from cairn.models.log import Finding
+
+    out: dict[Ref, datetime] = {}
+    by_type: dict[str, list[str]] = defaultdict(list)
+    for r in refs:
+        by_type[r.type].append(r.id)
+    for t, model in (("run", Run), ("step", Step)):
+        if by_type.get(t):
+            for rid, started, created in db.execute(
+                select(model.id, model.started_at, model.created_at).where(model.id.in_(by_type[t]))
+            ):
+                out[Ref(t, rid)] = started or created
+    if by_type.get("finding"):
+        for rid, created in db.execute(
+            select(Finding.id, Finding.created_at).where(Finding.id.in_(by_type["finding"]))
+        ):
+            out[Ref("finding", rid)] = created
+    return out
+
+
+def _aware(ts: datetime) -> datetime:
+    from datetime import UTC
+
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def fixed_issues(
+    db: Session, project: Project, refs: Iterable[Ref | tuple[str, str]]
+) -> dict[Ref, list[IssueHit]]:
+    """Fixed issues that affected each run, step or result when it was made: it was made
+    (directly or from upstream data or evidence) before the issue was fixed, so it was computed
+    with the bug and may need a re-run. The steps and runs that fix the issue are left out.
+    Each hit has `fixed_at`. Nearest first."""
+    from cairn.models.data import Issue
+
+    wanted_refs = [Ref(*r) for r in refs if r[0] in MADE_AT_TYPES]
+    if not wanted_refs:
+        return {}
+    made = _made_at(db, wanted_refs)
+    if not made:
+        return {}
+    fixed_ids = list(
+        db.scalars(select(Issue.id).where(Issue.project_id == project.id, Issue.status == "fixed"))
+    )
+    fixed_at = issue_fixed_times(db, project.id, fixed_ids)
+    # only issues fixed after the oldest of these entities can matter
+    oldest = min(_aware(t) for t in made.values())
+    relevant = [i for i, t in fixed_at.items() if _aware(t) > oldest]
+    if not relevant:
+        return {}
+    impact_map = issue_impact(db, project.id, ("fixed",), relevant)
+    fixers: dict[str, set[Ref]] = defaultdict(set)
+    for link in db.scalars(
+        select(Link).where(
+            Link.project_id == project.id,
+            Link.rel == "fixes",
+            Link.dst_type == "issue",
+            Link.dst_id.in_(relevant),
+        )
+    ):
+        fixers[link.dst_id].add(Ref(link.src_type, link.src_id))
+    wanted: dict[Ref, list[tuple[str, int, Ref]]] = {}
+    for ref in wanted_refs:
+        when = made.get(ref)
+        if when is None or ref not in impact_map:
+            continue
+        hits = [
+            h
+            for h in impact_map[ref]
+            if _aware(when) < _aware(fixed_at[h[0]]) and ref not in fixers[h[0]]
+        ]
+        if hits:
+            wanted[ref] = hits
+    if not wanted:
+        return {}
+    found = known_issues(db, project, list(wanted), wanted)
+    for hits in found.values():
+        for h in hits:
+            if h.issue.id in fixed_at:
+                h.fixed_at = _aware(fixed_at[h.issue.id])
+    return found
+
+
 def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
     """StepOut for many steps, with inputs/outputs/run resolved in a few queries."""
     ins, outs = _step_links(db, [r.id for r in rows])
@@ -213,6 +348,7 @@ def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
     refs += [("run", r.run_id) for r in rows if r.run_id]
     info = infos(db, project, refs)
     issues = known_issues(db, project, [Ref("step", r.id) for r in rows])
+    old_issues = fixed_issues(db, project, [Ref("step", r.id) for r in rows])
     by_in: dict[str, list[EntityInfoOut]] = defaultdict(list)
     by_out: dict[str, list[EntityInfoOut]] = defaultdict(list)
     for link in ins:
@@ -229,6 +365,7 @@ def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
         out.outputs = by_out.get(r.id, [])
         out.run = info.get(("run", r.run_id)) if r.run_id else None
         out.open_issues = issues.get(Ref("step", r.id), [])
+        out.fixed_issues = old_issues.get(Ref("step", r.id), [])
         result.append(out)
     return result
 

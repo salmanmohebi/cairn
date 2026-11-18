@@ -2,13 +2,17 @@
  * Warnings for open issues (data bugs, code bugs, errata) that may affect an entity, directly or
  * through something it was made from. Used on result, step, run and dataset pages, list rows and
  * feed cards. The server sends these as `open_issues: IssueHit[]`.
+ *
+ * Also warnings for fixed issues (`fixed_issues: IssueHit[]`): the entity was made before the
+ * issue was fixed, with the buggy data or code, so it may need a re-run.
  */
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, History } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ENTITY_LABELS, type IssueHit } from "@/api/core";
 import { Badge } from "./Badge";
 import { StatusBadge } from "./StatusBadge";
+import { formatDate } from "./TimeAgo";
 
 /** One row per issue (an issue can reach an entity on several paths; keep the closest one). */
 export function uniqueIssues(hits: IssueHit[] | undefined): IssueHit[] {
@@ -71,6 +75,57 @@ export function IssuesAlert({ hits, noun, lead, className }: { hits: IssueHit[] 
                 </>
               )}
             </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function fixedOn(h: IssueHit): string {
+  const d = formatDate(h.fixed_at);
+  return d ? ` (fixed ${d})` : "";
+}
+
+/** A small badge for things made before an issue that affects them was fixed. */
+export function FixedIssueBadge({ hits, className }: { hits: IssueHit[] | undefined; className?: string }) {
+  const list = uniqueIssues(hits);
+  if (list.length === 0) return null;
+  const title = list.map((h) => `${h.issue.number ? `#${h.issue.number} ` : ""}${h.issue.title}${fixedOn(h)}`).join("\n");
+  return (
+    <Badge tone="warn" icon={<History size={11} />} className={className} title={`Made before these issues were fixed. A re-run may be needed:\n${title}`}>
+      {list.length === 1 ? "made before a fix" : `made before ${list.length} fixes`}
+    </Badge>
+  );
+}
+
+/** A warning box: this entity was made before these issues were fixed, so a re-run may be needed. */
+export function FixedIssuesAlert({ hits, noun, className }: { hits: IssueHit[] | undefined; noun: string; className?: string }) {
+  const list = uniqueIssues(hits);
+  if (list.length === 0) return null;
+  return (
+    <div role="status" className={`rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm ${className ?? ""}`}>
+      <div className="mb-1 flex items-center gap-2 font-medium text-warn">
+        <History size={15} />
+        {`This ${noun} was made before ${list.length === 1 ? "an issue was" : `${list.length} issues were`} fixed. A re-run may be needed.`}
+      </div>
+      <ul className="space-y-1">
+        {list.map((h) => (
+          <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
+            <span>Made before</span>
+            <Link to={h.issue.url} className="font-medium text-accent hover:underline">
+              {h.issue.number ? `issue #${h.issue.number}` : "issue"} {h.issue.title}
+            </Link>
+            <span>was fixed{h.fixed_at ? ` (${formatDate(h.fixed_at)})` : ""}.</span>
+            {h.depth > 0 && (
+              <span className="text-muted">
+                It affected {ENTITY_LABELS[h.via.type] ?? h.via.type}{" "}
+                <Link to={h.via.url} className="hover:underline">
+                  {h.via.title}
+                </Link>
+                .
+              </span>
+            )}
           </li>
         ))}
       </ul>

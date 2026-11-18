@@ -2,6 +2,7 @@ import {
   Activity,
   BookOpen,
   Bot,
+  Bug,
   CalendarDays,
   Clock,
   Database,
@@ -59,6 +60,7 @@ export const PROJECT_NAV: NavGroup[] = [
     title: "Trace",
     items: [
       { label: "Data", path: "datasets", icon: Database },
+      { label: "Issues", path: "issues", icon: Bug },
       { label: "Runs", path: "runs", icon: Play },
       { label: "Steps", path: "steps", icon: Footprints },
       { label: "Timeline", path: "timeline", icon: Clock },

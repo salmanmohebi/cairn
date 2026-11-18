@@ -1,9 +1,10 @@
 import clsx from "clsx";
 import { ArrowRight, Bug, CircleCheck, CircleDot, LifeBuoy, MoreHorizontal, Network, Pencil, Plus, RotateCcw, ShieldCheck, Trash, Wrench, X } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { ENTITY_LABELS, useCanWrite, useProject, useProjectSlug, type EntityType, type ImpactItem } from "@/api/core";
+import type { RefInput } from "@/api/data";
 import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueStatus } from "@/api/data";
 import {
   ActorBadge,
@@ -22,10 +23,11 @@ import {
   StageBadge,
   StatusBadge,
   Tabs,
+  Textarea,
   TimeAgo,
   useTabParam,
 } from "@/components";
-import { EntityPicker } from "./EntityPicker";
+import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { IssueFormModal } from "./IssueForm";
 import { SeverityBadge } from "./IssuesPage";
 
@@ -108,6 +110,84 @@ function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue;
         </div>
       </Modal>
     </Card>
+  );
+}
+
+/**
+ * Mark the issue fixed and say which steps or runs fixed it (adds "fixes" links). With
+ * `addOnly`, the issue is already fixed and this only links more fixes.
+ */
+function MarkFixedModal({ slug, issue, open, onClose, addOnly }: { slug: string; issue: Issue; open: boolean; onClose: () => void; addOnly: boolean }) {
+  const update = useUpdateIssue(slug, issue.number);
+  const [picked, setPicked] = useState<PickedEntity[]>([]);
+  const [note, setNote] = useState("");
+  // Stable: Modal re-focuses its first field when onClose changes, which would steal focus while typing.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const reset = update.reset;
+  const close = useCallback(() => {
+    setPicked([]);
+    setNote("");
+    reset();
+    onCloseRef.current();
+  }, [reset]);
+  const submit = () => {
+    const fixed_by: RefInput[] = picked.map((p) => ({ type: p.type, id: p.id, note: note.trim() }));
+    update.mutate(addOnly ? { fixed_by } : { status: "fixed", fixed_by }, { onSuccess: close });
+  };
+  const already = issue.fixed_by.map((f) => `${f.type}:${f.id}`);
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      title={addOnly ? `Add a fix to issue #${issue.number}` : `Mark issue #${issue.number} fixed`}
+      size="lg"
+      footer={
+        <>
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" icon={<CircleCheck size={14} />} loading={update.isPending} disabled={addOnly && picked.length === 0} onClick={submit}>
+            {addOnly ? "Add fix" : picked.length === 0 ? "Mark fixed without a fix" : "Mark fixed"}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-sm">
+        <p className="text-muted">
+          Which step or run fixed it? Cairn links them to the issue. Runs, steps and results made before the fix then show a warning that they may need a re-run.
+        </p>
+        <EntityPicker
+          projectSlug={slug}
+          types={["step", "run"]}
+          manualTypes={["step", "run"]}
+          placeholder="Search steps and runs…"
+          exclude={[...already, ...picked.map((p) => `${p.type}:${p.id}`)]}
+          onPick={(p) => setPicked((prev) => [...prev, p])}
+        />
+        {picked.length > 0 && (
+          <ul className="divide-y divide-line rounded-md border border-line">
+            {picked.map((p) => (
+              <li key={`${p.type}:${p.id}`} className="flex items-center gap-2 px-3 py-2">
+                <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
+                <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[p.type] ?? p.type}</span>
+                <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${p.title}`}
+                  onClick={() => setPicked((prev) => prev.filter((x) => !(x.type === p.type && x.id === p.id)))}
+                  className="shrink-0 rounded p-1 text-muted hover:bg-subtle hover:text-danger"
+                >
+                  <X size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Textarea label="How was it fixed? (optional)" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. re-downloaded the files with the right time zone" />
+        {update.error && <ErrorBox error={update.error} />}
+      </div>
+    </Modal>
   );
 }
 
@@ -208,6 +288,7 @@ export default function IssuePage() {
   const impact = useImpact(slug, "issue", issue?.id);
   const [tab, setTab] = useTabParam("details");
   const [editing, setEditing] = useState(false);
+  const [fixing, setFixing] = useState<"" | "fix" | "add">("");
 
   if (isLoading) return <PageSpinner />;
   if (error || !issue)
@@ -267,7 +348,13 @@ export default function IssuePage() {
         canWrite && (
           <>
             {transitions(issue.status).map((t) => (
-              <Button key={t.to} variant={t.variant ?? "secondary"} icon={t.icon} loading={update.isPending && update.variables?.status === t.to} onClick={() => update.mutate({ status: t.to })}>
+              <Button
+                key={t.to}
+                variant={t.variant ?? "secondary"}
+                icon={t.icon}
+                loading={update.isPending && update.variables?.status === t.to}
+                onClick={() => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to }))}
+              >
                 {t.label}
               </Button>
             ))}
@@ -340,8 +427,19 @@ export default function IssuePage() {
             )
           )}
           <AffectsSection slug={slug} issue={issue} canWrite={canWrite} />
-          {issue.fixed_by.length > 0 && (
-            <Card title="Fixed by" flush>
+          {(issue.fixed_by.length > 0 || issue.status === "fixed") && (
+            <Card
+              title="Fixed by"
+              actions={
+                canWrite && (
+                  <Button size="sm" icon={<Plus size={14} />} onClick={() => setFixing("add")}>
+                    Add
+                  </Button>
+                )
+              }
+              flush
+            >
+              {issue.fixed_by.length === 0 && <p className="px-4 py-3 text-sm text-muted">No fix linked yet. Add the step or run that fixed it, so older work made with the bug shows a warning.</p>}
               <ul className="divide-y divide-line">
                 {issue.fixed_by.map((f) => (
                   <li key={`${f.type}:${f.id}`} className="flex items-center gap-2 px-4 py-2.5 text-sm">
@@ -357,6 +455,7 @@ export default function IssuePage() {
           )}
         </div>
       )}
+      <MarkFixedModal slug={slug} issue={issue} open={fixing !== ""} onClose={() => setFixing("")} addOnly={fixing === "add"} />
       <IssueFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} issue={issue} goToCreated={false} />
     </EntityPageShell>
   );

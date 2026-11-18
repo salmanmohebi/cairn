@@ -164,3 +164,94 @@ def test_cli_warns_when_inputs_are_affected(app, world, make_agent_token, tmp_pa
     assert "Cloud mask is shifted" in res.output
     for c in clients:
         c.close()
+
+
+def test_mark_fixed_records_the_fix_and_old_work_keeps_a_warning(
+    client, world, db, make_agent_token
+):
+    """Regression: "Mark fixed" must be able to record what fixed the issue (`fixes` links),
+    and results/runs/steps made before the fix must still say they were made with the bug."""
+    from sqlalchemy import select
+
+    from cairn.models.core import Event
+
+    base, num = world["base"], world["issue"]["number"]
+    step = client.post(
+        f"{base}/steps", json={"title": "Train", "why": "baseline", "inputs": ["dataset:tiles"]}
+    ).json()
+    run = client.post(f"{base}/runs", json={"name": "unet", "inputs": ["dataset:tiles"]}).json()
+    result = client.post(
+        f"{base}/findings",
+        json={"title": "RMSE down", "status": "published", "evidence": [f"run:{run['id']}"]},
+    ).json()
+    fix = client.post(
+        f"{base}/steps",
+        json={"title": "Shift the cloud mask back", "why": "fix #1", "inputs": ["dataset:sat"]},
+    ).json()
+
+    # only steps and runs can fix an issue
+    r = client.patch(
+        f"{base}/issues/{num}",
+        json={"status": "fixed", "fixed_by": [{"type": "dataset", "id": "tiles"}]},
+    )
+    assert r.status_code == 422
+    assert client.get(f"{base}/issues/{num}").json()["status"] == "open"
+
+    r = client.patch(
+        f"{base}/issues/{num}",
+        json={
+            "status": "fixed",
+            "fixed_by": [{"type": "step", "id": fix["id"], "note": "moved by one pixel"}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    issue = r.json()
+    assert issue["status"] == "fixed"
+    assert [f["id"] for f in issue["fixed_by"]] == [fix["id"]]
+    db.expire_all()
+    ev = db.scalars(
+        select(Event).where(Event.kind == "issue.resolved").order_by(Event.seq.desc())
+    ).first()
+    assert ev.payload["fixed_by"] == [f"step:{fix['id']}"]
+    db.rollback()  # end the read transaction (SQLite)
+
+    # the warning stays on what was made before the fix, as a fixed issue
+    res = client.get(f"{base}/findings/{result['id']}").json()
+    assert res["open_issues"] == []
+    assert _numbers(res["fixed_issues"]) == [num]
+    assert res["fixed_issues"][0]["issue"]["status"] == "fixed"
+    assert res["fixed_issues"][0]["fixed_at"]
+    assert _numbers(client.get(f"{base}/runs/{run['id']}").json()["fixed_issues"]) == [num]
+    runs = client.get(f"{base}/runs").json()["items"]
+    assert _numbers(next(x for x in runs if x["id"] == run["id"])["fixed_issues"]) == [num]
+    assert _numbers(client.get(f"{base}/steps/{step['id']}").json()["fixed_issues"]) == [num]
+    feed = client.get(f"{base}/feed").json()["items"]
+    card = next(i for i in feed if i["type"] == "finding")
+    assert card["open_issues"] == [] and _numbers(card["fixed_issues"]) == [num]
+    # the fixing step and new work made after the fix carry no warning
+    assert client.get(f"{base}/steps/{fix['id']}").json()["fixed_issues"] == []
+    new_run = client.post(f"{base}/runs", json={"name": "unet-v2", "inputs": ["dataset:tiles"]})
+    assert new_run.json()["fixed_issues"] == [] and new_run.json()["open_issues"] == []
+
+    # a fix can be linked later too (no status change): its own event
+    run_fix = client.post(f"{base}/runs", json={"name": "rerun", "inputs": ["dataset:sat"]}).json()
+    r = client.patch(
+        f"{base}/issues/{num}", json={"fixed_by": [{"type": "run", "id": run_fix["id"]}]}
+    )
+    assert r.status_code == 200 and len(r.json()["fixed_by"]) == 2
+    kinds = [
+        e["kind"]
+        for e in client.get(f"{base}/events", params={"entity_type": "issue"}).json()["items"]
+    ]
+    assert "issue.fix_linked" in kinds
+
+    # reopened: the warning is an open issue again
+    client.patch(f"{base}/issues/{num}", json={"status": "open"})
+    res = client.get(f"{base}/findings/{result['id']}").json()
+    assert _numbers(res["open_issues"]) == [num] and res["fixed_issues"] == []
+
+    # fixed again over MCP: the fix time comes from the MCP event
+    tok = make_agent_token(world["ana"])
+    call(client, tok, "update_issue", project="snow", issue=str(num), status="fixed")
+    res = client.get(f"{base}/findings/{result['id']}").json()
+    assert res["open_issues"] == [] and _numbers(res["fixed_issues"]) == [num]

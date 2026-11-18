@@ -92,7 +92,13 @@ export type FeedItem = {
   last_post: { actor: ActorRef; ts: string } | null;
   /** Results and steps: open issues that may affect them. */
   open_issues?: IssueHit[];
+  /** Results and steps made before an issue that affects them was fixed: they may need a re-run. */
+  fixed_issues?: IssueHit[];
+  /** Set when the card is a group of routine steps of one actor on one day. */
+  group?: FeedStepGroup | null;
 };
+export type FeedStepRef = { id: string; title: string; url: string; status: string | null };
+export type FeedStepGroup = { count: number; day: string; first_ts: string; last_ts: string; steps: FeedStepRef[]; url: string };
 export type FeedPage = { items: FeedItem[]; next_cursor: string | null };
 
 // ---------------------------------------------------------------- keys

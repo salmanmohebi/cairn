@@ -199,6 +199,9 @@ class IssueHit(BaseModel):
     issue: EntityInfoOut  # status tells if it is still open
     via: EntityInfoOut  # the entity the issue affects (this entity or an upstream one)
     depth: int  # 0 = affects this entity itself
+    # for a fixed issue (in `fixed_issues`): when it was marked fixed. The entity was made
+    # before that, with the buggy data or code, so it may need a re-run.
+    fixed_at: datetime | None = None
 
 
 class LinkIn(BaseModel):

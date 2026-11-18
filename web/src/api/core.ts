@@ -98,9 +98,10 @@ export type EntityInfo = {
   found?: boolean;
 };
 
-/** An open issue that may affect an entity. depth 0 = it affects the entity itself; otherwise
- * `via` is the upstream thing (input data, run, evidence) that the issue affects. */
-export type IssueHit = { issue: EntityInfo; via: EntityInfo; depth: number };
+/** An issue that may affect an entity. depth 0 = it affects the entity itself; otherwise
+ * `via` is the upstream thing (input data, run, evidence) that the issue affects.
+ * `fixed_at` is set in `fixed_issues`: the issue was fixed then, after this entity was made. */
+export type IssueHit = { issue: EntityInfo; via: EntityInfo; depth: number; fixed_at?: string | null };
 
 export type LinkItem = {
   id: string;

@@ -25,7 +25,15 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
-from cairn.api.steps import infos, known_issues, ref_strings, resolve_refs, set_links, split_csv
+from cairn.api.steps import (
+    fixed_issues,
+    infos,
+    known_issues,
+    ref_strings,
+    resolve_refs,
+    set_links,
+    split_csv,
+)
 from cairn.attachments import delete_file
 from cairn.db import PageParams, page_params, utcnow
 from cairn.events import record_event
@@ -81,12 +89,14 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
                 )
             )
     issues = known_issues(db, project, [Ref("finding", i) for i in ids])
+    old_issues = fixed_issues(db, project, [Ref("finding", i) for i in ids])
     out = []
     for r in rows:
         o = FindingOut.model_validate(r)
         o.evidence = ev.get(r.id, [])
         o.figures = figs.get(r.id, [])
         o.open_issues = issues.get(Ref("finding", r.id), [])
+        o.fixed_issues = old_issues.get(Ref("finding", r.id), [])
         out.append(o)
     return out
 

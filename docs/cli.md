@@ -207,9 +207,14 @@ time, and light metadata:
 
 It never reads data arrays and never uploads data.
 
-Statuses: **ok**, **missing**, **changed** (size or change time differs from the last check or
-from the size stored in Cairn), **no_access** (no permission). URL pointers and pointers that
-cannot be resolved here are skipped and listed with the reason.
+Statuses: **ok**, **missing**, **changed** (the size or change time differs from what Cairn
+stored at the last check, or from the size stored in Cairn), **no_access** (no permission). URL
+pointers and pointers that cannot be resolved here are skipped and listed with the reason.
+
+Cairn decides "ok" or "changed" when it stores the result, by comparing with its own newest
+values. So an old `pointers.json` is fine to reuse (for example in a cron job on the cluster):
+a file that grew since the last check is still reported as changed after `apply-report`, and a
+change that Cairn already knows is not reported twice.
 
 ### Online: the data machine can reach Cairn
 

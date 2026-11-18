@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import { RESULT_STATUSES, useResults, type Result } from "@/api/log";
-import { ActorBadge, Button, EmptyState, ErrorBox, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { ResultFormModal } from "./ResultForm";
 import { FilterSelect } from "./shared";
 
@@ -50,6 +50,7 @@ function ResultCard({ slug, result }: { slug: string; result: Result }) {
           <StatusBadge status={result.status} />
           {result.stage && <StageBadge stage={result.stage} />}
           <IssueBadge hits={result.open_issues} />
+          <FixedIssueBadge hits={result.fixed_issues} />
           {result.evidence.length > 0 && (
             <span className="inline-flex items-center gap-1 text-xs text-muted" title={result.evidence.map((e) => `${ENTITY_LABELS[e.type] ?? e.type}: ${e.title}`).join("\n")}>
               <Link2 size={11} /> {result.evidence.length} evidence
@@ -112,6 +113,7 @@ export default function ResultsPage() {
             <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
               <StatusBadge status={r.status} />
               <IssueBadge hits={r.open_issues} />
+              <FixedIssueBadge hits={r.fixed_issues} />
             </div>
           </div>
         </div>
@@ -125,6 +127,7 @@ export default function ResultsPage() {
         <span className="inline-flex flex-wrap items-center gap-1">
           <StatusBadge status={r.status} />
           <IssueBadge hits={r.open_issues} />
+          <FixedIssueBadge hits={r.fixed_issues} />
         </span>
       ),
     },

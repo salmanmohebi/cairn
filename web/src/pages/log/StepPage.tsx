@@ -1,4 +1,4 @@
-import { CheckCircle2, Footprints, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
+import { Bug, CheckCircle2, Footprints, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, STAGES, useCanWrite, useProjectSlug, type EntityInfo, type Stage } from "@/api/core";
@@ -8,6 +8,8 @@ import {
   Badge,
   Button,
   EntityPageShell,
+  FixedIssueBadge,
+  FixedIssuesAlert,
   IssueBadge,
   IssuesAlert,
   ErrorBox,
@@ -27,6 +29,7 @@ import {
   type MenuItem,
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import { openReportIssue } from "@/layout/reportIssue";
 import { CodeLine, JsonView, RefPicker, Section, formatDuration, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
 
 function RefList({ items, empty }: { items: EntityInfo[]; empty: string }) {
@@ -205,6 +208,7 @@ export default function StepPage() {
           {step.source !== "web" && <Badge>via {step.source}</Badge>}
           {step.exit_code !== null && step.exit_code !== 0 && <Badge tone="danger">exit {step.exit_code}</Badge>}
           <IssueBadge hits={step.open_issues} />
+          <FixedIssueBadge hits={step.fixed_issues} />
         </>
       }
       subtitle={
@@ -235,6 +239,13 @@ export default function StepPage() {
               }
             >
               Log next step
+            </Button>
+            <Button
+              icon={<Bug size={14} />}
+              title="Something is wrong with this step or what it made? Report it, so others see what it affects."
+              onClick={() => openReportIssue({ affects: [{ type: "step", id: step.id, title: step.title }] })}
+            >
+              Report an issue
             </Button>
             <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
@@ -274,6 +285,7 @@ export default function StepPage() {
         noun="step"
         lead={justLogged ? "Step saved. Please check these issues: your inputs may have a known problem." : undefined}
       />
+      <FixedIssuesAlert hits={step.fixed_issues} noun="step" />
       <Section title="Why">
         {step.why ? <Markdown projectSlug={slug}>{step.why}</Markdown> : <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>}
       </Section>

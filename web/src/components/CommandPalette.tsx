@@ -3,17 +3,18 @@
  * Opens on Cmd/Ctrl-K, on "/" (outside text fields) and on the "cairn:open-palette" window event
  * (see layout/palette.ts). Inside a project it searches that project and lists its pages;
  * elsewhere it searches all your projects. In a project you can write to, it also offers
- * "create" actions: log a step, share a result, new idea, start a discussion.
+ * "create" actions: log a step, share a result, new idea, start a discussion, report an issue.
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
+import { Bug, Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { ENTITY_LABELS, useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
 import { useSearch } from "@/api/overview";
 import { openLogStep } from "@/layout/logStep";
+import { openReportIssue } from "@/layout/reportIssue";
 import { PROJECT_NAV } from "@/layout/nav";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { Spinner } from "./Spinner";
@@ -108,6 +109,15 @@ function Palette({ onClose }: { onClose: () => void }) {
           { id: "c:result", label: "Share a result", icon: Sparkles, to: `/p/${slug}?compose=result`, keywords: ["new", "create", "add", "finding", "post"] },
           { id: "c:idea", label: "New idea", icon: Lightbulb, to: `/p/${slug}?compose=idea`, keywords: ["create", "add", "brainstorm"] },
           { id: "c:thread", label: "Start a discussion", icon: MessagesSquare, to: `/p/${slug}?compose=thread`, keywords: ["new", "create", "ask", "question", "thread"] },
+          {
+            id: "c:issue",
+            label: "Report an issue",
+            icon: Bug,
+            to: "",
+            run: () => openReportIssue(),
+            keywords: ["new", "create", "add", "issue", "bug", "data bug", "problem", "wrong", "error", "erratum"],
+            hint: "data or code bug",
+          },
         ]
       : [];
 

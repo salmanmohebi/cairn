@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, FileText, Footprints, MoreHorizontal, Pencil, Plus, Trash, X } from "lucide-react";
+import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, MoreHorizontal, Pencil, Plus, Trash, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, useAttachments, useCanWrite, useProjectSlug, type Attachment } from "@/api/core";
@@ -18,6 +18,8 @@ import {
   ActorBadge,
   Button,
   EntityPageShell,
+  FixedIssueBadge,
+  FixedIssuesAlert,
   IssueBadge,
   IssuesAlert,
   ErrorBox,
@@ -34,6 +36,7 @@ import {
   type MenuItem,
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import { openReportIssue } from "@/layout/reportIssue";
 import { ResultFormModal } from "./ResultForm";
 import { RefPicker, Section, toRefs, type PickedRef } from "./shared";
 
@@ -209,6 +212,7 @@ export default function ResultPage() {
           <StatusBadge status={result.status} />
           {result.stage && <StageBadge stage={result.stage} />}
           <IssueBadge hits={result.open_issues} />
+          <FixedIssueBadge hits={result.fixed_issues} />
         </>
       }
       subtitle={
@@ -221,6 +225,13 @@ export default function ResultPage() {
           <>
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
+            </Button>
+            <Button
+              icon={<Bug size={14} />}
+              title="Something is wrong with this result or the data behind it? Report it, so others see what it affects."
+              onClick={() => openReportIssue({ affects: [{ type: "finding", id: result.id, title: result.title }] })}
+            >
+              Report an issue
             </Button>
             <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
@@ -253,6 +264,7 @@ export default function ResultPage() {
         </div>
       )}
       <IssuesAlert hits={result.open_issues} noun="result" />
+      <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
       {result.body ? <Markdown projectSlug={slug}>{result.body}</Markdown> : <p className="text-sm text-muted">No details written.</p>}
       <Evidence slug={slug} result={result} canWrite={canWrite} />

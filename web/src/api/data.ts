@@ -171,7 +171,9 @@ export type IssueInput = {
   workaround?: string;
   affects?: RefInput[];
 };
-export type IssuePatch = Partial<Omit<IssueInput, "affects">>;
+/** `fixed_by`: the steps or runs that fixed the issue (adds "fixes" links). Send it with
+ * status "fixed", or alone later to add a fix. */
+export type IssuePatch = Partial<Omit<IssueInput, "affects">> & { fixed_by?: RefInput[] };
 
 /** Which part of the target an annotation is about. Known keys get friendly forms; others are kept. */
 export type Selector = {

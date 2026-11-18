@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ExternalLink, GitBranch, MoreHorizontal, Pencil, Plus, Trash } from "lucide-react";
+import { AlertTriangle, Bug, ExternalLink, GitBranch, MoreHorizontal, Pencil, Plus, Trash } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, errorMessage } from "@/api/client";
@@ -19,6 +19,8 @@ import {
   Button,
   EmptyState,
   EntityPageShell,
+  FixedIssueBadge,
+  FixedIssuesAlert,
   IssueBadge,
   ErrorBox,
   Markdown,
@@ -38,6 +40,7 @@ import {
 } from "@/components";
 import { AnnotationsPanel } from "@/pages/data/AnnotationsPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
+import { openReportIssue } from "@/layout/reportIssue";
 import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, Section, formatDuration, formatValue, parseJsonObject } from "./shared";
 
@@ -137,16 +140,19 @@ function Downstream({ slug, runId }: { slug: string; runId: string }) {
   );
 }
 
+/** Known issues that may affect this run. Issues marked fixed are left out here: the ones fixed
+ * after the run was made are shown by FixedIssuesAlert, and older fixes do not affect it. */
 function IssuesAlert({ run }: { run: RunDetail }) {
-  if (run.issues.length === 0) return null;
+  const issues = run.issues.filter((h) => h.issue.status !== "fixed");
+  if (issues.length === 0) return null;
   return (
     <div role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm">
       <div className="mb-1 flex items-center gap-2 font-medium text-warn">
         <AlertTriangle size={15} />
-        {run.issues.length === 1 ? "1 known issue may affect this run" : `${run.issues.length} known issues may affect this run`}
+        {issues.length === 1 ? "1 known issue may affect this run" : `${issues.length} known issues may affect this run`}
       </div>
       <ul className="space-y-1">
-        {run.issues.map((h) => (
+        {issues.map((h) => (
           <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
             <Link to={h.issue.url} className="font-medium text-accent hover:underline">
               {h.issue.title}
@@ -216,6 +222,7 @@ export default function RunPage() {
           <StatusBadge status={run.status} />
           {run.group && <Badge tone="accent">{run.group}</Badge>}
           <IssueBadge hits={run.open_issues} />
+          <FixedIssueBadge hits={run.fixed_issues} />
         </>
       }
       subtitle={
@@ -234,6 +241,13 @@ export default function RunPage() {
             <>
               <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
                 Edit
+              </Button>
+              <Button
+                icon={<Bug size={14} />}
+                title="Something is wrong with this run or its data? Report it, so others see what it affects."
+                onClick={() => openReportIssue({ affects: [{ type: "run", id: run.id, title: run.name }] })}
+              >
+                Report an issue
               </Button>
               <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={statusItems} />
             </>
@@ -267,6 +281,7 @@ export default function RunPage() {
       }
     >
       <IssuesAlert run={run} />
+      <FixedIssuesAlert hits={run.fixed_issues} noun="run" />
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       <Tabs tabs={tabs} value={tab} onChange={setTab} />
 
