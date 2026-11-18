@@ -106,3 +106,39 @@ def test_v1_database_upgrades_and_starts(tmp_path: Path) -> None:
 
     assert version == ScriptDirectory.from_config(cfg).get_current_head()
     assert (tmp_path / "vault" / "old-project" / "project.md").is_file()
+
+
+def test_v1_create_all_database_gets_the_v2_migrations(tmp_path: Path) -> None:
+    """A v1 install made by create_all has no alembic_version. Both startup modes must add the
+    v2 columns (found in the pilot: stamping head skipped them and the app failed)."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    root = Path(__file__).resolve().parents[1]
+    for mode in ("migrate", "create_all"):
+        url = f"sqlite:///{tmp_path / f'v1-{mode}.db'}"
+        cfg = Config(str(root / "alembic.ini"))
+        cfg.set_main_option("script_location", str(root / "migrations"))
+        cfg.set_main_option("sqlalchemy.url", url)
+        cfg.attributes["configure_logger"] = False
+        init_engine(url)
+        command.upgrade(cfg, "0001")
+        with get_engine().begin() as conn:
+            conn.execute(text("DROP TABLE alembic_version"))  # like a v1 create_all database
+        settings = Settings(
+            database_url=url,
+            secret_key="test",
+            db_init=mode,
+            background_jobs=False,
+            web_dist=str(tmp_path / "no-dist"),
+            attachments_dir=str(tmp_path / "att"),
+            vault_dir=str(tmp_path / f"vault-{mode}"),
+            vault_watch=False,
+        )
+        with TestClient(create_app(settings)) as client:
+            assert client.get("/api/health").json()["status"] == "ok"
+        cols = {c["name"] for c in inspect(get_engine()).get_columns("projects")}
+        assert "vault_remote" in cols, mode
+        mcols = {c["name"] for c in inspect(get_engine()).get_columns("memberships")}
+        assert {"scopes", "handle", "prefs"} <= mcols, mode

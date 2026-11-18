@@ -6,9 +6,12 @@
   return index.html.
 
 Database schema on startup (CAIRN_DB_INIT):
-- create_all (default): SQLAlchemy create_all + FTS index. Good for dev and tests.
-- migrate: `alembic upgrade head` (stamps head first if the tables already exist), then create_all
-  as a safety net for tables added after the last migration. Used by the Docker image.
+- create_all (default): SQLAlchemy create_all + FTS index. Good for dev and tests. A database made
+  by v1 (no v2 columns) is upgraded with the migrations first, because create_all cannot add
+  columns to existing tables.
+- migrate: `alembic upgrade head`, then create_all as a safety net for tables added after the last
+  migration. Used by the Docker image. A database made by create_all (no alembic_version) is
+  stamped first: as 0001 when it has the v1 schema, else as head.
 - none: do nothing.
 """
 
@@ -107,7 +110,19 @@ def init_database(settings: Settings) -> None:
         run_migrations(settings.database_url)
         create_all(engine)
     elif settings.db_init == "create_all":
+        if _is_v1_schema(engine):
+            run_migrations(settings.database_url)  # adds the v2 columns create_all cannot add
         create_all(engine)
+
+
+def _is_v1_schema(engine: Any) -> bool:
+    """True for a database made by v1 (it has projects, but not the v2 project columns)."""
+    from sqlalchemy import inspect
+
+    insp = inspect(engine)
+    if "projects" not in insp.get_table_names():
+        return False
+    return "vault_remote" not in {c["name"] for c in insp.get_columns("projects")}
 
 
 def run_migrations(database_url: str) -> None:
@@ -124,7 +139,8 @@ def run_migrations(database_url: str) -> None:
     cfg.attributes["configure_logger"] = False
     tables = set(inspect(get_engine()).get_table_names())
     if "projects" in tables and "alembic_version" not in tables:
-        command.stamp(cfg, "head")  # created by create_all earlier
+        # Made by create_all earlier. A v1 database must still get the v2 migrations.
+        command.stamp(cfg, "0001" if _is_v1_schema(get_engine()) else "head")
     command.upgrade(cfg, "head")
 
 

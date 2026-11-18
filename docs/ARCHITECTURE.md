@@ -160,8 +160,8 @@ The schema is prepared when the app starts (`create_app`), and the same way by `
 
 | `CAIRN_DB_INIT` | What happens on startup | Used by |
 |---|---|---|
-| `create_all` (default) | SQLAlchemy `create_all` + the search index. New tables are added; changed columns are not. | dev, tests |
-| `migrate` | `alembic upgrade head` (a database made by `create_all` is stamped first), then `create_all` as a safety net | Docker image |
+| `create_all` (default) | SQLAlchemy `create_all` + the search index. New tables are added; changed columns are not. A v1 database (no v2 columns) gets the migrations first. | dev, tests |
+| `migrate` | `alembic upgrade head` (a database made by `create_all` is stamped first: `0001` if it has the v1 schema, else head), then `create_all` as a safety net | Docker image |
 | `none` | nothing | special setups |
 
 Migrations: `0001_initial_schema.py` (v1), `0002_v2_foundation.py` (all v2 tables and columns),
