@@ -1,4 +1,4 @@
-"""Module S: `cairn vault ...` commands (SPEC-V2 S.3): export, rebuild, import, status.
+"""Module S: `cairn vault ...` commands (SPEC-V2 S.3): export, rebuild, import, status, lint.
 
 Registered in cairn/cli.py as the `vault` sub-app. These commands run on the server machine
 against the database and CAIRN_VAULT_DIR (like `python -m cairn.manage`), not over the API.
@@ -6,9 +6,173 @@ against the database and CAIRN_VAULT_DIR (like `python -m cairn.manage`), not ov
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import typer
+from sqlalchemy import select
 
 vault_app = typer.Typer(
     help="Project folders (Markdown files in git): export, rebuild, import.",
     no_args_is_help=True,
 )
+
+PROJECT_OPT = typer.Option(None, "--project", "-p", help="Project slug (default: all projects).")
+
+
+def _setup() -> None:
+    from cairn.app import init_database
+    from cairn.config import get_settings, set_settings
+
+    settings = get_settings()
+    set_settings(settings)
+    init_database(settings)
+
+
+def _projects(db, slug: str | None):  # noqa: ANN001, ANN202
+    from cairn.models import Project
+
+    stmt = select(Project).order_by(Project.slug)
+    if slug:
+        stmt = stmt.where(Project.slug == slug)
+    rows = list(db.scalars(stmt))
+    if slug and not rows:
+        typer.echo(f"No project with the slug '{slug}'.", err=True)
+        raise typer.Exit(1)
+    return rows
+
+
+@vault_app.command("export")
+def export(project: str | None = PROJECT_OPT) -> None:
+    """Write every project file from the database (safe to run again)."""
+    from cairn.db import session_scope
+    from cairn.vault import flush_commits, reader
+
+    _setup()
+    with session_scope() as db:
+        slugs = [p.slug for p in _projects(db, project)]
+    for slug in slugs:
+        with session_scope(write=True) as db:
+            p = _projects(db, slug)[0]
+            out = reader.export_project(db, p)
+        typer.echo(f"{slug}: {out['written']} files written -> {out['dir']}")
+    flush_commits()
+
+
+@vault_app.command("rebuild")
+def rebuild(project: str | None = PROJECT_OPT) -> None:
+    """Rebuild the database index from the project folders (the files win)."""
+    from cairn.db import session_scope
+    from cairn.vault import engine, reader
+
+    _setup()
+    with session_scope() as db:
+        slugs = [p.slug for p in _projects(db, project)]
+    failed = False
+    for slug in slugs:
+        pdir = engine.project_dir(slug)
+        if not (pdir / "project.md").exists():
+            typer.echo(f"{slug}: no folder yet (run 'cairn vault export' first)")
+            continue
+        with session_scope(write=True) as db:
+            p = _projects(db, slug)[0]
+            report = reader.rebuild_project(db, pdir, p)
+        ev = report["events"]
+        chain = "ok" if ev.get("ok") else f"BROKEN at {ev.get('broken_at')}"
+        typer.echo(
+            f"{slug}: {report['entities']} items from {report['files']} files; "
+            f"{ev.get('count', 0)} events (hash chain {chain}); {len(report['problems'])} problems"
+        )
+        for prob in report["problems"]:
+            typer.echo(f"  ! {prob['path']}: {prob['error']}")
+        failed = failed or not ev.get("ok", True)
+    if failed:
+        raise typer.Exit(2)
+
+
+@vault_app.command("import")
+def import_folder(
+    path: Path = typer.Argument(..., help="A project folder (with project.md)."),
+    slug: str | None = typer.Option(None, "--slug", help="Use another slug for the project."),
+) -> None:
+    """Copy a project folder (for example from another Cairn) into the vault and read it."""
+    from cairn.db import session_scope
+    from cairn.vault import engine, reader
+
+    _setup()
+    try:
+        with session_scope(write=True) as db, engine.mode(db, "off"):
+            report = reader.import_folder(db, path, slug)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        f"Imported {report['project']}: {report['entities']} items, {len(report['problems'])} problems"
+    )
+    typer.echo("Members are taken from project.md; people unknown on this server are skipped.")
+
+
+@vault_app.command("status")
+def status(
+    project: str | None = PROJECT_OPT, as_json: bool = typer.Option(False, "--json")
+) -> None:
+    """Folder, git state and files with problems, per project."""
+    from cairn.db import session_scope
+    from cairn.vault import engine, gitops, reader
+
+    _setup()
+    out = []
+    with session_scope() as db:
+        for p in _projects(db, project):
+            pdir = engine.project_dir(p.slug)
+            out.append(
+                {
+                    "project": p.slug,
+                    "folder": str(pdir),
+                    "exists": (pdir / "project.md").exists(),
+                    "git": gitops.status(pdir) if pdir.is_dir() else None,
+                    "last_commit": gitops.last_commit(pdir) if pdir.is_dir() else None,
+                    "remote": p.vault_remote,
+                    "problems": reader.problems_of(db, p),
+                }
+            )
+    if as_json:
+        typer.echo(json.dumps(out, indent=2))
+        return
+    for s in out:
+        git = s["git"] or {}
+        state = (
+            "no folder"
+            if not s["exists"]
+            else (
+                "git: " + ("dirty" if git.get("dirty") else "clean")
+                if git.get("repo")
+                else "no git"
+            )
+        )
+        typer.echo(f"{s['project']}: {s['folder']} ({state})")
+        if s["last_commit"]:
+            lc = s["last_commit"]
+            typer.echo(f"  last commit {lc['sha'][:7]} by {lc['author']}: {lc['message']}")
+        if s["remote"]:
+            typer.echo(f"  remote: {s['remote']}")
+        for prob in s["problems"]:
+            typer.echo(f"  ! {prob['path']}: {prob['error']}")
+
+
+@vault_app.command("lint")
+def lint(project: str | None = PROJECT_OPT) -> None:
+    """Check every file and print the problems (nothing is changed)."""
+    from cairn.db import session_scope
+    from cairn.vault import reader
+
+    _setup()
+    n = 0
+    with session_scope() as db:
+        for p in _projects(db, project):
+            for prob in reader.lint_project(db, p):
+                n += 1
+                typer.echo(f"{p.slug}/{prob['path']}: {prob['error']}")
+    typer.echo("No problems found." if n == 0 else f"{n} file(s) with problems.")
+    if n:
+        raise typer.Exit(1)

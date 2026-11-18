@@ -147,6 +147,7 @@ def toggle_reaction(
         section=section_for_entity(body.target_type),
         login_message="Please log in to react",
         member_message="Only project members can react",
+        ref=(body.target_type, body.target_id),
     )
     row = _target_or_404(db, project, body.target_type, body.target_id)
     agent_cond = (

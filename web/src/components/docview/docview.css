@@ -1,0 +1,226 @@
+/*
+  Document view (module N): comment highlights, code colors, math, live editor, print.
+  Colors use the theme tokens (--c-*) so light and dark both work.
+*/
+
+/* ---------------------------------------------------------------- comment highlights
+   CSS Custom Highlight API: the text is not changed, only painted. */
+::highlight(cairn-comment) {
+  background-color: color-mix(in srgb, var(--c-warn) 22%, transparent);
+}
+::highlight(cairn-comment-resolved) {
+  background-color: color-mix(in srgb, var(--c-muted) 14%, transparent);
+}
+::highlight(cairn-comment-suggest) {
+  background-color: color-mix(in srgb, var(--c-info) 20%, transparent);
+  text-decoration: underline wavy color-mix(in srgb, var(--c-info) 70%, transparent);
+}
+::highlight(cairn-comment-hover) {
+  background-color: color-mix(in srgb, var(--c-warn) 38%, transparent);
+}
+::highlight(cairn-comment-active) {
+  background-color: color-mix(in srgb, var(--c-warn) 55%, transparent);
+}
+::highlight(cairn-comment-draft) {
+  background-color: color-mix(in srgb, var(--c-accent) 30%, transparent);
+}
+
+/* ---------------------------------------------------------------- code (highlight.js classes) */
+.cairn-markdown pre {
+  border: 1px solid var(--c-line);
+}
+.cairn-markdown pre code.hljs {
+  background: transparent;
+  padding: 0;
+}
+.cairn-markdown .hljs-comment,
+.cairn-markdown .hljs-quote {
+  color: var(--c-muted);
+  font-style: italic;
+}
+.cairn-markdown .hljs-keyword,
+.cairn-markdown .hljs-selector-tag,
+.cairn-markdown .hljs-literal,
+.cairn-markdown .hljs-type,
+.cairn-markdown .hljs-built_in {
+  color: var(--c-violet);
+}
+.cairn-markdown .hljs-string,
+.cairn-markdown .hljs-regexp,
+.cairn-markdown .hljs-addition,
+.cairn-markdown .hljs-attribute {
+  color: var(--c-ok);
+}
+.cairn-markdown .hljs-number,
+.cairn-markdown .hljs-symbol,
+.cairn-markdown .hljs-bullet,
+.cairn-markdown .hljs-variable,
+.cairn-markdown .hljs-template-variable {
+  color: var(--c-warn);
+}
+.cairn-markdown .hljs-title,
+.cairn-markdown .hljs-section,
+.cairn-markdown .hljs-name,
+.cairn-markdown .hljs-function {
+  color: var(--c-info);
+}
+.cairn-markdown .hljs-meta,
+.cairn-markdown .hljs-attr,
+.cairn-markdown .hljs-params {
+  color: var(--c-accent);
+}
+.cairn-markdown .hljs-deletion {
+  color: var(--c-danger);
+}
+.cairn-markdown .hljs-emphasis {
+  font-style: italic;
+}
+.cairn-markdown .hljs-strong {
+  font-weight: 700;
+}
+
+/* ---------------------------------------------------------------- math, diagrams, tasks */
+.cairn-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25em 0;
+}
+.cairn-markdown .katex {
+  font-size: 1.05em;
+}
+.cairn-markdown li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+.cairn-markdown ul:has(> li > input[type="checkbox"]) {
+  padding-left: 0.5em;
+}
+.cairn-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* ---------------------------------------------------------------- the "page" */
+.docview-page {
+  font-size: 1rem;
+}
+@media (min-width: 640px) {
+  .docview-page .cairn-markdown {
+    line-height: 1.75;
+  }
+}
+
+/* live editor: proportional font like the page */
+.docview-live .cm-scroller {
+  font-family: var(--font-sans) !important;
+  font-size: 15px;
+  line-height: 1.7 !important;
+}
+.docview-live .cm-content {
+  padding: 18px 0 !important;
+}
+.docview-live .cm-line {
+  padding: 0 20px !important;
+}
+.docview-live .cm-editor {
+  border: 1px solid var(--c-line);
+  border-radius: 8px;
+}
+
+/* bottom sheet */
+@keyframes docview-sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.docview-sheet {
+  animation: docview-sheet-in 160ms ease-out;
+}
+
+.docview-print-only {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- print / save as PDF
+   Only the document page is printed: no navigation, toolbars, comments or highlights. */
+@media print {
+  @page {
+    margin: 18mm 16mm;
+  }
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  /* the page's ancestors must not clip or move it */
+  body *:has(.docview-print-root) {
+    position: static !important;
+    overflow: visible !important;
+    transform: none !important;
+    max-height: none !important;
+  }
+  .docview-print-root,
+  .docview-print-root * {
+    visibility: visible !important;
+  }
+  .docview-print-root {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
+  }
+  .docview-noprint,
+  .docview-noprint * {
+    display: none !important;
+  }
+  .docview-print-only {
+    display: block !important;
+  }
+  .docview-print-root .cairn-markdown {
+    --tw-prose-body: #000;
+    --tw-prose-headings: #000;
+    --tw-prose-links: #000;
+    --tw-prose-bold: #000;
+    --tw-prose-code: #000;
+    --tw-prose-pre-bg: #f5f5f5;
+    font-size: 11pt;
+    line-height: 1.55;
+  }
+  .docview-print-root a {
+    color: #000 !important;
+    text-decoration: underline;
+  }
+  .docview-print-root pre,
+  .docview-print-root blockquote,
+  .docview-print-root table,
+  .docview-print-root img,
+  .docview-print-root .cairn-mermaid {
+    break-inside: avoid;
+  }
+  .docview-print-root h1,
+  .docview-print-root h2,
+  .docview-print-root h3 {
+    break-after: avoid;
+  }
+  ::highlight(cairn-comment),
+  ::highlight(cairn-comment-resolved),
+  ::highlight(cairn-comment-suggest),
+  ::highlight(cairn-comment-hover),
+  ::highlight(cairn-comment-active),
+  ::highlight(cairn-comment-draft) {
+    background-color: transparent;
+    text-decoration: none;
+  }
+}

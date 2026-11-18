@@ -3,22 +3,31 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import search
 from cairn.attachments import delete_file
 from cairn.auth import Actor, current_actor, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
+from cairn.enums import Role
 from cairn.events import record_event
 from cairn.models.core import Attachment, Membership, Project, User
-from cairn.permissions import project_role, require_project_role
+from cairn.models.sharing import ProjectPin
+from cairn.permissions import (
+    can,
+    guest_scope,
+    membership_of,
+    normalize_scopes,
+    project_role,
+    require_project_role,
+)
 from cairn.schemas.core import (
-    MemberIn,
     MemberOut,
-    MemberPatch,
     Page,
     ProjectIn,
     ProjectOut,
@@ -42,62 +51,123 @@ def unique_slug(db: Session, base: str) -> str:
     return slug
 
 
-def project_out(db: Session, project: Project, actor: Actor) -> ProjectOut:
-    role = project_role(db, project, actor)
-    out = ProjectOut.model_validate(project)
+class ProjectOutV2(ProjectOut):
+    """ProjectOut plus the v2 fields of module L (sharing)."""
+
+    pinned: bool = False
+    can_comment: bool = False
+    # for guests: the sections and refs they may see (empty for other roles)
+    my_scopes: list[str] = Field(default_factory=list)
+
+
+def project_out(db: Session, project: Project, actor: Actor) -> ProjectOutV2:
+    m = membership_of(db, project, actor)
+    role = m.role if m is not None else None
+    out = ProjectOutV2.model_validate(project)
     out.my_role = role
     out.can_write = role in ("owner", "editor") and actor.can_write and project.archived_at is None
+    out.can_comment = can(actor, project, "comment", "project", db=db)
     out.member_count = (
         db.scalar(
             select(func.count()).select_from(Membership).where(Membership.project_id == project.id)
         )
         or 0
     )
+    if actor.user_id:
+        out.pinned = (
+            db.scalar(
+                select(ProjectPin.id).where(
+                    ProjectPin.user_id == actor.user_id, ProjectPin.project_id == project.id
+                )
+            )
+            is not None
+        )
+    scope = guest_scope(db, project, actor)
+    if scope is not None:
+        out.my_scopes = scope.as_list()
+        if "home" not in scope.sections:
+            out.start_here = ""  # Start here is part of the home section
     return out
 
 
-def _member_out(m: Membership, show_email: bool = True) -> MemberOut:
-    return MemberOut(
+class MemberOutV2(MemberOut):
+    """A member with the v2 fields: guest scopes and the handle used in project files."""
+
+    scopes: list[str] = Field(default_factory=list)
+    handle: str | None = None
+
+
+class MemberInV2(BaseModel):
+    email: str
+    role: Role = "viewer"
+    scopes: list[str] = Field(default_factory=list, max_length=200)
+
+
+class MemberPatchV2(BaseModel):
+    role: Role | None = None
+    scopes: list[str] | None = Field(None, max_length=200)
+
+
+def _member_out(m: Membership, show_email: bool = True) -> MemberOutV2:
+    return MemberOutV2(
         user=UserRef(id=m.user.id, name=m.user.name),
         email=m.user.email if show_email else "",
         role=m.role,
         created_at=m.created_at,
+        scopes=list(m.scopes or []) if m.role == "guest" else [],
+        handle=m.handle,
     )
 
 
-@router.get("", response_model=Page[ProjectOut])
+@router.get("", response_model=Page[ProjectOutV2])
 def list_projects(
-    scope: str = Query("default", pattern="^(default|mine|public|all)$"),
+    scope: str = Query("default", pattern="^(default|mine|public|all|pinned)$"),
+    archived: str = Query(
+        "all", pattern="^(all|active|archived)$", description="all, only active, only archived"
+    ),
     page: PageParams = Depends(page_params),
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
-) -> Page[ProjectOut]:
-    """scope: mine (member of), public (everyone can read), all (mine + public).
-    default = mine when logged in, public otherwise."""
+) -> Page[ProjectOutV2]:
+    """scope: mine (member of), public (everyone can read), all (mine + public), pinned (the
+    projects you pinned and can still see). default = mine when logged in, public otherwise.
+    Pinned projects come first, then the most recently changed."""
     if scope == "default":
         scope = "public" if actor.is_anonymous else "mine"
     mine = select(Membership.project_id).where(Membership.user_id == actor.user_id)
+    pins = select(ProjectPin.project_id).where(ProjectPin.user_id == actor.user_id)
     stmt = select(Project)
     if scope == "mine":
         stmt = stmt.where(Project.id.in_(mine))
     elif scope == "public":
         stmt = stmt.where(Project.visibility == "public")
+    elif scope == "pinned":
+        stmt = stmt.where(
+            Project.id.in_(pins), or_(Project.visibility == "public", Project.id.in_(mine))
+        )
     else:
         stmt = stmt.where(or_(Project.visibility == "public", Project.id.in_(mine)))
+    if archived == "active":
+        stmt = stmt.where(Project.archived_at.is_(None))
+    elif archived == "archived":
+        stmt = stmt.where(Project.archived_at.is_not(None))
     if page.q:
         like = f"%{page.q}%"
-        stmt = stmt.where(or_(Project.name.ilike(like), Project.description.ilike(like)))
+        stmt = stmt.where(
+            or_(Project.name.ilike(like), Project.description.ilike(like), Project.slug.ilike(like))
+        )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.scalars(
-        stmt.order_by(Project.updated_at.desc()).limit(page.limit).offset(page.offset)
-    )
+    order = [Project.updated_at.desc()]
+    if actor.user_id:
+        order.insert(0, case((Project.id.in_(pins), 0), else_=1))
+    rows = db.scalars(stmt.order_by(*order).limit(page.limit).offset(page.offset))
     return Page(items=[project_out(db, p, actor) for p in rows], total=total)
 
 
-@router.post("", response_model=ProjectOut, status_code=201)
+@router.post("", response_model=ProjectOutV2, status_code=201)
 def create_project(
     body: ProjectIn, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
-) -> ProjectOut:
+) -> ProjectOutV2:
     if body.slug:
         if db.scalar(select(Project.id).where(Project.slug == body.slug)) is not None:
             raise HTTPException(409, "This short name (slug) is already taken")
@@ -136,15 +206,15 @@ def create_project(
     return project_out(db, project, actor)
 
 
-@router.get("/{slug}", response_model=ProjectOut)
+@router.get("/{slug}", response_model=ProjectOutV2)
 def get_project(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
-) -> ProjectOut:
+) -> ProjectOutV2:
     project = require_project_role(db, slug, actor, "viewer", section="project")
     return project_out(db, project, actor)
 
 
-@router.patch("/{slug}", response_model=ProjectOut)
+@router.patch("/{slug}", response_model=ProjectOutV2)
 def update_project(
     slug: str,
     body: ProjectPatch,
@@ -206,20 +276,21 @@ def delete_project(
 # --------------------------------------------------------------------------- members
 
 
-@router.get("/{slug}/members", response_model=list[MemberOut])
+@router.get("/{slug}/members", response_model=list[MemberOutV2])
 def list_members(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
-) -> list[MemberOut]:
+) -> list[MemberOutV2]:
     project = require_project_role(db, slug, actor, "viewer", section="project")
-    # Emails are only for members; visitors of a public project see names and roles.
-    show_email = project_role(db, project, actor) is not None
+    # Emails are only for members; visitors of a public project and guests see names and roles.
+    role = project_role(db, project, actor)
+    show_email = role is not None and role != "guest"
     rows = db.scalars(
         select(Membership).join(User).where(Membership.project_id == project.id).order_by(User.name)
     )
     return [_member_out(m, show_email) for m in rows]
 
 
-def _set_archived(db: Session, slug: str, actor: Actor, archived: bool) -> ProjectOut:
+def _set_archived(db: Session, slug: str, actor: Actor, archived: bool) -> ProjectOutV2:
     project = require_project_role(db, slug, actor, "owner", section="project")
     if (project.archived_at is not None) != archived:
         project.archived_at = utcnow() if archived else None
@@ -245,7 +316,7 @@ def _set_archived(db: Session, slug: str, actor: Actor, archived: bool) -> Proje
     return project_out(db, project, actor)
 
 
-@router.post("/{slug}/archive", response_model=ProjectOut)
+@router.post("/{slug}/archive", response_model=ProjectOutV2)
 def archive_project(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> ProjectOut:
@@ -253,7 +324,7 @@ def archive_project(
     return _set_archived(db, slug, actor, True)
 
 
-@router.post("/{slug}/unarchive", response_model=ProjectOut)
+@router.post("/{slug}/unarchive", response_model=ProjectOutV2)
 def unarchive_project(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> ProjectOut:
@@ -271,12 +342,17 @@ def _owner_count(db: Session, project_id: str) -> int:
     )
 
 
-@router.post("/{slug}/members", response_model=MemberOut, status_code=201)
+@router.post("/{slug}/members", response_model=MemberOutV2, status_code=201)
 def add_member(
-    slug: str, body: MemberIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
-) -> MemberOut:
-    """Add an existing user by email (owner only)."""
+    slug: str,
+    body: MemberInV2,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> MemberOutV2:
+    """Add an existing user by email (owner only). Guests get `scopes` (sections, refs, and
+    "comment" to let them comment)."""
     project = require_project_role(db, slug, actor, "owner", section="project")
+    scopes = normalize_scopes(db, project, body.scopes) if body.role == "guest" else []
     user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
     if user is None:
         raise HTTPException(404, "No user with this email. Ask them to sign up first.")
@@ -284,7 +360,7 @@ def add_member(
         select(Membership).where(Membership.project_id == project.id, Membership.user_id == user.id)
     ):
         raise HTTPException(409, "This user is already a member")
-    m = Membership(project_id=project.id, user_id=user.id, role=body.role)
+    m = Membership(project_id=project.id, user_id=user.id, role=body.role, scopes=scopes)
     db.add(m)
     db.flush()
     record_event(
@@ -295,7 +371,7 @@ def add_member(
         "project",
         project.id,
         f"Added {user.name} as {body.role}",
-        {"user_id": user.id, "role": body.role},
+        {"user_id": user.id, "role": body.role, **({"scopes": scopes} if scopes else {})},
     )
     db.commit()
     db.refresh(m)
@@ -311,21 +387,23 @@ def _membership_or_404(db: Session, project_id: str, user_id: str) -> Membership
     return m
 
 
-@router.patch("/{slug}/members/{user_id}", response_model=MemberOut)
+@router.patch("/{slug}/members/{user_id}", response_model=MemberOutV2)
 def update_member(
     slug: str,
     user_id: str,
-    body: MemberPatch,
+    body: MemberPatchV2,
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
-) -> MemberOut:
+) -> MemberOutV2:
+    """Change a member's role and/or guest scopes (owner only)."""
     project = require_project_role(db, slug, actor, "owner", section="project")
     m = _membership_or_404(db, project.id, user_id)
-    if m.role == "owner" and body.role != "owner" and _owner_count(db, project.id) <= 1:
+    new_role = body.role or m.role
+    if m.role == "owner" and new_role != "owner" and _owner_count(db, project.id) <= 1:
         raise HTTPException(400, "A project needs at least one owner")
-    if m.role != body.role:
+    if m.role != new_role:
         old = m.role
-        m.role = body.role
+        m.role = new_role
         record_event(
             db,
             project.id,
@@ -333,11 +411,70 @@ def update_member(
             "member.role_changed",
             "project",
             project.id,
-            f"Changed {m.user.name} from {old} to {body.role}",
-            {"user_id": user_id, "from": old, "to": body.role},
+            f"Changed {m.user.name} from {old} to {new_role}",
+            {"user_id": user_id, "from": old, "to": new_role},
         )
+    if new_role != "guest":
+        if m.scopes:
+            m.scopes = []
+    elif body.scopes is not None:
+        scopes = normalize_scopes(db, project, body.scopes)
+        if scopes != list(m.scopes or []):
+            m.scopes = scopes
+            record_event(
+                db,
+                project.id,
+                actor,
+                "member.scopes_changed",
+                "project",
+                project.id,
+                f"Changed what {m.user.name} can see as a guest",
+                {"user_id": user_id, "scopes": scopes},
+            )
     db.commit()
     return _member_out(m)
+
+
+# --------------------------------------------------------------------------- pins
+
+
+class PinOut(BaseModel):
+    pinned: bool
+    pinned_at: datetime | None = None
+
+
+@router.put("/{slug}/pin", response_model=PinOut)
+def pin_project(
+    slug: str, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
+) -> PinOut:
+    """Pin (star) a project: it comes first in your project list. Only for you."""
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    row = db.scalar(
+        select(ProjectPin).where(
+            ProjectPin.user_id == actor.user_id, ProjectPin.project_id == project.id
+        )
+    )
+    if row is None:
+        row = ProjectPin(user_id=actor.user_id, project_id=project.id)
+        db.add(row)
+        db.commit()
+    return PinOut(pinned=True, pinned_at=row.created_at)
+
+
+@router.delete("/{slug}/pin", response_model=PinOut)
+def unpin_project(
+    slug: str, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
+) -> PinOut:
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    row = db.scalar(
+        select(ProjectPin).where(
+            ProjectPin.user_id == actor.user_id, ProjectPin.project_id == project.id
+        )
+    )
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return PinOut(pinned=False)
 
 
 @router.delete("/{slug}/members/{user_id}", status_code=204)

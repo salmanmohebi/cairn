@@ -2,13 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Bot, Inbox, LogOut, Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 import { api } from "@/api/client";
-import { useMe } from "@/api/core";
+import { useAuthOptions, useMe } from "@/api/core";
 import { Avatar } from "@/components/ActorBadge";
 import { ButtonLink } from "@/components/Button";
 import { Menu } from "@/components/Menu";
 
 export function UserMenu() {
   const { data } = useMe();
+  const signupOpen = useAuthOptions().data?.signup_open ?? false;
   const qc = useQueryClient();
   const navigate = useNavigate();
   const user = data?.user;
@@ -18,11 +19,13 @@ export function UserMenu() {
         <ButtonLink to="/login" variant="ghost" size="sm">
           Log in
         </ButtonLink>
-        <span className="hidden sm:block">
-          <ButtonLink to="/register" variant="primary" size="sm">
-            Sign up
-          </ButtonLink>
-        </span>
+        {signupOpen && (
+          <span className="hidden sm:block">
+            <ButtonLink to="/register" variant="primary" size="sm">
+              Sign up
+            </ButtonLink>
+          </span>
+        )}
       </div>
     );
   }

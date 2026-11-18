@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
@@ -25,7 +26,7 @@ from cairn.auth import (
 )
 from cairn.config import get_settings
 from cairn.db import SessionLocal, begin_write, get_db, utcnow, write_gate
-from cairn.models.core import ApiToken, User, UserSession
+from cairn.models.core import ApiToken, Project, User, UserSession
 from cairn.schemas.core import AgentRef, LoginIn, MeOut, MePatch, RegisterIn, UserOut
 
 router = APIRouter(tags=["auth"])
@@ -78,6 +79,13 @@ def _signup_check_in(db: Session, email: str) -> bool:
     return user_count == 0
 
 
+@router.get("/auth/options")
+def auth_options(db: Session = Depends(get_db)) -> dict[str, bool]:
+    """What the login page needs to know: can people sign up here (else: invite links only)."""
+    first = (db.scalar(select(func.count()).select_from(User)) or 0) == 0
+    return {"signup_open": bool(get_settings().allow_signup or first)}
+
+
 @router.post("/auth/register", response_model=MeOut, status_code=201)
 async def register(body: RegisterIn, response: Response) -> MeOut:
     """Create an account and log in. The first user becomes admin."""
@@ -87,6 +95,70 @@ async def register(body: RegisterIn, response: Response) -> MeOut:
     )
     async with write_gate():
         raw, me = await anyio.to_thread.run_sync(_create_account, body, password_hash)
+    set_session_cookie(response, raw)
+    return me
+
+
+# --------------------------------------------------------------------------- register with an invite
+
+
+class RegisterInviteIn(RegisterIn):
+    """Create an account with an invite link (module L). Works also when sign-up is off."""
+
+    token: str = Field(min_length=10, max_length=200)
+
+
+def _invite_check(body: RegisterInviteIn) -> None:
+    """Raise if this invite cannot make this account (read only)."""
+    from cairn.api.invites import invite_for_register
+
+    with SessionLocal() as db:
+        invite_for_register(db, body.token, body.email)
+        if db.scalar(select(User.id).where(User.email == body.email)) is not None:
+            raise HTTPException(
+                409, "An account with this email already exists. Log in, then open the link again."
+            )
+
+
+def _create_account_with_invite(
+    body: RegisterInviteIn, password_hash: str
+) -> tuple[str, MeOut, str]:
+    from cairn.api.invites import accept_invite, invite_for_register
+
+    with SessionLocal() as db:
+        begin_write(db)
+        inv = invite_for_register(db, body.token, body.email)
+        if db.scalar(select(User.id).where(User.email == body.email)) is not None:
+            raise HTTPException(409, "An account with this email already exists")
+        first = (db.scalar(select(func.count()).select_from(User)) or 0) == 0
+        user = User(
+            email=body.email, name=body.name.strip(), password_hash=password_hash, is_admin=first
+        )
+        db.add(user)
+        db.flush()
+        m, _already = accept_invite(db, inv, user)
+        project = db.get(Project, m.project_id)
+        slug = project.slug if project is not None else ""
+        raw = create_session(db, user)
+        db.commit()
+        return raw, _me(Actor(user=user, scopes=FULL_SCOPES)), slug
+
+
+@router.post("/auth/register-invite", response_model=MeOut, status_code=201)
+async def register_with_invite(body: RegisterInviteIn, response: Response) -> MeOut:
+    """Create an account with an invite token, join the project and log in.
+
+    Works even when CAIRN_ALLOW_SIGNUP is false: the invite is the permission. When the invite is
+    for one email, the account must use that email.
+    """
+    await anyio.to_thread.run_sync(_invite_check, body)  # fail fast, before hashing
+    password_hash = await anyio.to_thread.run_sync(
+        hash_password, body.password, limiter=hash_limiter()
+    )
+    async with write_gate():
+        raw, me, _slug = await anyio.to_thread.run_sync(
+            _create_account_with_invite, body, password_hash
+        )
     set_session_cookie(response, raw)
     return me
 

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api } from "@/api/client";
-import { qk, type Me } from "@/api/core";
+import { qk, useAuthOptions, type Me } from "@/api/core";
 import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
@@ -15,6 +15,7 @@ export function safeNext(next: string | null): string {
 
 export default function LoginPage() {
   const [params] = useSearchParams();
+  const signupOpen = useAuthOptions().data?.signup_open ?? true;
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
@@ -53,10 +54,16 @@ export default function LoginPage() {
         </Button>
       </form>
       <p className="mt-4 text-center text-sm text-muted">
-        No account yet?{" "}
-        <Link to={`/register${params.get("next") ? `?next=${encodeURIComponent(params.get("next")!)}` : ""}`} className="font-medium text-accent hover:underline">
-          Sign up
-        </Link>
+        {signupOpen ? (
+          <>
+            No account yet?{" "}
+            <Link to={`/register${params.get("next") ? `?next=${encodeURIComponent(params.get("next")!)}` : ""}`} className="font-medium text-accent hover:underline">
+              Sign up
+            </Link>
+          </>
+        ) : (
+          <>Have an invite link? Open it to join.</>
+        )}
         {" · "}
         <Link to="/explore" className="hover:text-fg">
           Explore public projects

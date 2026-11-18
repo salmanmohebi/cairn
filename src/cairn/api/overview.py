@@ -34,7 +34,7 @@ from cairn.models.lit import Paper, Suggestion
 from cairn.models.log import Finding, Run, Step
 from cairn.models.talk import Thread
 from cairn.models.tasks import Decision, Task
-from cairn.permissions import require_project_role
+from cairn.permissions import require_project_role, visibility_for
 from cairn.schemas.core import ActorOut
 
 router = APIRouter(tags=["overview"])
@@ -484,6 +484,9 @@ def get_overview(
     """Project dashboard: start here, progress by stage, issues, tasks, latest work, who is active."""
     project = require_project_role(db, slug, actor, "viewer", section="home")
     last_event_at = db.scalar(select(func.max(Event.ts)).where(Event.project_id == project.id))
+    vis = visibility_for(db, project, actor)
+    if not vis.full:
+        return _guest_overview(db, project, vis, active_minutes, limit, last_event_at)
     return OverviewOut(
         project_id=project.id,
         slug=project.slug,
@@ -500,3 +503,61 @@ def get_overview(
         last_event_at=_aware(last_event_at) if last_event_at else None,
         generated_at=utcnow(),
     )
+
+
+def _guest_overview(
+    db: Session,
+    project: Project,
+    vis: Any,
+    active_minutes: int,
+    limit: int,
+    last_event_at: datetime | None,
+) -> OverviewOut:
+    """The overview for a guest (module L): only the blocks of sections they may see in full.
+    Counts and stage progress are hidden; "active now" is left out."""
+    issues = _issues(db, project, limit)
+    if not vis.section("issues"):
+        issues = IssuesBlock.model_validate(
+            {**issues.model_dump(), **_empty_like(issues.model_dump())}
+        )
+    tasks = _tasks(db, project, limit)
+    if not vis.section("tasks"):
+        tasks = TasksBlock.model_validate({**tasks.model_dump(), **_empty_like(tasks.model_dump())})
+    suggestions = _suggestions(db, project, limit)
+    if not vis.section("literature"):
+        suggestions = SuggestionsBlock(pending_total=0, items=[])
+    counts = _counts(db, project.id)
+    counts = Counts.model_validate(_empty_like(counts.model_dump()))
+    return OverviewOut(
+        project_id=project.id,
+        slug=project.slug,
+        start_here=project.start_here or "",
+        counts=counts,
+        stages=[],
+        issues=issues,
+        tasks=tasks,
+        latest_steps=_steps(db, project, limit) if vis.section("steps") else [],
+        recent_decisions=_decisions(db, project, limit) if vis.section("decisions") else [],
+        suggestions=suggestions,
+        active_now=[],
+        active_minutes=active_minutes,
+        last_event_at=None,
+        generated_at=utcnow(),
+    )
+
+
+def _empty_like(data: dict[str, Any]) -> dict[str, Any]:
+    """Zero every number, empty every list and dict (same shape)."""
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(v, bool):
+            out[k] = v
+        elif isinstance(v, int | float):
+            out[k] = 0
+        elif isinstance(v, list):
+            out[k] = []
+        elif isinstance(v, dict):
+            out[k] = _empty_like(v)
+        else:
+            out[k] = v
+    return out

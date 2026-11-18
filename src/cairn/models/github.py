@@ -78,6 +78,11 @@ class GhItem(IdTimestampMixin, Base):
         """The key used in refs and links: "<owner>/<name>#<number>"."""
         return f"{self.repo.owner}/{self.repo.name}#{self.number}"
 
+    @property
+    def status(self) -> str:
+        """Same as `state`; lets the entity resolver show open/closed/merged like other types."""
+        return self.state
+
 
 class GhCommit(IdTimestampMixin, Base):
     """A cached commit on the default branch of a connected repo (last 100)."""

@@ -1,15 +1,17 @@
 /**
  * All steps of a project as a list, with filters (module B). The quick way to see what was tried,
  * and above all what failed or was abandoned, so nobody repeats it.
+ * v2 (module M): editors can select steps and put them in a story chapter.
  */
 import clsx from "clsx";
-import { Bot, Clock, Footprints, Plus, Search, Terminal, Users } from "lucide-react";
+import { Bot, Footprints, FolderInput, Plus, Search, Terminal, Users, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { STAGES, useCanWrite, useProjectSlug, type Stage } from "@/api/core";
 import { STEP_STATUSES, useSteps, type Step } from "@/api/log";
-import { ActorBadge, Button, ButtonLink, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import { ChapterPickerModal } from "@/pages/story/ChapterForms";
 import { FilterSelect, formatDuration } from "./shared";
 
 const PAGE = 50;
@@ -33,6 +35,8 @@ export default function StepsPage() {
   const q = params.get("q") ?? "";
   const [limit, setLimit] = useState(PAGE);
   const qTimer = useRef<number | undefined>(undefined);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [picking, setPicking] = useState(false);
 
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -40,14 +44,47 @@ export default function StepsPage() {
     else next.delete(key);
     setParams(next, { replace: true });
     setLimit(PAGE);
+    setSelected(new Set());
   };
 
   const { data, isLoading, error, isFetching } = useSteps(slug, { status, stage, actor_kind: who, source, q, limit });
   const steps = data?.items ?? [];
   const filtered = !!(status || stage || who || source || q);
   const logStep = () => openLogStep({ stage: (stage || undefined) as Stage | undefined });
+  const toggle = (id: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const allOn = steps.length > 0 && steps.every((s) => selected.has(s.id));
+  const selectColumn: Column<Step> = {
+    key: "select",
+    className: "w-8 pr-0",
+    header: (
+      <input
+        type="checkbox"
+        className="h-3.5 w-3.5 accent-[var(--c-accent)]"
+        checked={allOn}
+        onChange={() => setSelected(allOn ? new Set() : new Set(steps.map((s) => s.id)))}
+        aria-label="Select all shown steps"
+      />
+    ),
+    render: (s) => (
+      <input
+        type="checkbox"
+        className="mt-0.5 h-3.5 w-3.5 accent-[var(--c-accent)]"
+        checked={selected.has(s.id)}
+        onClick={(e) => e.stopPropagation()}
+        onChange={() => toggle(s.id)}
+        aria-label={`Select step ${s.title}`}
+      />
+    ),
+  };
 
   const columns: Column<Step>[] = [
+    ...(canWrite ? [selectColumn] : []),
     {
       key: "title",
       header: "Step",
@@ -118,9 +155,6 @@ export default function StepsPage() {
         description="What was done, why and how, by people and agents. Check here before you start something: maybe it was tried already."
         actions={
           <>
-            <ButtonLink to={`/p/${slug}/timeline`} icon={<Clock size={15} />}>
-              Timeline
-            </ButtonLink>
             {canWrite && (
               <Button variant="primary" icon={<Plus size={15} />} onClick={logStep}>
                 Log a step
@@ -223,6 +257,19 @@ export default function StepsPage() {
         )
       ) : (
         <div className={clsx("rounded-lg border border-line bg-surface", isFetching && "opacity-80")}>
+          {canWrite && selected.size > 0 && (
+            <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-t-lg border-b border-line bg-accent-soft px-3 py-2 text-sm">
+              <span className="font-medium text-fg">
+                {selected.size} {selected.size === 1 ? "step" : "steps"} selected
+              </span>
+              <Button size="sm" variant="primary" icon={<FolderInput size={13} />} onClick={() => setPicking(true)}>
+                Add to chapter
+              </Button>
+              <Button size="sm" variant="ghost" icon={<X size={13} />} onClick={() => setSelected(new Set())}>
+                Clear
+              </Button>
+            </div>
+          )}
           <Table columns={columns} rows={steps} rowKey={(s) => s.id} onRowClick={(s) => navigate(`/p/${slug}/steps/${s.id}`)} />
           {data && data.total > steps.length && (
             <div className="border-t border-line p-2 text-center">
@@ -233,6 +280,14 @@ export default function StepsPage() {
           )}
         </div>
       )}
+      <ChapterPickerModal
+        projectSlug={slug}
+        open={picking}
+        onClose={() => setPicking(false)}
+        refs={[...selected].map((id) => `step:${id}`)}
+        defaultStage={stage || steps.find((s) => selected.has(s.id))?.stage}
+        onDone={() => setSelected(new Set())}
+      />
     </div>
   );
 }

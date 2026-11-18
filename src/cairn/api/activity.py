@@ -38,7 +38,14 @@ from cairn.db import SessionLocal, utcnow
 from cairn.enums import STAGES, StepStatus
 from cairn.models.core import ApiToken, Event, Membership, Project
 from cairn.models.log import Step
-from cairn.permissions import ProjectContext, project_dep
+from cairn.permissions import (
+    GuestScope,
+    ProjectContext,
+    Visibility,
+    guest_scope,
+    project_dep,
+    visibility_for,
+)
 from cairn.schemas.core import ActorOut, EntityInfoOut, EventOut
 from cairn.schemas.log import (
     ActiveActor,
@@ -205,6 +212,10 @@ def timeline(
             )
         steps = list(db.scalars(st.order_by(when.desc(), Step.id.desc()).limit(limit + 1)))
 
+    vis = visibility_for(db, project, ctx.actor)
+    if not vis.full:  # guests (module L): only what they may see
+        events = [e for e in events if vis.event(e)]
+        steps = [s for s in steps if vis.allows("step", s.id)]
     merged: list[tuple[datetime, int, Any]] = [(e.ts, 0, e) for e in events]
     merged += [(_step_when(s), 1, s) for s in steps]
     merged.sort(key=lambda t: (t[0], -t[1]), reverse=True)
@@ -285,6 +296,15 @@ def lifecycle(
         st = st.where(Step.created_by_agent_id.is_(None))
     ev_rows = db.execute(ev.order_by(Event.ts.desc()).limit(MAX_LIFECYCLE_ROWS)).all()
     steps = list(db.scalars(st.limit(MAX_LIFECYCLE_ROWS)))
+    vis = visibility_for(db, project, ctx.actor)
+    if not vis.full:  # guests (module L): count only what they may see
+        guest_ev = ev.add_columns(Event.entity_type, Event.entity_id)
+        ev_rows = [
+            (r[0], r[1])
+            for r in db.execute(guest_ev.order_by(Event.ts.desc()).limit(MAX_LIFECYCLE_ROWS))
+            if r[2] != "project" and vis.allows(r[2], r[3])
+        ]
+        steps = [s for s in steps if vis.allows("step", s.id)]
 
     points: list[tuple[str, datetime]] = [(s, ts) for ts, s in ev_rows if s in STAGES]
     points += [(s.stage, _step_when(s)) for s in steps if s.stage in STAGES]
@@ -376,7 +396,12 @@ def activity(
         stmt = stmt.where(Event.actor_agent_id.is_not(None))
     elif actor_kind == "user":
         stmt = stmt.where(Event.actor_agent_id.is_(None))
-    events = list(db.scalars(stmt.order_by(Event.seq.desc()).limit(limit)))
+    vis = visibility_for(db, project, ctx.actor)
+    if vis.full:
+        events = list(db.scalars(stmt.order_by(Event.seq.desc()).limit(limit)))
+    else:  # guests (module L): only events about what they may see
+        scan = db.scalars(stmt.order_by(Event.seq.desc()).limit(GUEST_SCAN))
+        events = [e for e in scan if vis.event(e)][:limit]
     last_seq = db.scalar(select(func.max(Event.seq)).where(Event.project_id == project.id)) or 0
 
     window = list(
@@ -390,6 +415,8 @@ def activity(
         )
     )
     active: dict[tuple[str | None, str | None], ActiveActor] = {}
+    if not vis.full:
+        window = [e for e in window if vis.event(e)]
     for e in window:
         if e.actor_user_id is None and e.actor_agent_id is None:
             continue
@@ -436,8 +463,14 @@ def _still_allowed(project_id: str, user_id: str | None, token_id: str | None) -
         )
 
 
-def _poll(project_id: str, after_seq: int, limit: int = 100) -> tuple[list[dict[str, Any]], int]:
-    """New events after `after_seq` as JSON-ready dicts (with entity info), and the new last seq."""
+GUEST_SCAN = 2000  # guests: events looked at per request (filtered in Python)
+
+
+def _poll(
+    project_id: str, after_seq: int, limit: int = 100, scope: GuestScope | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """New events after `after_seq` as JSON-ready dicts (with entity info), and the new last seq.
+    `scope`: a guest's scope (module L); only events about what they may see are sent."""
     with SessionLocal() as db:
         project = db.get(Project, project_id)
         if project is None:
@@ -452,8 +485,12 @@ def _poll(project_id: str, after_seq: int, limit: int = 100) -> tuple[list[dict[
         )
         if not events:
             return [], after_seq
+        last = events[-1].seq
+        if scope is not None:
+            vis = Visibility(db, project, scope)
+            events = [e for e in events if vis.event(e)]
         items = activity_items(db, project, events)
-        return [i.model_dump(mode="json") for i in items], events[-1].seq
+        return [i.model_dump(mode="json") for i in items], last
 
 
 def _sse(
@@ -495,6 +532,7 @@ async def activity_stream(
         start = db.scalar(select(func.max(Event.seq)).where(Event.project_id == project.id)) or 0
     project_id, user_id = project.id, actor.user_id
     token_id = actor.token.id if actor.token is not None else None
+    scope = guest_scope(db, project, actor)  # guests: filter the stream (module L)
     db.close()  # do not hold the request session open while streaming
 
     async def gen() -> AsyncIterator[str]:
@@ -514,7 +552,7 @@ async def activity_stream(
                 if not await run_in_threadpool(_still_allowed, project_id, user_id, token_id):
                     yield _sse({"reason": "forbidden"}, event="bye")
                     return
-            items, new_seq = await run_in_threadpool(_poll, project_id, seq)
+            items, new_seq = await run_in_threadpool(_poll, project_id, seq, 100, scope)
             for item in items:
                 yield _sse(item, event="event", id=item["event"]["seq"])
             seq = new_seq

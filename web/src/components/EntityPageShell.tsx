@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { OpenFileLink } from "@/pages/files/OpenFileLink";
 import { DiscussionsAbout } from "@/pages/talk/DiscussionsAbout";
 import { AttachmentUploader } from "./AttachmentUploader";
 import { CommentsPanel } from "./CommentsPanel";
@@ -40,7 +41,7 @@ export type EntityPageShellProps = {
 /**
  * Standard layout for every entity page:
  *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Create GitHub issue (K))
- *   main column | side column: Follow, Reactions, your `side`, v2 slots (story chapter (M),
+ *   main column | side column: your `side`, v2 slots ("Open file" (S), story chapter (M),
  *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
  *   comments below the main column.
  */
@@ -91,6 +92,7 @@ export function EntityPageShell({
         </div>
         <aside className="min-w-0 space-y-6 lg:border-l lg:border-line lg:pl-6">
           {side}
+          <OpenFileLink {...target} />
           <ChapterChip {...target} />
           <GitHubChips {...target} />
           {showAttachments && <AttachmentUploader {...target} />}

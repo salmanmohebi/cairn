@@ -76,9 +76,6 @@ export default function DatasetsPage() {
             <ButtonLink to={`/p/${slug}/locations`} icon={<MapPin size={15} />}>
               Locations
             </ButtonLink>
-            <ButtonLink to={`/p/${slug}/issues`} icon={<Bug size={15} />}>
-              Issues
-            </ButtonLink>
             {canWrite && (
               <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
                 Add dataset

@@ -17,7 +17,6 @@ import { Select } from "@/components/Select";
 import { PageSpinner, Spinner } from "@/components/Spinner";
 import { TimeAgo } from "@/components/TimeAgo";
 import { ThreadStatusBadge, useTalkPerms } from "@/pages/talk/shared";
-import { HomeTabs } from "@/pages/overview/HomeTabs";
 import { Composer } from "./Composer";
 import { FEED_META, FeedCard } from "./FeedCard";
 
@@ -70,7 +69,6 @@ export default function HomeFeedPage() {
           <FollowButton projectSlug={slug} />
         }
       />
-      <HomeTabs projectSlug={slug} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0 space-y-4">
           {(perms.canTalk || perms.isEditor) && <Composer slug={slug} canEdit={perms.isEditor} canTalk={perms.canTalk} />}

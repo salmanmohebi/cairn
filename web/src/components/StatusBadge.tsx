@@ -19,6 +19,9 @@ const statusTone: Record<string, BadgeTone> = {
   raw: "neutral", discussing: "info", testing: "warn", validated: "ok", parked: "neutral",
   // boards, threads
   voting: "violet", answered: "ok", resolved: "ok",
+  // v2: submissions and review points (O), GitHub items (K)
+  drafting: "neutral", submitted: "info", under_review: "violet", rebuttal: "warn", withdrawn: "neutral",
+  camera_ready: "accent", drafted: "info", wont_address: "neutral", merged: "violet",
   // severity / priority
   low: "neutral", normal: "neutral", medium: "info", high: "warn", critical: "danger",
 };

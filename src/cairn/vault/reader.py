@@ -1,0 +1,1522 @@
+"""Read path of project folders (SPEC-V2 S.3): files -> DB.
+
+- `ingest_path(db, project, path)`: one changed / new / deleted file (the watcher, the Files
+  editor, tests). Records `<type>.edited_in_file` (or created_in_file / deleted_in_file) with the
+  system actor; never writes the file back (ids of hand-made files are written later, when
+  Cairn next writes that file). A bad file goes to Vault health (`vault_problems`).
+- `rebuild_project(db, project_dir)`: parse every file and make the project-content tables and
+  the search index match the folder. Events come from `.cairn/events.jsonl` (the hash chain is
+  checked; breaks are reported, never rewritten). Instance tables are not touched.
+- `export_project(db, project)`: write every file from the DB (idempotent).
+- `export_missing()`: export each project that has no folder yet (app startup).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import and_, delete, or_, select
+from sqlalchemy.orm import Session
+
+from cairn.vault import context as vctx
+from cairn.vault import engine, registry
+from cairn.vault.fmt import (
+    VaultParseError,
+    parse_datetime,
+    parse_file,
+    sha256_bytes,
+    split_front_matter,
+)
+
+log = logging.getLogger(__name__)
+
+TEXT_SUFFIXES = (".md", ".markdown", ".txt", ".yaml", ".yml", ".canvas", ".json", ".jsonl", ".csv")
+_SYSTEM_FILES = {engine.README, engine.GITIGNORE, "project.md"}
+
+
+# --------------------------------------------------------------------------- path helpers
+
+
+def walk(pdir: Path) -> list[str]:
+    """All files of a project folder (POSIX paths), without ignored folders and temp files."""
+    out: list[str] = []
+    for root, dirs, files in os.walk(pdir):
+        dirs[:] = sorted(d for d in dirs if d not in engine.IGNORED_DIRS and not d.startswith("."))
+        rel_root = Path(root).relative_to(pdir)
+        for f in sorted(files):
+            if f.startswith(".cairn-") or f == ".DS_Store":
+                continue
+            rel = (rel_root / f).as_posix()
+            out.append(rel[2:] if rel.startswith("./") else rel)
+    return out
+
+
+def ignored(path: str) -> bool:
+    parts = path.split("/")
+    return any(
+        p in engine.IGNORED_DIRS or (p.startswith(".") and p != ".") for p in parts[:-1]
+    ) or parts[-1].startswith(".")
+
+
+def kind_of(path: str) -> tuple[str, Any]:
+    """("project" | "radar" | "comments" | "canvas" | "entity" | "attachment" | "readme" |
+    "free" | "other", serializer or None)."""
+    from cairn.vault.serializers_v1 import RADAR_PATH
+
+    if path == "project.md":
+        return "project", None
+    if path == engine.README:
+        return "readme", None
+    if path == RADAR_PATH:
+        return "radar", None
+    if path.startswith("comments/"):
+        return ("comments", None) if path.endswith(".md") else ("other", None)
+    if path.startswith("attachments/"):
+        return "attachment", None
+    if path.endswith(".canvas"):
+        ser = registry.serializer_for_path(path)
+        return (
+            ("canvas", ser) if ser is not None and ser.entity_type == "board" else ("other", None)
+        )
+    if path.endswith(".md"):
+        ser = registry.serializer_for_path(path)
+        if ser is not None:
+            return "entity", ser
+        return "free", None
+    return "other", None
+
+
+# --------------------------------------------------------------------------- problems
+
+
+def set_problem(db: Session, project: Any, path: str, error: str) -> None:
+    from cairn.models import VaultProblem
+
+    row = db.scalar(
+        select(VaultProblem).where(VaultProblem.project_id == project.id, VaultProblem.path == path)
+    )
+    if row is None:
+        row = VaultProblem(project_id=project.id, path=path)
+        db.add(row)
+    row.error = error[:2000]
+    row.seen_at = datetime.now(UTC)
+
+
+def clear_problem(db: Session, project: Any, path: str) -> None:
+    from cairn.models import VaultProblem
+
+    db.execute(
+        delete(VaultProblem).where(VaultProblem.project_id == project.id, VaultProblem.path == path)
+    )
+
+
+def _line_of(text: str, key: str | None) -> int | None:
+    if not key:
+        return None
+    for i, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+        if re.match(rf"^{re.escape(key)}\s*:", line):
+            return i
+        if i > 400:
+            break
+    return None
+
+
+def describe(problems: list[tuple[str | None, str]], text: str) -> str:
+    parts = []
+    for key, msg in problems:
+        line = _line_of(text, key)
+        parts.append(f"{msg} (line {line})" if line else msg)
+    return "This file has a problem: " + "; ".join(parts)
+
+
+# --------------------------------------------------------------------------- applying one entity
+
+
+def _columns(model: Any) -> dict[str, Any]:
+    return {c.key: c for c in model.__mapper__.column_attrs}
+
+
+_SKIP_COLS = {"project_id", "updated_at"}
+
+
+def _fk_target(model: Any, col: str) -> Any:
+    column = model.__table__.columns.get(col)
+    if column is None or not column.foreign_keys:
+        return None
+    fk = next(iter(column.foreign_keys))
+    table = fk.column.table
+    for mapper in model.registry.mappers:
+        if mapper.local_table is table:
+            return mapper.class_
+    return None
+
+
+def set_values(
+    db: Session, row: Any, values: dict[str, Any], deferred: list | None, problems: list
+) -> None:
+    """Set column values on a row; foreign keys are checked (a missing target -> None + a
+    problem). In a rebuild (`deferred` is a list) foreign keys to content rows are set at the
+    end, when every row exists."""
+    model = type(row)
+    cols = _columns(model)
+    for key, value in values.items():
+        if key not in cols or key in _SKIP_COLS or key == "id":
+            continue
+        target = _fk_target(model, key) if value else None
+        if target is not None:
+            if deferred is not None and target.__tablename__ not in ("users", "agents", "projects"):
+                deferred.append((row, key, value, target))
+                if getattr(row, key) is not None and db.get(target, getattr(row, key)) is None:
+                    setattr(row, key, None)
+                continue
+            if db.get(target, value) is None:
+                problems.append((None, f"{key} points to something that does not exist"))
+                value = None
+        if getattr(row, key) != value:
+            setattr(row, key, value)
+
+
+def _desired_links(
+    db: Session, project: Any, raw: Any, problems: list
+) -> set[tuple[str, str, str, str]]:
+    """{(rel, dst_type, dst_id, note)} from {rel: [wikilinks]}."""
+    from cairn.enums import RELS
+
+    out: set[tuple[str, str, str, str]] = set()
+    if not isinstance(raw, dict):
+        return out
+    for rel, items in raw.items():
+        if rel not in RELS:
+            continue
+        if not isinstance(items, list):
+            items = [items]
+        for item in items:
+            target, rest = vctx.split_link(item)
+            hit = vctx.parse_ref(db, project.id, item)
+            if hit is None:
+                problems.append((rel, f"{rel} {item} points to nothing (broken link)"))
+                continue
+            note = rest[1:] if rest.startswith(" ") else rest
+            if rel == "mentions" and rest == "":
+                note = "wikilink"
+            out.add((rel, hit[0], hit[1], note))
+    return out
+
+
+def sync_links(
+    db: Session, project: Any, src: tuple[str, str], desired: set[tuple[str, str, str, str]]
+) -> None:
+    from cairn.models import Link
+
+    existing = list(db.scalars(select(Link).where(Link.src_type == src[0], Link.src_id == src[1])))
+    have = {(link.rel, link.dst_type, link.dst_id): link for link in existing}
+    want = {(r, t, i): note for r, t, i, note in desired if (t, i) != src}
+    for key, link in have.items():
+        if key not in want:
+            db.delete(link)
+        elif link.note != want[key]:
+            link.note = want[key]
+    for key, note in want.items():
+        if key not in have:
+            db.add(
+                __import__("cairn.models", fromlist=["Link"]).Link(
+                    project_id=project.id,
+                    src_type=src[0],
+                    src_id=src[1],
+                    rel=key[0],
+                    dst_type=key[1],
+                    dst_id=key[2],
+                    note=note,
+                )
+            )
+
+
+def sync_reactions(
+    db: Session, project: Any, target: tuple[str, str], raw: Any, problems: list
+) -> None:
+    from cairn.enums import REACTION_KINDS
+    from cairn.models import Reaction
+
+    want: set[tuple[str, str, str | None]] = set()
+    if isinstance(raw, dict):
+        for kind, people in raw.items():
+            if kind not in REACTION_KINDS:
+                problems.append(
+                    (
+                        "reactions",
+                        f"reaction '{kind}' is unknown — use one of: {', '.join(REACTION_KINDS)}",
+                    )
+                )
+                continue
+            for who in people if isinstance(people, list) else [people]:
+                uid, aid = vctx.parse_person(db, project.id, who)
+                if uid is None:
+                    problems.append(
+                        ("reactions", f"reaction by '{who}': not a member of this project")
+                    )
+                    continue
+                want.add((kind, uid, aid))
+    existing = list(
+        db.scalars(
+            select(Reaction).where(
+                Reaction.target_type == target[0], Reaction.target_id == target[1]
+            )
+        )
+    )
+    have = {(r.kind, r.user_id, r.agent_id): r for r in existing}
+    for key, r in have.items():
+        if key not in want:
+            db.delete(r)
+    for key in want:
+        if key not in have:
+            db.add(
+                Reaction(
+                    project_id=project.id,
+                    target_type=target[0],
+                    target_id=target[1],
+                    kind=key[0],
+                    user_id=key[1],
+                    agent_id=key[2],
+                )
+            )
+
+
+def sync_attachments(
+    db: Session, project: Any, owner: tuple[str, str], raw: Any, pdir: Path, problems: list
+) -> set[str]:
+    """Update captions; in a rebuild, add rows (and stored bytes) for attachments that exist in
+    the folder but not in the DB. Returns the attachment ids listed in the file."""
+    from cairn import attachments as atts
+    from cairn.models import Attachment
+
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return seen
+    for e in raw:
+        if not isinstance(e, dict) or not e.get("id"):
+            continue
+        aid = str(e["id"])
+        seen.add(aid)
+        target = owner
+        if e.get("on"):
+            t, _, i = str(e["on"]).partition(":")
+            target = (t, i)
+        row = db.get(Attachment, aid)
+        if row is None:
+            rel = str(e.get("file") or "")
+            src = pdir / rel
+            if not rel.startswith("attachments/") or not src.is_file():
+                problems.append(("attachments", f"attachment file {rel} is missing"))
+                continue
+            data = src.read_bytes()
+            sha = sha256_bytes(data)
+            suffix = Path(str(e.get("name") or rel)).suffix.lower()
+            storage = Path(project.id) / sha[:2] / f"{aid}{suffix}"
+            dest = atts.storage_root() / storage
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                dest.write_bytes(data)
+            uid, agent = vctx.parse_person(db, project.id, e.get("by"))
+            row = Attachment(
+                id=aid,
+                project_id=project.id,
+                target_type=target[0],
+                target_id=target[1],
+                filename=str(e.get("name") or Path(rel).name),
+                content_type=str(e.get("type") or "application/octet-stream"),
+                size_bytes=len(data),
+                sha256=sha,
+                storage_path=storage.as_posix(),
+                caption=str(e.get("caption") or ""),
+                created_by_user_id=uid,
+                created_by_agent_id=agent,
+            )
+            try:
+                created = parse_datetime(e.get("created"))
+            except ValueError:
+                created = None
+            if created:
+                row.created_at = created
+            db.add(row)
+            continue
+        caption = str(e.get("caption") or "")
+        if row.caption != caption:
+            row.caption = caption
+        if not atts.file_path(row).exists():
+            src = pdir / str(e.get("file") or "")
+            if src.is_file():
+                dest = atts.file_path(row)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(src.read_bytes())
+    return seen
+
+
+def apply_entity(
+    db: Session,
+    project: Any,
+    ser: registry.Serializer,
+    path: str,
+    fm: dict[str, Any],
+    body: str,
+    *,
+    deferred: list | None = None,
+) -> tuple[Any, list[tuple[str | None, str]], bool]:
+    """Create or update the entity of one file. Returns (row, problems, created).
+    Raises ValueError (FileProblem, VaultParseError) when the file cannot be used."""
+    from cairn.db import next_number
+    from cairn.vault.serializers_v1 import PROBLEMS
+
+    db.info["cairn_vault_current_path"] = path
+    db.info["cairn_vault_current_dir"] = str(engine.project_dir(project.slug))
+    db.info.pop(engine.CHILD_SOCIAL_KEY, None)
+    try:
+        values = ser.from_file(db, project, fm, body)
+    finally:
+        db.info.pop("cairn_vault_current_path", None)
+    values = dict(values or {})
+    problems: list[tuple[str | None, str]] = list(values.pop(PROBLEMS, []) or [])
+    child_key = ser.options.get("children")
+    payload = values.pop(child_key, None) if child_key else None
+    model = ser.model
+    # which row?
+    row = None
+    ref = vctx.ref_of_path(db, project.id, path)
+    if ref and ref[0] == ser.entity_type and ref[1]:
+        row = db.get(model, ref[1])
+    fid = str(values.get("id") or fm.get("id") or "").strip() or None
+    if row is not None and fid and fid != row.id:
+        problems.append(
+            ("id", f"id {fid} does not match this file's item; the id was kept as {row.id}")
+        )
+    if row is None and fid:
+        cand = db.get(model, fid)
+        if cand is not None and cand.project_id == project.id:
+            other = vctx.path_of(db, project.id, ser.entity_type, fid)
+            pdir = engine.project_dir(project.slug)
+            if other is not None and other != path and (pdir / other).exists():
+                problems.append(
+                    ("id", "this file is a copy of another item's file; it got a new id")
+                )
+                fid = None
+            else:
+                row = cand  # moved or renamed in Obsidian: the same item
+        elif cand is not None:
+            fid = None
+    created = row is None
+    if row is None:
+        row = model(project_id=project.id)
+        if fid:
+            row.id = fid
+    # standard keys
+    if "created_at" not in values and "created" in fm and hasattr(row, "created_at"):
+        try:
+            dt = parse_datetime(fm.get("created"))
+        except ValueError:
+            problems.append(("created", f"created '{fm.get('created')}' is not a date"))
+            dt = None
+        if dt is not None:
+            values["created_at"] = dt
+    if hasattr(row, "created_by_user_id") and "created_by_user_id" not in values:
+        if "created_by" in fm:
+            uid, aid = vctx.parse_person(db, project.id, fm.get("created_by"))
+            values["created_by_user_id"] = uid
+            values["created_by_agent_id"] = aid
+        elif created:
+            values["created_by_user_id"] = None
+    set_values(db, row, values, deferred, problems)
+    if ser.options.get("numbered") and hasattr(row, "number"):
+        num = getattr(row, "number", None)
+        clash = None
+        if num is not None:
+            clash = (
+                db.scalar(
+                    select(model.id).where(
+                        model.project_id == project.id, model.number == num, model.id != row.id
+                    )
+                )
+                if row.id
+                else db.scalar(
+                    select(model.id).where(model.project_id == project.id, model.number == num)
+                )
+            )
+        if num is None or clash is not None:
+            if clash is not None:
+                problems.append(
+                    ("number", f"number {num} is already used; this item got a new number")
+                )
+            row.number = next_number(db, model, project.id)
+    if created:
+        db.add(row)
+    db.flush()
+    if payload is not None and ser.options.get("apply"):
+        ser.options["apply"](db, project, row, payload)
+    # links, reactions, attachments of the entity and of its children
+    from cairn.enums import RELS
+
+    link_raw = {rel: fm[rel] for rel in RELS if rel in fm}
+    sync_links(
+        db, project, (ser.entity_type, row.id), _desired_links(db, project, link_raw, problems)
+    )
+    sync_reactions(db, project, (ser.entity_type, row.id), fm.get("reactions"), problems)
+    for (ct, cid), (links, reactions) in (db.info.pop(engine.CHILD_SOCIAL_KEY, None) or {}).items():
+        sync_links(db, project, (ct, cid), _desired_links(db, project, links or {}, problems))
+        sync_reactions(db, project, (ct, cid), reactions or {}, problems)
+    sync_attachments(
+        db,
+        project,
+        (ser.entity_type, row.id),
+        fm.get("attachments"),
+        engine.project_dir(project.slug),
+        problems,
+    )
+    db.flush()
+    return row, problems, created
+
+
+def sync_text_mentions(db: Session, project: Any, etype: str, row: Any) -> None:
+    """A person may add [[wikilinks]] in an editor: make the `mentions` links follow the text
+    (like the API does). Discussions: each post."""
+    from cairn.models import Post
+    from cairn.vault.serializers_v1 import MENTION_FIELDS
+    from cairn.wikilinks import sync_mentions
+
+    targets: list[tuple[str, Any]] = []
+    if etype in MENTION_FIELDS:
+        targets.append((etype, row))
+    if etype == "thread":
+        targets += [("post", p) for p in db.scalars(select(Post).where(Post.thread_id == row.id))]
+    for t, r in targets:
+        texts = [getattr(r, f, "") or "" for f in MENTION_FIELDS[t]]
+        try:
+            with db.begin_nested():
+                sync_mentions(db, project.id, None, (t, r.id), *texts)
+        except Exception:  # noqa: BLE001 - mentions are a convenience
+            log.exception("vault: could not sync mentions of %s", t)
+
+
+def index_row(db: Session, project: Any, ser: registry.Serializer, row: Any) -> None:
+    from cairn.entities import entity_title
+    from cairn.search import index_entity
+
+    search = ser.options.get("search")
+    if search is not None:
+        title, body = search(row)
+    else:
+        title = entity_title(ser.entity_type, row)
+        body = ""
+        for col in ("body", "summary", "why", "notes", "description", "intent", "prompt"):
+            if isinstance(getattr(row, col, None), str):
+                body = getattr(row, col)
+                break
+    index_entity(db, project.id, ser.entity_type, row.id, title or "", body or "")
+
+
+def _event(
+    db: Session, project: Any, kind: str, etype: str, eid: str, summary: str, payload: dict
+) -> None:
+    from cairn.events import record_event
+
+    # the person who saved the file in the Files editor, else the system actor ("files")
+    record_event(
+        db, project.id, db.info.get("cairn_vault_actor"), kind, etype, eid, summary, payload
+    )
+
+
+# --------------------------------------------------------------------------- ingest one file
+
+
+def ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
+    """Apply one changed / new / deleted file. Returns {"action", "path", ...} or None when the
+    file did not change since Cairn last wrote or read it."""
+    from cairn.models import VaultFile
+
+    path = path.replace("\\", "/").lstrip("/")
+    if not path or ignored(path) or ".." in path.split("/"):
+        return None
+    pdir = engine.project_dir(project.slug)
+    full = pdir / path
+    kind, ser = kind_of(path)
+    vf = db.scalar(
+        select(VaultFile).where(VaultFile.project_id == project.id, VaultFile.path == path)
+    )
+    if kind in ("readme", "other"):
+        return None
+    if not full.exists():
+        return _ingest_deleted(db, project, path, kind, ser, vf)
+    if not full.is_file():
+        return None
+    try:
+        data = full.read_bytes()
+    except OSError as exc:
+        set_problem(db, project, path, f"Could not read the file: {exc}")
+        return {"action": "problem", "path": path}
+    sha = sha256_bytes(data)
+    if vf is not None and vf.sha256 == sha:
+        return None
+    if kind == "attachment":
+        engine._record(
+            db, project, path, sha, (vf.entity_type, vf.entity_id) if vf else (None, None)
+        )
+        return None
+    if kind == "canvas":
+        md = path[: -len(".canvas")] + ".md"
+        engine._record(db, project, path, sha, (None, None))
+        if (pdir / md).exists():
+            return _ingest_text(
+                db, project, md, (pdir / md).read_bytes(), "entity", ser, force=True
+            )
+        return None
+    return _ingest_text(db, project, path, data, kind, ser)
+
+
+def _ingest_text(
+    db: Session, project: Any, path: str, data: bytes, kind: str, ser: Any, force: bool = False
+) -> dict[str, Any] | None:
+    from cairn.models import VaultFile
+
+    sha = sha256_bytes(data)
+    vf = db.scalar(
+        select(VaultFile).where(VaultFile.project_id == project.id, VaultFile.path == path)
+    )
+    if not force and vf is not None and vf.sha256 == sha:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        set_problem(db, project, path, "This file is not UTF-8 text.")
+        return {"action": "problem", "path": path}
+    skip = {(project.id, path)}
+    try:
+        with db.begin_nested(), engine.mode(db, "ingest", skip):
+            result = _apply_text(db, project, path, text, kind, ser)
+            engine._record(db, project, path, sha, result.pop("_entity", (None, None)))
+    except (ValueError, VaultParseError) as exc:
+        set_problem(db, project, path, f"This file could not be read: {exc}")
+        return {"action": "problem", "path": path, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - never crash on a file
+        log.exception("vault: could not ingest %s", path)
+        set_problem(db, project, path, f"This file could not be read: {exc}")
+        return {"action": "problem", "path": path, "error": str(exc)}
+    problems = result.pop("problems", [])
+    if problems:
+        set_problem(db, project, path, describe(problems, text))
+    else:
+        clear_problem(db, project, path)
+    return result
+
+
+def _apply_text(
+    db: Session, project: Any, path: str, text: str, kind: str, ser: Any
+) -> dict[str, Any]:
+    from cairn.models import Comment
+    from cairn.search import index_entity
+
+    if kind == "project":
+        fm, body = parse_file(text)
+        apply_project(db, project, fm, body, update_only=True)
+        _event(
+            db,
+            project,
+            "project.edited_in_file",
+            "project",
+            project.id,
+            "Edited the project file project.md",
+            {"path": path},
+        )
+        return {"action": "edited", "path": path, "_entity": ("project", project.id)}
+    if kind == "radar":
+        n = apply_radar(db, project, text)
+        _event(
+            db,
+            project,
+            "radar.edited_in_file",
+            "project",
+            project.id,
+            f"Edited the literature radar file ({n} searches)",
+            {"path": path},
+        )
+        return {"action": "edited", "path": path}
+    if kind == "comments":
+        fm, body = parse_file(text)
+        owner = _comments_owner(db, project, path, fm)
+        if owner is None:
+            raise ValueError("The comments file does not belong to any item (check 'target').")
+        apply_comments(db, project, owner, fm, body, None)
+        _event(
+            db,
+            project,
+            "comment.edited_in_file",
+            owner[0],
+            owner[1],
+            f"Edited comments in the file {path}",
+            {"path": path},
+        )
+        return {"action": "edited", "path": path}
+    if kind == "free":
+        fm, body = _safe_parse(text)
+        title = str(fm.get("title") or "") if isinstance(fm, dict) else ""
+        if not title:
+            m = re.search(r"(?m)^# +(.+)$", body)
+            title = m.group(1).strip() if m else vctx.stem(path)
+        index_entity(db, project.id, "file", path, title, body)
+        return {"action": "indexed", "path": path}
+    if kind == "entity":
+        fm, body = parse_file(text)
+        row, problems, created = apply_entity(db, project, ser, path, fm, body)
+        sync_text_mentions(db, project, ser.entity_type, row)
+        index_row(db, project, ser, row)
+        from cairn.entities import entity_title
+
+        title = entity_title(ser.entity_type, row)
+        verb = "created_in_file" if created else "edited_in_file"
+        what = "Created" if created else "Edited"
+        payload: dict[str, Any] = {"path": path}
+        if getattr(row, "stage", None) and isinstance(row.stage, str):
+            payload["stage"] = row.stage
+        _event(
+            db,
+            project,
+            f"{ser.entity_type}.{verb}",
+            ser.entity_type,
+            row.id,
+            f'{what} "{title}" in the file {path}',
+            payload,
+        )
+        # comments on this item may now have a file to live next to
+        if db.scalar(
+            select(Comment.id)
+            .where(Comment.target_type == ser.entity_type, Comment.target_id == row.id)
+            .limit(1)
+        ):
+            pass
+        return {
+            "action": "created" if created else "edited",
+            "path": path,
+            "type": ser.entity_type,
+            "id": row.id,
+            "problems": problems,
+            "_entity": (ser.entity_type, row.id),
+        }
+    return {"action": "ignored", "path": path}
+
+
+def _safe_parse(text: str) -> tuple[dict[str, Any], str]:
+    try:
+        return parse_file(text)
+    except ValueError:
+        return {}, text
+
+
+def _ingest_deleted(
+    db: Session, project: Any, path: str, kind: str, ser: Any, vf: Any
+) -> dict[str, Any] | None:
+    from cairn.entities import entity_title
+    from cairn.links import remove_links_of
+    from cairn.search import remove_entity
+
+    clear_problem(db, project, path)
+    if vf is None:
+        return None
+    result: dict[str, Any] = {"action": "deleted", "path": path}
+    if kind == "entity" and vf.entity_type and vf.entity_id:
+        from cairn.models import VaultFile
+
+        others = db.scalars(
+            select(VaultFile.path).where(
+                VaultFile.project_id == project.id,
+                VaultFile.entity_type == vf.entity_type,
+                VaultFile.entity_id == vf.entity_id,
+                VaultFile.path != path,
+            )
+        )
+        pdir = engine.project_dir(project.slug)
+        now = next((o for o in others if (pdir / o).exists()), None)
+        if now:
+            # renamed or moved (e.g. in Obsidian): the item lives on in its new file
+            db.delete(vf)
+            vctx.drop_vf_row(db, project.id, path)
+            vctx.forget_path(db, project.id, path)
+            vctx.remember_path(db, project.id, now, vf.entity_type, vf.entity_id)
+            db.flush()
+            return {"action": "moved", "path": path, "to": now}
+    skip = {(project.id, path)}
+    with engine.mode(db, "ingest", skip):
+        if kind == "entity" and ser is not None and vf.entity_id:
+            row = db.get(ser.model, vf.entity_id)
+            if row is not None and row.project_id == project.id:
+                title = entity_title(ser.entity_type, row)
+                remove_links_of(db, (ser.entity_type, row.id))
+                remove_entity(db, ser.entity_type, row.id)
+                db.delete(row)
+                db.flush()
+                _event(
+                    db,
+                    project,
+                    f"{ser.entity_type}.deleted_in_file",
+                    ser.entity_type,
+                    vf.entity_id,
+                    f'Deleted "{title}": its file {path} was removed',
+                    {"path": path},
+                )
+                result.update({"type": ser.entity_type, "id": vf.entity_id})
+        elif kind == "free":
+            remove_entity(db, "file", path)
+        elif kind == "comments":
+            pass  # comments stay in the DB; Cairn writes the file again on the next change
+        elif kind == "project":
+            set_problem(db, project, path, "project.md was removed. Cairn will write it again.")
+        db.delete(vf)
+        vctx.drop_vf_row(db, project.id, path)
+        vctx.forget_path(db, project.id, path)
+        db.flush()
+    return result
+
+
+def _comments_owner(
+    db: Session, project: Any, path: str, fm: dict[str, Any]
+) -> tuple[str, str] | None:
+    inner = path[len("comments/") :]
+    m = re.match(r"^_other/([a-z_]+)/(.+)\.md$", inner)
+    if m:
+        return m.group(1), m.group(2)
+    ref = vctx.ref_of_path(db, project.id, inner)
+    if ref and ref[0] and ref[1]:
+        return ref[0], ref[1]
+    if (engine.project_dir(project.slug) / inner).exists() and kind_of(inner)[0] == "free":
+        return "file", inner
+    hit = vctx.parse_ref(db, project.id, fm.get("target")) if fm.get("target") else None
+    return hit
+
+
+# --------------------------------------------------------------------------- special files
+
+
+def apply_project(
+    db: Session, project: Any, fm: dict[str, Any], body: str, *, update_only: bool
+) -> None:
+    from cairn.models import Membership, User
+    from cairn.vault.serializers_v1 import project_from_file
+
+    values = project_from_file(fm, body)
+    if values["id"] != project.id:
+        raise ValueError("project.md has the id of another project.")
+    # Permissions never come from an edited file (SPEC-V2 L, S.5.10): members, visibility,
+    # archiving, the git remote and the sharing settings change only in the app. A rebuild
+    # (update_only=False) restores them from the folder.
+    keys = ("name", "description", "start_here")
+    if not update_only:
+        keys += ("visibility", "archived_at", "vault_remote", "settings")
+    for key in keys:
+        if getattr(project, key) != values[key]:
+            setattr(project, key, values[key])
+    if values.get("created_at") and not update_only:
+        project.created_at = values["created_at"]
+    if values.get("created_by") and not update_only:
+        uid = next(
+            (
+                m["user_id"]
+                for m in values["members"]
+                if (m["handle"] or "").lower() == str(values["created_by"]).lower()
+            ),
+            None,
+        )
+        if uid and db.get(User, uid) is not None:
+            project.created_by_user_id = uid
+    members = values["members"]
+    if update_only or not members:
+        return  # members change only in the app; never remove every member
+    if not any(m["role"] == "owner" for m in members):
+        raise ValueError("project.md must list at least one owner.")
+    existing = {
+        m.user_id: m
+        for m in db.scalars(select(Membership).where(Membership.project_id == project.id))
+    }
+    wanted: set[str] = set()
+    for m in members:
+        if db.get(User, m["user_id"]) is None:
+            continue  # a person of another Cairn instance
+        wanted.add(m["user_id"])
+        row = existing.get(m["user_id"])
+        if row is None:
+            row = Membership(project_id=project.id, user_id=m["user_id"], role=m["role"])
+            db.add(row)
+        for key in ("role", "handle", "scopes", "prefs"):
+            if getattr(row, key) != m[key]:
+                setattr(row, key, m[key])
+        if m.get("created_at") and not update_only:
+            row.created_at = m["created_at"]
+    for uid, row in existing.items():
+        if uid not in wanted:
+            db.delete(row)
+    db.flush()
+    vctx.drop_cache(db)
+
+
+def apply_radar(db: Session, project: Any, text: str) -> int:
+    from cairn.models import RadarQuery
+    from cairn.vault.serializers_v1 import radar_from_text
+
+    rows = radar_from_text(db, project, text)
+    existing = {
+        q.id: q for q in db.scalars(select(RadarQuery).where(RadarQuery.project_id == project.id))
+    }
+    keep = set()
+    for v in rows:
+        rid = v.pop("id", None)
+        row = existing.get(rid) if rid else None
+        if row is None:
+            row = RadarQuery(project_id=project.id)
+            if rid:
+                row.id = rid
+            db.add(row)
+        set_values(db, row, v, None, [])
+        db.flush()
+        keep.add(row.id)
+    for rid, row in existing.items():
+        if rid not in keep:
+            db.delete(row)
+    db.flush()
+    return len(rows)
+
+
+def apply_comments(
+    db: Session,
+    project: Any,
+    owner: tuple[str, str],
+    fm: dict[str, Any],
+    body: str,
+    deferred: list | None,
+) -> set[str]:
+    from cairn.models import Comment
+    from cairn.vault.engine import comment_refs
+    from cairn.vault.serializers_v1 import comments_from_file
+
+    rows = comments_from_file(db, project, fm, body, owner)
+    refs = comment_refs(db, owner) if owner[0] != "file" else [owner]
+    cond = or_(*[and_(Comment.target_type == t, Comment.target_id == i) for t, i in refs])
+    existing = {
+        c.id: c for c in db.scalars(select(Comment).where(Comment.project_id == project.id, cond))
+    }
+    keep: set[str] = set()
+    problems: list = []
+    for v in rows:
+        links = v.pop("_links", None)
+        reactions = v.pop("_reactions", None)
+        cid = v.get("id")
+        row = existing.get(cid) or (db.get(Comment, cid) if cid else None)
+        if row is None:
+            row = Comment(
+                project_id=project.id, target_type=v["target_type"], target_id=v["target_id"]
+            )
+            if cid:
+                row.id = cid
+            db.add(row)
+        parent = v.pop("parent_id", None)
+        set_values(db, row, v, deferred, problems)
+        if deferred is not None:
+            if parent:
+                deferred.append((row, "parent_id", parent, Comment))
+        else:
+            row.parent_id = parent if parent and db.get(Comment, parent) is not None else None
+        db.flush()
+        keep.add(row.id)
+        sync_links(
+            db, project, ("comment", row.id), _desired_links(db, project, links or {}, problems)
+        )
+        sync_reactions(db, project, ("comment", row.id), reactions or {}, problems)
+    for cid, row in existing.items():
+        if cid not in keep:
+            db.delete(row)
+    db.flush()
+    return keep
+
+
+# --------------------------------------------------------------------------- export
+
+
+def export_units(db: Session, project: Any) -> set[tuple]:
+    """Every file unit of a project (for a full export)."""
+    from cairn.models import Attachment, Comment, Doc, DocVersion, Link
+
+    units: set[tuple] = {("p",), ("events",), ("radar",), ("orphans",)}
+    for ser in registry.all_serializers():
+        if ser.model is None or not hasattr(ser.model, "project_id"):
+            continue
+        for rid in db.scalars(select(ser.model.id).where(ser.model.project_id == project.id)):
+            units.add(("e", ser.entity_type, rid))
+    for t, i in db.execute(
+        select(Comment.target_type, Comment.target_id)
+        .where(Comment.project_id == project.id)
+        .distinct()
+    ):
+        own = engine.owner_of(db, project.id, t, i)
+        if own is None and t == "file":
+            own = ("file", i)
+        if own is not None and own[0] != "project":
+            units.add(("c", own[0], own[1]))
+    for did in db.scalars(
+        select(Doc.id).where(Doc.project_id == project.id, Doc.id.in_(select(DocVersion.doc_id)))
+    ):
+        units.add(("version", did))
+    for a in db.scalars(select(Attachment).where(Attachment.project_id == project.id)):
+        units.add(("att", a.id, False, a.storage_path, a.filename))
+    _ = Link
+    return units
+
+
+def export_project(db: Session, project: Any) -> dict[str, Any]:
+    """Write every file of a project from the DB (idempotent). Stale entity files (their row is
+    gone) are removed. Does not commit."""
+    from cairn.models import VaultFile
+
+    engine.ensure_folder(project)
+    st = engine._State()
+    units = export_units(db, project)
+    engine.write_units(db, project, units, st)
+    # files of entities that no longer exist
+    for vf in list(
+        db.scalars(
+            select(VaultFile).where(
+                VaultFile.project_id == project.id, VaultFile.entity_type.is_not(None)
+            )
+        )
+    ):
+        ser = registry.get_serializer(vf.entity_type or "")
+        if ser is None or ser.model is None or not vf.entity_id:
+            continue
+        if db.get(ser.model, vf.entity_id) is None:
+            engine._remove_file(db, project, vf.path, st)
+    db.flush()
+    written = sorted(st.changed.get(project.id, set()))
+    if written:  # the session's commit hook makes one git commit for them
+        cur = engine._state(db)
+        cur.changed.setdefault(project.id, set()).update(written)
+        cur.summaries.setdefault(project.id, []).append(
+            f"Export the project folder ({len(written)} files)"
+        )
+    return {
+        "project": project.slug,
+        "written": len(written),
+        "dir": str(engine.project_dir(project.slug)),
+    }
+
+
+def export_missing() -> list[str]:
+    """Export each project without a folder (startup). Returns the slugs exported."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+    from cairn.vault import gitops
+
+    done = []
+    with session_scope(write=False) as db:
+        slugs = [(p.id, p.slug) for p in db.scalars(select(Project))]
+    for pid, slug in slugs:
+        pdir = engine.project_dir(slug)
+        if (pdir / "project.md").exists():
+            if gitops.enabled() and not gitops.is_repo(pdir):
+                # git was turned on after the folder was written: start its history now
+                gitops.init(pdir)
+                gitops.commit(pdir, "Start the history of the project folder")
+            continue
+        with session_scope(write=True) as db:
+            p = db.get(Project, pid)
+            if p is not None:
+                export_project(db, p)
+                done.append(slug)
+    return done
+
+
+# --------------------------------------------------------------------------- rebuild
+
+
+def read_project_md(pdir: Path) -> tuple[dict[str, Any], str]:
+    text = (pdir / "project.md").read_text("utf-8")
+    return parse_file(text)
+
+
+def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, Any]:
+    """Make the DB match a project folder. Creates the project when it does not exist yet
+    (import). Returns a report {project, entities, files, problems, events: {...}}."""
+    from cairn.models import (
+        Attachment,
+        Comment,
+        Link,
+        Project,
+        Reaction,
+        VaultFile,
+        VaultProblem,
+    )
+    from cairn.search import index_entity, remove_project
+
+    pdir = Path(pdir)
+    fm, body = read_project_md(pdir)
+    pid = str(fm.get("id") or "")
+    if not pid:
+        raise ValueError("project.md has no id.")
+    if project is None:
+        project = db.get(Project, pid)
+    if project is None:
+        slug = str(fm.get("slug") or pdir.name)
+        if db.scalar(select(Project.id).where(Project.slug == slug)) is not None:
+            raise ValueError(f"A project with the slug '{slug}' exists already.")
+        project = Project(id=pid, slug=slug, name=str(fm.get("title") or slug))
+        db.add(project)
+        db.flush()
+    elif project.id != pid:
+        raise ValueError("project.md has the id of another project.")
+    report: dict[str, Any] = {"project": project.slug, "entities": 0, "files": 0, "problems": []}
+    with engine.mode(db, "off"):
+        apply_project(db, project, fm, body, update_only=False)
+        vctx.drop_cache(db)
+        files = walk(pdir)
+        parsed: dict[str, tuple[Any, dict[str, Any], str, str]] = {}
+        problems: dict[str, str] = {}
+        # 1. the file index (so links between files resolve), and parse every entity file
+        db.execute(delete(VaultFile).where(VaultFile.project_id == project.id))
+        db.execute(delete(VaultProblem).where(VaultProblem.project_id == project.id))
+        db.flush()
+        vctx.drop_cache(db)
+        pending_ids: set[tuple[str, str]] = set()
+        shas: dict[str, str] = {}
+        for path in files:
+            data = (pdir / path).read_bytes()
+            shas[path] = sha256_bytes(data)
+            kind, ser = kind_of(path)
+            if kind != "entity":
+                continue
+            try:
+                text = data.decode("utf-8")
+                efm, ebody = parse_file(text)
+            except (UnicodeDecodeError, ValueError) as exc:
+                problems[path] = f"This file could not be read: {exc}"
+                continue
+            parsed[path] = (ser, efm, ebody, text)
+            eid = str(efm.get("id") or "") or None
+            vctx.remember_path(db, project.id, path, ser.entity_type, eid)
+            if eid:
+                pending_ids.add((ser.entity_type, eid))
+        db.info["cairn_vault_pending_ids"] = pending_ids
+        # 2. events
+        report["events"] = load_events(db, project, pdir)
+        # 3. radar (suggestions point to it), then entities in registration order
+        from cairn.vault.serializers_v1 import RADAR_PATH
+
+        if (pdir / RADAR_PATH).exists():
+            try:
+                apply_radar(db, project, (pdir / RADAR_PATH).read_text("utf-8"))
+            except ValueError as exc:
+                problems[RADAR_PATH] = f"This file could not be read: {exc}"
+        deferred: list = []
+        seen: dict[Any, set[str]] = {}
+        order = {s.entity_type: n for n, s in enumerate(registry.all_serializers())}
+        entity_of: dict[str, tuple[str, str]] = {}
+        for path in sorted(parsed, key=lambda p: (order.get(parsed[p][0].entity_type, 99), p)):
+            ser, efm, ebody, text = parsed[path]
+            try:
+                with db.begin_nested():
+                    row, probs, _created = apply_entity(
+                        db, project, ser, path, efm, ebody, deferred=deferred
+                    )
+            except Exception as exc:  # noqa: BLE001 - one bad file never blocks the others
+                if not isinstance(exc, ValueError):
+                    log.exception("vault: rebuild could not read %s", path)
+                problems[path] = f"This file could not be read: {exc}"
+                continue
+            seen.setdefault(ser.model, set()).add(row.id)
+            entity_of[path] = (ser.entity_type, row.id)
+            vctx.remember_path(db, project.id, path, ser.entity_type, row.id)
+            if probs:
+                problems[path] = describe(probs, text)
+            report["entities"] += 1
+        # 4. comments files
+        kept_comments: set[str] = set()
+        for path in files:
+            kind, _ser = kind_of(path)
+            if kind != "comments":
+                continue
+            try:
+                cfm, cbody = parse_file((pdir / path).read_text("utf-8"))
+                owner = _comments_owner(db, project, path, cfm)
+                if owner is None:
+                    raise ValueError("it does not belong to any item")
+                with db.begin_nested():
+                    kept_comments |= apply_comments(db, project, owner, cfm, cbody, deferred)
+            except Exception as exc:  # noqa: BLE001
+                problems[path] = f"This file could not be read: {exc}"
+        # 5. foreign keys between rows, now that every row exists
+        for row, key, value, target in deferred:
+            if db.get(target, value) is not None:
+                if getattr(row, key) != value:
+                    setattr(row, key, value)
+        db.flush()
+        # 6. rows that have no file any more
+        for ser in registry.all_serializers():
+            if ser.model is None or not hasattr(ser.model, "project_id"):
+                continue
+            keep = seen.get(ser.model, set())
+            for row in list(
+                db.scalars(select(ser.model).where(ser.model.project_id == project.id))
+            ):
+                if row.id not in keep:
+                    db.delete(row)
+        for c in list(db.scalars(select(Comment).where(Comment.project_id == project.id))):
+            if (
+                c.id not in kept_comments
+                and engine.owner_of(db, project.id, c.target_type, c.target_id) is not None
+            ):
+                db.delete(c)
+        db.flush()
+        orphan_links = load_orphan_links(db, project, pdir)
+        valid_src = set(entity_of.values()) | orphan_links
+        for link in list(db.scalars(select(Link).where(Link.project_id == project.id))):
+            src = (link.src_type, link.src_id)
+            if src in valid_src:
+                continue
+            if engine.owner_of(db, project.id, *src) is None and src not in orphan_links:
+                db.delete(link)
+        for r in list(db.scalars(select(Reaction).where(Reaction.project_id == project.id))):
+            if (
+                engine.owner_of(db, project.id, r.target_type, r.target_id) is None
+                and r.target_type != "comment"
+            ):
+                db.delete(r)
+            elif r.target_type == "comment" and db.get(Comment, r.target_id) is None:
+                db.delete(r)
+        for a in list(db.scalars(select(Attachment).where(Attachment.project_id == project.id))):
+            if engine.owner_of(
+                db, project.id, a.target_type, a.target_id
+            ) is None and a.target_type not in ("comment", "file"):
+                db.delete(a)
+        load_versions(db, project, pdir)
+        db.flush()
+        # 7. the file index and problems
+        for path in files:
+            et, eid = entity_of.get(path, (None, None))
+            if path == "project.md":
+                et, eid = "project", project.id
+            db.add(
+                VaultFile(
+                    project_id=project.id,
+                    path=path,
+                    sha256=shas[path],
+                    entity_type=et,
+                    entity_id=eid,
+                )
+            )
+        for path, err in sorted(problems.items()):
+            db.add(VaultProblem(project_id=project.id, path=path, error=err[:2000]))
+        db.flush()
+        # 8. search
+        remove_project(db, project.id)
+        for ser in registry.all_serializers():
+            if ser.model is None or not hasattr(ser.model, "project_id"):
+                continue
+            for row in db.scalars(select(ser.model).where(ser.model.project_id == project.id)):
+                index_row(db, project, ser, row)
+        for path in files:
+            if kind_of(path)[0] == "free":
+                try:
+                    ffm, fbody = _safe_parse((pdir / path).read_text("utf-8"))
+                except (OSError, UnicodeDecodeError):
+                    continue
+                title = str(ffm.get("title") or "") or (
+                    re.search(r"(?m)^# +(.+)$", fbody).group(1).strip()
+                    if re.search(r"(?m)^# +(.+)$", fbody)
+                    else vctx.stem(path)
+                )
+                index_entity(db, project.id, "file", path, title, fbody)
+        db.info.pop("cairn_vault_pending_ids", None)
+        db.flush()
+    vctx.drop_cache(db)
+    report["files"] = len(files)
+    report["problems"] = [{"path": p, "error": e} for p, e in sorted(problems.items())]
+    return report
+
+
+def load_events(db: Session, project: Any, pdir: Path) -> dict[str, Any]:
+    """Make the project's events match .cairn/events.jsonl. Checks the hash chain."""
+    from cairn.events import compute_hash
+    from cairn.models import Agent, Event, User
+
+    path = pdir / engine.EVENTS_FILE
+    lines = path.read_text("utf-8").splitlines() if path.exists() else []
+    existing = {e.id: e for e in db.scalars(select(Event).where(Event.project_id == project.id))}
+    keep: set[str] = set()
+    prev = ""
+    broken: list[int] = []
+    bad_lines = 0
+    rows = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+            rows.append(d)
+        except ValueError:
+            bad_lines += 1
+    rows.sort(key=lambda d: int(d.get("seq") or 0))
+    by_seq: dict[int, str] = {}
+    users: dict[str, bool] = {}
+    agents: dict[str, bool] = {}
+    with db.no_autoflush:
+        for d in rows:
+            uid, aid = d.get("actor_user_id"), d.get("actor_agent_id")
+            if uid and uid not in users:
+                users[uid] = db.get(User, uid) is not None
+            if aid and aid not in agents:
+                agents[aid] = db.get(Agent, aid) is not None
+            values = {
+                "seq": int(d["seq"]),
+                "ts": _parse_iso(d["ts"]),
+                "kind": d["kind"],
+                "entity_type": d["entity_type"],
+                "entity_id": d["entity_id"],
+                "stage": d.get("stage"),
+                "summary": d.get("summary") or "",
+                "payload": d.get("payload") or {},
+            }
+            # the hash covers the actor ids as written in the file
+            probe = Event(project_id=project.id, actor_user_id=uid, actor_agent_id=aid, **values)
+            if (d.get("prev_hash") or "") != prev or compute_hash(prev, probe) != d.get("hash"):
+                broken.append(values["seq"])
+            prev = d.get("hash") or ""
+            values["actor_user_id"] = uid if uid and users.get(uid) else None
+            values["actor_agent_id"] = aid if aid and agents.get(aid) else None
+            values["prev_hash"] = d.get("prev_hash") or ""
+            values["hash"] = d["hash"]
+            if d.get("created_at"):
+                values["created_at"] = _parse_iso(d["created_at"])
+            ev = existing.get(d["id"])
+            if ev is None:
+                ev = Event(id=d["id"], project_id=project.id, **values)
+                db.add(ev)
+            else:
+                for k, v in values.items():
+                    if getattr(ev, k) != v:
+                        setattr(ev, k, v)
+            keep.add(ev.id)
+            if ev.seq in by_seq:
+                broken.append(ev.seq)
+            by_seq[ev.seq] = ev.id
+    db.flush()
+    removed = 0
+    for eid, ev in existing.items():
+        if eid not in keep:
+            db.delete(ev)
+            removed += 1
+    db.flush()
+    return {
+        "count": len(rows),
+        "ok": not broken and not bad_lines,
+        "broken_at": sorted(set(broken))[:20],
+        "bad_lines": bad_lines,
+        "removed": removed,
+    }
+
+
+def _parse_iso(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+
+
+def load_versions(db: Session, project: Any, pdir: Path) -> None:
+    from cairn.models import Doc, DocVersion
+
+    vdir = pdir / engine.VERSIONS_DIR
+    docs = {d.id for d in db.scalars(select(Doc).where(Doc.project_id == project.id))}
+    for doc_id in docs:
+        path = vdir / f"{doc_id}.jsonl"
+        existing = {
+            v.version: v for v in db.scalars(select(DocVersion).where(DocVersion.doc_id == doc_id))
+        }
+        if not path.exists():
+            continue
+        keep = set()
+        for line in path.read_text("utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            v = existing.get(int(d["version"]))
+            if v is None:
+                v = DocVersion(id=d["id"], doc_id=doc_id, version=int(d["version"]))
+                db.add(v)
+            v.title = d.get("title") or ""
+            v.body = d.get("body") or ""
+            v.kind = d.get("kind") or "note"
+            v.message = d.get("message") or ""
+            v.author_user_id = (
+                d.get("author_user_id")
+                if d.get("author_user_id")
+                and db.get(__import__("cairn.models", fromlist=["User"]).User, d["author_user_id"])
+                else None
+            )
+            v.author_agent_id = (
+                d.get("author_agent_id")
+                if d.get("author_agent_id")
+                and db.get(
+                    __import__("cairn.models", fromlist=["Agent"]).Agent, d["author_agent_id"]
+                )
+                else None
+            )
+            if d.get("created_at"):
+                v.created_at = _parse_iso(d["created_at"])
+            keep.add(v.version)
+        for ver, v in existing.items():
+            if ver not in keep:
+                db.delete(v)
+    db.flush()
+
+
+def load_orphan_links(db: Session, project: Any, pdir: Path) -> set[tuple[str, str]]:
+    from cairn.enums import RELS
+    from cairn.models import Link
+    from cairn.vault.fmt import load_yaml
+
+    path = pdir / engine.ORPHAN_LINKS
+    if not path.exists():
+        return set()
+    data = load_yaml(path.read_text("utf-8")) or {}
+    srcs: set[tuple[str, str]] = set()
+    want: dict[tuple[str, str], set[tuple[str, str, str, str]]] = {}
+    for e in data.get("links") or []:
+        if not isinstance(e, dict) or e.get("rel") not in RELS:
+            continue
+        st, _, si = str(e.get("from") or "").partition(":")
+        dt, _, di = str(e.get("to") or "").partition(":")
+        if not (st and si and dt and di):
+            continue
+        srcs.add((st, si))
+        want.setdefault((st, si), set()).add((str(e["rel"]), dt, di, str(e.get("note") or "")))
+    for src, desired in want.items():
+        sync_links(db, project, src, desired)
+    _ = Link
+    return srcs
+
+
+# --------------------------------------------------------------------------- import / lint
+
+
+def import_folder(db: Session, src: Path, slug: str | None = None) -> dict[str, Any]:
+    """Copy a project folder (e.g. from another Cairn) into the vault and rebuild it."""
+    src = Path(src).expanduser().resolve()
+    if not (src / "project.md").is_file():
+        raise ValueError("This folder has no project.md, so it is not a Cairn project folder.")
+    fm, _body = read_project_md(src)
+    slug = slug or str(fm.get("slug") or src.name)
+    from cairn.models import Project
+
+    if db.scalar(select(Project.id).where(Project.slug == slug)) is not None:
+        raise ValueError(f"A project with the slug '{slug}' exists already.")
+    if fm.get("id") and db.get(Project, str(fm["id"])) is not None:
+        raise ValueError("A project with the same id exists already on this server.")
+    dest = engine.project_dir(slug)
+    if dest.exists():
+        raise ValueError(f"The folder {dest} exists already.")
+    _check_ids_free(db, src)
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git"))
+    if slug != fm.get("slug"):
+        text = (dest / "project.md").read_text("utf-8")
+        text = re.sub(r"(?m)^slug:.*$", f"slug: {slug}", text, count=1)
+        (dest / "project.md").write_text(text, "utf-8")
+    report = rebuild_project(db, dest)
+    from cairn.vault import gitops
+
+    gitops.init(dest)
+    gitops.commit(dest, f"Import the project folder from {src.name}")
+    return report
+
+
+def _check_ids_free(db: Session, src: Path) -> None:
+    """A folder copied from this same server has items whose ids exist here already."""
+    from cairn.models import Event
+
+    path = src / engine.EVENTS_FILE
+    if path.exists():
+        ids = []
+        for line in path.read_text("utf-8").splitlines()[:200]:
+            try:
+                ids.append(json.loads(line)["id"])
+            except (ValueError, KeyError, TypeError):
+                continue
+        if ids and db.scalar(select(Event.id).where(Event.id.in_(ids)).limit(1)):
+            raise ValueError(
+                "The items in this folder exist on this server already (it is a copy of a "
+                "project here). Use the project itself, or import the folder on another server."
+            )
+    for rel in walk(src):
+        kind, ser = kind_of(rel)
+        if kind != "entity":
+            continue
+        try:
+            fm, _b = parse_file((src / rel).read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if fm.get("id") and db.get(ser.model, str(fm["id"])) is not None:
+            raise ValueError(f"The item in {rel} exists on this server already (same id).")
+
+
+def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
+    """Check every file without changing anything. [{path, error}]."""
+    pdir = engine.project_dir(project.slug)
+    out = []
+    sp = db.begin_nested()
+    try:
+        with engine.mode(db, "off"):
+            for path in walk(pdir):
+                kind, ser = kind_of(path)
+                if kind not in ("entity", "project", "comments", "radar"):
+                    continue
+                text = (pdir / path).read_text("utf-8", errors="replace")
+                try:
+                    if kind == "entity":
+                        fm, body = parse_file(text)
+                        db.info["cairn_vault_current_path"] = path
+                        values = ser.from_file(db, project, fm, body)
+                        probs = (values or {}).get("_problems") or []
+                        if probs:
+                            out.append({"path": path, "error": describe(probs, text)})
+                    elif kind == "radar":
+                        from cairn.vault.serializers_v1 import radar_from_text
+
+                        radar_from_text(db, project, text)
+                    else:
+                        parse_file(text)
+                except (ValueError, VaultParseError) as exc:
+                    out.append({"path": path, "error": f"This file could not be read: {exc}"})
+                finally:
+                    db.info.pop("cairn_vault_current_path", None)
+    finally:
+        sp.rollback()
+    return out
+
+
+def problems_of(db: Session, project: Any) -> list[dict[str, Any]]:
+    from cairn.models import VaultProblem
+
+    return [
+        {"path": p.path, "error": p.error, "seen_at": p.seen_at.isoformat() if p.seen_at else None}
+        for p in db.scalars(
+            select(VaultProblem)
+            .where(VaultProblem.project_id == project.id)
+            .order_by(VaultProblem.path)
+        )
+    ]
+
+
+def text_of(pdir: Path, path: str) -> str | None:
+    try:
+        return (pdir / path).read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+_ = split_front_matter

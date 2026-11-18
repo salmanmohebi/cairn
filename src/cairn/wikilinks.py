@@ -178,6 +178,30 @@ def resolve_wikilink(db: Session, project_id: str, ref: WikiRef) -> tuple[str, A
                     func.lower(model.title) == key.replace("-", " ").lower(),
                 )
             )
+    if row is None and ref.type is None:
+        row_ref = file_fallback(db, project_id, key)
+        if row_ref is not None:
+            return row_ref
+    return (etype, row) if row is not None else None
+
+
+def file_fallback(db: Session, project_id: str, key: str) -> tuple[str, Any] | None:
+    """An untyped [[key]] that is no doc title: try Obsidian file names and folder/file paths of
+    the project folder (SPEC-V2 S.0.1), e.g. [[0012-ps-bias-in-era5]] or [[ideas/0003-masks]]."""
+    try:
+        from cairn.vault.context import parse_ref
+    except ImportError:  # pragma: no cover
+        return None
+    try:
+        hit = parse_ref(db, project_id, f"[[{key}]]")
+    except Exception:  # never break rendering or mention sync over the vault index
+        log.debug("file fallback failed for %r", key, exc_info=True)
+        return None
+    if hit is None:
+        return None
+    etype, row_id = hit
+    kind = REGISTRY.get(etype)
+    row = db.get(kind.model, row_id) if kind is not None else None
     return (etype, row) if row is not None else None
 
 

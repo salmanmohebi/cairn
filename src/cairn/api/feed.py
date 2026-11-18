@@ -47,7 +47,7 @@ from cairn.models.lit import Suggestion
 from cairn.models.log import Finding, Step
 from cairn.models.talk import Thread
 from cairn.models.tasks import Decision
-from cairn.permissions import ProjectContext, project_dep
+from cairn.permissions import ProjectContext, project_dep, section_for_entity, visibility_for
 from cairn.schemas.core import ActorOut, ReactionCount
 from cairn.schemas.talk import (
     FEED_TYPES,
@@ -436,6 +436,11 @@ def get_feed(
         raise HTTPException(422, f"Unknown feed type(s): {', '.join(unknown)}")
     after = decode_cursor(cursor) if cursor else None
     grouping = (not types) if group_steps is None else group_steps
+    # guests (module L): only the types and items they may see
+    vis = visibility_for(db, project, ctx.actor)
+    if not vis.full:
+        wanted = [t for t in wanted if vis.touches(section_for_entity(t))]
+        grouping = grouping and vis.section("steps")
 
     picked: list[tuple[dt.datetime, str, str, Any]] = []  # (ts, id, type, row)
     for t in wanted:
@@ -453,6 +458,8 @@ def get_feed(
         for row in db.scalars(stmt):
             ts = _aware(getattr(row, col.key))
             picked.append((ts, row.id, t, row))
+    if not vis.full:
+        picked = [p for p in picked if p[2] == "step-group" or vis.allows(p[2], p[1])]
     picked.sort(key=lambda x: (x[0], x[1]), reverse=True)
     more = len(picked) > limit
     picked = picked[:limit]

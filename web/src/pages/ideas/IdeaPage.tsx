@@ -33,6 +33,7 @@ import {
   EntityPageShell,
   ErrorBox,
   Input,
+  DocumentView,
   Markdown,
   MentionTextarea,
   Menu,
@@ -159,7 +160,27 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
         <EditIdea slug={slug} idea={idea} onDone={() => setEditing(false)} />
       ) : (
         <div className="space-y-6">
-          <Section title="The idea" body={idea.body} slug={slug} empty="No description yet." canWrite={canWrite} onEdit={() => setEditing(true)} />
+          <section>
+            <h2 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">The idea</h2>
+            <DocumentView
+              projectSlug={slug}
+              markdown={idea.body}
+              target={{ type: "idea", id: idea.id }}
+              variant="plain"
+              editable={canWrite}
+              onEdit={(body) => update.mutateAsync({ body })}
+              showEdit={false}
+              empty={
+                canWrite ? (
+                  <button type="button" onClick={() => setEditing(true)} className="text-sm text-muted italic hover:text-accent">
+                    No description yet. <span className="not-italic underline">Add</span>
+                  </button>
+                ) : (
+                  <p className="text-sm text-muted italic">Not written yet.</p>
+                )
+              }
+            />
+          </section>
           <Section title="Motivation" body={idea.motivation} slug={slug} empty="Why is this worth trying?" canWrite={canWrite} onEdit={() => setEditing(true)} />
           <Section title="Hypothesis" body={idea.hypothesis} slug={slug} empty="What do we expect to be true?" canWrite={canWrite} onEdit={() => setEditing(true)} />
           <Section title="Expected outcome" body={idea.expected_outcome} slug={slug} empty="What would success look like?" canWrite={canWrite} onEdit={() => setEditing(true)} />

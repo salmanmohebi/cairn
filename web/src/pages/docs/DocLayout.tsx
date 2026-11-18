@@ -1,0 +1,69 @@
+/**
+ * Layout for pages that are a document first (docs, meeting notes): the header, then the
+ * document view over the full width (outline | page | margin comments), then the usual entity
+ * parts (reactions, comments on the whole page, side details, links, attachments, v2 slots).
+ * EntityPageShell puts a side column next to the text, which leaves too little room for a page
+ * with margin comments.
+ */
+import type { ReactNode } from "react";
+import { AttachmentUploader, CommentsPanel, FollowButton, LinksPanel, PageHeader, Reactions, type Crumb } from "@/components";
+import { ChapterChip } from "@/components/slots/ChapterChip";
+import { GitHubChips } from "@/components/slots/GitHubChips";
+import { GitHubIssueButton } from "@/components/slots/GitHubIssueButton";
+import { ShareButton } from "@/components/slots/ShareButton";
+import { DiscussionsAbout } from "@/pages/talk/DiscussionsAbout";
+
+export type DocShellProps = {
+  projectSlug: string;
+  targetType: string;
+  targetId: string;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  badges?: ReactNode;
+  actions?: ReactNode;
+  breadcrumbs?: Crumb[];
+  /** the document (usually tabs + DocumentView) */
+  children: ReactNode;
+  /** extra content under the document, before the comments (cards, lists) */
+  below?: ReactNode;
+  /** details at the top of the side column */
+  side?: ReactNode;
+};
+
+export function DocShell({ projectSlug, targetType, targetId, title, subtitle, badges, actions, breadcrumbs, children, below, side }: DocShellProps) {
+  const target = { projectSlug, targetType, targetId };
+  return (
+    <div>
+      <PageHeader
+        breadcrumbs={breadcrumbs}
+        title={title}
+        badges={badges}
+        description={subtitle}
+        actions={
+          <>
+            <FollowButton {...target} />
+            <ShareButton {...target} />
+            <GitHubIssueButton {...target} />
+            {actions}
+          </>
+        }
+      />
+      <div className="space-y-4">{children}</div>
+      <div className="mt-8 grid gap-8 border-t border-line pt-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0 space-y-6">
+          {below}
+          <Reactions {...target} />
+          <CommentsPanel {...target} title="Comments on the whole page" anchored={false} />
+        </div>
+        <aside className="min-w-0 space-y-6 lg:border-l lg:border-line lg:pl-6">
+          {side}
+          <ChapterChip {...target} />
+          <GitHubChips {...target} />
+          <AttachmentUploader {...target} />
+          <LinksPanel {...target} />
+          <DiscussionsAbout {...target} />
+        </aside>
+      </div>
+    </div>
+  );
+}

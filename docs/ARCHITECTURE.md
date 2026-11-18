@@ -166,8 +166,11 @@ The schema is prepared when the app starts (`create_app`), and the same way by `
 
 Migrations: `0001_initial_schema.py` (v1), `0002_v2_foundation.py` (all v2 tables and columns),
 then one empty slot per v2 module, in a fixed chain: `0003_v2_s_vault`, `0004_v2_k_github`,
-`0005_v2_l_sharing`, `0006_v2_m_story`, `0007_v2_n_document_view`, `0008_v2_o_extras`. A module that
-changes its own tables writes those ops by hand in its own slot. Otherwise, when models change, add
+`0005_v2_l_sharing`, `0006_v2_m_story`, `0007_v2_n_document_view`, `0008_v2_o_extras`, and
+`0009_v2_integration` (links.src_id / dst_id hold 200 characters, for keys like
+`github_issue:owner/name#12`). A module that changes its own tables writes those ops by hand in
+its own slot. `tests/test_migrations.py` also upgrades a database made by the v1 migration (with
+content) to head and starts the app on it. Otherwise, when models change, add
 a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`
 fails when the models and the migrations differ.
 
@@ -204,10 +207,84 @@ needs `permissions.COMMENT_ROLE` (still `viewer`, because v1 lets every member c
 ### Frontend slots
 
 `EntityPageShell` renders `ShareButton` (L), `GitHubIssueButton` (K) in the header and
-`ChapterChip` (M), `GitHubChips` (K) in the side column, all with
+`OpenFileLink` (S), `ChapterChip` (M), `GitHubChips` (K) in the side column, all with
 `{projectSlug, targetType, targetId}` (`components/slots/types.ts`). `RunPage` renders
 `WandbRunPanel {projectSlug, runId}` (O), `DocsPage` renders `TemplatePicker {projectSlug, onPick}`
 (O), account settings render `GitHubTokenCard` (K) and `WandbKeyCard` (O), project settings render
 `VaultCard {projectSlug}` (S) and a link to Members and sharing (L). `components/DocumentView.tsx`
 (N) has a fixed props contract (see the file). Share links (`/s/:token`) use `layout/SharedLayout`
 outside the app shell.
+
+## Project folders: files are the truth (S)
+
+Every project is a folder of Markdown files in `CAIRN_VAULT_DIR/<slug>/`, a git repository. The
+database is an index: `cairn vault rebuild` makes it again from the folder. The file format for
+people is in [VAULT.md](VAULT.md).
+
+- **Write path (DB → files).** `vault/engine.py` installs session hooks. `after_flush` notes every
+  changed project-content row and the file it lives in (child rows go to their owner's file:
+  pointer → dataset, post → discussion, vote → idea, comment → `comments/<path>.md`, link →
+  source file). `before_commit` writes those files atomically and only when the bytes change,
+  records `vault_files` (path, sha256, entity), and appends to `.cairn/events.jsonl`. A failed
+  write rolls the transaction back. Routers do nothing extra: the normal write path (permission
+  → change → event → search → commit) also writes the files.
+- **Serializers.** `vault/registry.py` is the contract (`path_for`, `to_file`, `from_file` and the
+  options `numbered`, `children`/`apply`, `keys`, `child_refs`, `search`). v1 types are in
+  `serializers_v1.py`, the modules' types in `serializers_{k,l,m,o}.py`. People are written by
+  handle and links as Obsidian wikilinks (`vault/context.py`: `person`, `parse_person`,
+  `ref_link`, `parse_ref`). Links of child rows without an entry of their own (review points)
+  live in `.cairn/links.yaml`.
+- **Git.** `vault/gitops.py` (subprocess, one lock per folder) commits a burst of writes once, in
+  a background thread, with the actor as author. `vault.flush_commits()` waits for them. Push
+  uses the owner's GitHub token through an http header, never stored in git config.
+- **Read path (files → DB).** `vault/watcher.py` (watchfiles, `CAIRN_VAULT_WATCH`) sees edits from
+  Obsidian or any editor and calls `vault/reader.ingest_path`. It skips Cairn's own writes by
+  sha256, updates the rows, records `<type>.edited_in_file` (actor "files", or the person who
+  saved in the Files page), and syncs wikilink mentions. A bad file goes to Vault health
+  (`vault_problems`) and never blocks other files. Untyped `[[file-name]]` wikilinks resolve
+  through the folder too (`wikilinks.file_fallback`).
+- **Only in the database** (instance state, back it up): users, sessions, tokens, agents,
+  notifications, follows, the search index, encrypted secrets, share and invite secrets, share
+  view counts, the GitHub cache (`gh_items`, `gh_commits`) and presence. Permissions never come
+  from an edited file: members, roles, visibility and sharing settings in `project.md` are a
+  mirror that only a rebuild reads back.
+- On startup, every project without a folder is exported.
+
+## GitHub (K)
+
+All GitHub calls go through `cairn/github.py` (tests set `github.TRANSPORT` to an
+`httpx.MockTransport`; the demo seed does the same with a fictional repo). Sync has three parts so
+no DB lock is held during network calls: `snapshot` (DB) → `fetch_repo` (network) →
+`apply_sync` (DB). Tokens are in `user_secrets` (kind `github`, encrypted). `tracks` links point
+to `github_issue:<owner>/<name>#<n>` (the key, not the cache row id). Issues, commits and the
+README of a repo that is private on GitHub are shown to project members only, also in a public
+Cairn project and in the entity resolver.
+
+## Guests and share links (L)
+
+- A guest sees only `Membership.scopes`: sections (`ideas`, `results`, ...), single refs
+  (`doc:<id>`, `file:<path>`) and the flag `comment`. `permissions.visibility_for(...)` gives a
+  `Visibility` that filters mixed views (search, graph, events, feed, overview, timeline,
+  resolver, notifications). `RequestContextMiddleware` (installed by `create_app`) lets a guest
+  open a single item by URL; comments and reactions check the target from the body
+  (`require_comment_access(..., ref=...)`).
+- Share links (`/s/<token>`, API `/api/share/<token>/...`) are a guest scope built from
+  `Share.target`. Markdown in a share is rewritten on the server: links to items that are not
+  shared become "private item". Tokens are stored only as sha256 hashes, passwords as argon2.
+- The sidebar shows guests only their sections (`layout/nav.ts` `visibleNav`), and a guest lands
+  on the first shared section.
+
+## Story (M), document view (N), extras (O)
+
+- Story: chapters are entities (`story/NN-slug.md`); items join with `part_of` links. The
+  services in `api/story.py` (`build_story`, `stage_view`, `group_view`) take a `visible`
+  filter and do not commit, so MCP and share views reuse them.
+- Document view: `components/DocumentView.tsx` (props contract in the file) picks its layout
+  from the container width. Comment helpers in `api/comments.py`: `add_comment(...,
+  suggestion=, guest_name=, share_id=)`, `add_guest_comment`, `thread_payload`, `locate_quote`,
+  `anchor_for_quote`. Accepting a suggestion goes through each entity's normal write path.
+  Presence (`api/presence.py`) lives in memory only and never takes the write gate. A comment's
+  URL is `<target>?tab=comments&comment=<root id>`.
+- Weekly digest: built only from events (`api/digest.py`). The e-mail goes out only when
+  `CAIRN_SMTP_HOST` is set and `CAIRN_BACKGROUND_JOBS` is true, on Mondays from 07:00 UTC, once
+  per member and ISO week, to members who opted in on the "This week" page.

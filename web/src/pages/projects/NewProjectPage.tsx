@@ -1,24 +1,44 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import clsx from "clsx";
+import { Check, FlaskConical, Square } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe, type Project } from "@/api/core";
+import { applyProjectTemplate, useProjectTemplates, type ProjectTemplate } from "@/api/extras";
 import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { PageHeader } from "@/components/PageHeader";
 import { Select } from "@/components/Select";
-import { PageSpinner } from "@/components/Spinner";
+import { PageSpinner, Spinner } from "@/components/Spinner";
 import { Textarea } from "@/components/Textarea";
+
+const TEMPLATE_ICONS: Record<string, ReactNode> = {
+  empty: <Square size={18} />,
+  "ml-research": <FlaskConical size={18} />,
+};
 
 export default function NewProjectPage() {
   const { data: me, isLoading } = useMe();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const templates = useProjectTemplates();
   const [form, setForm] = useState({ name: "", slug: "", description: "", visibility: "private" });
+  const [template, setTemplate] = useState("empty");
   const create = useMutation({
-    mutationFn: () => api.post<Project>("/projects", { ...form, slug: form.slug.trim() || undefined }),
+    mutationFn: async () => {
+      const p = await api.post<Project>("/projects", { ...form, slug: form.slug.trim() || undefined });
+      if (template !== "empty") {
+        try {
+          await applyProjectTemplate(template, p.slug);
+        } catch {
+          // The project exists; the template can be applied again later. Open the project anyway.
+        }
+      }
+      return p;
+    },
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ["projects"] });
       navigate(`/p/${p.slug}`);
@@ -31,7 +51,7 @@ export default function NewProjectPage() {
     create.mutate();
   };
   return (
-    <div className="max-w-xl">
+    <div className="max-w-2xl">
       <PageHeader title="New project" description="A project holds your team's ideas, discussions, results, tasks and the trail of what was done." />
       <Card>
         <form onSubmit={submit} className="space-y-4">
@@ -53,6 +73,20 @@ export default function NewProjectPage() {
               { value: "public", label: "Public: anyone can read it" },
             ]}
           />
+          <fieldset>
+            <legend className="mb-1.5 text-sm font-medium text-fg">Start from</legend>
+            {templates.isLoading ? (
+              <Spinner label="Loading templates" />
+            ) : templates.error ? (
+              <p className="text-sm text-muted">Templates are not available right now. The project starts empty.</p>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2" role="radiogroup">
+                {(templates.data ?? []).map((t) => (
+                  <TemplateOption key={t.id} t={t} selected={template === t.id} onSelect={() => setTemplate(t.id)} />
+                ))}
+              </div>
+            )}
+          </fieldset>
           <ErrorBox error={create.error} />
           <div className="flex justify-end">
             <Button type="submit" variant="primary" loading={create.isPending}>
@@ -62,5 +96,34 @@ export default function NewProjectPage() {
         </form>
       </Card>
     </div>
+  );
+}
+
+function TemplateOption({ t, selected, onSelect }: { t: ProjectTemplate; selected: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={clsx(
+        "relative flex h-full w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition",
+        selected ? "border-accent bg-accent-soft/40 ring-1 ring-accent" : "border-line bg-surface hover:border-line-strong",
+      )}
+    >
+      <span className="flex items-center gap-2 font-medium text-fg">
+        <span className="text-accent">{TEMPLATE_ICONS[t.id]}</span>
+        {t.title}
+        {selected && <Check size={15} className="ml-auto text-accent" aria-hidden />}
+      </span>
+      <span className="text-sm text-muted">{t.description}</span>
+      {(t.chapters.length > 0 || t.docs.length > 0) && (
+        <span className="text-xs text-muted">
+          {t.chapters.length > 0 && `${t.chapters.length} story chapters`}
+          {t.chapters.length > 0 && t.docs.length > 0 && " · "}
+          {t.docs.length > 0 && `${t.docs.length} docs: ${t.docs.map((d) => d.title).join(", ")}`}
+        </span>
+      )}
+    </button>
   );
 }

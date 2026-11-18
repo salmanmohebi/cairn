@@ -45,3 +45,64 @@ def test_migrate_mode_stamps_a_create_all_database(tmp_path: Path) -> None:
     with TestClient(create_app(settings)) as client:
         assert client.get("/api/health").json()["status"] == "ok"
     assert "alembic_version" in inspect(get_engine()).get_table_names()
+
+
+def test_v1_database_upgrades_and_starts(tmp_path: Path) -> None:
+    """A database made by the v1 migration (0001) with content upgrades to head, the app starts,
+    and the project gets its folder (SPEC-V2 S.3: startup export of projects without a folder)."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    url = f"sqlite:///{tmp_path / 'v1.db'}"
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    cfg.attributes["configure_logger"] = False
+    init_engine(url)
+    command.upgrade(cfg, "0001")
+    now = "2026-01-05 10:00:00.000000"
+    with get_engine().begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, email, name, password_hash, is_admin, created_at, "
+                "updated_at) VALUES ('u1', 'old@example.org', 'Old User', 'x', 1, :t, :t)"
+            ),
+            {"t": now},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO projects (id, slug, name, description, visibility, start_here, "
+                "created_at, updated_at, created_by_user_id) VALUES ('p1', 'old-project', "
+                "'Old project', '', 'public', 'Hello', :t, :t, 'u1')"
+            ),
+            {"t": now},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO memberships (id, project_id, user_id, role, created_at, updated_at) "
+                "VALUES ('m1', 'p1', 'u1', 'owner', :t, :t)"
+            ),
+            {"t": now},
+        )
+    settings = Settings(
+        database_url=url,
+        secret_key="test",
+        db_init="migrate",
+        background_jobs=False,
+        web_dist=str(tmp_path / "no-dist"),
+        attachments_dir=str(tmp_path / "att"),
+        vault_dir=str(tmp_path / "vault"),
+        vault_watch=False,
+    )
+    with TestClient(create_app(settings)) as client:
+        r = client.get("/api/projects/old-project")
+        assert r.status_code == 200, r.text
+        assert client.get("/api/projects/old-project/story").status_code == 200
+    with get_engine().connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    from alembic.script import ScriptDirectory
+
+    assert version == ScriptDirectory.from_config(cfg).get_current_head()
+    assert (tmp_path / "vault" / "old-project" / "project.md").is_file()

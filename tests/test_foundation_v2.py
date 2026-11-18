@@ -82,7 +82,8 @@ def test_can(db, team, actor_for) -> None:
     assert not can(actor_for(team["cid"]), p, "write", ("idea", team["idea"].id))
     assert can(actor_for(team["vic"]), p, "read", "doc:abc")
     assert not can(actor_for(team["vic"]), p, "write", "ideas")
-    assert can(actor_for(team["gus"]), p, "read", "results")  # guest == viewer until module L
+    # module L: a guest sees only the sections in Membership.scopes (none here)
+    assert not can(actor_for(team["gus"]), p, "read", "results")
 
 
 def test_commenter_votes_and_adds_notes_but_cannot_edit(

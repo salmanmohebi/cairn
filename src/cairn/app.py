@@ -264,6 +264,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.mount("/mcp", mcp_app)
     _mount_spa(app, Path(settings.web_dist))
+    # module L: remember each request's path and query, so guest checks can see which single
+    # item a URL names (guests whose scopes list items like doc:<id>)
+    from cairn.permissions import install_request_context
+
+    install_request_context(app)
     return _wrap(app, settings)
 
 

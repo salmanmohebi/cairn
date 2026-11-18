@@ -190,6 +190,15 @@ export function useProjectSlug(): string {
   return slug ?? "";
 }
 
+/** Can people sign up on this server? When not, new people join through invite links (U.2). */
+export function useAuthOptions() {
+  return useQuery({
+    queryKey: ["auth", "options"] as const,
+    queryFn: () => api.get<{ signup_open: boolean }>("/auth/options"),
+    staleTime: 5 * 60_000,
+  });
+}
+
 export function useProject(slug: string | undefined) {
   return useQuery({
     queryKey: qk.project(slug ?? ""),

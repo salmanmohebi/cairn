@@ -14,6 +14,7 @@ import {
   EntityPageShell,
   ErrorBox,
   Input,
+  DocumentView,
   Markdown,
   MentionTextarea,
   Menu,
@@ -150,7 +151,19 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
               <h2 className={clsx("mb-2 text-sm font-semibold tracking-wide uppercase", s.key === "decision" ? "text-accent" : "text-muted")}>{s.title}</h2>
               {d[s.key].trim() ? (
                 <div className={clsx(s.key === "decision" && "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2")}>
-                  <Markdown projectSlug={slug}>{d[s.key]}</Markdown>
+                  {s.key === "decision" ? (
+                    <DocumentView
+                      projectSlug={slug}
+                      markdown={d.decision}
+                      target={{ type: "decision", id: d.id }}
+                      variant="plain"
+                      editable={canWrite}
+                      onEdit={(decision) => update.mutateAsync({ decision })}
+                      showEdit={false}
+                    />
+                  ) : (
+                    <Markdown projectSlug={slug}>{d[s.key]}</Markdown>
+                  )}
                 </div>
               ) : (
                 <p className="text-sm text-muted">

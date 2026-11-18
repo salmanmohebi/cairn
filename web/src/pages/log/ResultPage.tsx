@@ -23,7 +23,7 @@ import {
   IssueBadge,
   IssuesAlert,
   ErrorBox,
-  Markdown,
+  DocumentView,
   Menu,
   Modal,
   PageSpinner,
@@ -266,7 +266,7 @@ export default function ResultPage() {
       <IssuesAlert hits={result.open_issues} noun="result" />
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
-      {result.body ? <Markdown projectSlug={slug}>{result.body}</Markdown> : <p className="text-sm text-muted">No details written.</p>}
+      <ResultBody slug={slug} result={result} canWrite={canWrite} />
       <Evidence slug={slug} result={result} canWrite={canWrite} />
 
       <ResultFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} result={result} />
@@ -290,5 +290,22 @@ export default function ResultPage() {
         <ErrorBox error={del.error} />
       </Modal>
     </EntityPageShell>
+  );
+}
+
+/** The result's Markdown in the document view (margin comments, suggested edits). */
+function ResultBody({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
+  const update = useUpdateResult(slug, result.id);
+  return (
+    <DocumentView
+      projectSlug={slug}
+      markdown={result.body}
+      target={{ type: "finding", id: result.id }}
+      variant="plain"
+      editable={canWrite}
+      onEdit={(body) => update.mutateAsync({ body })}
+      showEdit={false}
+      empty={<p className="text-sm text-muted">No details written.</p>}
+    />
   );
 }

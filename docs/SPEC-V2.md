@@ -348,3 +348,98 @@ encryption, DOI/Zenodo snapshots, compute launching.
    next to it (e.g. page-header buttons that repeat a sidebar item). Keep contextual links that go to
    a specific filtered view or item. Hide "Sign up" when sign-up is off (show "Have an invite link?
    Open it to join." on the login page instead).
+
+## P. Status and presentations (owner request)
+Goal: one clean page that shows the **current situation** — the data we use now, the models we
+tried and which is best, the main results — without the history noise, and a way to turn it (and
+any picked items) into a **presentation**.
+1. **Status page** (`/p/:slug/status`, sidebar under Share as "Status"; replaces nothing): sections
+   - **Data now**: active datasets only (legacy/deprecated hidden behind "show old"), one line each
+     (what, resolution, coverage, where), with open data issues as warnings.
+   - **Models**: runs grouped by `group`/chapter; per group the best run by a chosen metric, a small
+     metrics table (best vs baseline), status, link to config; failed/discarded hidden by default.
+   - **Results**: findings with status `checked`/`published` (drafts behind a toggle), each with
+     claim, key figure thumbnail, evidence links.
+   - **Decisions in force** (accepted, not superseded), **Open questions** (open discussions,
+     open issues), **Next steps** (top tasks), **Paper status** (submissions).
+   - Each section can be pinned/curated: "pin to status" on any dataset/run/result/decision; when
+     nothing is pinned, sensible automatic picks are shown. Curation lives in the vault as
+     `status.md` (front matter lists of pinned refs + optional text per section), easy to edit.
+2. **Presentations are Markdown files** in `presentations/<slug>.md`, Marp-compatible (`---` slide
+   separators, front matter `marp: true`, `theme`, `paginate`), so they are readable and editable in
+   any editor and can be exported with Marp too.
+   - "Make presentation from Status" generates a draft deck: title slide, Goal, Data now, Models
+     (table), one slide per pinned result (claim + figure + evidence), Decisions, Open questions,
+     Next steps. Machine markers use hidden Markdown link-reference lines `[//]: # (cairn:ref run:…)`, NEVER
+     HTML comments (Marp turns every non-directive HTML comment into a presenter note). Generated
+     tables/numbers live in hashed data blocks; "Refresh from data" replaces a block only when its hash
+     shows nobody edited it, otherwise offers "take new / keep mine"; text outside blocks, notes and
+     slide order are never touched; one git commit per refresh after a dry-run diff.
+   - **Add to presentation** action on results, runs, datasets, decisions, figures, story chapters
+     (slot button in EntityPageShell): appends a slide to a chosen deck.
+   - Deck editor: the live-preview Markdown editor (S.0.8) next to a slide preview; reorder slides by
+     drag in a thumbnail strip; speaker notes = plain HTML comments `<!-- … -->` (Marp convention).
+   - **Present mode**: full screen, arrow keys/space, slide counter, presenter view with notes
+     (second window), clean 16:9 theme matching Cairn (light and dark), figures from attachments,
+     KaTeX math and tables.
+   - Export: **PDF** (print CSS, one slide per page, 16:9) and **download .md**; if Marp CLI is not
+     available on the server, PDF is browser print only. Share a deck with external people via a
+     share link (module L) in present mode.
+   - Rendering: `@marp-team/marp-core` (MIT) loaded only on deck pages, `html: false`, `script: false`,
+     rendered into a Shadow DOM, CSS filtered (no remote `url()`), KaTeX instead of MathJax, fonts and
+     emoji served locally; PDF via print CSS (`@page` 1280×720); editable PPTX via `pptxgenjs` in the
+     browser (optional). Details and examples: research notes in the final-round brief.
+   - MCP tools: `get_status`, `make_presentation(from: status|refs, title)`,
+     `add_slide(deck, ref|markdown)`, so an agent can draft a talk.
+
+## S.5 Frozen file format decisions (from the overnight audit; these WIN over S.0–S.4)
+1. No `type`/`cairn_type` key: the folder decides the type (`type` stays free for people).
+2. People: `by: lena`, `via: claude-code` (agent), never ids or nested `created_by` maps. `created:` once;
+   no `created_at`/`updated_at` in files. Dates `2026-11-18`; times only on steps/meetings as
+   `2026-11-18T10:32` in the project time zone (`timezone:` in project.md); DB stays UTC.
+3. Relations are their own list keys with quoted wikilinks: `derived_from: ["[[era5-global-surface]]"]`,
+   `part_of`, `related`, `run`, `affects`, `evidence` — no `links: [{rel,to}]`, no `.cairn/links.jsonl`.
+   Links Cairn writes: `[[<basename>|<label>]]` (e.g. `[[0012-ps-bias-in-era5|#12]]`); base names are
+   unique per project (case-insensitive); `[[issue:12]]` is still read, never rewritten.
+4. Votes/reactions as flat lists: `upvotes: [lena]`, `downvotes: [tom]`, `reactions_like: [lena]`.
+   Nested maps only for machine data people rarely edit (pointers, board dot votes).
+5. Events: `.cairn/events/YYYY-MM.jsonl` with `merge=union` in `.gitattributes`, **no hash chain in
+   files**; rebuild dedupes by id, sorts by (ts, id) and recomputes the chain in the DB.
+6. Steps: `steps/2026-11/2026-11-18-regrid-era5.md` (no id suffix; `-2` on a clash).
+7. Comments: `comments/<same path as target>.md`, one `## Thread` per root comment, readable bodies,
+   machine data in HTML comments.
+8. Attachments: `attachments/<date>-<name>.<ext>`, dedupe by sha256, listed in the owner's front matter.
+9. Boards: text + layout editable in `boards/<slug>.canvas` (no extra keys on canvas nodes); votes,
+   authors, promotions in `boards/<slug>.md`.
+10. Not in files (security): members (project.md may hold a READ-ONLY mirror: handle, name, role —
+    ignored on ingest), visibility, shares (no `shares/` folder), anything secret. Permissions never
+    come from files.
+11. `literature/radar.md` (not .yaml); radar suggestions are not files, only accepted papers are. No
+    churn fields in files (pointer status/last_checked_at, share views, presence, caches); board moves
+    debounced 10 s.
+12. Round-trip: byte-identical for files Cairn wrote; for hand-written files "minimal diff" (change
+    one field → one line changes). YAML writer: ruamel width 4096, preserve quotes, keep list indent,
+    always quote wikilinks and YAML-1.1-ambiguous strings (`no`, `on`, `0012`, `1.10`, `10:32`);
+    lenient reader (BOM, CRLF, `[[x]]` parsed as nested list).
+13. Write path: lost-update guard (disk sha ≠ vault_files sha → ingest disk first, merge per key;
+    body conflict → conflict record on Vault health); stage only written paths (never `git add -A`),
+    never amend/rebase/force-push; commit within 60 s max; author `<handle>@users.cairn.local`,
+    committer "Cairn", trailer `Cairn-Events: a..b`; secret scan before commit (a file with a secret is
+    not committed); auto-push OFF until the remote is verified private.
+14. Read path: merge after pull with `git merge-tree` (no conflict markers ever); watcher ignores
+    editor temp files, settle window, delete delay 2 s, reconcile scan every 5 min, one
+    `edited_in_file` event per batch; mass-delete guard (>20 files or >10% → pause and ask); duplicate
+    ids/numbers: the older file keeps it.
+15. Body sections: main field = text before the first known `## Field`; unknown headings stay inside
+    the current field; no empty sections written.
+16. On init: `.gitattributes`, `.gitignore` (`.cairn/cache/`), `.obsidian/app.json` + `types.json` only
+    when `.obsidian/` is missing; generated README not regenerated after a person edits it. Refuse a
+    vault dir inside iCloud/Dropbox/OneDrive folders.
+
+## U.3 Navigation decision (D4 from the audit)
+Sidebar (17 rows): top **Home** (tabs Feed / This week), **Status**, **Story** (tabs Path / Map = old
+Graph / Numbers = old Overview widgets), **Results**; THINK **Ideas** (tabs Ideas / Boards),
+**Discussions**, **Literature**; WORK **Tasks**, **Meetings**, **Decisions**, **Docs** (tabs Docs / All
+files / Presentations), **Submissions**; TRACE **Data**, **Issues**, **Runs** (Runs / Steps), **Log**
+(By day / Live / Stages), **Code** (= Repos); footer icons **Settings**, **Agents**. Old URLs redirect
+to the right tab.

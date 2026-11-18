@@ -1,15 +1,18 @@
 import { Archive } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Outlet, useLocation, useParams } from "react-router";
+import { Navigate, Outlet, useLocation, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject } from "@/api/core";
 import { useProjectLive } from "@/api/live";
+import type { ProjectV2 } from "@/api/sharing";
+import { EntityLink } from "@/components/EntityLink";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
 import { LogStepHost } from "./LogStepHost";
 import { ReportIssueHost } from "./ReportIssueHost";
+import { isLimitedGuest, scopeRefs, scopeSections, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -78,7 +81,9 @@ export function ProjectLayout() {
                 </div>
               )}
               <Suspense fallback={<PageSpinner />}>
-                <Outlet />
+                <GuestGate project={project} pathname={location.pathname}>
+                  <Outlet />
+                </GuestGate>
               </Suspense>
               <LogStepHost slug={project.slug} />
               <ReportIssueHost slug={project.slug} />
@@ -87,5 +92,34 @@ export function ProjectLayout() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Guests of a private project (module L) land on their first shared section instead of Home,
+ * because Home answers 404 without the "home" scope. With only single items shared, they get a
+ * short list of those items. */
+function GuestGate({ project, pathname, children }: { project: ProjectV2; pathname: string; children: React.ReactNode }) {
+  const base = `/p/${project.slug}`;
+  const atHome = pathname === base || pathname === `${base}/`;
+  if (!atHome || !isLimitedGuest(project) || scopeSections(project.my_scopes).has("home")) return <>{children}</>;
+  const first = visibleNav(project)
+    .flatMap((g) => g.items)
+    .find((it) => it.section);
+  if (first) return <Navigate replace to={`${base}/${first.path}`} />;
+  const refs = scopeRefs(project.my_scopes);
+  return (
+    <EmptyState title="Shared with you">
+      {refs.length === 0 ? (
+        "Nothing in this project is shared with you yet. Ask an owner to share something."
+      ) : (
+        <ul className="mt-2 space-y-1 text-left">
+          {refs.map(([type, id]) => (
+            <li key={`${type}:${id}`}>
+              <EntityLink projectSlug={project.slug} type={type} id={id} showType />
+            </li>
+          ))}
+        </ul>
+      )}
+    </EmptyState>
   );
 }

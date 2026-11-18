@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { CalendarDays, CheckSquare, FileText, Gavel, MoreHorizontal, Pencil, Sparkles, Trash2, Users } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
@@ -13,11 +13,10 @@ import {
   ButtonLink,
   Card,
   EmptyState,
-  EntityPageShell,
+  DocumentView,
   ErrorBox,
   formatDate,
   Input,
-  Markdown,
   Menu,
   Modal,
   PageSpinner,
@@ -28,6 +27,7 @@ import {
   TimeAgo,
   useTabParam,
 } from "@/components";
+import { DocShell } from "./DocLayout";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { ConfirmDialog } from "./shared";
 
@@ -73,10 +73,13 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
   const [extractOpen, setExtractOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const del = useDeleteMeeting(slug);
+  const update = useUpdateMeeting(slug, m.id);
   const extracted = m.tasks.length + m.decisions.length;
+  const target = useMemo(() => ({ type: "meeting", id: m.id }), [m.id]);
+  const saveNotes = useCallback((notes: string) => update.mutateAsync({ notes }), [update]);
 
   return (
-    <EntityPageShell
+    <DocShell
       projectSlug={slug}
       targetType="meeting"
       targetId={m.id}
@@ -99,8 +102,8 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
         canWrite && (
           <>
             {!editing && (
-              <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-                Edit
+              <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)} title="Edit the title, date, attendees and notes">
+                Edit details
               </Button>
             )}
             <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => setExtractOpen(true)} disabled={editing}>
@@ -132,52 +135,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </SideProp>
         </section>
       }
-    >
-      {editing ? (
-        <MeetingEditForm m={m} slug={slug} onDone={() => setEditing(false)} />
-      ) : (
-        <>
-          {m.attendees.length > 0 && (
-            <ul className="flex flex-wrap gap-1.5" aria-label="Attendees">
-              {m.attendees.map((a) => (
-                <li key={a} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pr-2.5 pl-0.5 text-sm">
-                  <Avatar name={a} size={20} /> {a}
-                </li>
-              ))}
-            </ul>
-          )}
-          {m.has_raw && (
-            <Tabs
-              tabs={[
-                { id: "notes", label: "Notes" },
-                { id: "raw", label: "Pasted minutes" },
-              ]}
-              value={tab === "raw" ? "raw" : "notes"}
-              onChange={setTab}
-            />
-          )}
-          {tab === "raw" && m.has_raw ? (
-            <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 font-mono text-xs leading-5 whitespace-pre-wrap text-fg">{m.raw}</pre>
-          ) : m.notes.trim() ? (
-            <div className="rounded-lg border border-line bg-surface px-4 py-3 sm:px-6 sm:py-5">
-              <Markdown projectSlug={slug}>{m.notes}</Markdown>
-            </div>
-          ) : (
-            <EmptyState
-              icon={<FileText />}
-              title="No notes yet"
-              action={
-                canWrite && (
-                  <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-                    Write notes
-                  </Button>
-                )
-              }
-            />
-          )}
-        </>
-      )}
-
+      below={
       <Card
         title="From this meeting"
         actions={
@@ -204,7 +162,59 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </div>
         )}
       </Card>
-
+      }
+    >
+      {editing ? (
+        <MeetingEditForm m={m} slug={slug} onDone={() => setEditing(false)} />
+      ) : (
+        <>
+          {m.attendees.length > 0 && (
+            <ul className="flex flex-wrap gap-1.5" aria-label="Attendees">
+              {m.attendees.map((a) => (
+                <li key={a} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pr-2.5 pl-0.5 text-sm">
+                  <Avatar name={a} size={20} /> {a}
+                </li>
+              ))}
+            </ul>
+          )}
+          {m.has_raw && (
+            <Tabs
+              tabs={[
+                { id: "notes", label: "Notes" },
+                { id: "raw", label: "Pasted minutes" },
+              ]}
+              value={tab === "raw" ? "raw" : "notes"}
+              onChange={setTab}
+            />
+          )}
+          {tab === "raw" && m.has_raw ? (
+            <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 font-mono text-xs leading-5 whitespace-pre-wrap text-fg">{m.raw}</pre>
+          ) : (
+            <DocumentView
+              projectSlug={slug}
+              markdown={m.notes}
+              target={target}
+              editable={canWrite}
+              onEdit={saveNotes}
+              title={meetingTitle(m)}
+              onSourceMode={() => setEditing(true)}
+              empty={
+                <EmptyState
+                  icon={<FileText />}
+                  title="No notes yet"
+                  action={
+                    canWrite && (
+                      <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+                        Write notes
+                      </Button>
+                    )
+                  }
+                />
+              }
+            />
+          )}
+        </>
+      )}
       {extractOpen && <ExtractModal m={m} slug={slug} onClose={() => setExtractOpen(false)} />}
       <ConfirmDialog
         open={confirmDelete}
@@ -216,7 +226,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
       >
         The notes and their comments will be deleted. Tasks and decisions made from this meeting stay. This cannot be undone.
       </ConfirmDialog>
-    </EntityPageShell>
+    </DocShell>
   );
 }
 

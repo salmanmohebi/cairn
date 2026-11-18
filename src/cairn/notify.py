@@ -277,11 +277,39 @@ def recipients(db: Session, ev: Event) -> dict[str, str]:
         project = db.get(Project, ev.project_id)
         if project is None or project.visibility != "public":
             out = {u: r for u, r in out.items() if u in member_ids}
+            if project is not None and out:
+                out = _drop_guests_who_cannot_see(db, project, ev, out)
         else:
             # mentions/assignments only make sense for people who exist
             known = set(db.scalars(select(User.id).where(User.id.in_(list(out)))))
             out = {u: r for u, r in out.items() if u in known}
     return out
+
+
+def _drop_guests_who_cannot_see(
+    db: Session, project: Project, ev: Event, out: dict[str, str]
+) -> dict[str, str]:
+    """Guests (module L) get notified only about items in their scopes."""
+    from cairn.permissions import GuestScope, Visibility
+
+    guests = {
+        m.user_id: m
+        for m in db.scalars(
+            select(Membership).where(
+                Membership.project_id == project.id,
+                Membership.role == "guest",
+                Membership.user_id.in_(list(out)),
+            )
+        )
+    }
+    if not guests:
+        return out
+    keep: dict[str, str] = {}
+    for user_id, reason in out.items():
+        m = guests.get(user_id)
+        if m is None or Visibility(db, project, GuestScope.parse(m.scopes or [])).event(ev):
+            keep[user_id] = reason
+    return keep
 
 
 def on_event(db: Session, event: Event) -> None:

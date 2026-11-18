@@ -1,19 +1,13 @@
-import { Archive, ArchiveRestore, Bot, Globe, Lock, LogOut, MapPin, Share2, Trash2, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, Globe, Lock, MapPin, Share2, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { useMe, useMembers, useProject, useProjectSlug, type Member, type Project, type Role } from "@/api/core";
-import { useAddMember, useArchiveProject, useDeleteProject, useRemoveMember, useUpdateMember, useUpdateProject } from "@/api/overview";
+import { useProject, useProjectSlug, type Project } from "@/api/core";
+import { useArchiveProject, useDeleteProject, useUpdateProject } from "@/api/overview";
 import { ImportCard } from "./ImportCard";
 import { VaultCard } from "./slots/VaultCard";
-import { Avatar, Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Textarea, TimeAgo } from "@/components";
+import { Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Textarea } from "@/components";
 
-const ROLE_OPTIONS = [
-  { value: "viewer", label: "Viewer: can read" },
-  { value: "editor", label: "Editor: can add and change things" },
-  { value: "owner", label: "Owner: also members and settings" },
-];
-
-/** Project settings: general info, members and roles, locations, danger zone. */
+/** Project settings: general info, links to members and sharing (module L) and locations, danger zone. */
 export default function ProjectSettingsPage() {
   const slug = useProjectSlug();
   const { data: project, isLoading, error } = useProject(slug);
@@ -24,13 +18,12 @@ export default function ProjectSettingsPage() {
     <div className="max-w-3xl space-y-6">
       <PageHeader
         title="Project settings"
-        description={isOwner ? "Name, visibility, members and roles." : "Only owners can change the settings. Editors can edit the Start here text on the Overview."}
+        description={isOwner ? "Name, visibility and more. Members and roles are in Members and sharing." : "Only owners can change the settings. Editors can edit the Start here text on the Overview."}
       />
       <GeneralCard project={project} />
-      <MembersCard project={project} />
       <div className="grid gap-4 sm:grid-cols-2">
-        <ShortcutCard to={`/p/${slug}/settings/sharing`} icon={<Share2 size={16} />} title="Members and sharing">
-          Invite people, set roles, and share parts of the project with a link.
+        <ShortcutCard to={`/p/${slug}/settings/sharing`} icon={<Share2 size={16} />} title={`Members and sharing · ${project.member_count}`}>
+          {isOwner ? "Add members, set roles, invite people, and share parts of the project with a link." : "See who is in this project and their roles."}
         </ShortcutCard>
         <ShortcutCard to={`/p/${slug}/locations`} icon={<MapPin size={16} />} title="Data locations">
           Where your data lives (clusters, buckets, shares) and how to reach it.
@@ -140,134 +133,6 @@ function GeneralCard({ project }: { project: Project }) {
           </Button>
         </div>
       </form>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------- members
-
-function MembersCard({ project }: { project: Project }) {
-  const slug = project.slug;
-  const navigate = useNavigate();
-  const { data: me } = useMe();
-  const { data: members, isLoading, error } = useMembers(slug);
-  const add = useAddMember(slug);
-  const updateRole = useUpdateMember(slug);
-  const remove = useRemoveMember(slug);
-  const isOwner = project.my_role === "owner";
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Role>("editor");
-  const [confirm, setConfirm] = useState<Member | null>(null);
-
-  const invite = (e: FormEvent) => {
-    e.preventDefault();
-    add.mutate({ email: email.trim(), role }, { onSuccess: () => setEmail("") });
-  };
-  const doRemove = () => {
-    if (!confirm) return;
-    const self = confirm.user.id === me?.user?.id;
-    remove.mutate(confirm.user.id, {
-      onSuccess: () => {
-        setConfirm(null);
-        if (self) navigate(project.visibility === "public" ? `/p/${slug}` : "/");
-      },
-    });
-  };
-
-  return (
-    <Card title={`Members${members ? ` · ${members.length}` : ""}`} flush>
-      {isOwner && (
-        <form onSubmit={invite} className="flex flex-col gap-2 border-b border-line p-4 sm:flex-row sm:items-end">
-          <Input
-            label="Add a member"
-            type="email"
-            required
-            placeholder="name@example.org"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            wrapperClassName="flex-1"
-            hint="They need a Cairn account first."
-          />
-          <Select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)} options={ROLE_OPTIONS.map((o) => ({ value: o.value, label: o.value }))} className="sm:mb-[22px] sm:w-28!" />
-          <Button type="submit" variant="primary" icon={<UserPlus size={15} />} loading={add.isPending} className="sm:mb-[22px]">
-            Add
-          </Button>
-        </form>
-      )}
-      <div className="px-4">
-        <ErrorBox error={error ?? add.error ?? updateRole.error} className="mt-3" />
-      </div>
-      {isLoading ? (
-        <PageSpinner />
-      ) : (
-        <ul className="divide-y divide-line">
-          {members?.map((m) => {
-            const self = m.user.id === me?.user?.id;
-            return (
-              <li key={m.user.id} className="flex items-center gap-2 px-4 py-3 sm:gap-3">
-                <Avatar name={m.user.name} size={28} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-fg">
-                    {m.user.name} {self && <span className="text-xs font-normal text-muted">(you)</span>}
-                  </p>
-                  <p className="truncate text-xs text-muted">
-                    {project.my_role && <>{m.email} · </>}joined <TimeAgo date={m.created_at} />
-                  </p>
-                </div>
-                {isOwner ? (
-                  <Select
-                    aria-label={`Role of ${m.user.name}`}
-                    value={m.role}
-                    disabled={updateRole.isPending}
-                    onChange={(e) => updateRole.mutate({ userId: m.user.id, role: e.target.value as Role })}
-                    options={ROLE_OPTIONS.map((o) => ({ value: o.value, label: o.value }))}
-                    className="h-8 w-28! shrink-0 text-xs"
-                  />
-                ) : (
-                  <Badge tone={m.role === "owner" ? "accent" : "neutral"}>{m.role}</Badge>
-                )}
-                {(isOwner || self) && me?.user && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={self ? "Leave the project" : `Remove ${m.user.name}`}
-                    title={self ? "Leave the project" : `Remove ${m.user.name}`}
-                    icon={self ? <LogOut size={14} /> : <Trash2 size={14} />}
-                    onClick={() => setConfirm(m)}
-                  >
-                    <span className="sr-only sm:not-sr-only">{self ? "Leave" : "Remove"}</span>
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <p className="border-t border-line px-4 py-2.5 text-xs text-muted">Viewers can read. Editors can add and change things. Owners also manage members, visibility and deletion.</p>
-      <Modal
-        open={!!confirm}
-        onClose={() => {
-          setConfirm(null);
-          remove.reset();
-        }}
-        title={confirm?.user.id === me?.user?.id ? "Leave this project?" : `Remove ${confirm?.user.name}?`}
-        size="sm"
-        footer={
-          <>
-            <Button onClick={() => setConfirm(null)}>Cancel</Button>
-            <Button variant="danger" loading={remove.isPending} onClick={doRemove}>
-              {confirm?.user.id === me?.user?.id ? "Leave" : "Remove"}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-muted">
-          {confirm?.user.id === me?.user?.id
-            ? "You lose access to this project unless it is public. An owner can add you again."
-            : "They lose access to this project. What they wrote stays."}
-        </p>
-        <ErrorBox error={remove.error} className="mt-3" />
-      </Modal>
     </Card>
   );
 }

@@ -15,6 +15,7 @@ import {
   EmptyState,
   EntityPageShell,
   ErrorBox,
+  DocumentView,
   Markdown,
   Menu,
   Modal,
@@ -402,11 +403,16 @@ export default function IssuePage() {
         <ImpactTab slug={slug} issue={issue} />
       ) : (
         <div className="space-y-5">
-          {issue.body ? (
-            <Markdown projectSlug={slug}>{issue.body}</Markdown>
-          ) : (
-            <p className="text-sm text-muted italic">No description.</p>
-          )}
+          <DocumentView
+            projectSlug={slug}
+            markdown={issue.body}
+            target={{ type: "issue", id: issue.id }}
+            variant="plain"
+            editable={canWrite}
+            onEdit={(body) => update.mutateAsync({ body })}
+            showEdit={false}
+            empty={<p className="text-sm text-muted italic">No description.</p>}
+          />
           {issue.workaround ? (
             <div className="rounded-lg border border-ok/40 bg-ok-soft p-4">
               <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ok">

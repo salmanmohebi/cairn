@@ -1,44 +1,13 @@
 import clsx from "clsx";
-import { ArrowUpRight, Copy, FileText, History, Link2, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowUpRight, Copy, FilePen, FileText, Link2, MoreHorizontal, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
-import { ENTITY_LABELS, useCanWrite, useMe, useProject, useProjectSlug, type EntityType } from "@/api/core";
-import {
-  conflictOf,
-  useBacklinks,
-  useComments,
-  useDeleteDoc,
-  useDoc,
-  useDocVersion,
-  useDocVersions,
-  useSaveDoc,
-  type Anchor,
-  type Doc,
-  type DocVersion,
-} from "@/api/docs";
-import {
-  ActorBadge,
-  actorName,
-  Badge,
-  Button,
-  ButtonLink,
-  CommentsPanel,
-  EmptyState,
-  EntityPageShell,
-  ErrorBox,
-  Markdown,
-  Menu,
-  PageSpinner,
-  Reactions,
-  SideProp,
-  Spinner,
-  Tabs,
-  TimeAgo,
-  useTabParam,
-} from "@/components";
+import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
+import { conflictOf, useBacklinks, useDeleteDoc, useDoc, useDocVersion, useDocVersions, useSaveDoc, type Doc, type DocVersion } from "@/api/docs";
+import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, Tabs, TimeAgo, useTabParam } from "@/components";
 import { DocEditor } from "./DocEditor";
-import { DocReader } from "./DocReader";
+import { DocShell } from "./DocLayout";
 import { NewDocModal } from "./DocsPage";
 import { ConfirmDialog, DiffView, KindBadge, KIND_LABELS, Segmented } from "./shared";
 
@@ -65,18 +34,11 @@ export default function DocPage() {
 
 function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string; tab: "read" | "history"; setTab: (t: string) => void; canWrite: boolean }) {
   const navigate = useNavigate();
-  const { data: me } = useMe();
-  const { data: project } = useProject(slug);
-  const comments = useComments(slug, "doc", doc.id);
   const del = useDeleteDoc(slug);
+  const save = useSaveDoc(slug, doc.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [draftAnchor, setDraftAnchor] = useState<Anchor | null>(null);
-  const [orphans, setOrphans] = useState<Set<string>>(new Set());
   const [copied, setCopied] = useState(false);
-  const canComment = !!me?.user && !!project?.my_role;
-  const threads = useMemo(() => (comments.data?.items ?? []).filter((c) => !c.parent_id), [comments.data]);
-  const onOrphans = useCallback((ids: Set<string>) => setOrphans(ids), []);
+  const target = useMemo(() => ({ type: "doc", id: doc.id }), [doc.id]);
 
   const copy = (text: string) => {
     navigator.clipboard?.writeText(text).then(
@@ -88,8 +50,21 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
     );
   };
 
+  // In-place edits (live editor, task boxes) save a new version with the version we read.
+  const onEdit = useCallback(
+    async (body: string) => {
+      try {
+        await save.mutateAsync({ base_version: doc.version, body, message: "" });
+      } catch (err) {
+        if (conflictOf(err)) throw new Error("Someone saved a new version meanwhile. Your text is not saved: use Source mode to combine both versions.");
+        throw err;
+      }
+    },
+    [save, doc.version],
+  );
+
   return (
-    <EntityPageShell
+    <DocShell
       projectSlug={slug}
       targetType="doc"
       targetId={doc.id}
@@ -109,31 +84,27 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
       }
       breadcrumbs={[{ label: "Docs", to: `/p/${slug}/docs` }, { label: doc.title }]}
       actions={
-        <>
-          {canWrite && (
-            <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setTab("edit")}>
-              Edit
-            </Button>
-          )}
-          <Menu
-            label="More actions"
-            trigger={
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                <MoreHorizontal size={16} />
-              </span>
-            }
-            items={[
-              { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
-              { label: "Copy page address", icon: <Copy size={14} />, onClick: () => copy(window.location.origin + `/p/${slug}/docs/${doc.id}`) },
-              { label: "Version history", icon: <History size={14} />, onClick: () => setTab("history") },
-              ...(canWrite ? [{ divider: true as const }, { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) }] : []),
-            ]}
-          />
-        </>
+        <Menu
+          label="More actions"
+          trigger={
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
+              <MoreHorizontal size={16} />
+            </span>
+          }
+          items={[
+            { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
+            { label: "Copy page address", icon: <Copy size={14} />, onClick: () => copy(window.location.origin + `/p/${slug}/docs/${doc.id}`) },
+            ...(canWrite
+              ? [
+                  { label: "Edit title, kind and text (source mode)", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
+                  { divider: true as const },
+                  { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+                ]
+              : []),
+          ]}
+        />
       }
       side={<DocSide doc={doc} slug={slug} canWrite={canWrite} />}
-      showComments={false}
-      showReactions={false}
     >
       <Tabs
         tabs={[
@@ -146,49 +117,23 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
 
       {tab === "history" ? (
         <DocHistory doc={doc} slug={slug} canWrite={canWrite} onRestored={() => setTab("read")} />
-      ) : doc.body.trim() ? (
-        <>
-          <DocReader
-            projectSlug={slug}
-            body={doc.body}
-            threads={threads}
-            activeId={activeId}
-            onActivate={setActiveId}
-            onComment={canComment ? (a) => setDraftAnchor(a) : null}
-            draftAnchor={draftAnchor}
-            onOrphans={onOrphans}
-          />
-          {canComment && <p className="text-xs text-muted">Tip: select text to comment on it.</p>}
-        </>
       ) : (
-        <EmptyState
-          icon={<FileText />}
-          title="This doc is empty"
-          action={
-            canWrite && (
-              <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setTab("edit")}>
-                Start writing
-              </Button>
-            )
-          }
-        >
-          Write in Markdown. Link other docs with [[Title]] and other things with [[issue:12]] or [[run:name]].
-        </EmptyState>
-      )}
-
-      <Reactions projectSlug={slug} targetType="doc" targetId={doc.id} />
-      <div className="border-t border-line pt-6">
-        <CommentsPanel
+        <DocumentView
           projectSlug={slug}
-          targetType="doc"
-          targetId={doc.id}
-          activeId={activeId}
-          onActivate={setActiveId}
-          draftAnchor={draftAnchor}
-          onDraftDone={() => setDraftAnchor(null)}
-          orphanIds={orphans}
+          markdown={doc.body}
+          target={target}
+          editable={canWrite}
+          onEdit={onEdit}
+          title={doc.title}
+          onSourceMode={() => setTab("edit")}
+          onHistory={() => setTab("history")}
+          empty={
+            <EmptyState icon={<FileText />} title="This doc is empty">
+              {canWrite ? "Press Edit to start writing. " : ""}Write in Markdown. Link other docs with [[Title]] and other things with [[issue:12]] or [[run:name]].
+            </EmptyState>
+          }
         />
-      </div>
+      )}
 
       <ConfirmDialog
         open={confirmDelete}
@@ -200,7 +145,7 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
       >
         The doc, its {doc.version} version{doc.version === 1 ? "" : "s"} and its comments will be deleted. Links from other pages to it will stop working. This cannot be undone.
       </ConfirmDialog>
-    </EntityPageShell>
+    </DocShell>
   );
 }
 

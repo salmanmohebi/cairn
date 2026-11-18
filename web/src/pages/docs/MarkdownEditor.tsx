@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import type { Page, SearchHit } from "@/api/core";
 import type { DocListItem } from "@/api/docs";
+import { livePreview as livePreviewExt } from "./livePreview";
 
 /** True while <html> has the `dark` class (follows the theme toggle). */
 export function useIsDark(): boolean {
@@ -146,9 +147,13 @@ export type MarkdownEditorProps = {
   autoFocus?: boolean;
   ariaLabel?: string;
   className?: string;
+  /** show Markdown formatted, syntax only on the cursor line (like Obsidian's live preview) */
+  livePreview?: boolean;
 };
 
-export function MarkdownEditor({ value, onChange, projectSlug, placeholder, minHeight = "24rem", maxHeight, onSave, autoFocus, ariaLabel = "Markdown editor", className }: MarkdownEditorProps) {
+const ATTACHMENT_SRC = /^(?:attachment:|(?:\.\.\/)*attachments\/)([0-9A-Za-z]{20,32})(?:[-./][^/]*)?$/;
+
+export function MarkdownEditor({ value, onChange, projectSlug, placeholder, minHeight = "24rem", maxHeight, onSave, autoFocus, ariaLabel = "Markdown editor", className, livePreview }: MarkdownEditorProps) {
   const dark = useIsDark();
   const saveRef = useRef(onSave);
   saveRef.current = onSave;
@@ -159,6 +164,14 @@ export function MarkdownEditor({ value, onChange, projectSlug, placeholder, minH
       syntaxHighlighting(highlight),
       autocompletion({ override: [wikilinkSource(projectSlug)], activateOnTyping: true }),
       EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+      ...(livePreview
+        ? livePreviewExt({
+            imageUrl: (src) => {
+              const m = ATTACHMENT_SRC.exec(src);
+              return m ? `/api/projects/${projectSlug}/attachments/${m[1]}/download` : null;
+            },
+          })
+        : []),
       Prec.high(
         keymap.of([
           {
@@ -172,7 +185,7 @@ export function MarkdownEditor({ value, onChange, projectSlug, placeholder, minH
         ]),
       ),
     ],
-    [projectSlug, ariaLabel],
+    [projectSlug, ariaLabel, livePreview],
   );
   const theme = useMemo(() => themeFor(dark), [dark]);
   return (

@@ -21,7 +21,31 @@ Rules (the engine relies on them):
 - to_file must be deterministic (same row -> same bytes), so export -> rebuild -> export is
   byte-identical. Put the main Markdown field in the body; other long Markdown fields as
   "## <Field name>" sections that from_file splits back exactly.
-- from_file returns column values for the model (it does not add or commit rows).
+- from_file returns column values for the model (it does not add or commit rows). Keys that are
+  not columns are ignored, except the ones named by options below. Raise ValueError with a
+  friendly sentence for a file that cannot be used (it goes to Vault health; the DB keeps the
+  last good state). Soft problems: put [(front matter key, message)] in values["_problems"].
+
+What the engine adds for every entity file (do not write these yourself unless you need to):
+`created`, `created_by` (a handle), one key per link rel (`derived_from: ["[[file]]"]` ...),
+`reactions`, `attachments`, `id`, `cairn_type`. It reads them back too (from_file may still
+return created_at / created_by_user_id / created_by_agent_id to override).
+
+Options (all optional):
+- "numbered": True     the model has a per-project `number`; a hand-made file without one gets
+                       the next number (and a clash gets a new number + a problem).
+- "children": "<key>"  from_file returns child rows under values[<key>]; after the row is saved
+  "apply": fn          the engine calls apply(db, project, row, values[<key>]) to sync them.
+- "keys": {...}        every front matter key this serializer may write. When the person's file
+                       is updated, keys in this set that the new front matter lacks are removed;
+                       other unknown keys (the person's own properties) are kept.
+- "child_refs": fn     (db, row) -> [(type, id)] of child things in the same file (their comments
+                       and attachments live with this file).
+- "search": fn         row -> (title, body) for the search index after a rebuild.
+
+Helpers for serializers (people by handle, wikilinks to other files): see
+cairn.vault.context (person, parse_person, ref_link, parse_ref) and cairn.vault.fmt
+(slugify, parse_date, parse_datetime, join_sections, split_sections).
 
 Module S writes serializers for all v1 types in serializers_v1.py; modules K, L, M, O register
 theirs in serializers_k.py, serializers_l.py, serializers_m.py, serializers_o.py. Those modules
@@ -148,8 +172,18 @@ def serializer_for_path(path: str) -> Serializer | None:
 
 
 def all_serializers() -> list[Serializer]:
-    """All serializers, in registration order."""
-    return list(_BY_TYPE.values())
+    """All serializers: v1 types first, then modules K, L, M, O (the order of
+    SERIALIZER_MODULES), each in registration order. A rebuild reads files in this order, so a
+    submission finds its paper doc whatever the import order was (tests import modules early)."""
+
+    def rank(item: tuple[int, Serializer]) -> tuple[int, int]:
+        mod = getattr(item[1].to_file, "__module__", "")
+        pos = (
+            SERIALIZER_MODULES.index(mod) if mod in SERIALIZER_MODULES else len(SERIALIZER_MODULES)
+        )
+        return pos, item[0]
+
+    return [s for _i, s in sorted(enumerate(_BY_TYPE.values()), key=rank)]
 
 
 def load_serializers() -> None:

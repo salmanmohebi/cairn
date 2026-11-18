@@ -13,7 +13,6 @@ import {
   Play,
   Plus,
   Scale,
-  Settings,
   Sparkles,
   SquareKanban,
 } from "lucide-react";
@@ -21,12 +20,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useProject, useProjectSlug, type Project } from "@/api/core";
 import { useOverview, useUpdateProject, type ActiveActor, type Overview, type StageProgress } from "@/api/overview";
+import { useStory } from "@/api/story";
 import {
   ActorBadge,
   Badge,
   Button,
-  ButtonLink,
   Card,
+  DocumentView,
   EmptyState,
   ErrorBox,
   Markdown,
@@ -40,10 +40,13 @@ import {
   formatDate,
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
-import { HomeTabs } from "./HomeTabs";
+import { StoryStrip } from "@/pages/story/StoryPath";
 import { SegmentBar, type Segment } from "./SegmentBar";
 
-/** Project Overview: a dashboard next to the Home feed. */
+/**
+ * Project Overview: a dashboard next to the Home feed (both are in the sidebar, so no tabs here).
+ * v2: a compact story strip at the top (module M), and "Start here" is read in the DocumentView.
+ */
 export default function OverviewPage() {
   const slug = useProjectSlug();
   const { data: project } = useProject(slug);
@@ -56,20 +59,19 @@ export default function OverviewPage() {
         title={project?.name ?? "Overview"}
         description={project?.description || "Where the project stands: progress by stage, open issues, active work and who is here now."}
         badges={project && <ProjectBadges project={project} />}
-        actions={
-          project?.my_role === "owner" && (
-            <ButtonLink to={`${base}/settings`} size="sm" icon={<Settings size={14} />}>
-              Settings
-            </ButtonLink>
-          )
-        }
       />
-      <HomeTabs projectSlug={slug} />
       <ErrorBox error={error} className="mb-4" />
       {isLoading && <PageSpinner />}
       {data && project && <Dashboard data={data} project={project} base={base} />}
     </div>
   );
+}
+
+/** The story path in one line. Hidden when the story cannot be read (e.g. a guest without it). */
+function OverviewStory({ slug, base }: { slug: string; base: string }) {
+  const { data } = useStory(slug);
+  if (!data) return null;
+  return <StoryStrip story={data} base={base} />;
 }
 
 function ProjectBadges({ project }: { project: Project }) {
@@ -93,6 +95,7 @@ function ProjectBadges({ project }: { project: Project }) {
 function Dashboard({ data, project, base }: { data: Overview; project: Project; base: string }) {
   return (
     <div className="space-y-6">
+      <OverviewStory slug={project.slug} base={base} />
       <CountTiles data={data} base={base} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
@@ -226,7 +229,7 @@ function StartHere({ project, text }: { project: Project; text: string }) {
           </div>
         </div>
       ) : text.trim() ? (
-        <Markdown projectSlug={project.slug}>{text}</Markdown>
+        <DocumentView projectSlug={project.slug} markdown={text} target={{ type: "project", id: project.id }} />
       ) : (
         <EmptyState
           className="py-8"

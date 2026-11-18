@@ -1,23 +1,56 @@
-import { BookOpen, Compass, FolderPlus, Plus } from "lucide-react";
+import { BookOpen, Compass, FolderPlus, Plus, Search, Star } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { useMe, useProjects } from "@/api/core";
+import { useProjectList } from "@/api/sharing";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
+import { Input } from "@/components/Input";
 import { PageHeader } from "@/components/PageHeader";
 import { PageSpinner } from "@/components/Spinner";
+import { Tabs } from "@/components/Tabs";
 import { ProjectCard } from "./ProjectCard";
 import { WelcomePage } from "./WelcomePage";
 
-/** "/": your projects. Anonymous visitors see the welcome page. */
+type Filter = "active" | "archived" | "all";
+const FILTER_STORE = "cairn.projects-filter";
+
+function loadFilter(): Filter {
+  try {
+    const v = localStorage.getItem(FILTER_STORE);
+    return v === "archived" || v === "all" ? v : "active";
+  } catch {
+    return "active";
+  }
+}
+
+/** "/": your projects (search, pin, archived filter, your role). Anonymous visitors see the welcome page. */
 export default function ProjectsPage() {
   const { data: me, isLoading: meLoading } = useMe();
-  const { data, isLoading, error } = useProjects("mine");
+  const [q, setQ] = useState("");
+  const [filter, setFilterState] = useState<Filter>(loadFilter);
+  const setFilter = (f: string) => {
+    setFilterState(f as Filter);
+    try {
+      localStorage.setItem(FILTER_STORE, f);
+    } catch {
+      /* ignore */
+    }
+  };
+  const query = q.trim() || undefined;
+  const { data, isLoading, error, isFetching } = useProjectList({ scope: "mine", q: query, archived: filter });
+  const { data: allMine } = useProjectList({ scope: "mine", archived: "all" });
   const { data: publicProjects } = useProjects("public");
-  const mineIds = new Set(data?.items.map((p) => p.id));
+  const mineIds = new Set(allMine?.items.map((p) => p.id));
   const others = (publicProjects?.items ?? []).filter((p) => !mineIds.has(p.id)).slice(0, 6);
   if (meLoading) return <PageSpinner />;
   if (!me?.user) return <WelcomePage />;
+  const items = data?.items ?? [];
+  const pinned = items.filter((p) => p.pinned);
+  const rest = items.filter((p) => !p.pinned);
+  const archivedCount = (allMine?.items ?? []).filter((p) => p.archived_at).length;
+  const hasAny = (allMine?.items.length ?? 0) > 0;
   return (
     <div>
       <PageHeader
@@ -37,15 +70,57 @@ export default function ProjectsPage() {
           </>
         }
       />
+      {hasAny && (
+        <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative w-full sm:max-w-xs">
+            <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search your projects" className="pl-9" aria-label="Search your projects" />
+          </div>
+          {archivedCount > 0 && (
+            <Tabs
+              value={filter}
+              onChange={setFilter}
+              tabs={[
+                { id: "active", label: "Active" },
+                { id: "archived", label: "Archived", count: archivedCount },
+                { id: "all", label: "All" },
+              ]}
+            />
+          )}
+        </div>
+      )}
       <ErrorBox error={error} />
       {isLoading ? (
         <PageSpinner />
-      ) : data && data.items.length > 0 ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data.items.map((p) => (
-            <ProjectCard key={p.id} project={p} />
-          ))}
+      ) : items.length > 0 ? (
+        <div className={isFetching ? "opacity-70 transition-opacity" : undefined}>
+          {pinned.length > 0 && (
+            <section className="mb-6">
+              <h2 className="mb-2 flex items-center gap-1.5 text-sm font-medium text-muted">
+                <Star size={14} className="text-warn" fill="currentColor" /> Pinned
+              </h2>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {pinned.map((p) => (
+                  <ProjectCard key={p.id} project={p} canPin />
+                ))}
+              </div>
+            </section>
+          )}
+          {rest.length > 0 && (
+            <section>
+              {pinned.length > 0 && <h2 className="mb-2 text-sm font-medium text-muted">Other projects</h2>}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {rest.map((p) => (
+                  <ProjectCard key={p.id} project={p} canPin />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
+      ) : hasAny ? (
+        <EmptyState icon={<Search />} title={query ? "No projects match" : filter === "archived" ? "No archived projects" : "No active projects"}>
+          {query ? "Try other words." : "Change the filter to see your other projects."}
+        </EmptyState>
       ) : (
         <EmptyState
           icon={<FolderPlus />}
@@ -56,7 +131,7 @@ export default function ProjectsPage() {
             </ButtonLink>
           }
         >
-          Create a project, invite your team, and connect your agents.
+          Create a project, invite your team, and connect your agents. Got an invite link? Open it to join.
         </EmptyState>
       )}
       {others.length > 0 && (
@@ -72,7 +147,7 @@ export default function ProjectsPage() {
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {others.map((p) => (
-              <ProjectCard key={p.id} project={p} />
+              <ProjectCard key={p.id} project={p} canPin />
             ))}
           </div>
         </section>

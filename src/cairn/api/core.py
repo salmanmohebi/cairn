@@ -31,7 +31,7 @@ from cairn.enums import RELS
 from cairn.events import verify_chain
 from cairn.links import LinkError, Ref, add_link, impact, links_of, remove_link
 from cairn.models.core import Event, Link, Membership, Project
-from cairn.permissions import require_project_role, section_for_entity
+from cairn.permissions import Visibility, require_project_role, section_for_entity, visibility_for
 from cairn.schemas.core import (
     EntityInfoOut,
     EntityLookupOut,
@@ -98,10 +98,20 @@ def get_links(
     if row is None:
         raise HTTPException(404, "Entity not found")
     lo = links_of(db, Ref(type, row.id), rel)
+    vis = visibility_for(db, project, actor)
     return LinksOfOut(
-        outgoing=links_out(db, project, lo["outgoing"]),
-        incoming=links_out(db, project, lo["incoming"]),
+        outgoing=links_out(db, project, _visible_links(vis, lo["outgoing"])),
+        incoming=links_out(db, project, _visible_links(vis, lo["incoming"])),
     )
+
+
+def _visible_links(vis: Visibility, rows: list[Link]) -> list[Link]:
+    """Guests see a link only when they may see both ends (module L)."""
+    if vis.full:
+        return rows
+    return [
+        r for r in rows if vis.allows(r.src_type, r.src_id) and vis.allows(r.dst_type, r.dst_id)
+    ]
 
 
 @router.post("/projects/{slug}/links", response_model=LinkOut, status_code=201)
@@ -115,6 +125,13 @@ def create_link(
     dst = entities.get_entity(db, project.id, body.dst_type, body.dst_id)
     if src is None or dst is None:
         raise HTTPException(404, "Source or target entity not found in this project")
+    dst_id = dst.id
+    if body.dst_type == "github_issue":
+        # module K: links to GitHub issues use the key "owner/name#12", so they survive a
+        # rebuild of the GitHub cache (the cached row's id changes then)
+        from cairn.github import link_id_for
+
+        dst_id = link_id_for(dst.repo, dst.number, dst)
     try:
         link = add_link(
             db,
@@ -122,7 +139,7 @@ def create_link(
             actor,
             (body.src_type, src.id),
             body.rel,
-            (body.dst_type, dst.id),
+            (body.dst_type, dst_id),
             body.note,
         )
     except LinkError as e:
@@ -162,7 +179,12 @@ def get_impact(
     row = entities.get_entity(db, project.id, entity_type, key)
     if row is None:
         raise HTTPException(404, "Entity not found")
-    items = [ImpactItemOut(**i.as_dict()) for i in impact(db, Ref(entity_type, row.id), project)]
+    vis = visibility_for(db, project, actor)
+    items = [
+        ImpactItemOut(**i.as_dict())
+        for i in impact(db, Ref(entity_type, row.id), project)
+        if vis.allows(i.ref.type, i.ref.id)
+    ]
     return Page(items=items, total=len(items))
 
 
@@ -230,10 +252,19 @@ def list_events(
         stmt = stmt.where(Event.ts < dt)
     if page.q:
         stmt = stmt.where(Event.summary.ilike(f"%{page.q}%"))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     stmt = stmt.order_by(Event.seq.desc() if order == "desc" else Event.seq.asc())
+    vis = visibility_for(db, project, actor)
+    if not vis.full:  # guests: only events about what they may see (module L)
+        seen = [e for e in db.scalars(stmt.limit(GUEST_SCAN_LIMIT)) if vis.event(e)]
+        rows = seen[page.offset : page.offset + page.limit]
+        return Page(items=[EventOut.model_validate(r) for r in rows], total=len(seen))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.limit(page.limit).offset(page.offset)))
     return Page(items=[EventOut.model_validate(r) for r in rows], total=total)
+
+
+# Guests: how many rows filtered views look at (they are filtered in Python).
+GUEST_SCAN_LIMIT = 5000
 
 
 @router.get("/projects/{slug}/events/verify")
@@ -289,6 +320,14 @@ def search_project(
     db: Session = Depends(get_db),
 ) -> Page[SearchHitOut]:
     project = require_project_role(db, slug, actor, "viewer", section="project")
+    vis = visibility_for(db, project, actor)
+    if not vis.full:
+        hits, _ = search.search(
+            db, project.id, q, entity_types=_split(types) or None, limit=500, offset=0
+        )
+        hits = [h for h in hits if vis.allows(h.entity_type, h.entity_id)]
+        page_hits = hits[offset : offset + limit]
+        return Page(items=_hits_out(db, {project.id: project}, page_hits), total=len(hits))
     hits, total = search.search(
         db, project.id, q, entity_types=_split(types) or None, limit=limit, offset=offset
     )
@@ -315,16 +354,24 @@ def search_all(
     if include_public or actor.is_anonymous:
         conds.append(Project.visibility == "public")
     projects = {p.id: p for p in db.scalars(select(Project).where(or_(*conds)))} if conds else {}
-    hits, total = search.search(
-        db, list(projects), q, entity_types=_split(types) or None, limit=limit, offset=offset
+    views = {pid: visibility_for(db, p, actor) for pid, p in projects.items()}
+    if all(v.full for v in views.values()):
+        hits, total = search.search(
+            db, list(projects), q, entity_types=_split(types) or None, limit=limit, offset=offset
+        )
+        return Page(items=_hits_out(db, projects, hits), total=total)
+    # some projects are guest projects: filter (module L)
+    hits, _ = search.search(
+        db, list(projects), q, entity_types=_split(types) or None, limit=500, offset=0
     )
-    return Page(items=_hits_out(db, projects, hits), total=total)
+    hits = [h for h in hits if views[h.project_id].allows(h.entity_type, h.entity_id)]
+    return Page(items=_hits_out(db, projects, hits[offset : offset + limit]), total=len(hits))
 
 
 # --------------------------------------------------------------------------- entity resolver
 
 
-@router.get("/projects/{slug}/entities/{entity_type}/{key}", response_model=EntityLookupOut)
+@router.get("/projects/{slug}/entities/{entity_type}/{key:path}", response_model=EntityLookupOut)
 def resolve_entity(
     slug: str,
     entity_type: str,
@@ -343,7 +390,7 @@ def resolve_entity(
     renderer uses soft lookups, so a broken [[wikilink]] is drawn as missing without a console
     error. A project you cannot see is still 404.
     """
-    from cairn.wikilinks import WikiRef, normalize_type, resolve_wikilink
+    from cairn.wikilinks import WikiRef, file_fallback, normalize_type, resolve_wikilink
 
     project = require_project_role(db, slug, actor, "viewer", section="project")
     etype = normalize_type(entity_type)
@@ -352,8 +399,19 @@ def resolve_entity(
         info = entities.resolve(db, project, etype, key)
         if info is None:
             found = resolve_wikilink(db, project.id, WikiRef(raw=key, type=etype, key=key))
+            if found is None and etype == "doc":
+                # an untyped [[file-name]] (sent as doc): Obsidian file names and paths (S.0.1)
+                found = file_fallback(db, project.id, key)
             if found is not None:
                 info = entities.info_for(db, project.slug, found[0], found[1])
+    if info is not None and (
+        not visibility_for(db, project, actor).allows(info.type, info.id)
+        or _gh_hidden(db, project, actor, info.type, info.id)
+    ):
+        # guests: an item they may not see is a "private item" (no title, module L)
+        if soft:
+            return EntityLookupOut(type=info.type, id="", title="private item", url="", found=False)
+        raise HTTPException(404, "Entity not found")
     if info is None:
         if soft:
             return EntityLookupOut(
@@ -375,7 +433,26 @@ def resolve_entities(
     project = require_project_role(db, slug, actor, "viewer", section="project")
     pairs = [tuple(r.split(":", 1)) for r in _split(refs) if ":" in r][:500]
     infos = entities.resolve_many(db, project, pairs)  # type: ignore[arg-type]
-    return [EntityInfoOut(**infos[p].as_dict()) for p in pairs if p in infos]
+    vis = visibility_for(db, project, actor)
+    return [
+        EntityInfoOut(**infos[p].as_dict())
+        for p in pairs
+        if p in infos
+        and vis.allows(infos[p].type, infos[p].id)
+        and not _gh_hidden(db, project, actor, infos[p].type, infos[p].id)
+    ]
+
+
+def _gh_hidden(db: Session, project: Project, actor: Actor, etype: str, eid: str) -> bool:
+    """Cached issues of a repo that is private on GitHub are for project members only (module K),
+    also when the Cairn project is public."""
+    if etype != "github_issue":
+        return False
+    from cairn.api.github import details_hidden
+    from cairn.models.github import GhItem
+
+    item = db.get(GhItem, eid)
+    return item is not None and details_hidden(db, project, actor, item.repo)
 
 
 # --------------------------------------------------------------------------- graph
@@ -433,7 +510,10 @@ def get_graph(
     else:
         node_refs = {(r.src_type, r.src_id) for r in rows} | {(r.dst_type, r.dst_id) for r in rows}
 
+    vis = visibility_for(db, project, actor)
     infos = entities.resolve_many(db, project, list(node_refs))
+    if not vis.full:  # guests: only nodes they may see (edges follow, module L)
+        infos = {k: v for k, v in infos.items() if vis.allows(v.type, v.id)}
     nodes = [
         GraphNode(
             id=f"{t}:{i}",

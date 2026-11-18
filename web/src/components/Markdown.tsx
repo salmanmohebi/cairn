@@ -1,15 +1,50 @@
+import "katex/dist/katex.min.css";
+import "./docview/docview.css";
+import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { useMemo } from "react";
+import type { Element as HastElement, ElementContent, Root as HastRoot } from "hast";
+import { Link2, Lock } from "lucide-react";
+import { lazy, Suspense, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import rehypeHighlight from "rehype-highlight";
+import rehypeKatex from "rehype-katex";
+import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import { Link } from "react-router";
-import { EntityLink } from "./EntityLink";
+import { visit } from "unist-util-visit";
+import { ApiError } from "@/api/client";
+import { ENTITY_LABELS, useEntity, type EntityType } from "@/api/core";
+import { shareAttachmentUrl, shareRequest } from "./docview/api";
+import { toggleTask } from "./docview/markdownSource";
+import { GitHubIssueChip } from "./slots/GitHubChips";
+
+const MermaidBlock = lazy(() => import("./docview/Mermaid"));
 
 /**
- * Safe Markdown: GitHub flavour, no raw HTML (it is dropped), safe URLs only.
- * With `projectSlug`, wikilinks become entity links: [[issue:12]], [[dataset:era5]], [[Doc title]].
+ * Safe Markdown (module N owns this file): GitHub flavour, no raw HTML (it is dropped), safe URLs
+ * only, KaTeX math ($…$, $$…$$; trust off), code highlighting, Mermaid diagrams (```mermaid,
+ * loaded only when used, securityLevel strict), heading anchors, images from attachments
+ * (![](attachment:<id>) or ![](attachments/<id>-name.png)).
+ *
+ * With `projectSlug`, wikilinks become entity chips: [[issue:12]], [[dataset:era5]],
+ * [[gh:owner/name#12]] (GitHub issue with its state), [[Doc title]]; "@Name" becomes a mention.
+ * With `shareToken` (a share link, module L), refs resolve through the share API and items that
+ * are not shared show as "private item" (no title leak).
+ * With `onChange`, task-list checkboxes can be toggled: onChange gets the new Markdown.
  */
-export type MarkdownProps = { children: string | null | undefined; projectSlug?: string; className?: string; compact?: boolean };
+export type MarkdownProps = {
+  children: string | null | undefined;
+  projectSlug?: string;
+  className?: string;
+  compact?: boolean;
+  /** turn on task-list toggles: called with the full new Markdown text */
+  onChange?: (markdown: string) => void;
+  /** render inside a share link (/s/<token>) */
+  shareToken?: string;
+  /** add "#" links next to headings (default: on unless compact) */
+  headingAnchors?: boolean;
+};
 
 const WIKILINK = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+))?\]\]/g;
 const TYPED = /^([a-z_]+):(.+)$/;
@@ -47,10 +82,10 @@ function normalizeType(t: string): string | null {
 /** "@Name" or "@First Last" (a second capitalized word), not inside emails or URLs. */
 const MENTION = /(^|[^\w.@/:[])@([A-Za-z][\w.-]*[\w](?: [A-Z][\w-]*)?|[A-Za-z])/g;
 
-/** Turn [[...]] into links with the cairn: scheme, and @mentions into mention chips, outside code. */
+/** Turn [[...]] into links with the cairn: scheme, and @mentions into mention chips, outside code and math. */
 function linkify(md: string): string {
   return md
-    .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
+    .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g)
     .map((part, i) =>
       i % 2 === 1
         ? part
@@ -68,42 +103,237 @@ function linkify(md: string): string {
     .join("");
 }
 
+const ATTACHMENT = /^(?:attachment:|(?:\.\.\/)*attachments\/)([0-9A-Za-z]{20,32})(?:[-./][^/]*)?$/;
+
 function urlTransform(url: string): string {
-  if (url.startsWith("cairn:")) return url;
+  if (url.startsWith("cairn:") || url.startsWith("attachment:")) return url;
   return defaultUrlTransform(url);
 }
 
-export function Markdown({ children, projectSlug, className, compact }: MarkdownProps) {
+/** Number task-list checkboxes in document order (data-task-index), so a toggle finds its line. */
+function rehypeTaskIndex() {
+  return (tree: HastRoot) => {
+    let i = 0;
+    visit(tree, "element", (node: HastElement) => {
+      if (node.tagName === "input" && node.properties?.type === "checkbox") {
+        node.properties.dataTaskIndex = i++;
+      }
+    });
+  };
+}
+
+function textOf(node: ElementContent | HastElement | undefined): string {
+  if (!node) return "";
+  if (node.type === "text") return node.value;
+  if (node.type === "element") return node.children.map((c) => textOf(c)).join("");
+  return "";
+}
+
+const MATH_OPTIONS = { trust: false, strict: "ignore" as const, throwOnError: false, output: "htmlAndMathml" as const };
+const HIGHLIGHT_OPTIONS = { detect: false, plainText: ["mermaid", "text", "txt", "plain", "math"] };
+
+export function Markdown({ children, projectSlug, className, compact, onChange, shareToken, headingAnchors }: MarkdownProps) {
   const text = children ?? "";
-  // Memoized so react-markdown does not remount every link (and refetch every EntityLink) on each render.
-  const components = useMemo<Components>(() => ({
-    a({ href, children: kids }) {
-      if (href?.startsWith("cairn:mention/")) {
-        return <span className="rounded bg-accent-soft px-1 font-medium text-accent">{kids}</span>;
-      }
-      if (href?.startsWith("cairn:")) {
-        const [type, ...rest] = href.slice(6).split("/");
-        const id = decodeURIComponent(rest.join("/"));
-        if (projectSlug) return <EntityLink projectSlug={projectSlug} type={type} id={id} label={typeof kids === "string" && kids !== `${type}:${id}` ? kids : undefined} />;
-        return <span className="text-muted">{kids}</span>;
-      }
-      if (href?.startsWith("/")) return <Link to={href}>{kids}</Link>;
-      return (
-        <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+  const textRef = useRef(text);
+  textRef.current = text;
+  const changeRef = useRef(onChange);
+  changeRef.current = onChange;
+  const editable = !!onChange;
+  const anchors = headingAnchors ?? !compact;
+
+  // Memoized so react-markdown does not remount every link (and refetch every chip) on each render.
+  const components = useMemo<Components>(() => {
+    const heading =
+      (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
+      ({ id, children: kids }: { id?: string; children?: ReactNode }) => (
+        <Tag id={id} className="group/h scroll-mt-20">
           {kids}
-        </a>
+          {anchors && id && (
+            <a href={`#${id}`} aria-label="Link to this heading" className="docview-noprint ml-1.5 align-middle text-[0.7em] font-normal text-muted no-underline opacity-0 group-hover/h:opacity-100 focus:opacity-100">
+              #
+            </a>
+          )}
+        </Tag>
       );
-    },
-    img({ src, alt }) {
-      return <img src={typeof src === "string" ? src : undefined} alt={alt ?? ""} loading="lazy" className="rounded-md border border-line" />;
-    },
-  }), [projectSlug]);
+    return {
+      a({ href, children: kids }) {
+        if (href?.startsWith("cairn:mention/")) {
+          return <span className="rounded bg-accent-soft px-1 font-medium text-accent">{kids}</span>;
+        }
+        if (href?.startsWith("cairn:")) {
+          const [type, ...rest] = href.slice(6).split("/");
+          const id = decodeURIComponent(rest.join("/"));
+          const label = typeof kids === "string" && kids !== `${type}:${id}` && kids !== id ? kids : undefined;
+          if (projectSlug) return <WikiChip projectSlug={projectSlug} shareToken={shareToken} type={type} id={id} label={label} />;
+          return <span className="text-muted">{kids}</span>;
+        }
+        if (href?.startsWith("#")) return <a href={href}>{kids}</a>;
+        if (href?.startsWith("/")) return <Link to={href}>{kids}</Link>;
+        return (
+          <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+            {kids}
+          </a>
+        );
+      },
+      img({ src, alt }) {
+        let url = typeof src === "string" ? src : undefined;
+        const m = url ? ATTACHMENT.exec(url) : null;
+        if (m && projectSlug) {
+          url = shareToken ? shareAttachmentUrl(shareToken, m[1]) : `/api/projects/${projectSlug}/attachments/${m[1]}/download`;
+        } else if (url?.startsWith("attachment:")) {
+          url = undefined;
+        }
+        return <img src={url} alt={alt ?? ""} loading="lazy" className="rounded-md border border-line" />;
+      },
+      input({ node, type, checked, disabled: _disabled, ...rest }) {
+        if (type !== "checkbox") return <input type={type} {...rest} />;
+        const index = Number((node?.properties as Record<string, unknown> | undefined)?.dataTaskIndex ?? -1);
+        return (
+          <input
+            type="checkbox"
+            checked={!!checked}
+            disabled={!editable || index < 0}
+            aria-label={checked ? "Done (click to mark as not done)" : "Not done (click to mark as done)"}
+            className={clsx("mr-1.5 align-middle accent-[var(--c-accent)]", editable && "cursor-pointer")}
+            onChange={(e) => {
+              const next = toggleTask(textRef.current, index, e.target.checked);
+              if (next !== null) changeRef.current?.(next);
+            }}
+          />
+        );
+      },
+      pre({ node, children: kids }) {
+        const code = node?.children.find((c): c is HastElement => c.type === "element" && c.tagName === "code");
+        const cls = code?.properties?.className;
+        const classes = Array.isArray(cls) ? cls.map(String) : typeof cls === "string" ? [cls] : [];
+        if (classes.includes("language-mermaid")) {
+          const src = textOf(code);
+          return (
+            <Suspense fallback={<pre className="text-xs text-muted">Loading diagram…</pre>}>
+              <MermaidBlock code={src} />
+            </Suspense>
+          );
+        }
+        return <pre>{kids}</pre>;
+      },
+      h1: heading("h1"),
+      h2: heading("h2"),
+      h3: heading("h3"),
+      h4: heading("h4"),
+      h5: heading("h5"),
+      h6: heading("h6"),
+      table({ children: kids }) {
+        return (
+          <div className="overflow-x-auto">
+            <table>{kids}</table>
+          </div>
+        );
+      },
+    };
+  }, [projectSlug, shareToken, editable, anchors]);
+
   const source = useMemo(() => (projectSlug ? linkify(text) : text), [projectSlug, text]);
   return (
-    <div className={clsx("prose prose-cairn max-w-none dark:prose-invert", compact ? "prose-sm" : "prose-sm sm:prose-base", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={urlTransform} components={components}>
+    <div className={clsx("cairn-markdown prose prose-cairn max-w-none dark:prose-invert", compact ? "prose-sm" : "prose-sm sm:prose-base", className)}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeSlug, [rehypeKatex, MATH_OPTIONS], [rehypeHighlight, HIGHLIGHT_OPTIONS], rehypeTaskIndex]}
+        skipHtml
+        urlTransform={urlTransform}
+        components={components}
+      >
         {source}
       </ReactMarkdown>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- wikilink chips
+
+type SharedEntity = { type: string; id: string; title: string; url: string; status?: string | null; found?: boolean };
+
+function useSharedEntity(token: string | undefined, type: string, id: string) {
+  return useQuery({
+    queryKey: ["share", token ?? "", "entity", type, id],
+    queryFn: () => shareRequest<SharedEntity>(token ?? "", `/entities/${type}/${encodeURIComponent(id)}`),
+    enabled: !!token && !!type && !!id,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+function ChipShell({ icon, children, title, muted, to }: { icon?: ReactNode; children: ReactNode; title?: string; muted?: boolean; to?: string }) {
+  const cls = clsx(
+    "inline-flex max-w-full items-baseline gap-1 rounded-md border px-1.5 py-px text-[0.92em] leading-snug font-medium no-underline align-baseline",
+    muted ? "border-line bg-subtle text-muted" : "border-accent/25 bg-accent-soft/60 text-accent hover:border-accent/60",
+  );
+  const inner = (
+    <>
+      {icon}
+      <span className="truncate">{children}</span>
+    </>
+  );
+  return to ? (
+    <Link to={to} className={cls} title={title}>
+      {inner}
+    </Link>
+  ) : (
+    <span className={cls} title={title}>
+      {inner}
+    </span>
+  );
+}
+
+function WikiChip({ projectSlug, shareToken, type, id, label }: { projectSlug: string; shareToken?: string; type: string; id: string; label?: string }) {
+  if (shareToken) return <SharedChip token={shareToken} type={type} id={id} label={label} />;
+  return <ProjectChip projectSlug={projectSlug} type={type} id={id} label={label} />;
+}
+
+function ProjectChip({ projectSlug, type, id, label }: { projectSlug: string; type: string; id: string; label?: string }) {
+  // GitHub issues and PRs: module K's chip (state from its cache, or a link to GitHub)
+  if (type === "github_issue") return <GitHubIssueChip projectSlug={projectSlug} ghKey={id} label={label} />;
+  return <EntityChip projectSlug={projectSlug} type={type} id={id} label={label} />;
+}
+
+function EntityChip({ projectSlug, type, id, label }: { projectSlug: string; type: string; id: string; label?: string }) {
+  const { data, isError } = useEntity(projectSlug, type, id);
+  const typeLabel = ENTITY_LABELS[type as EntityType] ?? type;
+  const missing = isError || data?.found === false;
+  if (!data || missing || !data.url) {
+    return (
+      <span className={clsx("text-muted", missing && "line-through")} title={missing ? "Not found in this project" : undefined}>
+        {label ?? (type === "doc" ? id : `${type}:${id}`)}
+      </span>
+    );
+  }
+  if (type === "doc") {
+    return (
+      <Link to={data.url} className="font-medium text-accent hover:underline" title={`${typeLabel}: ${data.title}`}>
+        {label ?? data.title}
+      </Link>
+    );
+  }
+  return (
+    <ChipShell to={data.url} title={`${typeLabel}: ${data.title}${data.status ? ` (${data.status})` : ""}`}>
+      {label ?? data.title}
+    </ChipShell>
+  );
+}
+
+function SharedChip({ token, type, id, label }: { token: string; type: string; id: string; label?: string }) {
+  const { data, error, isLoading } = useSharedEntity(token, type, id);
+  if (isLoading) return <span className="text-muted">{label ?? "…"}</span>;
+  const hidden = (error instanceof ApiError && (error.status === 404 || error.status === 403)) || !!error || !data || data.found === false;
+  if (hidden) {
+    return (
+      <ChipShell muted icon={<Lock size={11} className="shrink-0 self-center" aria-hidden />} title="This item is not shared with you">
+        private item
+      </ChipShell>
+    );
+  }
+  return (
+    <ChipShell to={data.url || undefined} icon={<Link2 size={11} className="shrink-0 self-center" aria-hidden />} title={data.title}>
+      {label ?? data.title}
+    </ChipShell>
   );
 }

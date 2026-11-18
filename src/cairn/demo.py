@@ -11,6 +11,11 @@ How it works:
   log (steps, runs, results with figures), work (tasks, decisions, a meeting, docs, comments),
   literature (papers, suggestions, a radar query), think (ideas, a brainstorm board, discussions)
   and social (reactions, follows, notifications).
+- v2 content: story chapters across the stages (with summaries and items), a paper submission
+  with two reviewers and review points, a connected GitHub repo (fictional, served by an
+  in-process fake, no network), margin comments and an open suggested edit on a doc, a free
+  Markdown file in the project folder, a commenter and a guest with scopes, and a share link
+  (its URL is printed at the end). The project folder (vault) is written while seeding.
 - At the end the history is spread over the last two weeks, so the Home feed and the timeline look
   like real work. This rewrites the timestamps of this new demo project only, and rebuilds its
   hash chain (`verify_chain` stays ok). It never runs on a project that already has content.
@@ -44,7 +49,15 @@ DEMO_NAME = "Alpine snow cover downscaling (demo)"
 PEOPLE = [
     ("lena@example.org", "Lena Novak", "editor"),
     ("tom@example.org", "Tom Berger", "editor"),
+    # v2: a commenter (reads, comments, votes; no edits) and a guest who sees only some parts
+    ("sara@example.org", "Sara Keller", "commenter"),
+    ("guest@example.org", "Gabi Guest", "guest"),
 ]
+# what the guest may see (module L): the results, the story, and comments on them
+GUEST_SCOPES = ["results", "story", "comment"]
+
+# a fictional GitHub repo; the demo never calls the network (see _FakeGitHub)
+DEMO_REPO = "example-lab/snow-model"
 
 START_HERE = """\
 Welcome! This is a **fictional demo project**. Nothing here is real data.
@@ -78,10 +91,14 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
     }
     if has_content:
         return info
-    _seed_content(settings)
+    extra = _seed_content(settings)
     with session_scope(write=True) as db:
         _spread_history(db, project_id)
+    from cairn.vault import flush_commits
+
+    flush_commits()  # the git commits of the project folder (debounced in the background)
     info["created"] = True
+    info.update(extra)
     return info
 
 
@@ -96,6 +113,9 @@ def main() -> None:
     print(f"Demo project: /p/{info['project']}")
     print(f"Log in as {info['email']} / {info['password']}")
     print(f"Other demo people: {', '.join(e for e, _n, _r in PEOPLE)} (same password)")
+    if info.get("share_path"):
+        base = (get_settings().base_url or "").rstrip("/")
+        print(f"Share link (results, no account needed): {base}{info['share_path']}")
 
 
 # --------------------------------------------------------------------------- setup (direct DB)
@@ -174,7 +194,8 @@ def _ensure_project(db: Session, users: dict[str, Any]) -> tuple[str, bool]:
             )
         )
         if exists is None:
-            db.add(Membership(project_id=project.id, user_id=user.id, role=role))
+            scopes = list(GUEST_SCOPES) if role == "guest" else []
+            db.add(Membership(project_id=project.id, user_id=user.id, role=role, scopes=scopes))
     db.flush()
     has_content = (
         db.scalar(select(Dataset.id).where(Dataset.project_id == project.id).limit(1)) is not None
@@ -254,16 +275,22 @@ def _ref(ttype: str, tid: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- the content
 
 
-def _seed_content(settings: Settings) -> None:
+def _seed_content(settings: Settings) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
     from cairn.app import create_app
 
-    app = create_app(settings.model_copy(update={"background_jobs": False, "db_init": "none"}))
+    app = create_app(
+        settings.model_copy(
+            update={"background_jobs": False, "db_init": "none", "vault_watch": False}
+        )
+    )
     with TestClient(app):
         demo = _login(app, DEMO_EMAIL)
         lena = _login(app, "lena@example.org")
         tom = _login(app, "tom@example.org")
+        sara = _login(app, "sara@example.org")
+        guest = _login(app, "guest@example.org")
         created = lena.post(
             "/api/agents",
             {
@@ -275,16 +302,29 @@ def _seed_content(settings: Settings) -> None:
         )
         agent_id = created["agent"]["id"]
         bot = _As(lena.c, {"Authorization": f"Bearer {created['token']['token']}"})
-        _Story(demo, lena, tom, bot, agent_id).run()
+        story = _Story(demo, lena, tom, bot, agent_id, sara=sara, guest=guest)
+        story.run()
+        return {"share_path": story.share_path}
 
 
 class _Story:
     """The demo, told in order. The order is also the order on the timeline."""
 
-    def __init__(self, demo: _As, lena: _As, tom: _As, bot: _As, agent_id: str):
+    def __init__(
+        self,
+        demo: _As,
+        lena: _As,
+        tom: _As,
+        bot: _As,
+        agent_id: str,
+        sara: _As | None = None,
+        guest: _As | None = None,
+    ):
         self.demo, self.lena, self.tom, self.bot = demo, lena, tom, bot
+        self.sara, self.guest = sara or tom, guest
         self.agent_id = agent_id
         self.ids: dict[str, Any] = {}
+        self.share_path = ""
         me = demo.get("/api/me")["user"]
         self.demo_id = me["id"]
         self.lena_id = lena.get("/api/me")["user"]["id"]
@@ -305,6 +345,13 @@ class _Story:
         self.discussions()
         self.results()
         self.social()
+        # v2 (SPEC-V2)
+        self.repo()
+        self.doc_review()
+        self.story()
+        self.submission()
+        self.files()
+        self.sharing()
 
     # ---------------------------------------------------------------- 1. welcome
 
@@ -1297,6 +1344,372 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "inputs": [_ref("run", self.ids["cloudmask"]["id"])],
                 "outputs": [_ref("finding", elev["id"])],
             },
+        )
+
+    # ---------------------------------------------------------------- 15. v2: GitHub repo
+
+    def repo(self) -> None:
+        """Connect a fictional GitHub repo. GitHub is an in-process fake: no network."""
+        import httpx
+
+        from cairn import github
+
+        fake = _FakeGitHub()
+        before = github.TRANSPORT
+        github.TRANSPORT = httpx.MockTransport(fake.handler)
+        try:
+            self.lena.post(
+                "/repos",
+                {
+                    "repo": DEMO_REPO,
+                    "why": "The model code: data loaders, the U-Net and the evaluation scripts. "
+                    "Steps that name a commit of this repo show a link to it.",
+                },
+            )
+        finally:
+            github.TRANSPORT = before
+        # the cloud bug is tracked on GitHub too
+        self.lena.post(
+            "/links",
+            {
+                "src_type": "issue",
+                "src_id": self.ids["issue"]["id"],
+                "rel": "tracks",
+                "dst_type": "github_issue",
+                "dst_id": f"{DEMO_REPO}#1",
+            },
+        )
+
+    # ---------------------------------------------------------------- 16. v2: comments in the margin
+
+    def doc_review(self) -> None:
+        """Margin comments and one open suggested edit on the evaluation plan (module N)."""
+        plan = self.ids["plan"]
+        self.sara.comment(
+            "doc",
+            plan["id"],
+            "Should we also report the bias, not only the RMSE? A model can be good on RMSE and "
+            "still melt snow too early.",
+            anchor={
+                "quote": "RMSE of snow fraction",
+                "prefix": "Metrics: ",
+                "suffix": ", IoU of snow",
+            },
+        )
+        self.lena.comment(
+            "doc",
+            plan["id"],
+            "Land cover matters too: forests hide snow from the satellite.",
+            anchor={
+                "quote": "Report errors per month and per 500 m elevation band.",
+                "prefix": "",
+                "suffix": "",
+            },
+            suggestion="Report errors per month, per 500 m elevation band and per land cover "
+            "class (forest / open).",
+        )
+
+    # ---------------------------------------------------------------- 17. v2: story chapters
+
+    def story(self) -> None:
+        """Chapters across the stages, with summaries and items (module M). Items without a
+        chapter stay in the automatic "not in a chapter" groups."""
+        steps = self.demo.get("/steps", limit=200)["items"]
+        by_stage: dict[str, list[str]] = {}
+        for st in steps:
+            by_stage.setdefault(st.get("stage") or "other", []).append(f"step:{st['id']}")
+        chapters = [
+            (
+                "Get the data ready",
+                "data",
+                "done",
+                "We downloaded the coarse reanalysis, mirrored the satellite snow maps and cut "
+                "256 px training tiles. Cloudy pixels turned out to be a data bug "
+                "([[issue:1]]).",
+                by_stage.get("data", []) + [f"issue:{self.ids['issue']['id']}"],
+            ),
+            (
+                "Choose the grid and the model",
+                "design",
+                "done",
+                "One 1 km grid (EPSG:3035) for all inputs, and a small U-Net as the baseline.",
+                by_stage.get("design", []) + by_stage.get("code", []),
+            ),
+            (
+                "First training runs",
+                "train",
+                "done",
+                "The baseline trains in 3 hours. Treating cloudy pixels as missing helps a lot.",
+                by_stage.get("train", [])
+                + [f"run:{self.ids['baseline']['id']}", f"run:{self.ids['cloudmask']['id']}"],
+            ),
+            (
+                "Evaluate against the satellite maps",
+                "eval",
+                "active",
+                "Test year 2021: RMSE 0.181 with the cloud mask (0.219 before). Errors are "
+                "largest in April on high ground.",
+                by_stage.get("eval", [])
+                + [
+                    f"finding:{self.ids['main_result']['id']}",
+                    f"finding:{self.ids['elev_result']['id']}",
+                    f"doc:{self.ids['plan']['id']}",
+                ],
+            ),
+            (
+                "Write the workshop paper",
+                "write",
+                "planned",
+                "A 4-page paper for a (fictional) climate ML workshop.",
+                [],
+            ),
+        ]
+        for title, stage, status, summary, refs in chapters:
+            ch = self.lena.post(
+                "/story/chapters",
+                {"title": title, "stage": stage, "status": status, "summary": summary},
+            )
+            self.ids[f"chapter_{stage}"] = ch
+            if refs:
+                self.lena.post("/story/assign", {"refs": refs, "chapter": str(ch["number"])})
+
+    # ---------------------------------------------------------------- 18. v2: paper submission
+
+    def submission(self) -> None:
+        """A submitted paper in rebuttal, with two reviewers and points in every state (O1)."""
+        draft = self.demo.post(
+            "/docs",
+            {
+                "title": "Paper draft",
+                "kind": "paper",
+                "body": "# Downscaling Alpine snow cover with a small U-Net\n\n"
+                "## Abstract\n\nWe downscale daily snow cover from 25 km to 1 km. Treating "
+                "cloudy pixels as missing cuts the test error by 17%.\n\n"
+                "## Data\n\nSee [[Data pipeline]].\n\n## Results\n\nSee [[Evaluation plan]].\n",
+            },
+        )
+        sub = self.demo.post(
+            "/submissions",
+            {
+                "title": "Downscaling Alpine snow cover with a small U-Net",
+                "venue": "Workshop on Climate ML (fictional)",
+                "track": "Short papers",
+                "deadline": (date.today() + timedelta(days=6)).isoformat(),
+                "status": "rebuttal",
+                "paper_doc_id": draft["id"],
+                "notes": "Rebuttal is due next week. One answer per point, short and friendly.",
+                "repos": [DEMO_REPO],
+            },
+        )
+        key = sub.get("slug") or sub["id"]
+        points = [
+            (
+                "R1",
+                "experiment",
+                "How does the model do on years with very little snow?",
+                "We added 2022, a year with little snow, as a hold-out test (RMSE 0.19).",
+                "done",
+            ),
+            (
+                "R1",
+                "clarity",
+                "Figure 3 is hard to read in black and white.",
+                "We will use dashed lines for the baseline.",
+                "drafted",
+            ),
+            ("R1", "related_work", "Please compare with other downscaling U-Nets.", "", "todo"),
+            (
+                "R2",
+                "novelty",
+                "The cloud mask idea is simple. Is it new?",
+                "It is simple on purpose. We show that it matters, and we share the code.",
+                "drafted",
+            ),
+            (
+                "R2",
+                "other",
+                "Can you release the full 1 km maps for all years?",
+                "The satellite license does not allow it. We release the code and the tiles index.",
+                "wont_address",
+            ),
+        ]
+        made = []
+        for reviewer, category, quote, response, status in points:
+            body: dict[str, Any] = {"reviewer": reviewer, "category": category, "quote": quote}
+            if response:
+                body["response"] = response
+            body["status"] = status
+            made.append(self.lena.post(f"/submissions/{key}/points", body))
+        # "Make a task" for the open point
+        todo = made[2]
+        self.lena.post(
+            f"/submissions/{key}/points/{todo['id']}/task",
+            {"title": "Compare with other downscaling U-Nets (R1.3)"},
+        )
+        self.ids["submission"] = sub
+        ch = self.ids.get("chapter_write")
+        if ch:
+            self.lena.post(
+                "/story/assign",
+                {
+                    "refs": [f"submission:{sub['id']}", f"doc:{draft['id']}"],
+                    "chapter": str(ch["number"]),
+                },
+            )
+
+    # ---------------------------------------------------------------- 19. v2: a free Markdown file
+
+    def files(self) -> None:
+        """A Markdown file that is not an item: it lives in the project folder only (module S)."""
+        self.lena.c.request(
+            "PUT",
+            f"/api/projects/{DEMO_SLUG}/files/raw",
+            json={
+                "path": "notes/reading-group.md",
+                "content": "# Reading group notes\n\n"
+                "A free page in the project folder. Anyone can edit it here, in Obsidian or in "
+                "any editor.\n\n"
+                "## Next session\n\n"
+                "- [ ] Read the U-Net paper again, section 3\n"
+                "- [ ] Bring one figure you like\n\n"
+                "Related: [[Evaluation plan]].\n",
+                "message": "Add reading group notes",
+            },
+        ).raise_for_status()
+
+    # ---------------------------------------------------------------- 20. v2: guests and share links
+
+    def sharing(self) -> None:
+        """The guest comments on a result; the owner shares the results with a link (module L)."""
+        if self.guest is not None:
+            self.guest.comment(
+                "finding",
+                self.ids["main_result"]["id"],
+                "Thanks for sharing. Is the 17% the same for 2022?",
+            )
+        share = self.demo.post(
+            "/shares",
+            {
+                "title": "Results for reviewers",
+                "target": {"kind": "section", "section": "results"},
+                "allow_comments": True,
+            },
+        )
+        self.share_path = f"/s/{share['token']}"
+
+
+class _FakeGitHub:
+    """A tiny, fictional GitHub for the demo seed (httpx.MockTransport handler). Nothing here is
+    real; the demo never calls the network."""
+
+    def __init__(self) -> None:
+        now = datetime.now(UTC).replace(microsecond=0)
+
+        def ts(days: float) -> str:
+            return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def item(
+            n: int,
+            title: str,
+            days: float,
+            state: str = "open",
+            pr: bool = False,
+            labels: tuple[str, ...] = (),
+            body: str = "",
+        ) -> dict[str, Any]:
+            raw: dict[str, Any] = {
+                "number": n,
+                "title": title,
+                "state": state,
+                "labels": [{"name": x} for x in labels],
+                "assignees": [{"login": "lena-example"}],
+                "user": {"login": "tom-example"},
+                "body": body,
+                "comments": n % 3,
+                "html_url": f"https://github.com/{DEMO_REPO}/{'pull' if pr else 'issues'}/{n}",
+                "created_at": ts(days + 2),
+                "updated_at": ts(days),
+                "closed_at": ts(days) if state == "closed" else None,
+            }
+            if pr:
+                raw["pull_request"] = {"merged_at": ts(days) if state == "closed" else None}
+            return raw
+
+        self.meta = {
+            "owner": {"login": "example-lab"},
+            "name": "snow-model",
+            "description": "A small snow downscaling model (fictional demo repo)",
+            "private": False,
+            "html_url": f"https://github.com/{DEMO_REPO}",
+            "default_branch": "main",
+            "stargazers_count": 4,
+            "open_issues_count": 3,
+        }
+        self.issues = [
+            item(5, "Speed up the tile loader", 1, pr=True),
+            item(4, "Add the cloud flag as an input channel", 3, state="closed", pr=True),
+            item(3, "Elevation input for the U-Net", 2, labels=("idea",)),
+            item(2, "README: how to run the evaluation", 6, state="closed", labels=("docs",)),
+            item(
+                1,
+                "Cloudy pixels are labeled as no snow",
+                4,
+                labels=("bug", "data"),
+                body="Cloudy pixels in the snow maps get the value 0 (no snow). See the Cairn "
+                "issue for the impact.",
+            ),
+        ]
+
+        def commit(sha: str, message: str, who: str, days: float) -> dict[str, Any]:
+            return {
+                "sha": sha,
+                "html_url": f"https://github.com/{DEMO_REPO}/commit/{sha}",
+                "author": {"login": who.lower() + "-example"},
+                "commit": {"message": message, "author": {"name": who, "date": ts(days)}},
+            }
+
+        self.commits = [
+            commit("7d02be4" + "0" * 33, "Add the cloud flag channel", "Lena", 3),
+            commit("9b13e70" + "1" * 33, "U-Net baseline: 4 levels, 32 channels", "Lena", 9),
+            commit("4f9c2a1" + "2" * 33, "Tile cutter with 32 px overlap", "Tom", 11),
+        ]
+        self.readme = (
+            "# snow-model\n\nA small U-Net that downscales daily snow cover from 25 km to 1 km.\n\n"
+            "This is a **fictional** repo for the Cairn demo.\n\n"
+            "```bash\npython -m snowdemo.train --config configs/unet.yaml\n```\n"
+        )
+        self.releases = [
+            {
+                "tag_name": "v0.1",
+                "name": "Baseline",
+                "html_url": f"https://github.com/{DEMO_REPO}/releases/v0.1",
+                "published_at": ts(8),
+            }
+        ]
+
+    def handler(self, request: Any) -> Any:
+        import json
+
+        import httpx
+
+        parts = request.url.path.strip("/").split("/")
+        if parts[:3] != ["repos", "example-lab", "snow-model"]:
+            return httpx.Response(404, json={"message": "Not Found"})
+        rest = parts[3:]
+        if not rest:
+            data: Any = self.meta
+        elif rest == ["issues"]:
+            data = self.issues if request.url.params.get("page", "1") == "1" else []
+        elif rest == ["commits"]:
+            data = self.commits
+        elif rest == ["readme"]:
+            return httpx.Response(200, text=self.readme)
+        elif rest == ["releases"]:
+            data = self.releases
+        else:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(
+            200, content=json.dumps(data), headers={"content-type": "application/json"}
         )
 
 

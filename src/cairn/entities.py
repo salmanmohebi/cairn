@@ -109,6 +109,23 @@ def _target_url(
     return f"{url}?tab={tab}" if tab and "?" not in url and "#" not in url else url
 
 
+def _comment_url(db: Session | None, slug: str, row: Any) -> str:
+    """The target's page with ?tab=comments&comment=<root comment id>: tabbed pages open their
+    Comments tab, and the document view (module N) opens and highlights the thread."""
+    url = _target_url(db, slug, row.target_type, row.target_id, "comments")
+    if "#" in url or url == _base(slug):
+        return url
+    root = row
+    seen = {row.id}
+    while db is not None and getattr(root, "parent_id", None) and root.parent_id not in seen:
+        parent = db.get(type(row), root.parent_id)
+        if parent is None:
+            break
+        seen.add(parent.id)
+        root = parent
+    return f"{url}{'&' if '?' in url else '?'}comment={root.id}"
+
+
 def _simple(path: str, key: str = "id") -> UrlFn:
     return lambda _db, slug, row: f"{_base(slug)}/{path}/{getattr(row, key)}"
 
@@ -155,7 +172,7 @@ register_entity(
     "comment",
     Comment,
     lambda r: _short(r.body, 60) or "Comment",
-    lambda db, slug, r: _target_url(db, slug, r.target_type, r.target_id, "comments"),
+    lambda db, slug, r: _comment_url(db, slug, r),
 )
 register_entity("paper", Paper, lambda r: r.title, _simple("literature"))
 register_entity(

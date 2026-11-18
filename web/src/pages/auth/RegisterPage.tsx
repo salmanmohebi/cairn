@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api } from "@/api/client";
-import { qk, type Me } from "@/api/core";
+import { qk, useAuthOptions, type Me } from "@/api/core";
 import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
@@ -16,6 +16,7 @@ export default function RegisterPage() {
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const signupOpen = useAuthOptions().data?.signup_open ?? true;
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
   const submit = async (e: FormEvent) => {
@@ -41,6 +42,11 @@ export default function RegisterPage() {
         <h1 className="text-xl font-semibold">Create your account</h1>
         <p className="text-sm text-muted">Think, share and work together with your team and your agents.</p>
       </div>
+      {!signupOpen && (
+        <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-muted">
+          Sign-up is turned off on this server. Have an invite link? Open it to join.
+        </p>
+      )}
       <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-surface p-6 shadow-sm">
         <Input label="Name" autoComplete="name" required value={form.name} onChange={set("name")} />
         <Input label="Email" type="email" autoComplete="email" required value={form.email} onChange={set("email")} />

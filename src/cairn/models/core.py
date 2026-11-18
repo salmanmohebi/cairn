@@ -203,10 +203,10 @@ class Link(ProjectScopedMixin, Base):
     __table_args__ = (UniqueConstraint("src_type", "src_id", "rel", "dst_type", "dst_id"),)
 
     src_type: Mapped[str] = mapped_column(String(32))
-    src_id: Mapped[str] = mapped_column(String(64), index=True)
+    src_id: Mapped[str] = mapped_column(String(200), index=True)
     rel: Mapped[str] = mapped_column(String(32), index=True)
     dst_type: Mapped[str] = mapped_column(String(32))
-    dst_id: Mapped[str] = mapped_column(String(64), index=True)
+    dst_id: Mapped[str] = mapped_column(String(200), index=True)
     note: Mapped[str] = mapped_column(Text, default="")
 
 

@@ -1,10 +1,10 @@
 import clsx from "clsx";
 import { Globe, Lock } from "lucide-react";
 import { NavLink } from "react-router";
-import type { Project } from "@/api/core";
-import { PROJECT_NAV } from "./nav";
+import type { ProjectV2 } from "@/api/sharing";
+import { visibleNav } from "./nav";
 
-export function Sidebar({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {
+export function Sidebar({ project, onNavigate }: { project: ProjectV2; onNavigate?: () => void }) {
   const base = `/p/${project.slug}`;
   return (
     <nav className="flex h-full flex-col gap-4 overflow-y-auto px-3 py-4" aria-label="Project">
@@ -18,7 +18,7 @@ export function Sidebar({ project, onNavigate }: { project: Project; onNavigate?
           {project.my_role && <span>· {project.my_role}</span>}
         </p>
       </div>
-      {PROJECT_NAV.map((group, gi) => (
+      {visibleNav(project).map((group, gi) => (
         <div key={gi}>
           {group.title && <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-muted/80">{group.title}</p>}
           <ul className="space-y-0.5">

@@ -8,9 +8,14 @@
  *
  * Anchored mode (docs): pass `draftAnchor` (text the user selected) to show a composer for a
  * comment on that text, and `activeId` / `onActivate` to link threads with highlights in the doc.
+ *
+ * v2 (module N): when a DocumentView shows margin comments for the same target, comments on
+ * passages are left out here (the margin shows them) and a short note says so. `anchored`
+ * filters explicitly (false = only comments on the whole page). Suggested edits and comments of
+ * share-link visitors ("external") are shown too.
  */
 import clsx from "clsx";
-import { Check, CornerDownRight, MessageSquare, MoreHorizontal, Pencil, Quote, RotateCcw, Trash2 } from "lucide-react";
+import { Check, CornerDownRight, FolderGit2, MessageSquare, MoreHorizontal, Pencil, Quote, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { errorMessage } from "@/api/client";
@@ -25,6 +30,7 @@ import {
   type Comment,
 } from "@/api/docs";
 import { ActorBadge } from "./ActorBadge";
+import { marginKey, useHasMargin } from "./docview/marginRegistry";
 import { Badge } from "./Badge";
 import { Button } from "./Button";
 import { ErrorBox } from "./ErrorBox";
@@ -32,6 +38,7 @@ import { Markdown } from "./Markdown";
 import { MentionTextarea } from "./MentionTextarea";
 import { Menu, type MenuItem } from "./Menu";
 import { Modal } from "./Modal";
+import { CreateGitHubIssueModal } from "./slots/GitHubIssueButton";
 import { Spinner } from "./Spinner";
 import { TimeAgo } from "./TimeAgo";
 
@@ -49,11 +56,18 @@ export type CommentsPanelProps = {
   onDraftDone?: (created?: Comment) => void;
   /** anchored comments whose text is no longer in the doc */
   orphanIds?: ReadonlySet<string>;
+  /** only comments on a passage (true) or on the whole page (false); default: all, but passages
+   * are left out while a DocumentView shows them in its margin */
+  anchored?: boolean;
 };
+
+type V2Fields = { guest_name?: string | null; external?: boolean; suggestion?: string | null; suggestion_status?: string | null };
 
 type Filter = "open" | "resolved" | "all";
 
-export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comments", activeId, onActivate, draftAnchor, onDraftDone, orphanIds }: CommentsPanelProps) {
+export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comments", activeId, onActivate, draftAnchor, onDraftDone, orphanIds, anchored }: CommentsPanelProps) {
+  const inMargin = useHasMargin(marginKey(projectSlug, targetType, targetId));
+  const only = anchored ?? (inMargin ? false : undefined);
   const { data, isLoading, error } = useComments(projectSlug, targetType, targetId);
   const { data: me } = useMe();
   const { data: project } = useProject(projectSlug);
@@ -64,13 +78,15 @@ export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comm
   const isEditor = project?.my_role === "owner" || project?.my_role === "editor";
   const myId = me?.user?.id ?? null;
 
-  const { roots, replies } = useMemo(() => {
-    const items = data?.items ?? [];
+  const { roots, replies, hidden } = useMemo(() => {
+    const all = data?.items ?? [];
+    const skip = new Set(all.filter((c) => !c.parent_id && only !== undefined && !!c.anchor !== only).map((c) => c.id));
+    const items = all.filter((c) => !skip.has(c.id) && !(c.parent_id && skip.has(c.parent_id)));
     const roots = items.filter((c) => !c.parent_id);
     const replies = new Map<string, Comment[]>();
     for (const c of items) if (c.parent_id) replies.set(c.parent_id, [...(replies.get(c.parent_id) ?? []), c]);
-    return { roots, replies };
-  }, [data]);
+    return { roots, replies, hidden: [...skip].length };
+  }, [data, only]);
   const openCount = roots.filter((r) => !r.resolved).length;
   const resolvedCount = roots.length - openCount;
   const shown = roots.filter((r) => (filter === "all" ? true : filter === "open" ? !r.resolved : r.resolved));
@@ -90,7 +106,7 @@ export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comm
         <h2 className="flex items-center gap-2 text-base font-semibold text-fg">
           <MessageSquare size={17} className="text-muted" aria-hidden />
           {title}
-          {roots.length > 0 && <span className="rounded-full bg-subtle px-2 text-xs font-normal text-muted">{data?.items.length ?? 0}</span>}
+          {roots.length > 0 && <span className="rounded-full bg-subtle px-2 text-xs font-normal text-muted">{roots.length + [...replies.values()].reduce((n, r) => n + r.length, 0)}</span>}
         </h2>
         {resolvedCount > 0 && (
           <div role="group" aria-label="Filter comments" className="flex rounded-md border border-line bg-surface p-0.5 text-xs">
@@ -115,6 +131,12 @@ export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comm
         )}
       </div>
 
+      {inMargin && anchored === undefined && hidden > 0 && (
+        <p className="text-xs text-muted">
+          {hidden === 1 ? "1 comment is" : `${hidden} comments are`} on passages of the text. Click the highlighted text to read {hidden === 1 ? "it" : "them"}.
+        </p>
+      )}
+
       {draftAnchor && canComment && (
         <AnchoredComposer
           projectSlug={projectSlug}
@@ -138,7 +160,7 @@ export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comm
         <>
           {shown.length === 0 && (
             <p className="text-sm text-muted">
-              {roots.length === 0 ? "No comments yet." : filter === "open" ? "All comments are resolved." : "Nothing here."}
+              {roots.length === 0 ? (hidden ? "No comments on the whole page yet." : "No comments yet.") : filter === "open" ? "All comments are resolved." : "Nothing here."}
               {roots.length === 0 && canComment && " Start the discussion below."}
             </p>
           )}
@@ -197,6 +219,7 @@ type ThreadProps = {
 
 function Thread({ root, replies, projectSlug, targetType, targetId, canComment, isEditor, myId, active, orphan, onActivate }: ThreadProps) {
   const [replying, setReplying] = useState(false);
+  const [ghOpen, setGhOpen] = useState(false);
   const resolve = useResolveComment(projectSlug, targetType, targetId);
   const canModerate = canComment && (isEditor || root.created_by.user?.id === myId);
   return (
@@ -229,6 +252,12 @@ function Thread({ root, replies, projectSlug, targetType, targetId, canComment, 
         </button>
       )}
       <CommentItem comment={root} projectSlug={projectSlug} targetType={targetType} targetId={targetId} canComment={canComment} isEditor={isEditor} myId={myId} />
+      {(root as Comment & V2Fields).suggestion != null && (
+        <p className="mt-2 rounded-md bg-subtle/70 px-2.5 py-1.5 text-xs break-words">
+          <span className="mr-1 font-medium text-muted">Suggested edit{(root as V2Fields).suggestion_status !== "open" ? ` (${(root as V2Fields).suggestion_status})` : ""}:</span>
+          <del className="text-danger">{root.anchor?.quote}</del> → <ins className="text-ok no-underline">{(root as V2Fields).suggestion || "(delete)"}</ins>
+        </p>
+      )}
       {replies.length > 0 && (
         <ul className="mt-3 space-y-3 border-l-2 border-line pl-3 sm:ml-3">
           {replies.map((r) => (
@@ -271,8 +300,23 @@ function Thread({ root, replies, projectSlug, targetType, targetId, canComment, 
             {root.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
+        {isEditor && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<FolderGit2 size={13} />}
+            title="Create a GitHub issue from this comment"
+            onClick={(e) => {
+              e.stopPropagation();
+              setGhOpen(true);
+            }}
+          >
+            GitHub issue
+          </Button>
+        )}
         {resolve.error && <span className="text-xs text-danger">{errorMessage(resolve.error)}</span>}
       </div>
+      {ghOpen && <CreateGitHubIssueModal projectSlug={projectSlug} targetType="comment" targetId={root.id} onClose={() => setGhOpen(false)} />}
       {replying && (
         <div className="mt-2" onClick={(e) => e.stopPropagation()}>
           <Composer
@@ -319,7 +363,14 @@ function CommentItem({ comment, projectSlug, targetType, targetId, canComment, i
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-2">
-        <ActorBadge actor={comment.created_by} size="sm" />
+        {(comment as Comment & V2Fields).external || (!comment.created_by.user && (comment as V2Fields).guest_name) ? (
+          <span className="inline-flex items-center gap-1.5 text-xs">
+            <span className="font-medium text-fg">{(comment as V2Fields).guest_name ?? "Visitor"}</span>
+            <Badge tone="neutral">external</Badge>
+          </span>
+        ) : (
+          <ActorBadge actor={comment.created_by} size="sm" />
+        )}
         <span className="text-xs text-muted">
           <TimeAgo date={comment.created_at} />
           {comment.edited_at && <span title={`Edited ${new Date(comment.edited_at).toLocaleString()}`}> · edited</span>}
