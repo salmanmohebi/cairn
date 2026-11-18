@@ -1,17 +1,32 @@
 # Cairn — specification v1
 
-Cairn is a web app for collaborative research. A team (people **and** their AI agents) keeps one
-shared, step-by-step log of everything done in a research project — from downloading data to the
-paper rebuttal and code release — with the **what, why and how** of each step. Data never lives in
-Cairn: Cairn stores only **metadata and pointers** to data that stays where it is (clusters, S3,
-Hugging Face, network shares).
+Cairn is a shared space where a research team (people **and** their AI agents) **thinks, talks and
+works together**: they brainstorm and discuss ideas, share results, read and suggest papers, plan
+work, and — underneath everything — keep a transparent trail of what was done, **why and how**, from
+the first data download to the paper rebuttal and code release. Logging is the backbone, not the
+product: the product is collaboration.
+
+Four parts, one project:
+- **Think** — ideas (with votes, owners and status from raw to validated), brainstorm boards (sticky
+  notes, clusters, dot voting, promote to idea), discussions (threads), literature.
+- **Share** — result posts with figures, tables and linked runs; a project home feed of what is new;
+  reactions, @mentions, notifications, follow.
+- **Work** — tasks/kanban, meetings, decisions, docs with comments.
+- **Trace** — data, pointers, issues + impact, steps, runs, timeline, live activity of people and agents.
+
+Data never lives in Cairn: Cairn stores only **metadata and pointers** to data that stays where it is
+(clusters, S3, Hugging Face, network shares). Small **figures** (images/PDF attached to results,
+ideas, discussions and docs) are the one exception: they are stored as attachments with a size
+limit (`CAIRN_MAX_ATTACHMENT_MB`, default 10) and can be turned off.
 
 A cairn is a pile of stones hikers leave to mark the trail for the next people. New team members
 follow the trail instead of repeating the work.
 
 ## 1. Principles
 
-1. **Log first.** Every change is an event in an append-only, hash-chained log. Pages are views on it.
+0. **Collaboration first.** The home of a project is a feed of ideas, discussions and results, not a
+   log. Every object can be discussed (comments), reacted to, linked and followed.
+1. **Everything is traced.** Every change is an event in an append-only, hash-chained log.
 2. **Facts are captured, intent is written.** Importers, the CLI and agents capture facts (commands,
    configs, hashes, paths). People and agents add the *why*.
 3. **Metadata only.** No data files are uploaded. A `Pointer` says where data is and how to reach it.
@@ -72,7 +87,13 @@ cairn/
 - **Stage** enum (lifecycle): `data, design, code, train, eval, write, submit, review, release, other`.
 - **Entity reference** = `(entity_type, entity_id)`. `entity_type` is one of:
   `project, location, dataset, pointer, issue, annotation, step, run, finding, decision, task,
-  meeting, doc, comment, paper, suggestion`.
+  meeting, doc, comment, paper, suggestion, idea, board, note, thread, post, attachment`.
+  (`finding` is shown in the UI as a **Result**.)
+- **Reactions** (core): any user/agent can react to any entity with one of
+  `like, idea, question, agree, disagree, celebrate`. **Follows** (core): a user follows an entity or
+  a project and gets notifications for it. **Attachments** (core): small files (png, jpg, svg, gif,
+  webp, pdf) attached to any entity, stored under `CAIRN_ATTACHMENTS_DIR` (S3 later), served with
+  correct content-type, `Content-Disposition` safe, SVG served as attachment (no inline scripts).
 - **Event**: append-only row. `record_event(db, project_id, actor, kind, entity_type, entity_id,
   summary, payload)` computes `hash = sha256(prev_hash + canonical_json(event))`. Event kinds are
   `<entity>.<verb>`, e.g. `dataset.created`, `issue.opened`, `issue.resolved`, `step.logged`,
@@ -129,6 +150,16 @@ Project-scoped rows have `project_id`, and creator columns `created_by_user_id`,
 | lit | `papers` | project_id, title, authors (json), year, venue, url, arxiv_id, doi, abstract, tags (json), status (`to_read/reading/read/relevant/used/not_relevant`), why (md — why it matters), notes (md) |
 | lit | `suggestions` | project_id, paper fields (title, authors, year, url, arxiv_id, abstract), source (`radar/user/agent`), radar_query_id, reason, score, status (`pending/accepted/rejected`), decided_by_user_id, paper_id |
 | lit | `radar_queries` | project_id, query, sources (json `["arxiv","openalex"]`), active, last_run_at, interval_days |
+| core | `reactions` | project_id, target_type, target_id, kind, user_id, agent_id; unique(target, kind, user, agent) |
+| core | `follows` | user_id, project_id, target_type (nullable = whole project), target_id |
+| core | `attachments` | project_id, target_type, target_id, filename, content_type, size_bytes, sha256, storage_path, caption |
+| core | `notifications` | user_id, project_id, event_id, reason (`mention/follow/assigned/reply/review_requested`), read_at |
+| ideas | `ideas` | project_id, number, title, body (md: the idea), motivation (md), hypothesis (md), expected_outcome (md), effort (`s/m/l`), risk (`low/medium/high`), status (`raw/discussing/planned/testing/validated/rejected/parked`), owner_user_id, tags (json), score (cached votes), parent_idea_id, source (`web/meeting/agent/brainstorm`), source_meeting_id; tested by runs/steps/tasks via links (`relates`/`evidence`) |
+| ideas | `idea_votes` | idea_id, user_id, value (+1/-1) |
+| ideas | `boards` | project_id, title, prompt (md: the question being brainstormed), status (`open/voting/closed`), votes_per_person (int), closes_at |
+| ideas | `notes` | board_id, project_id, text, color, x, y (canvas position), cluster (string), author ids, votes (json map user_id→count), promoted_idea_id |
+| talk | `threads` | project_id, number, title, category (`question/proposal/result/announcement/general/review`), status (`open/answered/resolved/closed`), pinned, resolution (md summary), resolved_decision_id, target_type/target_id (optional: thread about an entity) |
+| talk | `posts` | thread_id, project_id, parent_post_id, body (md), edited_at, is_answer |
 
 Search: SQLite FTS5 virtual table `search_index(project_id, entity_type, entity_id, title, body)`
 kept in sync by a `index_entity()` helper called on writes (fallback to `ILIKE` on Postgres).
@@ -192,11 +223,14 @@ decisions, pending suggestions), `search, get_entity, read_log` (events/steps fi
 `log_step, start_step, finish_step, report_issue, update_issue, annotate, add_comment,
 create_task, update_task, claim_task, record_decision, register_run, add_pointer, add_dataset,
 log_finding, add_link, impact, search_papers, add_paper, suggest_paper, add_paper_note,
-read_doc, append_to_doc, create_meeting_notes`. Also MCP resources/prompts: a `cairn://guide`
+read_doc, append_to_doc, create_meeting_notes, get_feed, propose_idea, update_idea, vote_idea,
+critique_idea (adds a comment with a structured critique), list_ideas, add_board_note,
+list_board, start_thread, reply_thread, share_result, react, follow, get_notifications`. Also MCP resources/prompts: a `cairn://guide`
 resource telling agents how to log steps well (what/why/how, link inputs and outputs).
 
-**G. overview & settings** — project list (mine + public), create project, project **Overview**
-dashboard (Start here, stage progress, open issues, active tasks, latest steps, recent decisions,
+**G. overview & settings** — project list (mine + public, with a public **Explore** page for
+discovering open projects), create project, project **Overview** dashboard (a second tab next to
+the Home feed, which module J owns) (Start here, stage progress, open issues, active tasks, latest steps, recent decisions,
 pending paper suggestions, who is active now — people and agents), global search page (Cmd-K
 palette), lineage **Graph** page, project settings (name, visibility, members & roles, locations,
 danger zone), user settings.
@@ -217,6 +251,31 @@ zarr (`.zmetadata`/`zarr.json`), parquet (schema), netcdf/geotiff only if librar
 never uploads data; reports status back). Importers are also callable from the API
 (`POST /api/projects/{slug}/import/{kind}`, file upload of text only) and are idempotent
 (re-import does not duplicate: match on natural keys).
+
+**I. ideas & brainstorm** — Ideas page (cards and list; sort by score/new/status; filters by status,
+tag, owner), idea page (sections: idea, motivation, hypothesis, expected outcome, effort/risk; up/down
+votes; status workflow; "test this idea" creates a linked task or planned run; linked evidence
+(runs, results, papers); discussion via CommentsPanel; sub-ideas). Brainstorm boards: a canvas
+(@xyflow/react, nodes = sticky notes, drag to move, color, cluster labels) with a prompt question,
+add notes fast (Enter to add next), dot voting with N votes per person when status is `voting`,
+results view sorted by votes, "promote to idea" for a note or a whole cluster. Live-ish updates by
+polling or SSE (2–3 s). Agents can add notes/ideas and critique ideas via MCP.
+
+**J. discussions, results feed & notifications** — Discussions: threads with categories, Markdown
+posts with @mentions (`@name` autocomplete of members → notification) and entity refs, replies,
+mark answer, resolve with a summary, "turn into decision" (creates a decision linked to the thread),
+pin; a thread can be *about* any entity (shown on that entity's page as "Discussions").
+**Home feed** = the project landing page: a mixed, filterable stream of new ideas, result posts,
+discussions, decisions, data issues, important steps and paper suggestions, each card with author
+(person or agent), reactions, comment count, and quick reply. "Share a result" composer: title,
+claim, figure upload(s), Markdown, link runs/datasets/ideas (creates a `finding` shown as a Result,
+plus an `evidence` link per linked entity). Reactions component used on every entity page. Follow
+button on every entity page. Notifications inbox (bell in top bar, unread count; mark read; links to
+the event). Shared components it owns: `Reactions.tsx`, `FollowButton.tsx`, `MentionTextarea.tsx`,
+`AttachmentUploader.tsx`, `NotificationsBell.tsx`. Core provides the APIs for reactions, follows,
+attachments and notifications (written by foundation); notifications are created by a core hook in
+`record_event` (assignee, followers of the entity/project, mentioned users) — J implements
+`notify.py` with the mention parser and the fan-out rules; foundation calls it.
 
 ## 7. Non-goals for v1 (in docs/ROADMAP.md)
 
