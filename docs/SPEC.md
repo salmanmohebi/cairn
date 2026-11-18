@@ -1,5 +1,7 @@
 # Cairn — specification v1
 
+> v2 additions (Markdown project folders, GitHub, sharing, story, document view, submissions, digest) are in docs/SPEC-V2.md. Where they differ, v2 wins.
+
 Cairn is a shared space where a research team (people **and** their AI agents) **thinks, talks and
 works together**: they brainstorm and discuss ideas, share results, read and suggest papers, plan
 work, and — underneath everything — keep a transparent trail of what was done, **why and how**, from

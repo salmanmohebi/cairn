@@ -1,6 +1,6 @@
 # cairn: instructions for agents
 
-Cairn is a collaborative research log (people + their agents). Read docs/SPEC.md before any change; it is the contract.
+Cairn is a collaborative research log (people + their agents). Read docs/SPEC.md and docs/SPEC-V2.md before any change; they are the contract (v2 wins where they differ). Project folders (Markdown files) are the source of truth; the DB is an index.
 
 - Python: `uv` only (`uv run pytest`, `uv run ruff check`). Frontend: `npm --prefix web ...`.
 - `make test` and `make check` must pass before a commit.
