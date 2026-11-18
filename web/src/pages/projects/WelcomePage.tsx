@@ -1,4 +1,4 @@
-import { BookOpen, Compass, LogIn } from "lucide-react";
+import { BookOpen, Compass, Eye, LogIn } from "lucide-react";
 import { useProjects } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
@@ -23,6 +23,11 @@ export function WelcomePage() {
           <ButtonLink to="/login" variant="primary" icon={<LogIn size={15} />}>
             Log in
           </ButtonLink>
+          {projects[0] && (
+            <ButtonLink to={`/p/${projects[0].slug}`} icon={<Eye size={15} />}>
+              See an example project
+            </ButtonLink>
+          )}
           <ButtonLink to="/guide" icon={<BookOpen size={15} />}>
             How it works
           </ButtonLink>
@@ -30,7 +35,9 @@ export function WelcomePage() {
             Public projects
           </ButtonLink>
         </div>
-        <p className="mt-3 text-sm text-muted">Private projects are visible only after you log in.</p>
+        <p className="mt-3 text-sm text-muted">
+          Public projects can be read without an account. Private projects are visible only after you log in.
+        </p>
       </section>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
