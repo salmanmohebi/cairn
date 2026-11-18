@@ -185,6 +185,13 @@ class EntityInfoOut(BaseModel):
     stage: str | None = None
 
 
+class EntityLookupOut(EntityInfoOut):
+    """GET /entities/{type}/{key}. With ?soft=true a ref that does not resolve gives 200 and
+    found=false (title = the key, url = ""), so pages with broken wikilinks log no 404s."""
+
+    found: bool = True
+
+
 class IssueHit(BaseModel):
     """An issue that affects an entity directly or through something it was made from (its
     inputs, upstream data, or the evidence of a result)."""

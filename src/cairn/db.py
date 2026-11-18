@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio.from_thread
 from fastapi import Depends, Query, Request
 from sqlalchemy import DateTime, Engine, Select, create_engine, event, func, or_, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -164,24 +165,88 @@ async def write_gate() -> AsyncIterator[None]:
         yield
 
 
-async def request_write_gate(request: Request) -> AsyncIterator[None]:
-    """FastAPI dependency of get_db: write requests (POST/PUT/PATCH/DELETE) pass one at a time."""
+class WriteGateHold:
+    """The write gate as held by one write request.
+
+    Slow work inside a write request (network calls to arXiv, OpenAlex, Crossref ...) must not
+    block every other writer. `released_write_lock(db)` uses this object to give the gate back
+    while it waits, and to take it again afterwards.
+    """
+
+    def __init__(self, lock: asyncio.Lock) -> None:
+        self._lock = lock
+        self.held = False
+
+    async def acquire(self) -> None:
+        await self._lock.acquire()
+        self.held = True
+
+    def release(self) -> None:
+        """Release the gate. Call on the event loop thread."""
+        if self.held:
+            self.held = False
+            self._lock.release()
+
+
+_GATE_KEY = "cairn_write_gate"
+
+
+async def request_write_gate(request: Request) -> AsyncIterator[WriteGateHold | None]:
+    """FastAPI dependency of get_db: write requests (POST/PUT/PATCH/DELETE) pass one at a time.
+
+    Endpoints that read a slow request body themselves must read it in a dependency declared
+    before the one that needs get_db, so a slow client never holds the gate (see api/imports.py).
+    """
     if request.method in SAFE_METHODS:
-        yield
+        yield None
         return
-    async with write_gate():
-        yield
+    hold = WriteGateHold(_write_gate_lock())
+    await hold.acquire()
+    try:
+        yield hold
+    finally:
+        hold.release()
 
 
-def get_db(request: Request, _gate: None = Depends(request_write_gate)) -> Iterator[Session]:
+def get_db(
+    request: Request, gate: WriteGateHold | None = Depends(request_write_gate)
+) -> Iterator[Session]:
     """FastAPI dependency: one session per request. Endpoints call db.commit() themselves."""
     db = SessionLocal()
     try:
+        if gate is not None:
+            db.info[_GATE_KEY] = gate
         if request.method not in SAFE_METHODS:
             begin_write(db)
         yield db
     finally:
         db.close()
+
+
+@contextmanager
+def released_write_lock(db: Session) -> Iterator[None]:
+    """Let other writers go while this write request does slow work (network calls).
+
+    Ends the current transaction (and its SQLite write lock), gives back the request's write
+    gate, and afterwards takes both again. Rows loaded before are expired and reload on next
+    access, so check permissions again after the block. Call it from the endpoint's worker thread
+    (a sync endpoint, or code run with run_in_threadpool).
+    """
+    hold: WriteGateHold | None = db.info.get(_GATE_KEY)
+    db.rollback()
+    released = False
+    if hold is not None and hold.held:
+        try:
+            anyio.from_thread.run_sync(hold.release)
+            released = True
+        except RuntimeError:  # not in an AnyIO worker thread: keep the gate
+            released = False
+    try:
+        yield
+    finally:
+        if released:
+            anyio.from_thread.run(hold.acquire)  # type: ignore[union-attr]
+        begin_write(db)
 
 
 @contextmanager

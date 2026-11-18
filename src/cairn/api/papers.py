@@ -34,8 +34,6 @@ Duplicates raise DuplicateError.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -47,7 +45,7 @@ from cairn import entities, radar, search
 from cairn import metadata_fetch as mf
 from cairn.auth import Actor
 from cairn.config import get_settings
-from cairn.db import PageParams, begin_write, get_or_404, page_params, utcnow
+from cairn.db import PageParams, get_or_404, page_params, released_write_lock, utcnow
 from cairn.enums import PaperStatus
 from cairn.events import record_event
 from cairn.links import Ref, links_of, remove_links_of
@@ -107,17 +105,6 @@ def _duplicate_response(e: DuplicateError) -> JSONResponse:
     return JSONResponse(
         {"detail": str(e), "existing_type": e.kind, "existing_id": e.row_id}, status_code=409
     )
-
-
-@contextmanager
-def released_write_lock(db: Session) -> Iterator[None]:
-    """End the current transaction (and its SQLite write lock) while doing network calls, then
-    start a new write transaction. Rows loaded before are expired and reload on next access."""
-    db.rollback()
-    try:
-        yield
-    finally:
-        begin_write(db)
 
 
 # --------------------------------------------------------------------------- output helpers

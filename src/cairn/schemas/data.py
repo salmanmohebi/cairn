@@ -295,6 +295,16 @@ class IssueOut(EntityOut):
     fixed_by: list[EntityInfoOut] = []
 
 
+class SimilarIssueOut(BaseModel):
+    """An open issue that may be the same problem as a new one (see GET /issues/similar)."""
+
+    issue: IssueOut
+    score: float  # 0..1: how close the titles are
+    same_target: bool  # it affects the same dataset / pointer / run (or its pointers)
+    likely_duplicate: bool  # close enough that a new issue is probably not needed
+    reasons: list[str]  # simple words, e.g. "Affects the same dataset"
+
+
 # --------------------------------------------------------------------------- annotations
 
 

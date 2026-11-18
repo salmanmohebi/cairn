@@ -148,6 +148,17 @@ export type Issue = EntityBase & {
   affects: AffectsItem[];
   fixed_by: EntityInfo[];
 };
+/** An open issue that may be the same problem as a new one (GET /issues/similar). */
+export type SimilarIssue = {
+  issue: Issue;
+  /** 0..1: how close the titles are */
+  score: number;
+  /** it affects the same data (or its pointers) */
+  same_target: boolean;
+  /** close enough that a new issue is probably not needed */
+  likely_duplicate: boolean;
+  reasons: string[];
+};
 export type RefInput = { type: EntityType; id: string; note?: string };
 export type IssueInput = {
   title: string;
@@ -324,6 +335,19 @@ export function useIssue(slug: string, key: string | undefined) {
     queryFn: () => api.get<Issue>(`${base(slug)}/issues/${encodeURIComponent(key ?? "")}`),
     enabled: !!slug && !!key,
     retry: (n, err) => (err as { status?: number }).status !== 404 && n < 2,
+  });
+}
+
+/** Open issues that may be the same as the one being written. Pass a debounced title. */
+export function useSimilarIssues(slug: string, params: { title: string; affects: string[]; exclude?: string | number }, enabled = true) {
+  const title = params.title.trim();
+  const q: QueryParams = { title, affects: params.affects.join(",") || undefined, exclude: params.exclude, limit: 5 };
+  return useQuery({
+    queryKey: dk.issues(slug, { similar: true, ...q }),
+    queryFn: () => api.get<SimilarIssue[]>(`${base(slug)}/issues/similar`, q),
+    enabled: !!slug && enabled && (title.length >= 3 || params.affects.length > 0),
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
   });
 }
 

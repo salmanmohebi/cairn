@@ -56,7 +56,15 @@ from sqlalchemy.orm import Session
 from cairn import entities, search
 from cairn.api.steps import known_issues
 from cairn.auth import Actor
-from cairn.db import PageParams, apply_text_filter, get_or_404, next_number, page_params, utcnow
+from cairn.db import (
+    PageParams,
+    apply_text_filter,
+    get_in_project,
+    get_or_404,
+    next_number,
+    page_params,
+    utcnow,
+)
 from cairn.enums import PointerKind
 from cairn.events import record_event
 from cairn.links import LinkError, Ref, add_link, remove_link, remove_links_of
@@ -88,6 +96,7 @@ from cairn.schemas.data import (
     PointerOut,
     PointerPatch,
     RefIn,
+    SimilarIssueOut,
 )
 from cairn.wikilinks import sync_mentions_safe
 
@@ -1093,6 +1102,124 @@ def report_issue(db: Session, project: Project, actor: Actor, data: IssueIn) -> 
     return issue
 
 
+# --------------------------------------------------------------------------- similar issues
+#
+# A data bug should be reported once, so its impact and warnings are in one place. Before a new
+# issue is saved, the form (GET /issues/similar) and the MCP tool report_issue look for open
+# issues with a close title or on the same data.
+
+_STOP_WORDS = frozenset(
+    "a an the is are was were be been being as in on of for to and or with at by from it its "
+    "this that these those into when while than then there here some all".split()
+)
+SIMILAR_MIN_SCORE = 0.4  # show an issue as "similar" from this title score
+DUPLICATE_SCORE = 0.75  # a title this close is probably the same issue
+DUPLICATE_SCORE_SAME_TARGET = 0.5  # ... or this close when it is on the same data
+
+
+def _title_words(text: str) -> set[str]:
+    words = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if w in _STOP_WORDS:
+            continue
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]  # pixels -> pixel
+        words.add(w)
+    return words
+
+
+def title_similarity(a: str, b: str) -> float:
+    """How close two issue titles are, 0..1 (shared words; short titles count less)."""
+    wa, wb = _title_words(a), _title_words(b)
+    if not wa or not wb:
+        return 0.0
+    shared = len(wa & wb)
+    jaccard = shared / len(wa | wb)
+    overlap = shared / max(min(len(wa), len(wb)), 3)
+    return round(0.5 * jaccard + 0.5 * overlap, 3)
+
+
+def _related_targets(db: Session, project: Project, refs: list[tuple[str, str]]) -> set:
+    """The given refs plus what shares their data: a dataset/run with its pointers, and a
+    pointer with its owner and the owner's other pointers."""
+    out: set[tuple[str, str]] = set(refs)
+    owners = {(t, i) for t, i in refs if t in ("dataset", "run")}
+    pointer_ids = [i for t, i in refs if t == "pointer"]
+    if pointer_ids:
+        for ptr in db.scalars(
+            select(Pointer).where(Pointer.project_id == project.id, Pointer.id.in_(pointer_ids))
+        ):
+            owners.add((ptr.owner_type, ptr.owner_id))
+    out |= owners
+    for owner_type, owner_id in owners:
+        out |= {
+            ("pointer", pid)
+            for pid in db.scalars(
+                select(Pointer.id).where(
+                    Pointer.project_id == project.id,
+                    Pointer.owner_type == owner_type,
+                    Pointer.owner_id == owner_id,
+                )
+            )
+        }
+    return out
+
+
+def similar_issues(
+    db: Session,
+    project: Project,
+    title: str,
+    targets: list[tuple[str, str]] | None = None,
+    *,
+    exclude_id: str | None = None,
+    limit: int = 5,
+) -> list[tuple[Issue, float, bool, list[str]]]:
+    """Open issues that may be the same problem: a close title, or the same data.
+
+    `targets` are resolved refs (type, row id) that the new issue affects. Returns
+    (issue, title score, same_target, reasons), best first.
+    """
+    related = _related_targets(db, project, list(targets or []))
+    open_rows = list(
+        db.scalars(
+            select(Issue).where(Issue.project_id == project.id, Issue.status.in_(OPEN_ISSUE))
+        )
+    )
+    on_target: dict[str, str] = {}
+    if related and open_rows:
+        conds = [and_(Link.dst_type == t, Link.dst_id == i) for t, i in related]
+        for link in db.scalars(
+            select(Link).where(
+                Link.project_id == project.id,
+                Link.src_type == "issue",
+                Link.rel == "affects",
+                Link.src_id.in_([r.id for r in open_rows]),
+                or_(*conds),
+            )
+        ):
+            on_target.setdefault(link.src_id, link.dst_type)
+    found: list[tuple[Issue, float, bool, list[str]]] = []
+    for row in open_rows:
+        if row.id == exclude_id:
+            continue
+        score = title_similarity(title, row.title)
+        same = row.id in on_target
+        if score < SIMILAR_MIN_SCORE and not same:
+            continue
+        reasons = []
+        if score >= SIMILAR_MIN_SCORE:
+            reasons.append("Similar title")
+        if same:
+            reasons.append(f"Affects the same {on_target[row.id]}")
+        found.append((row, score, same, reasons))
+    found.sort(key=lambda f: (f[1] + (0.3 if f[2] else 0.0), f[0].number), reverse=True)
+    return found[:limit]
+
+
+def is_likely_duplicate(score: float, same_target: bool) -> bool:
+    return score >= DUPLICATE_SCORE or (same_target and score >= DUPLICATE_SCORE_SAME_TARGET)
+
+
 def update_issue(
     db: Session, project: Project, actor: Actor, issue: Issue, patch: IssuePatch
 ) -> list[str]:
@@ -1286,6 +1413,46 @@ def post_issue(body: IssueIn, ctx: ProjectContext = Depends(project_editor)) -> 
     issue = report_issue(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return issues_out(ctx.db, ctx.project, [issue])[0]
+
+
+@router.get("/issues/similar", response_model=list[SimilarIssueOut])
+def get_similar_issues(
+    title: str = Query("", max_length=500, description="the title of the new issue"),
+    affects: str | None = Query(
+        None, description="comma-separated refs it affects, e.g. dataset:snow-maps,pointer:<id>"
+    ),
+    exclude: str | None = Query(None, description="an issue to leave out (id or number)"),
+    limit: int = Query(5, ge=1, le=20),
+    ctx: ProjectContext = Depends(project_viewer),
+) -> list[SimilarIssueOut]:
+    """Open issues that may be the same problem as a new one: a close title, or the same data.
+    The issue form shows them before saving, so a bug is reported once. Unknown refs are ignored.
+    """
+    db, project = ctx.db, ctx.project
+    targets: list[tuple[str, str]] = []
+    for ref in _split(affects):
+        if ":" not in ref:
+            continue
+        etype, key = ref.split(":", 1)
+        row = entities.get_entity(db, project.id, etype.strip(), key.strip())
+        if row is not None:
+            targets.append((etype.strip(), row.id))
+    exclude_id = None
+    if exclude:
+        ex = get_in_project(db, Issue, project.id, exclude.lstrip("#"))
+        exclude_id = ex.id if ex is not None else None
+    found = similar_issues(db, project, title, targets, exclude_id=exclude_id, limit=limit)
+    outs = issues_out(db, project, [f[0] for f in found])
+    return [
+        SimilarIssueOut(
+            issue=out,
+            score=score,
+            same_target=same,
+            likely_duplicate=is_likely_duplicate(score, same),
+            reasons=reasons,
+        )
+        for out, (_row, score, same, reasons) in zip(outs, found, strict=True)
+    ]
 
 
 @router.get("/issues/{key}", response_model=IssueOut)

@@ -52,6 +52,30 @@ MCP write tools pass the same gate. Login and register hash the password first, 
 transaction and on a few threads only (`auth.hash_limiter`), and then do a short gated write.
 Failed logins are throttled per email and per client address (`auth.LoginThrottle`, 429).
 Never do slow work (password hashing, network calls) while you hold the write gate if you can avoid it.
+Two rules keep one slow request from blocking every writer:
+
+- A request body that the endpoint reads itself (not a JSON or form model that FastAPI parses
+  first) is read in a dependency declared **before** the one that needs `get_db`, so the body is
+  read before the gate is taken (see `api/imports.py`, `import_input`).
+- Network calls inside a write request go in `with db.released_write_lock(db):`. It ends the
+  transaction, gives the request's gate back, and takes both again afterwards. Check permissions
+  again after the block (rows are reloaded).
+
+## Public URL
+
+`CAIRN_BASE_URL` is the public URL of the server. It is used for links in MCP tool results, the
+"Connect your agent" info, and https there turns on secure cookies. When it is empty (the
+default, also in the Docker image) the URL comes from each request: scheme and `Host` header
+(`config.public_base_url()`; behind a proxy, uvicorn `--proxy-headers` gives the scheme). Set it
+when the server is reached under a different name than the one in requests.
+
+## Duplicate issues
+
+A data bug should be reported once. `GET /api/projects/{slug}/issues/similar?title=&affects=`
+returns open issues with a close title or on the same data (a dataset or run with its pointers);
+the issue form shows them before saving. The MCP tool `report_issue` runs the same check
+(`api/data.similar_issues`): when an open issue is very likely the same, it does not create a new
+one and returns `created: false` and `duplicate_of` (unless `allow_duplicate=true`).
 
 ## Conventions
 

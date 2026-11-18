@@ -30,6 +30,8 @@ ENV CAIRN_DATABASE_URL=sqlite:////data/cairn.db \
     CAIRN_ATTACHMENTS_DIR=/data/attachments \
     CAIRN_DB_INIT=migrate \
     CAIRN_WEB_DIST=/app/web/dist
+# CAIRN_BASE_URL is not set: links in MCP results use the URL of each request
+# (e.g. http://localhost:8000). Behind a proxy, set it to the public https URL.
 VOLUME ["/data"]
 EXPOSE 8000
 CMD ["uvicorn", "cairn.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

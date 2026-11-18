@@ -25,11 +25,16 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
-from cairn.db import begin_write
+from cairn.db import released_write_lock
 from cairn.importers import IMPORTERS, ImportFormatError, record_summary, run_import
 from cairn.importers import papers as papers_importer
 from cairn.importers.common import MAX_TEXT_BYTES, ImportResult, is_text
-from cairn.permissions import ProjectContext, project_editor, project_viewer
+from cairn.permissions import (
+    ProjectContext,
+    project_editor,
+    project_viewer,
+    require_project_role,
+)
 
 router = APIRouter(tags=["imports"])
 
@@ -148,10 +153,12 @@ def _do_import(
     db = ctx.db
     try:
         if kind == "papers" and options.get("fetch"):
-            # The metadata lookup uses the network: do it without holding the write lock.
-            db.rollback()
-            entries, warnings = papers_importer.prepare(text, fetch=True)
-            begin_write(db)
+            # The metadata lookup uses the network: do it without holding the write lock or the
+            # write gate, so other writers are not blocked. Check the role again afterwards.
+            slug = ctx.project.slug
+            with released_write_lock(db):
+                entries, warnings = papers_importer.prepare(text, fetch=True)
+            ctx.project = require_project_role(db, slug, ctx.actor, "editor")
             result = papers_importer.import_entries(db, ctx.project, ctx.actor, entries, warnings)
             result = record_summary(db, ctx.project, ctx.actor, kind, result)
         else:
@@ -166,15 +173,25 @@ def _do_import(
     return result
 
 
+async def import_input(request: Request) -> tuple[str, dict[str, Any]]:
+    """Dependency: read and check the request body. It is declared before `project_editor`, so
+    the body is read before the request takes the write gate: a client that sends its body slowly
+    must not block the writes of everyone else (see cairn.db.request_write_gate)."""
+    return await _read_input(request)
+
+
 @router.post("/{kind}", response_model=ImportOut)
 async def import_kind(
-    kind: str, request: Request, ctx: ProjectContext = Depends(project_editor)
+    kind: str,
+    request: Request,
+    payload: tuple[str, dict[str, Any]] = Depends(import_input),
+    ctx: ProjectContext = Depends(project_editor),
 ) -> ImportOut:
     if kind not in IMPORTERS:
         raise HTTPException(
             404, f"Unknown import kind {kind!r}. Use one of: {', '.join(IMPORTERS)}"
         )
-    text, body_options = await _read_input(request)
+    text, body_options = payload
     if not text.strip():
         raise HTTPException(422, "The text is empty")
     options, dry_run = _options(request, body_options)

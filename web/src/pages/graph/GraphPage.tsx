@@ -4,6 +4,7 @@ import {
   Controls,
   Handle,
   MarkerType,
+  MiniMap,
   Position,
   ReactFlow,
   type Edge,
@@ -18,7 +19,8 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { ENTITY_LABELS, RELS, useProjectSlug, type Graph, type GraphNode, type Rel } from "@/api/core";
 import { useGraph, useImpact } from "@/api/overview";
 import { Badge, ButtonLink, Card, EmptyState, ErrorBox, PageHeader, PageSpinner, Select, Spinner, StageBadge, StatusBadge } from "@/components";
-import { EDGE_LABEL, layoutGraph, REL_LABEL, TYPE_STYLE } from "./layout";
+import { AutoFit } from "./AutoFit";
+import { EDGE_LABEL, layoutGraph, MINIMAP_COLOR, REL_LABEL, TYPE_STYLE } from "./layout";
 
 /** True while <html> has the "dark" class (the app theme). */
 function useIsDark(): boolean {
@@ -51,9 +53,9 @@ function EntityBox({ data }: NodeProps<EntityNode>) {
     >
       <Handle type="target" position={Position.Left} className="h-2! w-2! border-0! bg-muted!" />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
         {mark === "impact" ? (
-          <span className="text-[10px] font-semibold text-danger">impacted{depth ? ` · ${depth}` : ""}</span>
+          <span className="text-[11px] font-semibold text-danger">impacted{depth ? ` · ${depth}` : ""}</span>
         ) : (
           info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-[10px]!" />
         )}
@@ -245,7 +247,6 @@ export default function GraphPage() {
                     edges={edges}
                     nodeTypes={nodeTypes}
                     onNodesChange={onNodesChange}
-                    fitView
                     minZoom={0.1}
                     maxZoom={1.5}
                     nodesConnectable={false}
@@ -256,7 +257,20 @@ export default function GraphPage() {
                     onPaneClick={() => selectedId && setParam({ node: null })}
                   >
                     <Background gap={20} size={1} />
-                    <Controls showInteractive={false} />
+                    <Controls showInteractive={false} fitViewOptions={{ padding: 0.05 }} />
+                    {filtered.nodes.length > 8 && (
+                      <MiniMap
+                        pannable
+                        zoomable
+                        ariaLabel="Mini map of the whole graph"
+                        nodeColor={(n) => MINIMAP_COLOR[(n.data as NodeData).info.type] ?? "var(--c-line-strong)"}
+                        nodeBorderRadius={6}
+                        bgColor="var(--c-surface)"
+                        maskColor="color-mix(in srgb, var(--c-bg) 60%, transparent)"
+                        className="hidden! rounded-md border border-line sm:block!"
+                      />
+                    )}
+                    {layout && <AutoFit positions={layout.positions} primary={layout.primary} anchor={selectedId || undefined} />}
                   </ReactFlow>
                 )}
               </div>
@@ -339,6 +353,7 @@ function SidePanel({
             <span className="font-medium text-fg">Double-click</span> a box to open its page.
           </li>
           <li>Dashed lines are mentions and loose relations.</li>
+          <li>Drag to move around, scroll or pinch to zoom. The map in the corner shows the whole graph; the frame button fits it all on screen.</li>
         </ul>
         <p className="mt-3 text-xs text-muted">
           {nodeCount} items · {edgeCount} links

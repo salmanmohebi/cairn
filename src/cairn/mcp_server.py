@@ -39,10 +39,11 @@ from sqlalchemy.orm import Session
 from cairn import entities, notify
 from cairn import search as search_service
 from cairn.api import boards as boards_service
+from cairn.api import data as data_service
 from cairn.api import ideas as ideas_service
 from cairn.attachments import AttachmentError, save_attachment
 from cairn.auth import Actor, actor_for_token, bearer_from_header
-from cairn.config import get_settings
+from cairn.config import public_base_url, set_request_base_url
 from cairn.db import SessionLocal, begin_write, next_number, utcnow, write_gate
 from cairn.enums import (
     DatasetRole,
@@ -265,6 +266,10 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
         request = getattr(ctx.request_context, "request", None)
         header = request.headers.get("authorization") if request is not None else None
         raw = bearer_from_header(header)
+        if request is not None:
+            # Links in results use the URL the agent called us with (when CAIRN_BASE_URL is
+            # empty). The thread below gets a copy of this context.
+            set_request_base_url(f"{request.url.scheme}://{request.url.netloc}")
         write = spec.write(**kwargs) if callable(spec.write) else spec.write
         if not write:
             return await anyio.to_thread.run_sync(lambda: run_tool(name, raw, **kwargs))
@@ -300,7 +305,7 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
 
 
 def _base_url() -> str:
-    return get_settings().base_url.rstrip("/")
+    return public_base_url()
 
 
 def _abs(path: str) -> str:
@@ -1278,9 +1283,14 @@ def report_issue(
     stage: Stage | None = None,
     affects: list[str] | None = None,
     workaround: str = "",
+    allow_duplicate: bool = False,
 ) -> dict[str, Any]:
     """Report a problem (data bug, code bug, erratum, question) and say what it affects, so the
-    team can see the impact.
+    team can see the impact. A problem should be reported once: first this looks for open issues
+    with a close title or on the same data. If one is very likely the same, no new issue is made
+    and you get `created: false` and `duplicate_of`: add what you found to that issue with
+    update_issue (note, add_affects) instead. Other close matches come back as
+    `possible_duplicates`.
 
     Args:
         project: the project slug.
@@ -1290,13 +1300,44 @@ def report_issue(
         stage: lifecycle stage where it shows.
         affects: refs of what it affects, e.g. ["dataset:era5", "run:<id>"].
         workaround: how to work around it for now (Markdown).
+        allow_duplicate: true to create the issue even if an open issue looks the same (only
+            when you checked that it is a different problem).
     """
     p = _project(db, actor, project, "editor")
+    title = _required(title, "a title")
     targets = _resolve_many(db, p, affects)
+    similar = data_service.similar_issues(db, p, title, [(t, r.id) for t, r in targets])
+    possible = [
+        _info(
+            db,
+            p,
+            "issue",
+            row,
+            score=score,
+            same_target=same,
+            likely_duplicate=data_service.is_likely_duplicate(score, same),
+            reasons=reasons,
+        )
+        for row, score, same, reasons in similar
+    ]
+    likely = [d for d in possible if d["likely_duplicate"]]
+    if likely and not allow_duplicate:
+        first = likely[0]
+        return {
+            "created": False,
+            "duplicate_of": first,
+            "possible_duplicates": possible,
+            "hint": (
+                f"Open issue #{first['number']} looks like the same problem, so no new issue was "
+                "made. Add your details to it with update_issue (note=..., add_affects=[...]). "
+                "If it is really a different problem, call report_issue again with "
+                "allow_duplicate=true."
+            ),
+        }
     issue = Issue(
         project_id=p.id,
         number=next_number(db, Issue, p.id),
-        title=_required(title, "a title"),
+        title=title,
         body=body or "",
         kind=kind,
         severity=severity,
@@ -1327,7 +1368,15 @@ def report_issue(
         },
     )
     _index(db, p, "issue", issue, f"{issue.body}\n{issue.workaround}")
-    return _info(db, p, "issue", issue, affects=[f"{t}:{r.id}" for t, r in targets])
+    return _info(
+        db,
+        p,
+        "issue",
+        issue,
+        affects=[f"{t}:{r.id}" for t, r in targets],
+        created=True,
+        possible_duplicates=possible,
+    )
 
 
 @tool(write=True, title="Update an issue")

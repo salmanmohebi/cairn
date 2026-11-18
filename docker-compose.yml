@@ -10,6 +10,8 @@ services:
     environment:
       CAIRN_DATABASE_URL: sqlite:////data/cairn.db
       CAIRN_ATTACHMENTS_DIR: /data/attachments
+      # Empty = take the public URL from each request. Behind a proxy, set it to https://...
+      CAIRN_BASE_URL: ${CAIRN_BASE_URL:-}
     volumes:
       - cairn-data:/data
     restart: unless-stopped

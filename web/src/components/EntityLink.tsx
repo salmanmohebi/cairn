@@ -18,9 +18,10 @@ export type EntityLinkProps = {
 export function EntityLink({ projectSlug, type, id, label, showType, className }: EntityLinkProps) {
   const { data, isError } = useEntity(projectSlug, type, id);
   const typeLabel = ENTITY_LABELS[type as EntityType] ?? type;
-  if (!data) {
+  const missing = isError || data?.found === false;
+  if (!data || missing || !data.url) {
     return (
-      <span className={clsx("text-muted", isError && "line-through", className)} title={isError ? "Not found" : undefined}>
+      <span className={clsx("text-muted", missing && "line-through", className)} title={missing ? "Not found" : undefined}>
         {label ?? `${type}:${id}`}
       </span>
     );

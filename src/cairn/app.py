@@ -26,10 +26,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import URL
 
 from cairn import __version__
 from cairn.auth import LoginThrottle
-from cairn.config import Settings, get_settings, set_settings
+from cairn.config import (
+    Settings,
+    get_settings,
+    reset_request_base_url,
+    set_request_base_url,
+    set_settings,
+)
 from cairn.db import create_all, init_engine
 
 log = logging.getLogger(__name__)
@@ -101,6 +108,24 @@ def run_migrations(database_url: str) -> None:
     command.upgrade(cfg, "head")
 
 
+class _RequestBaseUrl:
+    """Remember scheme://host of each request, for links when CAIRN_BASE_URL is empty."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        url = URL(scope=scope)
+        token = set_request_base_url(f"{url.scheme}://{url.netloc}")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_request_base_url(token)
+
+
 class _MCPPathFix:
     """Let clients use /mcp (no trailing slash) for the mounted MCP app."""
 
@@ -167,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     host,
                     urlsplit(settings.base_url).netloc,
                 }
+                allowed.discard("")  # an empty CAIRN_BASE_URL must not allow odd origins
                 if urlsplit(origin).netloc not in allowed:
                     return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
         return await call_next(request)
@@ -202,11 +228,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _wrap(app: FastAPI) -> FastAPI:
-    """Install the /mcp path fix as the outermost ASGI layer while still returning the FastAPI app."""
+    """Install the /mcp path fix and the request base URL as the outermost ASGI layers while still returning the FastAPI app."""
     original = app.build_middleware_stack
 
     def build() -> Any:
-        return _MCPPathFix(original())
+        return _MCPPathFix(_RequestBaseUrl(original()))
 
     app.build_middleware_stack = build  # type: ignore[method-assign]
     return app

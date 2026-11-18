@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 from functools import lru_cache
 from typing import Literal
 
@@ -14,7 +15,10 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/cairn.db"
     secret_key: str = "dev-secret-change-me"
     allow_signup: bool = True
-    base_url: str = "http://localhost:8810"
+    # Public URL of this server, used for links in MCP tool results and the "Connect your agent"
+    # page, and https here turns on secure cookies. Empty (the default) = take it from each
+    # request (scheme and Host header; behind a proxy, uvicorn --proxy-headers gives the scheme).
+    base_url: str = ""
     # Comma-separated list of allowed origins for CORS. Empty = no CORS headers.
     cors: str = ""
     session_days: int = 30
@@ -42,7 +46,8 @@ class Settings(BaseSettings):
 
     @property
     def secure_cookies(self) -> bool:
-        return self.base_url.startswith("https://")
+        """True when cookies must be Secure: the public URL (set, or from the request) is https."""
+        return public_base_url(self).startswith("https://")
 
 
 _override: Settings | None = None
@@ -62,3 +67,26 @@ def set_settings(settings: Settings | None) -> None:
     """Use these settings everywhere (create_app does this; tests use it)."""
     global _override
     _override = settings
+
+
+# --------------------------------------------------------------------------- public base URL
+
+# Used when CAIRN_BASE_URL is empty and there is no request (scripts, tests): the dev server.
+FALLBACK_BASE_URL = "http://localhost:8810"
+_request_base_url: ContextVar[str | None] = ContextVar("cairn_request_base_url", default=None)
+
+
+def set_request_base_url(url: str | None) -> Token:
+    """Remember the base URL of the current request (scheme://host). Returns a reset token."""
+    return _request_base_url.set(url.rstrip("/") if url else None)
+
+
+def reset_request_base_url(token: Token) -> None:
+    _request_base_url.reset(token)
+
+
+def public_base_url(settings: Settings | None = None) -> str:
+    """The public URL of this server, without a trailing slash: CAIRN_BASE_URL when it is set,
+    else the URL of the current request, else FALLBACK_BASE_URL."""
+    configured = (settings or get_settings()).base_url.strip().rstrip("/")
+    return configured or _request_base_url.get() or FALLBACK_BASE_URL

@@ -94,6 +94,8 @@ export type EntityInfo = {
   status: string | null;
   number: number | null;
   stage: string | null;
+  /** false when a soft lookup did not resolve (title = the key, url = "") */
+  found?: boolean;
 };
 
 /** An open issue that may affect an entity. depth 0 = it affects the entity itself; otherwise
@@ -219,17 +221,19 @@ export function useEvents(slug: string, params?: QueryParams) {
   });
 }
 
-/** Resolve one entity ref (id, number, slug, or doc title) to {title, url, ...}. */
+/** Resolve one entity ref (id, number, slug, or doc title) to {title, url, ...}.
+ * Uses a soft lookup: a ref that does not resolve comes back with `found: false` (not a 404),
+ * so broken wikilinks do not fill the console with errors. A private project you cannot see is still a 404. */
 export function useEntity(slug: string, type: string, id: string) {
   return useQuery({
     queryKey: qk.entity(slug, type, id),
-    queryFn: () => api.get<EntityInfo>(`/projects/${slug}/entities/${type}/${encodeURIComponent(id)}`),
+    queryFn: () => api.get<EntityInfo>(`/projects/${slug}/entities/${type}/${encodeURIComponent(id)}`, { soft: true }),
     enabled: !!slug && !!type && !!id,
     staleTime: 60_000,
     retry: false,
-    // A missing ref (404) is cached like a result: do not ask again on every mount.
+    // A missing ref is cached like a result: do not ask again on every mount.
     retryOnMount: false,
-    refetchOnMount: (q) => !(q.state.error instanceof ApiError && q.state.error.status === 404),
+    refetchOnMount: (q) => q.state.data?.found !== false && !(q.state.error instanceof ApiError && q.state.error.status === 404),
   });
 }
 

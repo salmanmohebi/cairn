@@ -34,6 +34,7 @@ from cairn.models.core import Event, Link, Membership, Project
 from cairn.permissions import require_project_role
 from cairn.schemas.core import (
     EntityInfoOut,
+    EntityLookupOut,
     EventOut,
     GraphEdge,
     GraphNode,
@@ -319,33 +320,45 @@ def search_all(
 # --------------------------------------------------------------------------- entity resolver
 
 
-@router.get("/projects/{slug}/entities/{entity_type}/{key}", response_model=EntityInfoOut)
+@router.get("/projects/{slug}/entities/{entity_type}/{key}", response_model=EntityLookupOut)
 def resolve_entity(
     slug: str,
     entity_type: str,
     key: str,
+    soft: bool = Query(
+        False, description="answer 200 with found=false (not 404) when the ref does not resolve"
+    ),
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
-) -> EntityInfoOut:
-    """Resolve a ref to {type, id, title, url, status, number, stage}.
+) -> EntityLookupOut:
+    """Resolve a ref to {type, id, title, url, status, number, stage, found}.
 
     The key may be anything a wikilink accepts (cairn.wikilinks): id, number, "#12", "D3", slug,
     name or title. Type aliases like result -> finding and discussion -> thread work too.
+    A ref that does not resolve gives 404, or with ?soft=true 200 and found=false: the Markdown
+    renderer uses soft lookups, so a broken [[wikilink]] is drawn as missing without a console
+    error. A project you cannot see is still 404.
     """
     from cairn.wikilinks import WikiRef, normalize_type, resolve_wikilink
 
     project = require_project_role(db, slug, actor, "viewer")
     etype = normalize_type(entity_type)
-    if etype is None:
-        raise HTTPException(404, f"Unknown entity type {entity_type!r}")
-    info = entities.resolve(db, project, etype, key)
+    info = None
+    if etype is not None:
+        info = entities.resolve(db, project, etype, key)
+        if info is None:
+            found = resolve_wikilink(db, project.id, WikiRef(raw=key, type=etype, key=key))
+            if found is not None:
+                info = entities.info_for(db, project.slug, found[0], found[1])
     if info is None:
-        found = resolve_wikilink(db, project.id, WikiRef(raw=key, type=etype, key=key))
-        if found is not None:
-            info = entities.info_for(db, project.slug, found[0], found[1])
-    if info is None:
+        if soft:
+            return EntityLookupOut(
+                type=etype or entity_type, id=key, title=key, url="", found=False
+            )
+        if etype is None:
+            raise HTTPException(404, f"Unknown entity type {entity_type!r}")
         raise HTTPException(404, "Entity not found")
-    return EntityInfoOut(**info.as_dict())
+    return EntityLookupOut(**info.as_dict())
 
 
 @router.get("/projects/{slug}/entities", response_model=list[EntityInfoOut])

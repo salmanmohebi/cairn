@@ -32,7 +32,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor, create_api_token, current_actor, require_user
-from cairn.config import get_settings
+from cairn.config import public_base_url
 from cairn.db import get_db, utcnow
 from cairn.models.core import Agent, ApiToken, Event, Membership, Project, User
 from cairn.permissions import can_see, require_project_role
@@ -164,7 +164,7 @@ def _first_paragraph(text: str) -> str:
 @router.get("/agents/connect-info", response_model=ConnectInfoOut)
 def connect_info(request: Request) -> ConnectInfoOut:
     """What the "Connect your agent" page needs: the MCP URL and the tool list. Public."""
-    base = get_settings().base_url.rstrip("/")
+    base = public_base_url()
     tools: list[McpToolInfo] = []
     mcp = getattr(request.app.state, "mcp", None)
     if mcp is not None:

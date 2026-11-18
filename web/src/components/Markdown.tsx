@@ -48,6 +48,8 @@ function linkify(md: string): string {
         ? part
         : part.replace(WIKILINK, (_m, target: string, label?: string) => {
             const t = target.trim();
+            // Incomplete refs ("[[ ]]", "[[issue:]]") stay plain text: no lookup for them.
+            if (!t || /:\s*$/.test(t)) return _m;
             const m = TYPED.exec(t);
             const type = m ? normalizeType(m[1]) : null;
             const href = m && type ? `cairn:${type}/${encodeURIComponent(m[2].trim())}` : `cairn:doc/${encodeURIComponent(t)}`;

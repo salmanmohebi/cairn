@@ -1,6 +1,6 @@
-import { X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { ENTITY_LABELS, STAGES, useMembers, type Stage } from "@/api/core";
 import {
   ISSUE_KIND_LABELS,
@@ -9,13 +9,14 @@ import {
   ISSUE_STATUSES,
   SEVERITIES,
   useCreateIssue,
+  useSimilarIssues,
   useUpdateIssue,
   type Issue,
   type IssueKind,
   type IssueStatus,
   type Severity,
 } from "@/api/data";
-import { Button, ErrorBox, Input, MentionTextarea, Modal, Select, Textarea } from "@/components";
+import { Badge, Button, ErrorBox, Input, MentionTextarea, Modal, Select, StatusBadge, Textarea } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 
 export const SEVERITY_HINT: Record<Severity, string> = {
@@ -75,6 +76,14 @@ export function IssueFormModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, issue?.id, affectsKey]);
 
+  // Open issues that may be the same problem: shown while writing, so a bug is reported once.
+  const debouncedTitle = useDebounced(title.trim(), 400);
+  const affectRefs = issue ? issue.affects.map((a) => `${a.target.type}:${a.target.id}`) : targets.map((t) => `${t.type}:${t.id}`);
+  const similarOn = open && (debouncedTitle.length >= 3 || affectRefs.length > 0);
+  const { data: similarData } = useSimilarIssues(projectSlug, { title: debouncedTitle, affects: affectRefs, exclude: issue?.number }, similarOn);
+  const similar = similarOn ? (similarData ?? []) : [];
+  const likelyDup = similar.find((s) => s.likely_duplicate);
+
   const error = create.error ?? update.error;
   const busy = create.isPending || update.isPending;
   const submit = () => {
@@ -128,6 +137,33 @@ export function IssueFormModal({
         }}
       >
         <Input label="Title" required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Precipitation is in m, not mm" />
+        {similar.length > 0 && (
+          <div className={likelyDup ? "rounded-md border border-warn/40 bg-warn-soft px-3 py-2" : "rounded-md border border-line bg-subtle px-3 py-2"}>
+            {likelyDup ? (
+              <p className="flex items-start gap-1.5 text-sm font-medium">
+                <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+                <span>
+                  This looks like issue #{likelyDup.issue.number}, which is still open. Please add to it (a comment or new data) instead of reporting it again.
+                </span>
+              </p>
+            ) : (
+              <p className="text-sm font-medium">Similar open issues</p>
+            )}
+            {likelyDup && <p className="mt-2 text-xs font-medium text-muted">Similar open issues</p>}
+            <ul className="mt-1 space-y-1">
+              {similar.map((s) => (
+                <li key={s.issue.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                  <Link to={`/p/${projectSlug}/issues/${s.issue.number}`} target="_blank" rel="noopener" className="min-w-0 font-medium text-accent hover:underline">
+                    #{s.issue.number} {s.issue.title}
+                  </Link>
+                  <StatusBadge status={s.issue.status} />
+                  {s.likely_duplicate && <Badge tone="warn">Likely the same</Badge>}
+                  {s.reasons.length > 0 && <span className="w-full text-xs text-muted">{s.reasons.join(" · ")}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-3">
           <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as IssueKind)} options={ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }))} />
           <Select label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} options={SEVERITIES.map((s) => ({ value: s, label: s }))} hint={SEVERITY_HINT[severity]} />
@@ -174,4 +210,14 @@ export function IssueFormModal({
       </form>
     </Modal>
   );
+}
+
+/** `value`, but only after it has stopped changing for `ms` milliseconds. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
 }

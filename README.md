@@ -19,6 +19,7 @@ make test check       # tests, lint, typecheck, build
 ```
 
 Docker: `docker compose up --build` serves everything on http://localhost:8000 (data in a volume).
+Behind a proxy or under another host name, set `CAIRN_BASE_URL` to the public URL (https://...).
 Demo data in Docker: `docker compose exec cairn python -m cairn.demo`.
 
 Settings are environment variables with the `CAIRN_` prefix; see [.env.example](.env.example).

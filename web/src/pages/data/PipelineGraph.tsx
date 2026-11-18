@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { ENTITY_LABELS, type Graph, type GraphNode } from "@/api/core";
 import { usePipeline } from "@/api/data";
+import { AutoFit } from "@/pages/graph/AutoFit";
+import { layoutGraph, type GraphLayout } from "@/pages/graph/layout";
 import { EmptyState, ErrorBox, PageSpinner, StatusBadge } from "@/components";
 
 /** True while <html> has the "dark" class (the app theme). */
@@ -43,7 +45,7 @@ function EntityNode({ data }: NodeProps<EntityNodeType>) {
     >
       <Handle type="target" position={Position.Left} className="h-2! w-2! border-0! bg-muted!" />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
         {info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-[10px]!" />}
       </div>
       <p className="mt-0.5 line-clamp-2 text-sm font-medium text-fg">{info.title}</p>
@@ -54,44 +56,18 @@ function EntityNode({ data }: NodeProps<EntityNodeType>) {
 
 const nodeTypes = { entity: EntityNode };
 
-const COL_W = 270;
-const ROW_H = 96;
-
-/**
- * Left-to-right layered layout. Data flows from dst to src for both derived_from and produced_by
- * (a run derived_from a dataset: dataset -> run; a dataset produced_by a step: step -> dataset).
- */
-function layout(graph: Graph, focusId: string): { nodes: EntityNodeType[]; edges: Edge[] } {
-  const ids = new Set(graph.nodes.map((n) => n.id));
-  const flow = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target)).map((e) => ({ id: e.id, from: e.target, to: e.source, rel: e.rel }));
-  const rank = new Map<string, number>(graph.nodes.map((n) => [n.id, 0]));
-  // longest path from the sources (bounded, so cycles cannot loop forever)
-  for (let i = 0; i < graph.nodes.length; i++) {
-    let changed = false;
-    for (const e of flow) {
-      const r = (rank.get(e.from) ?? 0) + 1;
-      if (r > (rank.get(e.to) ?? 0) && r <= graph.nodes.length) {
-        rank.set(e.to, r);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  const cols = new Map<number, GraphNode[]>();
-  for (const n of graph.nodes) {
-    const r = rank.get(n.id) ?? 0;
-    cols.set(r, [...(cols.get(r) ?? []), n]);
-  }
-  const maxRows = Math.max(1, ...[...cols.values()].map((c) => c.length));
-  const nodes: EntityNodeType[] = [];
-  for (const [r, col] of cols) {
-    col.sort((a, b) => a.type.localeCompare(b.type) || a.title.localeCompare(b.title));
-    const offset = ((maxRows - col.length) * ROW_H) / 2;
-    col.forEach((n, i) =>
-      nodes.push({ id: n.id, type: "entity", position: { x: r * COL_W, y: offset + i * ROW_H }, data: { info: n, focus: n.id === focusId }, draggable: true, connectable: false }),
-    );
-  }
-  const edges: Edge[] = flow.map((e) => ({
+/** Left-to-right layered layout (shared with the project Graph page). Data flows from inputs to outputs. */
+function layout(graph: Graph, focusId: string): { nodes: EntityNodeType[]; edges: Edge[]; result: GraphLayout } {
+  const result = layoutGraph(graph);
+  const nodes: EntityNodeType[] = graph.nodes.map((n) => ({
+    id: n.id,
+    type: "entity",
+    position: result.positions.get(n.id) ?? { x: 0, y: 0 },
+    data: { info: n, focus: n.id === focusId },
+    draggable: true,
+    connectable: false,
+  }));
+  const edges: Edge[] = result.edges.map((e) => ({
     id: e.id,
     source: e.from,
     target: e.to,
@@ -99,10 +75,10 @@ function layout(graph: Graph, focusId: string): { nodes: EntityNodeType[]; edges
     animated: false,
     markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
     style: { strokeWidth: 1.5 },
-    labelStyle: { fontSize: 10 },
+    labelStyle: { fontSize: 11 },
     labelBgPadding: [4, 2] as [number, number],
   }));
-  return { nodes, edges };
+  return { nodes, edges, result };
 }
 
 /** Steps, runs and datasets that made or used this dataset, as a graph (core links). */
@@ -111,7 +87,7 @@ export function PipelineGraph({ projectSlug, datasetId }: { projectSlug: string;
   const dark = useIsDark();
   const { data, isLoading, error } = usePipeline(projectSlug, datasetId);
   const focusId = `dataset:${datasetId}`;
-  const { nodes, edges } = useMemo(() => (data ? layout(data, focusId) : { nodes: [], edges: [] }), [data, focusId]);
+  const laid = useMemo(() => (data ? layout(data, focusId) : null), [data, focusId]);
 
   if (error) return <ErrorBox error={error} />;
   if (isLoading) return <PageSpinner />;
@@ -127,11 +103,10 @@ export function PipelineGraph({ projectSlug, datasetId }: { projectSlug: string;
     <div className="space-y-2">
       <div className="h-[22rem] overflow-hidden rounded-lg border border-line bg-bg sm:h-[30rem]">
         <ReactFlow
-          nodes={nodes}
-          edges={edges}
+          nodes={laid?.nodes ?? []}
+          edges={laid?.edges ?? []}
           nodeTypes={nodeTypes}
-          fitView
-          minZoom={0.2}
+          minZoom={0.1}
           maxZoom={1.5}
           nodesConnectable={false}
           forceColorMode={dark ? "dark" : "light"}
@@ -139,11 +114,12 @@ export function PipelineGraph({ projectSlug, datasetId }: { projectSlug: string;
           onNodeClick={(_e, n) => navigate((n.data as NodeData).info.url)}
         >
           <Background gap={20} size={1} />
-          <Controls showInteractive={false} />
+          <Controls showInteractive={false} fitViewOptions={{ padding: 0.05 }} />
+          {laid && <AutoFit positions={laid.result.positions} primary={laid.result.primary} anchor={focusId} />}
         </ReactFlow>
       </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-        <span>Arrows show how data flows. Click a box to open it.</span>
+        <span>Arrows show how data flows. Click a box to open it. Drag to move around; the frame button shows the whole pipeline.</span>
         <span className="inline-flex items-center gap-1">
           <span className="h-2.5 w-2.5 rounded-sm border border-info/50 bg-info-soft" /> dataset
         </span>

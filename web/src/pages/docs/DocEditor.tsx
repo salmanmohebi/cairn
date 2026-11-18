@@ -62,7 +62,9 @@ export function DocEditor({ doc, projectSlug, onClose }: { doc: Doc; projectSlug
     return d && (d.body !== doc.body || d.title !== doc.title) ? d : null;
   });
   const save = useSaveDoc(projectSlug, doc.id);
-  const preview = useDeferredValue(body);
+  // Debounced: the preview (and its wikilink lookups) updates when typing pauses, not on every key,
+  // so typing [[Method notes]] does not look up "M", "Me", "Met"...
+  const preview = useDeferredValue(useDebounced(body, 400));
   const previewEl = useMemo(
     () => (preview.trim() ? <Markdown projectSlug={projectSlug}>{preview}</Markdown> : <p className="text-sm text-muted">Nothing to preview yet.</p>),
     [preview, projectSlug],
@@ -409,4 +411,14 @@ function ConflictDialog({
       </div>
     </Modal>
   );
+}
+
+/** `value`, but only after it has stopped changing for `ms` milliseconds. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
 }

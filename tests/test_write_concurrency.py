@@ -69,3 +69,80 @@ def test_login_flood_and_parallel_writes_do_not_stall(
     # a good login still works for another address? The email is throttled for a while:
     r = httpx.post(login, json={"email": "ana@example.org", "password": "password123"})
     assert r.status_code == 429
+
+
+def _post_project(server: str, headers: dict, slug: str) -> tuple[int, float]:
+    t0 = time.monotonic()
+    r = httpx.post(
+        f"{server}/api/projects", headers=headers, json={"name": slug, "slug": slug}, timeout=8
+    )
+    return r.status_code, time.monotonic() - t0
+
+
+def test_slow_import_body_does_not_block_other_writers(
+    server, make_user, make_project, make_user_token
+):
+    """A client that sends an import body slowly must not hold the write gate."""
+    import socket
+    from urllib.parse import urlparse
+
+    alice = make_user("alice@example.org", "Alice")
+    bob = make_user("bob@example.org", "Bob")
+    make_project(alice, slug="secret")
+    ha, hb = dict(make_user_token(alice)), dict(make_user_token(bob))
+    u = urlparse(server)
+    sock = socket.create_connection((u.hostname, u.port))
+    try:
+        head = (
+            "POST /api/projects/secret/import/minutes HTTP/1.1\r\n"
+            f"Host: {u.hostname}:{u.port}\r\n"
+            f"Authorization: {ha['Authorization']}\r\n"
+            "Content-Type: text/plain\r\n"
+            "Content-Length: 100000\r\n\r\n"
+            "# Date 2026-01-01\n"
+        )
+        sock.sendall(head.encode())
+        time.sleep(0.3)  # the server now waits for the rest of the body
+        code, took = _post_project(server, hb, "bobproj")
+        assert code == 201
+        assert took < 3, f"a write waited {took:.1f}s behind a slow import body"
+    finally:
+        sock.close()
+
+
+def test_paper_fetch_does_not_block_other_writers(
+    server, monkeypatch, make_user, make_project, make_user_token
+):
+    """While POST /papers waits for the network, other writers go on."""
+    from cairn import metadata_fetch as mf
+
+    started, finish = threading.Event(), threading.Event()
+
+    def slow_http_get(url, params=None):
+        started.set()
+        finish.wait(10)
+        raise mf.FetchError("offline")
+
+    monkeypatch.setattr(mf, "http_get", slow_http_get)
+    alice = make_user("alice@example.org", "Alice")
+    bob = make_user("bob@example.org", "Bob")
+    make_project(alice, slug="lit")
+    ha, hb = dict(make_user_token(alice)), dict(make_user_token(bob))
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        add = ex.submit(
+            httpx.post,
+            f"{server}/api/projects/lit/papers",
+            headers=ha,
+            json={"title": "", "identifier": "2401.01234"},
+            timeout=30,
+        )
+        assert started.wait(10), "the paper lookup did not start"
+        try:
+            code, took = _post_project(server, hb, "bobproj")
+        finally:
+            finish.set()
+        r = add.result()
+    assert code == 201
+    assert took < 3, f"a write waited {took:.1f}s behind a paper lookup"
+    # The paper request takes the gate again and finishes normally (here: lookup failed).
+    assert r.status_code in (201, 422), r.text
