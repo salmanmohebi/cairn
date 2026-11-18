@@ -43,6 +43,7 @@ def test_update_and_delete_project(client, make_user, make_project, add_member, 
     ed_client = login(new_client(), ed)
     assert ed_client.patch("/api/projects/p1", json={"start_here": "# Hi"}).status_code == 200
     assert ed_client.patch("/api/projects/p1", json={"visibility": "public"}).status_code == 403
+    assert ed_client.patch("/api/projects/p1", json={"name": "renamed"}).status_code == 403
     login(client, ana)
     r = client.patch("/api/projects/p1", json={"visibility": "public"})
     assert r.status_code == 200 and r.json()["visibility"] == "public"

@@ -10,6 +10,9 @@ Accepted lines (Markdown or plain text):
     Evaluation:                        <- a short line ending with ":" is also a heading
 
 Text after the link is kept as "why it matters". Lines without a link are skipped.
+Tags are lower case, with spaces turned into "-" ("Data Sets" -> "data-sets"). A Markdown heading
+tags every paper until the next heading of the same or a higher level. A plain "Heading:" line tags
+the papers below it until a blank line.
 
 Metadata (title, authors, year, abstract) is fetched from arXiv / Crossref / OpenAlex only when
 `fetch` is on. The fetch never fails the import: without network, the paper is created from what
@@ -79,8 +82,13 @@ def parse_lines(text: str) -> tuple[list[PaperEntry], list[str]]:
     warnings: list[str] = []
     md_heads: dict[int, str] = {}  # heading level -> tag
     plain_head = ""
+    plain_used = False  # the plain heading has tagged at least one paper
     for n, raw in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
         line = raw.strip()
+        if not line and plain_head and plain_used:
+            # a blank line after a "Heading:" section ends it (Markdown headings go on)
+            plain_head, plain_used = "", False
+            continue
         if not line or re.match(r"^(-{3,}|\*{3,}|_{3,})$", line):
             continue
         h = HEADING_RE.match(line)
@@ -95,7 +103,7 @@ def parse_lines(text: str) -> tuple[list[PaperEntry], list[str]]:
         if not has_link and (BOLD_HEADING_RE.match(body) or COLON_HEADING_RE.match(body)):
             m = BOLD_HEADING_RE.match(body) or COLON_HEADING_RE.match(body)
             assert m is not None
-            plain_head = _tag(m.group(m.lastindex or 1))
+            plain_head, plain_used = _tag(m.group(m.lastindex or 1)), False
             continue
         if not has_link:
             if len(warnings) < 50:
@@ -128,6 +136,7 @@ def parse_lines(text: str) -> tuple[list[PaperEntry], list[str]]:
         tags = [md_heads[k] for k in sorted(md_heads)]
         if plain_head:
             tags.append(plain_head)
+            plain_used = True
         e.tags = [t for t in dict.fromkeys(tags) if t]
         entries.append(e)
     return entries, warnings

@@ -267,6 +267,15 @@ def guess_owner(text: str, known: list[str] | None = None) -> tuple[str | None, 
     known_l = {k.lower() for k in (known or [])} | {
         k.split()[0].lower() for k in (known or []) if k.split()
     }
+    # "@Full Name task": a known name of two or more words after "@" (longest first)
+    if text.startswith("@"):
+        low = text[1:].lower()
+        for k in sorted(known or [], key=len, reverse=True):
+            name = k.strip()
+            if len(name.split()) >= 2 and low.startswith(name.lower()):
+                rest = text[1 + len(name) :]
+                if not rest or not (rest[0].isalnum() or rest[0] == "_"):
+                    return text[1 : 1 + len(name)], rest.lstrip(" :,-–—"), True
     for pat, strong in _OWNER_PATTERNS:
         m = pat.match(text)
         if m and _plausible_name(m.group(1)):

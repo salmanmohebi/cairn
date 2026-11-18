@@ -37,10 +37,13 @@ export function LinksPanel({ projectSlug, targetType, targetId }: { projectSlug:
   const canWrite = useCanWrite(projectSlug);
   const remove = useRemoveLink(projectSlug);
   const [adding, setAdding] = useState(false);
-  const rows: Row[] = [
+  const all: Row[] = [
     ...(data?.outgoing ?? []).map((l) => ({ key: l.id, label: OUT_LABEL[l.rel] ?? l.rel, link: l, other: l.dst })),
     ...(data?.incoming ?? []).map((l) => ({ key: l.id + "-in", label: IN_LABEL[l.rel] ?? l.rel, link: l, other: l.src })),
   ];
+  // an entity that is linked with a real relation and also mentioned is shown once (not under "Mentions")
+  const strong = new Set(all.filter((r) => r.link.rel !== "mentions").map((r) => `${r.other.type}:${r.other.id}`));
+  const rows = all.filter((r) => r.link.rel !== "mentions" || !strong.has(`${r.other.type}:${r.other.id}`));
   const groups = new Map<string, Row[]>();
   for (const r of rows) groups.set(r.label, [...(groups.get(r.label) ?? []), r]);
 

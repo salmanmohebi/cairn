@@ -78,7 +78,7 @@ IMPORTERS: dict[str, Importer] = {
         "Git history",
         "Commits as steps. Made with `cairn import git <repo>` on your machine.",
         git_log.import_git_log,
-        ("group",),
+        ("group", "stage", "no_merges"),
     ),
     "hydra": Importer(
         "hydra",

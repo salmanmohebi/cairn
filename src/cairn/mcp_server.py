@@ -102,6 +102,7 @@ from cairn.models import (
     Thread,
 )
 from cairn.permissions import project_role, require_project_role, visible_to
+from cairn.schemas.core import check_http_url, check_safe_source
 from cairn.schemas.ideas import NoteIn
 from cairn.wikilinks import WIKILINK_NOTE, parse_wikilinks, resolve_wikilink
 
@@ -321,6 +322,8 @@ def _require_member_writer(db: Session, project: Project, actor: Actor, what: st
         raise CairnToolError("This token is read-only")
     if project_role(db, project, actor) is None:
         raise CairnToolError(f"Only project members can {what}")
+    if project.archived_at is not None:
+        raise CairnToolError("This project is archived (read-only).")
 
 
 def _iso(value: Any) -> Any:
@@ -1237,8 +1240,20 @@ def finish_step(
     row: Step = _get(db, p, "step", step)
     outs = _resolve_many(db, p, outputs)
     fixed = _resolve_many(db, p, fixes)
+    finished = row.status in ("done", "failed", "abandoned") and row.ended_at is not None
+    if (
+        finished
+        and row.status == status
+        and not outs
+        and not fixed
+        and not how.strip()
+        and exit_code in (None, row.exit_code)
+    ):
+        # a retry (e.g. after a timeout): nothing changes, no second event
+        return _info(db, p, "step", row, outputs=[], note="The step was already finished.")
     row.status = status
-    row.ended_at = utcnow()
+    if not finished:
+        row.ended_at = utcnow()  # keep the first end time when an agent adds to a finished step
     if exit_code is not None:
         row.exit_code = exit_code
     if how.strip():
@@ -1886,6 +1901,10 @@ def register_run(
     """
     p = _project(db, actor, project, "editor")
     name = _required(name, "a run name")
+    try:
+        tracker_url = check_http_url(tracker_url or "")
+    except ValueError as e:
+        raise CairnToolError(f"tracker_url: {e}") from None
     ins = _resolve_many(db, p, inputs)
     cmp_ids = [_get(db, p, "run", r).id for r in compare_to or []]
     run = db.scalar(
@@ -2070,6 +2089,10 @@ def add_dataset(
         select(Dataset.id).where(Dataset.project_id == p.id, Dataset.slug == base)
     ):
         raise CairnToolError(f"A dataset with slug {base!r} already exists (dataset:{base}).")
+    try:
+        source_url = check_safe_source(source_url or "")
+    except ValueError as e:
+        raise CairnToolError(f"source_url: {e}") from None
     ds = Dataset(
         project_id=p.id,
         name=_required(name, "a name"),
@@ -2206,6 +2229,14 @@ def share_result(
             "caption": "RMSE by month"}]. png, jpg, gif, webp, svg or pdf; size is limited.
     """
     p = _project(db, actor, project, "editor")
+    for fig in figures or []:
+        unknown = sorted(set(fig) - {"filename", "data_base64", "caption"})
+        if not fig.get("data_base64") or unknown:
+            extra = f" Unknown keys: {', '.join(unknown)}." if unknown else ""
+            raise CairnToolError(
+                'Each figure needs the keys "filename" and "data_base64" (the file as base64), '
+                f'and may have "caption".{extra}'
+            )
     f, ev = _new_finding(db, actor, p, title, _required(body, "a body"), status, stage, evidence)
     attached = []
     for fig in figures or []:

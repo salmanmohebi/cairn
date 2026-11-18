@@ -23,7 +23,7 @@ export default function ProjectSettingsPage() {
     <div className="max-w-3xl space-y-6">
       <PageHeader
         title="Project settings"
-        description={isOwner ? "Name, visibility, members and roles." : project.can_write ? "You can change the name and description. Owners manage members and visibility." : "Only owners and editors can change settings."}
+        description={isOwner ? "Name, visibility, members and roles." : "Only owners can change the settings. Editors can edit the Start here text on the Overview."}
       />
       <GeneralCard project={project} />
       <MembersCard project={project} />
@@ -82,7 +82,7 @@ function GeneralCard({ project }: { project: Project }) {
     });
   };
 
-  if (!project.can_write) {
+  if (!isOwner) {
     return (
       <Card title="General">
         <dl className="grid gap-3 text-sm sm:grid-cols-[8rem_1fr]">
@@ -108,7 +108,7 @@ function GeneralCard({ project }: { project: Project }) {
           value={form.slug}
           disabled={!isOwner}
           required
-          pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
+          pattern="[a-z0-9][a-z0-9\-]*[a-z0-9]"
           onChange={(e) => setForm({ ...form, slug: e.target.value.toLowerCase() })}
         />
         <Select

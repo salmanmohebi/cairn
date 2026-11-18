@@ -20,7 +20,14 @@ from cairn.enums import (
     StepSource,
     StepStatus,
 )
-from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, EventOut, IssueHit
+from cairn.schemas.core import (
+    ActorOut,
+    EntityInfoOut,
+    EntityOut,
+    EventOut,
+    HttpUrlStr,
+    IssueHit,
+)
 
 # --------------------------------------------------------------------------- refs
 
@@ -154,7 +161,7 @@ class RunIn(BaseModel):
     ended_at: datetime | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
     compare_to: list[str] = Field(default_factory=list)
-    tracker_url: str = ""
+    tracker_url: HttpUrlStr = ""
     inputs: list[RefIn] = Field(default_factory=list, description="derived_from links")
 
 
@@ -169,7 +176,7 @@ class RunPatch(BaseModel):
     ended_at: datetime | None = None
     metrics: dict[str, Any] | None = None
     compare_to: list[str] | None = None
-    tracker_url: str | None = None
+    tracker_url: HttpUrlStr | None = None
     inputs: list[RefIn] | None = None
 
 

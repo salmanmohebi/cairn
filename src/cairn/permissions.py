@@ -6,6 +6,8 @@
 - A token with only the `read` scope can never write.
 - An agent has the same role as the user it acts for.
 - An archived project is read-only: editor writes give 409 (owners can still manage it).
+  Member writes that need only the viewer role (comments, discussions, reactions) call
+  `refuse_if_archived` and give 409 too.
 """
 
 from __future__ import annotations
@@ -76,8 +78,17 @@ def require_project_role(db: Session, slug: str, actor: Actor, role: str = "view
     if actual is None or ROLE_RANK[actual] < ROLE_RANK[role]:
         raise HTTPException(403, f"You need the {role} role in this project")
     if project.archived_at is not None and role == "editor":
-        raise HTTPException(409, "This project is archived. An owner can unarchive it in Settings.")
+        raise HTTPException(409, ARCHIVED_MESSAGE)
     return project
+
+
+ARCHIVED_MESSAGE = "This project is archived. An owner can unarchive it in Settings."
+
+
+def refuse_if_archived(project: Project) -> None:
+    """409 for writes to an archived project (it is read-only)."""
+    if project.archived_at is not None:
+        raise HTTPException(409, ARCHIVED_MESSAGE)
 
 
 @dataclass

@@ -13,7 +13,7 @@ export function ImportCard({ slug }: { slug: string }) {
   const [kind, setKind] = useState("minutes");
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [fetchMeta, setFetchMeta] = useState(false);
+  const [fetchMeta, setFetchMeta] = useState(true);
   const current = kinds.find((k) => k.kind === kind);
 
   const submit = (dryRun: boolean) => (e?: FormEvent) => {

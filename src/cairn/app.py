@@ -179,15 +179,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def same_origin_writes(request: Request, call_next: Any) -> Any:
-        """Extra CSRF guard: a cookie-authenticated write from another origin is refused."""
+        """Extra CSRF guard: a cookie-authenticated write from another origin is refused.
+
+        Refused: an Origin of another site, the opaque Origin "null" (sandboxed frames, file://
+        pages, cross-site redirects), and Sec-Fetch-Site "cross-site" when there is no Origin.
+        Requests with a Bearer token do not use the cookie and are not checked here.
+        """
+        bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
         if (
             request.method not in SAFE_METHODS
             and request.url.path.startswith("/api/")
-            and "authorization" not in request.headers
+            and not bearer
             and "cairn_session" in request.cookies
         ):
             origin = request.headers.get("origin")
-            if origin and origin != "null":
+            refused = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+            if origin == "null":
+                return refused
+            if not origin and request.headers.get("sec-fetch-site") == "cross-site":
+                return refused
+            if origin:
                 host = request.headers.get("host", "")
                 allowed = {urlsplit(o).netloc for o in settings.cors_origins} | {
                     host,
@@ -195,7 +206,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
                 allowed.discard("")  # an empty CAIRN_BASE_URL must not allow odd origins
                 if urlsplit(origin).netloc not in allowed:
-                    return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+                    return refused
         return await call_next(request)
 
     @app.exception_handler(RequestValidationError)

@@ -17,7 +17,7 @@ from typing import Any
 
 import anyio.from_thread
 from fastapi import Depends, Query, Request
-from sqlalchemy import DateTime, Engine, Select, create_engine, event, func, or_, select
+from sqlalchemy import DateTime, Engine, Select, create_engine, event, func, or_, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
@@ -312,8 +312,19 @@ def apply_text_filter(stmt: Select, q: str | None, *columns: Any) -> Select:
     return stmt.where(or_(*[col.ilike(like) for col in columns]))
 
 
+def lock_project(db: Session, project_id: str) -> None:
+    """Serialize writes that read-then-insert per-project sequences (event seq, numbers).
+
+    SQLite already has one writer at a time (BEGIN IMMEDIATE). On Postgres this takes a
+    transaction-level advisory lock for the project, released at commit or rollback.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"cairn:{project_id}"})
+
+
 def next_number(db: Session, model: Any, project_id: str) -> int:
     """Next per-project sequence number (issues, tasks, decisions). Model needs a `number` column."""
+    lock_project(db, project_id)
     current = db.scalar(select(func.max(model.number)).where(model.project_id == project_id))
     return (current or 0) + 1
 

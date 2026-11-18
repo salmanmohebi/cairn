@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor
@@ -256,11 +256,21 @@ def parse_action(text: str, known_names: set[str] | None = None) -> Action | Non
     title = LEADING_DONE_RE.sub("", title).strip()
     if done:
         title = TRAILING_DONE_RE.sub("", title).strip()
+    # "Task -> progress note": the note is not part of the title (the task body keeps the line)
+    title = re.split(r"\s+(?:->|→)", title, maxsplit=1)[0].strip() or title
     owner = ""
-    # "@sara" anywhere
+    # "@sara" or "@Full Name" (a known name) anywhere; the mention is removed from the title
     m = re.search(r"(?<![\w.])@([A-Za-z][\w.\-]{0,40})", title)
     if m:
-        owner = m.group(1)
+        owner, end = m.group(1), m.end()
+        after = title[m.start() + 1 :].lower()
+        for name in sorted(known_names or (), key=len, reverse=True):
+            if len(name.split()) >= 2 and after.startswith(name):
+                nxt = after[len(name) : len(name) + 1]
+                if not nxt or not (nxt.isalnum() or nxt == "_"):
+                    owner, end = title[m.start() + 1 : m.start() + 1 + len(name)], m.start() + 1 + len(name)
+                    break
+        title = f"{title[: m.start()].rstrip()} {title[end:].lstrip(' :,')}".strip()
     # "Task - Owner" / "Task – Owner"
     if not owner:
         parts = re.split(r"\s+[-–—]\s+", title)
@@ -602,8 +612,14 @@ def _import_action(
         select(Task).where(
             Task.project_id == project.id,
             Task.source_meeting_id == m.id,
-            func.lower(Task.title) == a.title.lower(),
+            or_(
+                func.lower(Task.title) == a.title.lower(),
+                # same source line: the title rules may have changed since the first import
+                Task.body.contains(f"Original line: {a.line}"),
+            ),
         )
+        .order_by(Task.number)
+        .limit(1)
     )
     status = "done" if a.done else "todo"
     if existing is not None:

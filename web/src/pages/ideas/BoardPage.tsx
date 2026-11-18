@@ -29,6 +29,8 @@ import { NOTE_STYLES, useIsDark } from "./shared";
 
 const POLL_MS = 2500;
 const NOTE_W = 200;
+/** Fit the whole board on open and with the fit button, also on a phone (small zoom allowed). */
+const BOARD_FIT = { padding: 0.12, maxZoom: 1.1, minZoom: 0.25 };
 
 export default function BoardPage() {
   const slug = useProjectSlug();
@@ -460,7 +462,7 @@ function Canvas() {
         onNodeDragStop={onDragStop}
         onPaneClick={onPaneClick}
         fitView
-        fitViewOptions={{ padding: 0.15, maxZoom: 1.1, minZoom: 0.6 }}
+        fitViewOptions={BOARD_FIT}
         minZoom={0.2}
         maxZoom={2}
         zoomOnDoubleClick={false}
@@ -473,7 +475,7 @@ function Canvas() {
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} />
-        <Controls showInteractive={false} position="bottom-right" />
+        <Controls showInteractive={false} position="bottom-right" fitViewOptions={BOARD_FIT} />
       </ReactFlow>
       {board.notes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
@@ -569,7 +571,7 @@ function StickyNodeView({ id, data, selected }: NodeProps<StickyNodeType>) {
       <div className="mt-2 flex items-center justify-between gap-1 text-[11px] opacity-80">
         <span className="inline-flex min-w-0 items-center gap-1" title={actorName(note.created_by)}>
           <Avatar name={note.created_by.agent?.name ?? note.created_by.user?.name ?? "?"} size={14} />
-          <span className="truncate">{note.created_by.agent ? `${note.created_by.agent.name}` : note.created_by.user?.name}</span>
+          <span className="truncate">{actorName(note.created_by)}</span>
         </span>
         {note.promoted_idea && (
           <Link to={`/p/${slug}/ideas/${note.promoted_idea.number}`} className="nodrag inline-flex shrink-0 items-center gap-0.5 rounded bg-black/5 px-1 font-medium hover:underline dark:bg-white/10" title={`Promoted to idea #${note.promoted_idea.number}`}>

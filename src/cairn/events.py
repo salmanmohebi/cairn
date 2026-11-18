@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor
-from cairn.db import utcnow
+from cairn.db import lock_project, utcnow
 from cairn.models.core import Event
 
 log = logging.getLogger(__name__)
@@ -70,6 +70,7 @@ def record_event(
     payload = dict(payload or {})
     if stage is None and isinstance(payload.get("stage"), str):
         stage = payload["stage"]
+    lock_project(db, project_id)  # no two writers compute the same seq (Postgres)
     last = db.scalar(
         select(Event).where(Event.project_id == project_id).order_by(Event.seq.desc()).limit(1)
     )

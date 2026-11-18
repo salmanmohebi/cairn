@@ -116,7 +116,7 @@ def test_import_minutes_creates_and_is_idempotent(
     assert tasks["Re-run the baseline"].status == "todo"
     assert tasks["Fix the loader"].assignee_user_id == ada.id
     assert tasks["Fix the loader"].status == "done"
-    assert tasks["@ben upload the checkpoints"].assignee_user_id == ben.id
+    assert tasks["upload the checkpoints"].assignee_user_id == ben.id
     assert tasks["check the snow mask"].assignee_user_id is None
     assert "Owner: Cleo" in tasks["check the snow mask"].body
     assert {t.number for t in tasks.values()} == set(range(1, 7))

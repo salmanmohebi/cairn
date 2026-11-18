@@ -34,12 +34,12 @@ from sqlalchemy.orm import Session
 
 from cairn import attachments as att_service
 from cairn import entities, search
-from cairn.auth import Actor, current_actor, require_user
+from cairn.auth import Actor, current_actor, require_user, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
 from cairn.models.core import Attachment, Follow, Notification, Project, Reaction, actor_dict
-from cairn.permissions import project_role, require_project_role, visible_to
+from cairn.permissions import project_role, refuse_if_archived, require_project_role, visible_to
 from cairn.schemas.core import (
     ActorOut,
     AttachmentOut,
@@ -139,6 +139,7 @@ def toggle_reaction(
         raise HTTPException(403, "This token is read-only")
     if project_role(db, project, actor) is None:
         raise HTTPException(403, "Only project members can react")
+    refuse_if_archived(project)
     row = _target_or_404(db, project, body.target_type, body.target_id)
     agent_cond = (
         Reaction.agent_id.is_(None)
@@ -546,7 +547,7 @@ def unread_count(
 
 @router.post("/notifications/read")
 def mark_read(
-    body: MarkReadIn, actor: Actor = Depends(require_user), db: Session = Depends(get_db)
+    body: MarkReadIn, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
 ) -> dict[str, int]:
     stmt = update(Notification).where(
         Notification.user_id == actor.user_id, Notification.read_at.is_(None)
@@ -560,7 +561,7 @@ def mark_read(
 
 @router.post("/notifications/{notification_id}/read", response_model=NotificationOut)
 def mark_one_read(
-    notification_id: str, actor: Actor = Depends(require_user), db: Session = Depends(get_db)
+    notification_id: str, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
 ) -> NotificationOut:
     n = db.scalar(
         select(Notification).where(

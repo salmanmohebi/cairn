@@ -39,14 +39,17 @@ function normalizeType(t: string): string | null {
   return KNOWN_TYPES.has(n) ? n : null;
 }
 
-/** Turn [[...]] into links with the cairn: scheme, outside fenced code blocks. */
+/** "@Name" or "@First Last" (a second capitalized word), not inside emails or URLs. */
+const MENTION = /(^|[^\w.@/:[])@([A-Za-z][\w.-]*[\w](?: [A-Z][\w-]*)?|[A-Za-z])/g;
+
+/** Turn [[...]] into links with the cairn: scheme, and @mentions into mention chips, outside code. */
 function linkify(md: string): string {
   return md
-    .split(/(```[\s\S]*?```)/g)
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
     .map((part, i) =>
       i % 2 === 1
         ? part
-        : part.replace(WIKILINK, (_m, target: string, label?: string) => {
+        : part.replace(MENTION, (_m, pre: string, name: string) => `${pre}[@${name}](cairn:mention/${encodeURIComponent(name)})`).replace(WIKILINK, (_m, target: string, label?: string) => {
             const t = target.trim();
             // Incomplete refs ("[[ ]]", "[[issue:]]") stay plain text: no lookup for them.
             if (!t || /:\s*$/.test(t)) return _m;
@@ -70,6 +73,9 @@ export function Markdown({ children, projectSlug, className, compact }: Markdown
   // Memoized so react-markdown does not remount every link (and refetch every EntityLink) on each render.
   const components = useMemo<Components>(() => ({
     a({ href, children: kids }) {
+      if (href?.startsWith("cairn:mention/")) {
+        return <span className="rounded bg-accent-soft px-1 font-medium text-accent">{kids}</span>;
+      }
       if (href?.startsWith("cairn:")) {
         const [type, ...rest] = href.slice(6).split("/");
         const id = decodeURIComponent(rest.join("/"));

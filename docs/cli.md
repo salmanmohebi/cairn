@@ -142,6 +142,10 @@ Action items
   `- done`, `✅`, "was done"), else **todo**. The owner (`Task - Owner`, `Owner: task`,
   `Task (Owner)`, `@owner`, an email such as `ada@example.org: task`, or a member's full name at
   the start of the line) is matched to project members by name or email.
+- `@Full Name` works for members whose name has several words; the mention is removed from the
+  task title.
+- A progress note after ` ->` (`Build the dataset -> needs more disk`) is not part of the title;
+  the task keeps the whole line in its description.
 - Stray lines of one letter are skipped.
 - Lines starting with `Decision:` become decisions.
 - Template lines such as `[Task] - [Owner]` or `[Name]` are skipped.
@@ -159,21 +163,26 @@ Evaluation:
 - arXiv:2402.00001
 ```
 
-Headings (and short lines ending with `:`) become tags. Text after the link is saved as "why it
-matters". Add `--fetch` to look up title, authors, year and abstract on arXiv, Crossref and
-OpenAlex. Without network, papers are still created from the line.
+Headings (and short lines ending with `:`) become tags, in lower case with `-` for spaces
+(`Data Sets` gives `data-sets`). A Markdown heading tags the papers until the next heading; a
+short `Heading:` line tags the papers below it until a blank line. Text after the link is saved as
+"why it matters". Title, authors, year and abstract are looked up on arXiv, Crossref and OpenAlex
+(`--no-fetch` turns this off). Without network, papers are still created from the line.
 
 ### Git history
 
 ```sh
 cairn import git ~/code/snow-model --since 2026-09-01
 cairn import git ~/code/snow-model --group day   # one step per day instead of per commit
+cairn import git ~/code/snow-data --stage data --no-merges
 ```
 
 The CLI runs `git log` on your machine and sends commit metadata only (hash, author name, date,
 message, changed file names); never file contents. The stage is guessed from the paths:
 `data/...` gives **data**, `models/` or `train...` gives **train**, `eval...` gives **eval**,
-anything else **code**.
+anything else **code**. Use `--stage` to set one stage for all commits (for example for a data
+pipeline repository), and `--no-merges` to leave out merge commits. Commits that are already in
+Cairn from an import with the other `--group` are skipped, so the timeline is not doubled.
 
 ### Hydra runs
 
@@ -258,6 +267,12 @@ check of each pointer: a result that is older than the pointer's last check is s
   Override it with `--root NAME=PATH` (for example when the store is mounted somewhere else).
 - `${VAR}` in a path is filled from the environment.
 - Glob patterns (`raw/*.nc`) are allowed: Cairn records how many files match and their total size.
+- Folders and zarr stores get status, change time and metadata, but no size: adding up a large
+  store would mean walking every file. Set the size by hand on the pointer if you need it.
+- The checker trusts the location roots stored in the project, which editors can change. Look at
+  them (`cairn pointers export`) before you run the checker on a shared account, and use
+  `--root NAME=PATH` when in doubt. The checker only reports existence, size, change time and
+  light metadata; it never sends file contents.
 
 ### Safety
 

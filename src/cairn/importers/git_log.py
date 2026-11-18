@@ -7,12 +7,16 @@ Two parts, so that the server never needs to see your disk:
 
 Options:
 - group: "commit" (default, one step per commit) or "day" (one step per repo and day)
+- stage: use this stage for every step instead of guessing it (e.g. "data" for a data repo)
+- no_merges: skip merge commits ("Merge branch ...", "Merge pull request ...")
 
 Each step gets git_repo (the remote URL without any user name or password, or the folder name),
 git_commit (the last commit of the step), started/ended times from the commit dates, source
 "import", and a stage guessed from the changed paths:
   data/ ... -> data,  models/ or train ... -> train,  eval ... -> eval,  otherwise -> code.
-Re-importing is safe: steps are matched on (repo, commit) or (repo, day).
+Re-importing is safe: steps are matched on (repo, commit) or (repo, day). Commits that are
+already in a step made with the other grouping are skipped (with a warning), so switching
+between --group commit and --group day does not double the timeline.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor
+from cairn.enums import STAGES
 from cairn.importers.common import (
     ImportFormatError,
     ImportResult,
@@ -91,7 +96,15 @@ def repo_name(repo: Path) -> str:
     return clean_remote(remote) if remote else repo.resolve().name
 
 
-def collect(repo_path: str | Path, since: str | None = None, max_commits: int = MAX_COMMITS) -> str:
+MERGE_RE = re.compile(r"^Merge (branch|remote-tracking branch|pull request|tag|commit) ", re.I)
+
+
+def collect(
+    repo_path: str | Path,
+    since: str | None = None,
+    max_commits: int = MAX_COMMITS,
+    no_merges: bool = False,
+) -> str:
     """Run `git log` in a local repository and return the JSON bundle for the importer."""
     repo = Path(repo_path).expanduser()
     if not repo.exists():
@@ -108,6 +121,8 @@ def collect(repo_path: str | Path, since: str | None = None, max_commits: int = 
         "--name-only",
         f"--format={_REC}%H{_UNIT}%an{_UNIT}%aI{_UNIT}%s{_UNIT}%b{_UNIT}",
     ]
+    if no_merges:
+        args.append("--no-merges")
     if since:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since.strip()):
             since = since.strip() + " 00:00:00"  # git would use the current time of day
@@ -211,12 +226,16 @@ def import_git_log(
 ) -> ImportResult:
     """Import a git-log bundle (text) or a local repo (Path). Does not commit."""
     opts = options or {}
+    no_merges = _true(opts.get("no_merges"))
     if isinstance(text, Path):
-        text = collect(text, since=opts.get("since"))
+        text = collect(text, since=opts.get("since"), no_merges=no_merges)
     data = _load(text)
     group = str(opts.get("group") or "commit").lower()
     if group not in ("commit", "day"):
         raise ImportFormatError('group must be "commit" or "day"')
+    stage = str(opts.get("stage") or "").strip().lower()
+    if stage and stage not in STAGES:
+        raise ImportFormatError(f"stage must be one of: {', '.join(STAGES)}")
     repo = short(str(data.get("repo") or "repository"), 1000)
     result = ImportResult(kind=NAME)
     commits: list[dict[str, Any]] = []
@@ -227,6 +246,8 @@ def import_git_log(
         when = parse_datetime(c.get("date"))
         if when is None:
             result.warn(f"Commit {str(c['sha'])[:10]} has no readable date; skipped.")
+            continue
+        if no_merges and MERGE_RE.match(str(c.get("subject") or "")):
             continue
         files = [str(f) for f in (c.get("files") or []) if isinstance(f, str)]
         commits.append({**c, "when": when, "files": files})
@@ -239,20 +260,45 @@ def import_git_log(
     existing = _existing_steps(db, project, repo)
     by_commit = {s.git_commit: s for s in existing if s.git_commit and not s.env.get("import_key")}
     by_key = {s.env.get("import_key"): s for s in existing if s.env.get("import_key")}
+    # commits already in a step of the other grouping (so switching groups does not double them)
+    in_day_steps = {sha for s in by_key.values() for sha in (s.env.get("commits") or [])}
+    in_commit_steps = {sha[:12] for sha in by_commit}
+    skipped_other = 0
 
     if group == "commit":
         for c in commits:
+            if c["sha"] not in by_commit and c["sha"][:12] in in_day_steps:
+                skipped_other += 1
+                continue
             values = _commit_values(c, repo)
+            if stage:
+                values["stage"] = stage
             _upsert(db, project, actor, by_commit.get(c["sha"]), values, result)
     else:
         days: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for c in commits:
+            if c["sha"][:12] in in_commit_steps:
+                skipped_other += 1
+                continue
             days[c["when"].astimezone(UTC).date().isoformat()].append(c)
         for day, items in sorted(days.items()):
             key = f"git:{repo}:day:{day}"
             values = _day_values(day, items, repo, key)
+            if stage:
+                values["stage"] = stage
             _upsert(db, project, actor, by_key.get(key), values, result)
+    if skipped_other:
+        other = "day" if group == "commit" else "commit"
+        result.warn(
+            f"{skipped_other} commit(s) are already imported with --group {other}; skipped."
+        )
     return result
+
+
+def _true(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def _commit_values(c: dict[str, Any], repo: str) -> dict[str, Any]:

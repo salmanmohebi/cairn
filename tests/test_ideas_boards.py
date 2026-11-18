@@ -201,7 +201,8 @@ def test_promote_note_and_cluster(client, login, setup, db):
     r = client.post(f"{URL}/{b['id']}/promote", json={"cluster": "terrain"})
     assert r.status_code == 201
     cl = r.json()
-    assert cl["idea"]["title"] == "terrain" and cl["idea"]["tags"] == ["terrain"]
+    assert cl["idea"]["title"] == "terrain: Use terrain slope, Add aspect"
+    assert cl["idea"]["tags"] == ["terrain"]
     assert set(cl["note_ids"]) >= {n1["id"]}
     assert "- Use terrain slope" in cl["idea"]["body"]
 

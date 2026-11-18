@@ -151,9 +151,10 @@ def update_project(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ProjectOut:
-    """Editors can change name, description and start_here. Owners can also change slug and visibility."""
+    """Editors can change start_here (the Overview text). Settings (name, description, slug,
+    visibility) need the owner role (SPEC §5: owner = members/settings/delete)."""
     changes = body.model_dump(exclude_unset=True)
-    needs_owner = bool({"slug", "visibility"} & set(changes))
+    needs_owner = bool({"name", "description", "slug", "visibility"} & set(changes))
     project = require_project_role(db, slug, actor, "owner" if needs_owner else "editor")
     if "slug" in changes and changes["slug"] != project.slug:
         if db.scalar(select(Project.id).where(Project.slug == changes["slug"])) is not None:

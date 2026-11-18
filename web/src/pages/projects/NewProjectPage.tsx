@@ -40,7 +40,7 @@ export default function NewProjectPage() {
             label="Short name (optional)"
             hint="Used in links: /p/short-name. Lowercase letters, numbers and dashes. Made from the name if empty."
             value={form.slug}
-            pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
+            pattern="[a-z0-9][a-z0-9\-]*[a-z0-9]"
             onChange={(e) => setForm({ ...form, slug: e.target.value })}
           />
           <Textarea label="Description" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />

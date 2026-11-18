@@ -594,13 +594,18 @@ def show_log(
     if not days:
         typer.echo("Nothing in the timeline yet.")
         return
+    # the actor column is as wide as the longest name, so "agent (for person)" is never cut
+    width = max(
+        (len(_actor_name(i.get("actor") or {})) for d in days for i in d["items"]), default=0
+    )
+    width = min(max(width, 12), 48)
     for day in days:
         typer.secho(day["date"], bold=True)
         for item in day["items"]:
             ts = str(item.get("ts", ""))[11:16]
             stg = (item.get("stage") or "").ljust(7)
-            actor = _actor_name(item.get("actor") or {})
-            typer.echo(f"  {ts}  {stg} {actor:<24.24} {item.get('summary', '')}")
+            actor = _actor_name(item.get("actor") or {}).ljust(width)
+            typer.echo(f"  {ts}  {stg} {actor} {item.get('summary', '')}")
 
 
 def _actor_name(actor: dict[str, Any]) -> str:
@@ -676,12 +681,21 @@ def import_(
         None
     ),
     group: Annotated[str, typer.Option(help="git: one step per 'commit' or per 'day'")] = "commit",
+    stage: Annotated[
+        str | None, typer.Option(help="git: use this stage for all steps (e.g. data)")
+    ] = None,
+    no_merges: Annotated[
+        bool, typer.Option("--no-merges", help="git: skip merge commits")
+    ] = False,
     location: Annotated[
         str | None, typer.Option(help="hydra: store run folders relative to this location")
     ] = None,
     fetch: Annotated[
-        bool, typer.Option("--fetch", help="papers: fetch titles/authors from arXiv, DOI")
-    ] = False,
+        bool,
+        typer.Option(
+            "--fetch/--no-fetch", help="papers: fetch titles/authors from arXiv, Crossref, OpenAlex"
+        ),
+    ] = True,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Show what would happen; change nothing")
     ] = False,
@@ -699,8 +713,12 @@ def import_(
         if kind == "git":
             if group not in ("commit", "day"):
                 fail("--group must be 'commit' or 'day'")
-            text = git_log.collect(path, since=since)
+            text = git_log.collect(path, since=since, no_merges=no_merges)
             options["group"] = group
+            if stage:
+                options["stage"] = stage
+            if no_merges:
+                options["no_merges"] = True
         elif kind == "hydra":
             text = hydra.collect(path)
             if location:

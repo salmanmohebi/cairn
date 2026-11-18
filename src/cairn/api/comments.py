@@ -34,7 +34,7 @@ from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
 from cairn.models.core import Project
 from cairn.models.docs import Comment
-from cairn.permissions import project_role, require_project_role
+from cairn.permissions import project_role, refuse_if_archived, require_project_role
 from cairn.schemas.core import Page
 from cairn.schemas.docs import Anchor, CommentCountsOut, CommentIn, CommentOut, CommentPatch
 from cairn.wikilinks import sync_mentions
@@ -60,6 +60,7 @@ def require_commenter(db: Session, slug: str, actor: Actor) -> tuple[Project, st
     role = project_role(db, project, actor)
     if role is None:
         raise HTTPException(403, "Only project members can comment")
+    refuse_if_archived(project)
     return project, role
 
 

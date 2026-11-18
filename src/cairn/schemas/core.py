@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cairn.enums import EntityType, ReactionKind, Rel, Role, Visibility
 
@@ -336,3 +336,26 @@ class NotificationOut(BaseModel):
 
 class MarkReadIn(BaseModel):
     ids: list[str] | None = None  # None = all
+
+
+def check_http_url(v: str) -> str:
+    """Validator: empty, or a link that starts with http:// or https://."""
+    v = v.strip()
+    if v and not v.lower().startswith(("http://", "https://")):
+        raise ValueError("The link must start with http:// or https://")
+    return v
+
+
+_SCRIPT_SCHEMES = ("javascript:", "data:", "vbscript:")
+
+
+def check_safe_source(v: str) -> str:
+    """Validator for free-text sources (a link or a short note): refuse script URLs."""
+    v = v.strip()
+    if re.sub(r"\s+", "", v).lower().startswith(_SCRIPT_SCHEMES):
+        raise ValueError("This kind of link is not allowed. Use an http(s) link or plain text.")
+    return v
+
+
+HttpUrlStr = Annotated[str, AfterValidator(check_http_url)]
+SafeSource = Annotated[str, AfterValidator(check_safe_source)]

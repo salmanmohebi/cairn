@@ -24,7 +24,7 @@ from cairn.enums import (
     Severity,
     Stage,
 )
-from cairn.schemas.core import EntityInfoOut, EntityOut, IssueHit, UserRef
+from cairn.schemas.core import EntityInfoOut, EntityOut, IssueHit, SafeSource, UserRef
 
 # Annotations can be put on these entity types (SPEC section 6.A).
 AnnotationTarget = Literal["dataset", "pointer", "run"]
@@ -105,7 +105,7 @@ class DatasetIn(BaseModel):
     slug: str | None = Field(None, pattern=r"^[a-z0-9][a-z0-9._-]{0,198}$")
     description: str = ""
     role: DatasetRole = "input"
-    source_url: str = ""
+    source_url: SafeSource = ""
     license: str = Field("", max_length=200)
     version: str = Field("", max_length=100)
     status: DatasetStatus = "active"
@@ -117,7 +117,7 @@ class DatasetPatch(BaseModel):
     slug: str | None = Field(None, pattern=r"^[a-z0-9][a-z0-9._-]{0,198}$")
     description: str | None = None
     role: DatasetRole | None = None
-    source_url: str | None = None
+    source_url: SafeSource | None = None
     license: str | None = Field(None, max_length=200)
     version: str | None = Field(None, max_length=100)
     status: DatasetStatus | None = None

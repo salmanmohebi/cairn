@@ -232,7 +232,7 @@ export default function RunPage() {
       }
       actions={
         <>
-          {run.tracker_url && (
+          {/^https?:\/\//i.test(run.tracker_url) && (
             <a href={run.tracker_url} target="_blank" rel="noreferrer noopener" className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-subtle">
               <ExternalLink size={14} /> Tracker
             </a>

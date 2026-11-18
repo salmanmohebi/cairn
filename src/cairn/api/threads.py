@@ -39,7 +39,7 @@ from cairn.links import Ref, add_link, remove_links_of
 from cairn.models.core import Agent, Follow, Project, User, actor_dict
 from cairn.models.talk import Post, Thread
 from cairn.models.tasks import Decision
-from cairn.permissions import project_role, require_project_role
+from cairn.permissions import project_role, refuse_if_archived, require_project_role
 from cairn.schemas.core import ActorOut, EntityInfoOut
 from cairn.schemas.talk import (
     PostIn,
@@ -85,6 +85,7 @@ def require_participant(db: Session, slug: str, actor: Actor) -> tuple[Project, 
     role = project_role(db, project, actor)
     if role is None:
         raise HTTPException(403, "Only project members can take part in discussions")
+    refuse_if_archived(project)
     return project, role
 
 

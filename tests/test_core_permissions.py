@@ -6,7 +6,7 @@ READ = "/api/projects/{slug}/events"
 
 
 def _write(c, slug, headers=None):
-    return c.patch(f"/api/projects/{slug}", json={"description": "changed"}, headers=headers or {})
+    return c.patch(f"/api/projects/{slug}", json={"start_here": "changed"}, headers=headers or {})
 
 
 @pytest.fixture

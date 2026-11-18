@@ -255,7 +255,10 @@ def resolve_many(
     for t, ids in by_type.items():
         model = REGISTRY[t].model
         stmt = select(model).where(model.id.in_(ids))
-        if model is not Project:
+        if model is Project:
+            # never resolve another project's name (that would leak private project titles)
+            stmt = stmt.where(Project.id == project.id)
+        else:
             stmt = stmt.where(model.project_id == project.id)
         for row in db.scalars(stmt):
             out[(t, row.id)] = info_for(db, project.slug, t, row)

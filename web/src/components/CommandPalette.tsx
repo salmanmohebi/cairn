@@ -174,7 +174,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const nothing = order.length === 0;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center p-0 sm:p-4 sm:pt-[12vh]">
+    <div className="fixed inset-0 z-[60] flex items-start justify-center p-0 sm:p-4 sm:pt-[12vh]" role="dialog" aria-modal="true" aria-label="Search and jump">
       <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
       <Command
         label="Command palette"

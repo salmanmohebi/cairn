@@ -5,7 +5,7 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Copy, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { api, errorMessage } from "@/api/client";
 import { ENTITY_LABELS, ENTITY_TYPES, STAGES, type EntityInfo, type EntityType, type Page, type SearchHit, type Stage } from "@/api/core";
@@ -219,6 +219,7 @@ export function RefPicker({
   types?: EntityType[];
   placeholder?: string;
 }) {
+  const inputId = useId();
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const dq = useDebounced(q.trim());
@@ -242,7 +243,7 @@ export function RefPicker({
     return true;
   };
   return (
-    <Field label={label} hint={hint}>
+    <Field label={label} hint={hint} htmlFor={inputId}>
       <div className="rounded-md border border-line bg-bg focus-within:border-accent">
         {value.length > 0 && (
           <div className="flex flex-wrap gap-1.5 border-b border-line p-2">
@@ -259,6 +260,8 @@ export function RefPicker({
         )}
         <div className="relative">
           <input
+            id={inputId}
+            aria-label={typeof label === "string" ? undefined : "Search things to link"}
             value={q}
             onChange={(e) => {
               setQ(e.target.value);

@@ -47,7 +47,7 @@ from cairn.permissions import (
 
 router = APIRouter(tags=["imports"])
 
-OPTION_KEYS = ("fetch", "group", "location", "since")
+OPTION_KEYS = ("fetch", "group", "location", "since", "stage", "no_merges")
 TRUE = {"1", "true", "yes", "on"}
 
 

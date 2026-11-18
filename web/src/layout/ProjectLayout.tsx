@@ -1,5 +1,5 @@
 import { Archive } from "lucide-react";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject } from "@/api/core";
@@ -21,7 +21,22 @@ export function ProjectLayout() {
   const location = useLocation();
   // one live connection per open project: new events refresh the pages that show them
   useProjectLive(project ? project.slug : undefined);
+  const drawerRef = useRef<HTMLElement>(null);
   useEffect(() => setDrawer(false), [location.pathname]);
+  // the drawer is a modal dialog: Escape closes it, focus moves into it while open
+  useEffect(() => {
+    if (!drawer) return;
+    const before = document.activeElement as HTMLElement | null;
+    drawerRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      before?.focus?.();
+    };
+  }, [drawer]);
   useEffect(() => {
     if (project) document.title = `${project.name} · Cairn`;
   }, [project]);
@@ -47,9 +62,9 @@ export function ProjectLayout() {
             <Sidebar project={project} />
           </aside>
           {drawer && (
-            <div className="fixed inset-0 z-40 lg:hidden">
+            <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Project navigation">
               <div className="absolute inset-0 bg-black/40" onClick={() => setDrawer(false)} aria-hidden />
-              <aside className="absolute inset-y-0 left-0 w-64 border-r border-line bg-surface shadow-xl">
+              <aside ref={drawerRef} tabIndex={-1} className="absolute inset-y-0 left-0 w-64 border-r border-line bg-surface shadow-xl outline-none">
                 <Sidebar project={project} onNavigate={() => setDrawer(false)} />
               </aside>
             </div>

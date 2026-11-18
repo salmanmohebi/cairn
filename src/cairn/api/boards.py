@@ -698,7 +698,10 @@ def promote(
         notes = [n for n in _notes(db, board.id) if n.cluster == cluster]
         if not notes:
             raise HTTPException(404, "No notes in this cluster")
-        default_title = cluster
+        # "model: Bigger U-Net, Physics-based loss" (top-voted notes first), not just "model"
+        top = sorted(notes, key=lambda n: (-note_votes(n), n.created_at))
+        texts = [" ".join(n.text.split()) for n in top if n.text.strip()]
+        default_title = f"{cluster}: {', '.join(texts)}" if texts else cluster
     title = " ".join((data.title or "").split()) or default_title
     if len(title) > 120 and not data.title:
         title = _short(title, 120)
