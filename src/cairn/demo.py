@@ -68,8 +68,8 @@ a small U-Net trained against satellite snow maps.
 **Where to start**
 1. Read the latest results on the Home feed.
 2. Look at the open ideas and discussions.
-3. Check the data issues before you train anything (start with [[issue:1]]).
-4. The pipeline is described in [[Data pipeline]].
+3. Check the data issues before you train anything (start with [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
+4. The pipeline is described in [[data-pipeline|Data pipeline]].
 """
 
 
@@ -389,7 +389,7 @@ class _Story:
                     "- **Log the why**: every step and run says why it exists.\n"
                     "- **Data bugs are issues**, so we can see what they break.\n"
                     "- Agents are welcome. They log their work like everyone else.\n\n"
-                    "Start with [[Data pipeline]] and the open ideas."
+                    "Start with [[data-pipeline|Data pipeline]] and the open ideas."
                 ),
             },
         )
@@ -656,7 +656,7 @@ class _Story:
                     status="read",
                     why="Downscaling is close to super-resolution. Good ideas for the loss.",
                     notes="See how they compare with simple interpolation. We should do the same "
-                    "in [[Evaluation plan]].",
+                    "in [[evaluation-plan|Evaluation plan]].",
                 ),
                 mf.PaperMeta(
                     authors=["Chao Dong", "Chen Change Loy", "Kaiming He", "Xiaoou Tang"],
@@ -1036,7 +1036,7 @@ Date: {day.isoformat()}
 Attendees: Demo User, Lena Novak, Tom Berger
 
 ## Notes
-- Cloud gaps explain most of the spring error (see [[issue:1]]).
+- Cloud gaps explain most of the spring error (see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
 - The cloud-mask run is clearly better than the baseline.
 - Literature radar is on; two new suggestions to look at.
 
@@ -1063,7 +1063,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "body": "# Evaluation plan\n\n"
                 "- Test years: 2021 (main) and 2022 (hold-out).\n"
                 "- Metrics: RMSE of snow fraction, IoU of snow / no-snow.\n"
-                "- Always compare with bilinear interpolation and with [[run:unet-baseline]].\n"
+                "- Always compare with bilinear interpolation and with [[unet-baseline]].\n"
                 "- Report errors per month and per 500 m elevation band.\n",
             },
         )
@@ -1073,14 +1073,14 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "title": "Data pipeline",
                 "kind": "readme",
                 "body": "# Data pipeline\n\n"
-                "1. Download the coarse fields: [[dataset:coarse-reanalysis]].\n"
-                "2. Mirror the [[dataset:satellite-snow|satellite snow maps]].\n"
+                "1. Download the coarse fields: [[coarse-reanalysis]].\n"
+                "2. Mirror the [[satellite-snow|satellite snow maps]].\n"
                 "3. Regrid everything to 1 km (EPSG:3035).\n"
                 "4. Cut tiles: tiles are cut with a 32 px overlap and written to "
-                "[[dataset:training-tiles]].\n\n"
+                "[[training-tiles]].\n\n"
                 "## Known problems\n\n"
-                "- Cloudy pixels: see [[issue:1]]. The fix is in [[run:unet-cloudmask]].\n\n"
-                "## How we evaluate\n\nSee [[Evaluation plan]].\n",
+                "- Cloudy pixels: see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]. The fix is in [[unet-cloudmask]].\n\n"
+                "## How we evaluate\n\nSee [[evaluation-plan|Evaluation plan]].\n",
                 "message": "First version",
             },
         )
@@ -1109,7 +1109,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             "/tasks",
             {
                 "title": "Re-cut the tiles with cloudy pixels as missing",
-                "body": "Fixes the training data for [[issue:1]].",
+                "body": "Fixes the training data for [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]].",
                 "status": "doing",
                 "priority": "high",
                 "stage": "data",
@@ -1122,7 +1122,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             "/tasks",
             {
                 "title": "Compare with bilinear interpolation",
-                "body": "The simplest baseline, as in [[Evaluation plan]].",
+                "body": "The simplest baseline, as in [[evaluation-plan|Evaluation plan]].",
                 "status": "todo",
                 "stage": "eval",
                 "labels": ["eval"],
@@ -1286,12 +1286,14 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             {
                 "body": "I looked at the errors by elevation band. Most of the April error is "
                 "between 1,500 and 2,200 m, where snow melts fast. Also, April has the most "
-                "cloudy days (see [[issue:1]]). Plot: see the latest result.",
+                "cloudy days (see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]). Plot: see the latest result.",
             },
         )
         tom.post(
             f"/threads/{april['number']}/posts",
-            {"body": "So elevation as an input ([[idea:1]]) might help exactly there."},
+            {
+                "body": "So elevation as an input ([[0001-add-elevation-as-an-input-channel|#1]]) might help exactly there."
+            },
         )
         self.ids.update(grid=grid, april=april)
 
@@ -1308,7 +1310,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "| run | val RMSE | test RMSE | snow IoU |\n|---|---|---|---|\n"
                 "| unet-baseline | 0.212 | 0.219 | 0.81 |\n"
                 "| unet-cloudmask | 0.174 | 0.181 | 0.86 |\n\n"
-                "The gain is largest in spring, when clouds are common. Data bug: [[issue:1]].",
+                "The gain is largest in spring, when clouds are common. Data bug: [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]].",
                 "status": "published",
                 "stage": "eval",
                 "evidence": [_ref("run", baseline["id"]), _ref("run", cloudmask["id"])],
@@ -1326,7 +1328,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             {
                 "title": "Most remaining error is between 1,500 and 2,200 m",
                 "body": "Error map of unet-cloudmask for April 2021 (darker = larger error). The "
-                "error follows the melt line. Elevation as an input ([[idea:1]]) should help.",
+                "error follows the melt line. Elevation as an input ([[0001-add-elevation-as-an-input-channel|#1]]) should help.",
                 "status": "draft",
                 "stage": "eval",
                 "evidence": [_ref("run", cloudmask["id"])],
@@ -1475,7 +1477,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "done",
                 "We downloaded the coarse reanalysis, mirrored the satellite snow maps and cut "
                 "256 px training tiles. Cloudy pixels turned out to be a data bug "
-                "([[issue:1]]).",
+                "([[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).",
                 by_stage.get("data", []) + [f"issue:{self.ids['issue']['id']}"],
             ),
             (
@@ -1535,7 +1537,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "body": "# Downscaling Alpine snow cover with a small U-Net\n\n"
                 "## Abstract\n\nWe downscale daily snow cover from 25 km to 1 km. Treating "
                 "cloudy pixels as missing cuts the test error by 17%.\n\n"
-                "## Data\n\nSee [[Data pipeline]].\n\n## Results\n\nSee [[Evaluation plan]].\n",
+                "## Data\n\nSee [[data-pipeline|Data pipeline]].\n\n## Results\n\nSee [[evaluation-plan|Evaluation plan]].\n",
             },
         )
         sub = self.demo.post(
@@ -1622,7 +1624,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "## Next session\n\n"
                 "- [ ] Read the U-Net paper again, section 3\n"
                 "- [ ] Bring one figure you like\n\n"
-                "Related: [[Evaluation plan]].\n",
+                "Related: [[evaluation-plan|Evaluation plan]].\n",
                 "message": "Add reading group notes",
             },
         ).raise_for_status()

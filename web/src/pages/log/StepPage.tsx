@@ -1,4 +1,4 @@
-import { Bug, CheckCircle2, Footprints, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
+import { Bug, CheckCircle2, Footprints, GitCommit, Pencil, Square, Trash, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { STAGES, useCanWrite, useProjectSlug, type EntityInfo, type Stage } from "@/api/core";
@@ -15,7 +15,6 @@ import {
   ErrorBox,
   Input,
   Markdown,
-  Menu,
   Modal,
   PageSpinner,
   Select,
@@ -23,7 +22,6 @@ import {
   StatusBadge,
   Textarea,
   TimeAgo,
-  buttonClass,
   formatDate,
   type MenuItem,
   typeLabel,
@@ -237,10 +235,10 @@ export default function StepPage() {
             >
               Log next step
             </Button>
-            <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
         )
       }
+      moreItems={canWrite ? menu : undefined}
       side={
         <>
           <PropertiesPanel
@@ -303,7 +301,7 @@ export default function StepPage() {
           <Markdown projectSlug={slug}>{step.outcome}</Markdown>
         </Section>
       )}
-      <div className="grid gap-6 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
         <Section title="Inputs (used)">
           <RefList items={step.inputs} empty="No inputs linked." />
         </Section>

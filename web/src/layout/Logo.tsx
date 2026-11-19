@@ -14,9 +14,9 @@ export function CairnMark({ size = 22 }: { size?: number }) {
 
 export function Logo() {
   return (
-    <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight text-fg">
+    <Link to="/" aria-label="Cairn home" className="flex items-center gap-2 font-semibold tracking-tight text-fg">
       <CairnMark />
-      <span className="hidden sm:inline">Cairn</span>
+      <span className="hidden sm:inline" aria-hidden>Cairn</span>
     </Link>
   );
 }

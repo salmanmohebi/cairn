@@ -148,18 +148,10 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
               wrapperClassName="w-40"
               disabled={update.isPending}
             />
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                  <Ellipsis size={16} />
-                </span>
-              }
-              items={menu}
-            />
           </>
         )
       }
+      moreItems={canWrite ? menu : undefined}
       side={<SubmissionSide slug={slug} s={s} canWrite={canWrite} />}
     >
       <ErrorBox error={update.error} />

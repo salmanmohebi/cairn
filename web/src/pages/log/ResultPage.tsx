@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, MoreHorizontal, Pencil, Plus, Trash, X } from "lucide-react";
+import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, Pencil, Plus, Trash, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, useAttachments, useCanWrite, useProjectSlug, type Attachment } from "@/api/core";
@@ -24,14 +24,12 @@ import {
   IssuesAlert,
   ErrorBox,
   DocumentView,
-  Menu,
   Modal,
   PageSpinner,
   SideProp,
   StageBadge,
   StatusBadge,
   TimeAgo,
-  buttonClass,
   formatDate,
   type MenuItem,
 } from "@/components";
@@ -201,12 +199,17 @@ export default function ResultPage() {
   if (error || !result) return <ErrorBox error={error ?? "Result not found"} />;
 
   const menu: MenuItem[] = [
-    { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    {
+      label: "Report an issue",
+      icon: <Bug size={14} />,
+      onClick: () => openReportIssue({ affects: [{ type: "finding", id: result.id, title: result.title }] }),
+    },
     {
       label: "Log the step that made it",
       icon: <Footprints size={14} />,
       onClick: () => openLogStep({ stage: result.stage ?? undefined, outputs: [{ type: "finding", id: result.id, title: result.title }] }),
     },
+    { divider: true },
     { label: "Delete result", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
@@ -236,17 +239,10 @@ export default function ResultPage() {
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
             </Button>
-            <Button
-              icon={<Bug size={14} />}
-              title="Something is wrong with this result or the data behind it? Report it, so others see what it affects."
-              onClick={() => openReportIssue({ affects: [{ type: "finding", id: result.id, title: result.title }] })}
-            >
-              Report an issue
-            </Button>
-            <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
         )
       }
+      moreItems={canWrite ? menu : undefined}
       side={
         <section className="space-y-2">
           {canWrite ? (

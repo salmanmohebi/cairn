@@ -92,7 +92,7 @@ def test_migrate_format_once(old, settings) -> None:  # noqa: ANN001
     # S.5.6 step names without an id; the comments file moved with the step
     steps = [p for p in files if p.startswith("steps/")]
     assert steps == ["steps/2026-11/2026-11-19-train-the-first-model.md"]
-    assert "comments/steps/2026-11/2026-11-19-train-the-first-model.md" in files
+    assert "comments/steps/2026-11/2026-11-19-train-the-first-model.comments.md" in files
     # S.5.8 attachments: <date>-<name>
     assert [p for p in files if p.startswith("attachments/")] == [
         "attachments/2026-11-19-loss-curve.png"

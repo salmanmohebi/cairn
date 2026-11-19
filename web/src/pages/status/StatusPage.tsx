@@ -441,11 +441,32 @@ function fmt(v: number | null | undefined): string {
   return a !== 0 && (a < 0.001 || a >= 1e6) ? v.toExponential(2) : String(Math.round(v * 1000) / 1000);
 }
 
+type Goal = "min" | "max" | "zero";
+const GOALS: Goal[] = ["min", "max", "zero"];
+const GOAL_LABEL: Record<Goal, string> = { min: "lower is better", max: "higher is better", zero: "closest to 0 is better" };
+const GOAL_ASK: Record<Goal, string> = { min: "Lower is better?", max: "Higher is better?", zero: "Closest to 0?" };
+
+/** Warnings of a Status item (`extra.warnings`): open issues in its lineage, made before a fix,
+ * needs a new check, not checked by a teammate. Shown as one chip; the full list is the tooltip. */
+function Warnings({ it, className }: { it: StatusItem; className?: string }) {
+  const warns = ((it.extra as { warnings?: unknown }).warnings ?? []) as unknown[];
+  const list = Array.isArray(warns) ? warns.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+  if (list.length === 0) return null;
+  const text = list.length === 1 ? list[0] : `${list[0]} (+${list.length - 1} more)`;
+  return (
+    <span className={clsx("inline-flex max-w-full items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-xs text-warn", className)} title={list.join("\n")}>
+      <AlertTriangle size={12} aria-hidden className="shrink-0" />
+      <span className="truncate">{text}</span>
+      <span className="sr-only">{list.length > 1 ? `Warnings: ${list.join(". ")}` : ""}</span>
+    </span>
+  );
+}
+
 function Models({ ctx, failed, onFailed, metric, onMetric }: { ctx: Ctx; failed: boolean; onFailed: (v: boolean) => void; metric?: string; onMetric: (m?: string) => void }) {
   const { st, canEdit, slug } = ctx;
   const m = st.models;
   const config = useStatusConfig(slug);
-  const goal = m.goal === "max" ? "max" : "min";
+  const goal: Goal = m.goal === "max" || m.goal === "zero" ? m.goal : "min";
   const pickMetric = (v: string) => {
     if (canEdit) {
       onMetric(undefined);
@@ -472,15 +493,16 @@ function Models({ ctx, failed, onFailed, metric, onMetric }: { ctx: Ctx; failed:
           <span>Best by</span>
           <Select aria-label="Metric for the best run" value={metric ?? m.metric ?? ""} onChange={(e) => pickMetric(e.target.value)} options={(m.metrics ?? []).map((k) => ({ value: k, label: k }))} wrapperClassName="w-48" className="h-7 text-xs" />
           <span className="inline-flex items-center gap-1">
-            {goal === "min" ? <ArrowDown size={12} aria-hidden /> : <ArrowUp size={12} aria-hidden />}
-            {goal === "min" ? "lower is better" : "higher is better"}
+            {goal === "min" ? <ArrowDown size={12} aria-hidden /> : goal === "max" ? <ArrowUp size={12} aria-hidden /> : <span aria-hidden>→0</span>}
+            {GOAL_LABEL[goal]}
             {m.goal_guessed && <span title="Guessed from the name of the metric">(guessed)</span>}
           </span>
-          {canEdit && (
-            <button type="button" className="text-accent hover:underline disabled:opacity-50" disabled={config.isPending} onClick={() => config.mutate({ goal: goal === "min" ? "max" : "min" })}>
-              {goal === "min" ? "Higher is better?" : "Lower is better?"}
-            </button>
-          )}
+          {canEdit &&
+            GOALS.filter((x) => x !== goal).map((x) => (
+              <button key={x} type="button" className="text-accent hover:underline disabled:opacity-50" disabled={config.isPending} onClick={() => config.mutate({ goal: x })}>
+                {GOAL_ASK[x]}
+              </button>
+            ))}
           {canEdit && m.metric_from_file && <span className="ml-auto">Saved in status.md</span>}
         </div>
       )}
@@ -495,6 +517,7 @@ function Models({ ctx, failed, onFailed, metric, onMetric }: { ctx: Ctx; failed:
               </Link>
               {it.status && <StatusBadge status={it.status} />}
               <span className="min-w-0 flex-1 truncate text-sm text-muted">{it.line}</span>
+              <Warnings it={it} />
               <ItemActions ctx={ctx} it={it} />
             </li>
           ))}
@@ -518,7 +541,7 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
   const [choose, setChoose] = useState(false);
   const config = useStatusConfig(ctx.slug);
   const metric = g.metric ?? "";
-  const arrow = g.goal === "max" ? "↑" : "↓";
+  const arrow = g.goal === "max" ? "↑" : g.goal === "zero" ? "→0" : "↓";
   const val = (row: "best" | "baseline") => g.metrics.find((x) => x.name === metric)?.[row];
   const c = g.counts ?? {};
   const counts = [c.running ? `${c.running} running` : "", c.failed ? `${c.failed} failed` : ""].filter(Boolean).join(", ");
@@ -576,6 +599,7 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
                       {it.title}
                     </Link>{" "}
                     <Badge tone={kind === "best" ? "ok" : "neutral"}>{label}</Badge> {kind === "best" && g.pinned && <Pin size={11} className="inline text-accent" aria-label="Picked by hand" />}
+                    <Warnings it={it} className="mt-1 flex w-fit" />
                   </td>
                   <td className="py-1.5 pr-3">{it.status && <StatusBadge status={it.status} />}</td>
                   <td className="py-1.5 pr-3 text-right font-medium text-fg tabular-nums">{fmt(val(kind))}</td>
@@ -685,6 +709,7 @@ function ResultTile({ ctx, it, wide }: { ctx: Ctx; it: StatusItem; wide?: boolea
         {it.line && <p className="mt-0.5 line-clamp-2 text-xs text-muted">{plainLine(it.line)}</p>}
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {it.status && <StatusBadge status={it.status} />}
+          <Warnings it={it} />
           {(e.evidence ?? []).slice(0, 3).map((x) => (
             <Link key={`${x.type}:${x.id}`} to={x.url} className="max-w-40 truncate rounded bg-subtle px-1.5 text-xs text-muted hover:text-fg" title={x.title}>
               {x.title}

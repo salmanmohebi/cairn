@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn.vault import context as vctx
@@ -553,8 +553,13 @@ def apply_entity(
     if not created and values.get("number") is None and getattr(row, "number", None) is not None:
         values.pop("number", None)  # a hand-made file without a number keeps the item's number
     old_number = None if created else getattr(row, "number", None)
+    if ser.entity_type == "finding" and engine._mode(db) == "ingest":
+        _guard_check(row, created, values, problems)
+    if ser.entity_type == "meeting" and not created and not values.get("raw"):
+        values.pop("raw", None)  # the file holds the notes only; the app keeps the pasted text
     with db.no_autoflush:  # the new number is checked below, before the row is flushed
         set_values(db, row, values, deferred, problems)
+        _fill_required(db, project, model, row, path, fm)
     if ser.options.get("numbered") and hasattr(row, "number"):
         num = getattr(row, "number", None)
         clash = None
@@ -614,6 +619,90 @@ def apply_entity(
     )
     db.flush()
     return row, problems, created
+
+
+_CHECK_KEYS = ("checked_by_user_id", "checked_at", "check_note")
+
+
+def _guard_check(row: Any, created: bool, values: dict[str, Any], problems: list) -> None:
+    """Decision D5: only a person other than the author marks a result as checked, in the app
+    (it records who and when, with a check note). A file edit cannot do it: the result keeps
+    its last status and Vault health says why. Who checked it and when cannot be changed in a
+    file either. (A rebuild from the files keeps the checks the files hold.)"""
+    old = None if created else row.status
+    if values.get("status") == "checked" and old != "checked":
+        keep = old or "draft"
+        values["status"] = keep
+        problems.append(
+            (
+                "status",
+                "status 'checked' needs a check in the app by a person other than the author "
+                f"(with a check note); the result stays '{keep}'",
+            )
+        )
+    for k in _CHECK_KEYS:
+        if created:
+            values.pop(k, None)
+        elif k in values and values[k] != getattr(row, k):
+            values[k] = getattr(row, k)
+
+
+_DATE_PREFIX = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+
+
+def _fill_required(
+    db: Session, project: Any, model: Any, row: Any, path: str, fm: dict[str, Any]
+) -> None:
+    """Defaults for keys a hand-made file may leave out (S.0.6: only `title` is needed): the slug
+    comes from the file name, a meeting's date from the date at the start of the file name (or
+    today). Without them the database refuses the row."""
+    if hasattr(row, "slug") and "slug" in model.__table__.c and not getattr(row, "slug", None):
+        from cairn.vault.fmt import slugify
+
+        base = slugify(vctx.stem(path), 60, "") or slugify(
+            str(getattr(row, "title", None) or getattr(row, "name", None) or ""), 60, "item"
+        )
+        slug, k = base, 2
+        while db.scalar(
+            select(model.id).where(
+                model.project_id == project.id, model.slug == slug, model.id != (row.id or "")
+            )
+        ):
+            slug, k = f"{base}-{k}", k + 1
+        row.slug = slug
+    if (
+        model.__tablename__ == "meetings"
+        and hasattr(row, "date")
+        and getattr(row, "date", None) is None
+    ):
+        from datetime import date as _date
+
+        m = _DATE_PREFIX.match(vctx.stem(path))
+        day = None
+        if m:
+            try:
+                day = _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                day = None
+        row.date = day or _date.today()
+
+
+def _friendly_error(exc: Exception) -> str:
+    """A short message for a file problem; database errors never show SQL to people."""
+    from sqlalchemy.exc import IntegrityError
+
+    if isinstance(exc, IntegrityError):
+        msg = str(getattr(exc, "orig", exc))
+        m = re.search(r"NOT NULL constraint failed: \w+\.(\w+)", msg)
+        if m:
+            return f"'{m.group(1)}' is missing — add a line '{m.group(1)}: ...' to the front matter"
+        m = re.search(r"UNIQUE constraint failed: [\w.]+\.(\w+)", msg)
+        if m:
+            return (
+                f"another item already uses this {m.group(1)}; change '{m.group(1)}:' in the file"
+            )
+        return "the file's values do not fit together (the database refused them)"
+    return str(exc)
 
 
 def _remember_bad_values(
@@ -998,18 +1087,53 @@ def _ingest_text(
                 # a renamed or moved file: other files name it by its old file name
                 _rewrite_inbound(db, project, result["type"], result["id"])
     except (ValueError, VaultParseError) as exc:
-        set_problem(db, project, path, f"This file could not be read: {exc}")
+        set_problem(db, project, path, f"This file could not be read: {_friendly_error(exc)}")
         return {"action": "problem", "path": path, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - never crash on a file
-        log.exception("vault: could not ingest %s", path)
-        set_problem(db, project, path, f"This file could not be read: {exc}")
-        return {"action": "problem", "path": path, "error": str(exc)}
+        from sqlalchemy.exc import IntegrityError
+
+        if isinstance(exc, IntegrityError):
+            log.warning("vault: could not ingest %s: %s", path, exc.orig)
+        else:
+            log.exception("vault: could not ingest %s", path)
+        msg = _friendly_error(exc)
+        set_problem(db, project, path, f"This file could not be read: {msg}")
+        return {"action": "problem", "path": path, "error": msg}
     problems = result.pop("problems", [])
+    if kind in ("entity", "free") and path.endswith(".md"):
+        problems = [*problems, *_same_name_problem(db, project, path)]
     if problems:
         set_problem(db, project, path, describe(problems, text))
     else:
         clear_problem(db, project, path)
     return result
+
+
+def _same_name(db: Session, project: Any, path: str) -> list[str]:
+    """Other note files of the project with the same file name (case-insensitive). Obsidian
+    resolves `[[name]]` by name, so two such files make links ambiguous (S.5.3)."""
+    pdir = engine.project_dir(project.slug)
+    vctx.ref_of_path(db, project.id, path)  # loads the names
+    c = vctx.ctx(db, project.id)
+    return [
+        p
+        for p in c.by_name.get(vctx.stem(path).lower(), [])
+        if p != path and p != engine.README and (pdir / p).exists()
+    ]
+
+
+def _same_name_problem(db: Session, project: Any, path: str) -> list[tuple[str | None, str]]:
+    same = _same_name(db, project, path)
+    if not same:
+        return []
+    name = vctx.stem(path)
+    return [
+        (
+            None,
+            f"another file has the same name '{name}' ({', '.join(same)}); in Obsidian "
+            f"the link [[{name}]] may open the wrong file — rename one of them",
+        )
+    ]
 
 
 def _apply_text(
@@ -1106,6 +1230,11 @@ def _apply_text(
             f'{what} "{title}" in the file {path}',
             payload,
         )
+        if ser.entity_type == "meeting" and not created:
+            from cairn.api.meetings import sync_done_items
+
+            # a box ticked in the file (`- [x] ...`) closes the task made from that line
+            sync_done_items(db, project, db.info.get("cairn_vault_actor"), row)
         # comments on this item may now have a file to live next to
         if db.scalar(
             select(Comment.id)
@@ -1190,7 +1319,10 @@ def _ingest_deleted(
         elif kind == "free":
             remove_entity(db, "file", path)
         elif kind == "comments":
-            pass  # comments stay in the DB; Cairn writes the file again on the next change
+            # files are the truth: a comments file removed by hand removes its comments
+            n = _delete_comments_of_file(db, project, path)
+            if n:
+                result["comments_deleted"] = n
         elif kind == "project":
             set_problem(db, project, path, "project.md was removed. Cairn will write it again.")
         db.delete(vf)
@@ -1200,11 +1332,47 @@ def _ingest_deleted(
     return result
 
 
+def _delete_comments_of_file(db: Session, project: Any, path: str) -> int:
+    """The comments file `path` was removed by hand: remove the comments it held (only when it
+    was the item's current comments file). Returns how many comments went away."""
+    from cairn.models import Comment
+
+    owner = _comments_owner(db, project, path, {})
+    if owner is None or owner[0] == "project":
+        return 0
+    pdir = engine.project_dir(project.slug)
+    current = engine.comments_path(db, project, owner)
+    if current != path and (pdir / current).exists():
+        return 0  # an old copy; the item's comments live in the other file
+    refs = engine.comment_refs(db, owner) if owner[0] != "file" else [owner]
+    cond = or_(*[and_(Comment.target_type == t, Comment.target_id == i) for t, i in refs])
+    before = db.scalar(
+        select(func.count()).select_from(Comment).where(Comment.project_id == project.id, cond)
+    )
+    if not before:
+        return 0
+    apply_comments(db, project, owner, {}, "", None)
+    index_children(db, project, owner)
+    _event(
+        db,
+        project,
+        "comment.deleted_in_file",
+        owner[0],
+        owner[1],
+        f"Deleted {before} comment{'s' if before != 1 else ''}: the file {path} was removed",
+        {"path": path},
+    )
+    return int(before)
+
+
 def _move_comments_file(db: Session, project: Any, pdir: Path, old: str, new: str) -> None:
     """The comments of an item live in `comments/<same path>.md`: when the item's file is
     renamed or moved, its comments file moves with it (else a rebuild could not tell whose
     comments they are, and the next comment would make a second file)."""
-    old_c, new_c = f"comments/{old}", f"comments/{new}"
+    new_c = engine.sidecar_path(new)
+    old_c = engine.sidecar_path(old)
+    if not (pdir / old_c).is_file():
+        old_c = engine.legacy_sidecar_path(old)
     src, dest = pdir / old_c, pdir / new_c
     if not src.is_file() or dest.exists():
         return
@@ -1288,11 +1456,12 @@ def _comments_owner(
     m = re.match(r"^_other/([a-z_]+)/(.+)\.md$", inner)
     if m:
         return m.group(1), m.group(2)
-    ref = vctx.ref_of_path(db, project.id, inner)
-    if ref and ref[0] and ref[1]:
-        return ref[0], ref[1]
-    if (engine.project_dir(project.slug) / inner).exists() and kind_of(inner)[0] == "free":
-        return "file", inner
+    for cand in engine.sidecar_targets(inner):
+        ref = vctx.ref_of_path(db, project.id, cand)
+        if ref and ref[0] and ref[1]:
+            return ref[0], ref[1]
+        if (engine.project_dir(project.slug) / cand).exists() and kind_of(cand)[0] == "free":
+            return "file", cand
     hit = vctx.parse_ref(db, project.id, fm.get("target")) if fm.get("target") else None
     if hit is None:
         # an old comments file left behind by a rename: its comments still know their item
@@ -2037,7 +2206,7 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
                 text = data.decode("utf-8")
                 efm, ebody = parse_file(text)
             except (UnicodeDecodeError, ValueError) as exc:
-                problems[path] = f"This file could not be read: {exc}"
+                problems[path] = f"This file could not be read: {_friendly_error(exc)}"
                 continue
             parsed[path] = (ser, efm, ebody, text)
         # Who keeps an id or a number that two files claim? The OLDER file (SPEC-V2 S.5.14):
@@ -2101,7 +2270,7 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
                 try:
                     apply_radar(db, project, (pdir / rpath).read_text("utf-8"))
                 except ValueError as exc:
-                    problems[rpath] = f"This file could not be read: {exc}"
+                    problems[rpath] = f"This file could not be read: {_friendly_error(exc)}"
                 break
         deferred: list = []
         seen: dict[Any, set[str]] = {}
@@ -2145,7 +2314,7 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
             except Exception as exc:  # noqa: BLE001 - one bad file never blocks the others
                 if not isinstance(exc, ValueError):
                     log.exception("vault: rebuild could not read %s", path)
-                problems[path] = f"This file could not be read: {exc}"
+                problems[path] = f"This file could not be read: {_friendly_error(exc)}"
                 continue
             seen.setdefault(ser.model, set()).add(row.id)
             entity_of[path] = (ser.entity_type, row.id)
@@ -2167,7 +2336,7 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
                 with db.begin_nested():
                     kept_comments |= apply_comments(db, project, owner, cfm, cbody, deferred)
             except Exception as exc:  # noqa: BLE001
-                problems[path] = f"This file could not be read: {exc}"
+                problems[path] = f"This file could not be read: {_friendly_error(exc)}"
         # 5. foreign keys between rows, now that every row exists
         for row, key, value, target in deferred:
             hit = db.get(target, value)
@@ -2632,7 +2801,12 @@ def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
                     else:
                         parse_file(text)
                 except (ValueError, VaultParseError) as exc:
-                    out.append({"path": path, "error": f"This file could not be read: {exc}"})
+                    out.append(
+                        {
+                            "path": path,
+                            "error": f"This file could not be read: {_friendly_error(exc)}",
+                        }
+                    )
                 finally:
                     db.info.pop("cairn_vault_current_path", None)
     finally:
@@ -2658,11 +2832,24 @@ def recheck_path(db: Session, project: Any, path: str) -> None:
             fm, body = parse_file(text)
             values = ser.from_file(db, project, fm, body)
             probs = list((values or {}).get("_problems") or [])
+            if ser.entity_type == "finding" and (values or {}).get("status") == "checked":
+                ref = vctx.ref_of_path(db, project.id, path)
+                row = db.get(ser.model, ref[1]) if ref and ref[1] else None
+                if row is not None and row.status != "checked":
+                    probs.append(
+                        (
+                            "status",
+                            "status 'checked' needs a check in the app by a person other "
+                            f"than the author (with a check note); the result stays '{row.status}'",
+                        )
+                    )
     except (ValueError, VaultParseError) as exc:
-        error = f"This file could not be read: {exc}"
+        error = f"This file could not be read: {_friendly_error(exc)}"
     finally:
         db.info.pop("cairn_vault_current_path", None)
         sp.rollback()
+    if not error:
+        probs += _same_name_problem(db, project, path)
     if error:
         set_problem(db, project, path, error)
     elif probs:
@@ -2737,6 +2924,13 @@ def needs_migration(pdir: Path) -> list[str]:
     steps = pdir / "steps"
     if steps.is_dir() and any(_old_step_file(pdir, p) for p in steps.rglob("*.md")):
         out.append("step files with an id in the name")
+    cdir = pdir / "comments"
+    if cdir.is_dir() and any(
+        not p.name.endswith(engine.SIDECAR_SUFFIX)
+        and not p.relative_to(cdir).as_posix().startswith("_other/")
+        for p in cdir.rglob("*.md")
+    ):
+        out.append("comment files with the same name as their item (now <name>.comments.md)")
     try:
         head = (pdir / "project.md").read_text("utf-8")
     except OSError:
@@ -2807,9 +3001,9 @@ def migrate_format(db: Session, project: Any) -> dict[str, Any]:
                 (pdir / old).rename(pdir / new)
             vf.path = new
             vctx.drop_cache(db)
-            for c_old in (f"comments/{old}",):
+            for c_old in (engine.sidecar_path(old), engine.legacy_sidecar_path(old)):
                 if (pdir / c_old).exists():
-                    c_new = f"comments/{new}"
+                    c_new = engine.sidecar_path(new)
                     (pdir / c_new).parent.mkdir(parents=True, exist_ok=True)
                     (pdir / c_old).rename(pdir / c_new)
                     cvf = db.scalar(

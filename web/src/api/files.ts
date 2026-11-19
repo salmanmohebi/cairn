@@ -41,6 +41,10 @@ export type VaultStatus = {
   problems: VaultProblem[];
   events: { ok?: boolean; count?: number; broken_at?: number | null };
   can_manage: boolean;
+  /** this person may press "Pull now" (owners and editors, when a remote is set) */
+  can_pull?: boolean;
+  /** the server pulls pushed changes from the remote every N minutes (null = no background pull) */
+  pull_every_minutes?: number | null;
 };
 export type RebuildReport = { project: string; entities: number; files: number; problems: { path: string; error: string }[]; events: Record<string, unknown> };
 /** path is null when the item has no file (yet) */

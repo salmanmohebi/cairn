@@ -66,6 +66,9 @@ section.lead h1 { font-size: 2.3em; border: 0; }
 section.lead h2 { border: 0; }
 section.lead p { color: var(--c-muted); font-size: 0.9em; }
 section.backup { --c-bg: #f3f1ec; }
+section.dense { font-size: 22px; padding: 48px 64px; }
+section.dense h2 { font-size: 1.3em; }
+section.dense table { font-size: 0.85em; }
 section.invert, section.dark {
   --c-bg: #1c1c1a; --c-fg: #ecebe8; --c-muted: #aaa59e; --c-accent: #5eead4; --c-line: #3a3833; --c-subtle: #262522;
 }
@@ -80,6 +83,12 @@ div.marpit > svg { display: block; width: 100%; height: auto; }
 }
 :host([data-dark]) div.marpit > svg > foreignObject > section.backup[data-theme="cairn"] { --c-bg: #232220; }
 img[data-cairn-blocked] { outline: 2px dashed #b45309; min-width: 120px; min-height: 60px; }
+@media print {
+  /* Marp's own print CSS makes each slide 100vw x 100vh (one slide = one page). Here a slide
+     fills its box instead: the print page sets the page size (one slide per page, or a handout
+     with two slides on an A4 page). Same specificity as Marp's rule, and this sheet comes later. */
+  div.marpit > svg[data-marpit-svg] { width: 100%; height: auto; }
+}
 `;
 
 let enginePromise: Promise<Engine> | null = null;

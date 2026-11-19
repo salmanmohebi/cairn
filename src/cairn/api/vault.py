@@ -4,7 +4,7 @@ Routes (prefix /api/projects):
   GET  /{slug}/vault/status      folder, git status, last commit, remote, files with problems
   PUT  /{slug}/vault/remote      set or clear the git remote (owners)
   POST /{slug}/vault/push        push the folder to its remote now (owners)
-  POST /{slug}/vault/pull        get changes from the remote and merge them (owners; no conflict
+  POST /{slug}/vault/pull        get changes from the remote and merge them (editors; no conflict
                                  markers: front matter per key, body conflicts on Vault health)
   POST /{slug}/vault/rebuild     rebuild the index of this project from its folder (owners)
   POST /{slug}/vault/export      write every file from the database again (owners)
@@ -16,6 +16,7 @@ Routes (prefix /api/projects):
 from __future__ import annotations
 
 import io
+import logging
 import re
 import zipfile
 from pathlib import Path
@@ -33,6 +34,8 @@ from cairn.events import record_event, verify_chain
 from cairn.permissions import project_role, require_project_role
 from cairn.vault import engine, gitops, reader
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(tags=["vault"])
 
 
@@ -46,6 +49,10 @@ class VaultStatus(BaseModel):
     problems: list[dict[str, Any]] = []
     events: dict[str, Any] = {}
     can_manage: bool = False
+    # owners and editors may press "Pull now" (final review); the server also pulls by itself
+    # every `pull_every_minutes` when a remote is set (None = no background pull)
+    can_pull: bool = False
+    pull_every_minutes: float | None = None
 
 
 @router.get("/{slug}/vault/status", response_model=VaultStatus)
@@ -94,6 +101,10 @@ def vault_status(
         else [],
         events=chain,
         can_manage=role == "owner",
+        can_pull=role in ("owner", "editor") and bool(project.vault_remote),
+        pull_every_minutes=float(engine.get_settings().vault_pull_minutes)
+        if project.vault_remote and engine.pull_enabled(engine.get_settings())
+        else None,
     )
 
 
@@ -274,29 +285,57 @@ class PullOut(BaseModel):
 def pull(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> PullOut:
-    project = require_project_role(db, slug, actor, "owner", section="project")
+    """Get the changes from the git remote now. Editors may do it too: it only brings in what
+    the team pushed (hand edits in Obsidian), and it never overwrites text (S.5.14)."""
+    project = require_project_role(db, slug, actor, "editor", section="project")
     if not project.vault_remote:
         raise HTTPException(400, "Set a git remote first.")
     if not gitops.enabled():
         raise HTTPException(409, "git is not available on this server.")
-    remote = project.vault_remote
-    if not remote_allowed(remote):
+    if not remote_allowed(project.vault_remote):
         raise HTTPException(400, "This remote is not allowed on this server. Use an https URL.")
-    token = None
-    if gitops.token_host_ok(remote):
-        try:
-            from cairn.github import token_for_user
-
-            token = token_for_user(db, actor.user_id)
-        except Exception:  # noqa: BLE001 - no token: try without one
-            token = None
-    pdir = engine.project_dir(project.slug)
-    gitops.flush(pdir)
+    token = _token_for(db, project, actor.user_id)
     try:
-        with _released(db):
-            res = gitops.pull(pdir, remote, token)
+        return pull_project(db, project, actor, token)
     except gitops.GitError as exc:
         raise HTTPException(502, f"Pull failed: {exc}") from exc
+
+
+def _token_for(db: Session, project: Any, user_id: str | None) -> str | None:
+    """A GitHub token for the remote: the person's own, else the token of an owner of the
+    project (the background pull runs without a person)."""
+    if not gitops.token_host_ok(project.vault_remote or ""):
+        return None
+    from cairn.github import token_for_user
+    from cairn.models import Membership
+
+    ids = [user_id] if user_id else []
+    ids += list(
+        db.scalars(
+            select(Membership.user_id).where(
+                Membership.project_id == project.id, Membership.role == "owner"
+            )
+        )
+    )
+    for uid in ids:
+        try:
+            token = token_for_user(db, uid)
+        except Exception:  # noqa: BLE001 - no token: try the next person, then none
+            token = None
+        if token:
+            return token
+    return None
+
+
+def pull_project(db: Session, project: Any, actor: Actor | None, token: str | None) -> PullOut:
+    """Fetch the remote, merge (git merge-tree, no conflict markers) and read the changed files.
+    Used by "Pull now" and by the background pull (CAIRN_VAULT_PULL_MINUTES). Raises
+    gitops.GitError when git fails. Commits the database."""
+    remote = project.vault_remote
+    pdir = engine.project_dir(project.slug)
+    gitops.flush(pdir)
+    with _released(db):
+        res = gitops.pull(pdir, remote, token)
     report = reader.reconcile_project(db, project) if res.changed else {"changed": 0}
     for path in res.conflicts:
         reader.set_problem(
@@ -316,7 +355,7 @@ def pull(
             "project",
             project.id,
             f"Got {len(res.changed)} changed files from the git remote",
-            {"status": res.status, "conflicts": res.conflicts},
+            {"status": res.status, "conflicts": res.conflicts, "auto": actor is None},
         )
     db.commit()
     text = {
@@ -334,6 +373,41 @@ def pull(
         conflicts=res.conflicts,
         message=text,
     )
+
+
+def pull_all() -> list[dict[str, Any]]:
+    """The background pull: every project with a git remote gets the team's pushed changes.
+    A project that fails is skipped (its error is logged) and tried again next time."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+
+    out: list[dict[str, Any]] = []
+    if not gitops.enabled():
+        return out
+    with session_scope() as db:
+        ids = list(
+            db.scalars(
+                select(Project.id).where(
+                    Project.vault_remote.is_not(None), Project.archived_at.is_(None)
+                )
+            )
+        )
+    for pid in ids:
+        try:
+            with session_scope(write=True) as db:
+                project = db.get(Project, pid)
+                if project is None or not project.vault_remote:
+                    continue
+                if not remote_allowed(project.vault_remote):
+                    continue
+                pdir = engine.project_dir(project.slug)
+                if not (pdir / ".git").exists() or gitops.busy(pdir) is not None:
+                    continue
+                res = pull_project(db, project, None, _token_for(db, project, None))
+                out.append({"project": project.slug, "status": res.status, "changed": res.changed})
+        except Exception:  # noqa: BLE001 - one project never stops the others
+            log.exception("vault: background pull failed for %s", pid)
+    return out
 
 
 def _released(db: Session):

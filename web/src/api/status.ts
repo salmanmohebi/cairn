@@ -44,7 +44,7 @@ export type ModelGroup = {
   runs: number;
   /** the metric of this group (the chosen one, or the group's own) */
   metric?: string | null;
-  goal?: "min" | "max" | string;
+  goal?: "min" | "max" | "zero" | string;
   /** best vs baseline on the metric, in % */
   delta_pct?: number | null;
   better?: boolean | null;
@@ -186,7 +186,7 @@ export function useStatusText(slug: string) {
   return useMutation(statusWrite<{ section: "summary" | StatusSectionKey; text: string }>(qc, slug, (body) => api.put<ProjectStatus>(`/projects/${slug}/status/text`, body)));
 }
 
-export type StatusConfig = { metric?: string; goal?: "min" | "max" | ""; section?: StatusSectionKey; auto_fill?: boolean; group?: string; baseline?: string; best?: string };
+export type StatusConfig = { metric?: string; goal?: "min" | "max" | "zero" | ""; section?: StatusSectionKey; auto_fill?: boolean; group?: string; baseline?: string; best?: string };
 
 /** Status settings in status.md: metric and direction, baseline/best per group, `auto: fill`. */
 export function useStatusConfig(slug: string) {

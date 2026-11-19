@@ -52,7 +52,7 @@ def test_parse_minutes():
     decisions = [i for i in p.items if i.type == "decision"]
     assert [d.title for d in decisions] == ["We use the 2 km grid", "Keep the hourly input"]
     assert [(t.title, t.owner_guess) for t in tasks] == [
-        ("Rerun the baseline by 2026-11-10", "Ana"),
+        ("Rerun the baseline", "Ana"),  # the date is in due_date (final review)
         ("Check the snow mask", "Ben"),
         ("Fix the loader", "Chen"),
         ("Send the slides", None),

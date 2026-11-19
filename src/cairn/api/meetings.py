@@ -315,6 +315,10 @@ def parse_action_line(line: str, known: list[str] | None = None) -> ParsedItem |
             due = dt.date.fromisoformat(m.group(1))
         except ValueError:
             due = None
+        if due is not None:
+            # the date is in `due_date`; the title is the work ("Ask the provider")
+            rest = (rest[: m.start()] + rest[m.end() :]).strip()
+            rest = re.sub(r"\s*\(\s*\)", "", rest)
     title = _clean_title(rest)
     if not title:
         return None
@@ -650,17 +654,54 @@ def _member_handles(db: Session, project_id: str, members: list[User]) -> dict[s
     return out
 
 
-def extract_meeting(
-    db: Session, project: Project, actor: Actor | None, m: Meeting, *, dry_run: bool = False
-) -> ExtractOut:
-    """Turn action items into tasks and "Decision:" lines into decisions (no duplicates)."""
+def task_key(title: str | None) -> str:
+    """How an action item line and its task are matched: the title without a due date phrase,
+    in lower case ("Ask the provider by 2026-11-24" = "ask the provider")."""
+    text = _DUE.sub("", title or "")
+    return " ".join(text.split()).strip(" -–—:;,").lower()
+
+
+def _parsed_items(db: Session, project: Project, m: Meeting) -> tuple[ParsedMinutes, list, dict]:
     members = _members(db, project.id)
     handles = _member_handles(db, project.id, members)
     known = [u.name for u in members] + list(m.attendees or []) + list(handles)
     text = m.notes if (m.notes or "").strip() else m.raw
-    parsed = parse_minutes(text or "", known)
+    return parse_minutes(text or "", known), members, handles
+
+
+def sync_done_items(db: Session, project: Project, actor: Actor | None, m: Meeting) -> list[str]:
+    """Action items ticked in the notes (`- [x] ...`) close their tasks: the meeting notes and
+    the task list say the same. A box that is not ticked never reopens a task (people close
+    tasks in the app too). Returns the ids of the tasks it closed."""
+    from cairn.api.tasks import update_task
+    from cairn.schemas.tasks import TaskPatch
+
+    parsed, _members_, _handles = _parsed_items(db, project, m)
+    done = {task_key(it.title) for it in parsed.items if it.type == "task" and it.done}
+    if not done:
+        return []
+    closed: list[str] = []
+    for t in db.scalars(
+        select(Task).where(
+            Task.project_id == project.id, Task.source_meeting_id == m.id, Task.status != "done"
+        )
+    ):
+        if task_key(t.title) in done:
+            update_task(db, project, actor, t, TaskPatch(status="done"))  # type: ignore[arg-type]
+            closed.append(t.id)
+    return closed
+
+
+def extract_meeting(
+    db: Session, project: Project, actor: Actor | None, m: Meeting, *, dry_run: bool = False
+) -> ExtractOut:
+    """Turn action items into tasks and "Decision:" lines into decisions (no duplicates). Ticked
+    action items close the tasks made from them earlier."""
+    parsed, members, handles = _parsed_items(db, project, m)
+    if not dry_run:
+        sync_done_items(db, project, actor, m)
     existing_tasks = {
-        t.lower() for t in db.scalars(select(Task.title).where(Task.source_meeting_id == m.id))
+        task_key(t) for t in db.scalars(select(Task.title).where(Task.source_meeting_id == m.id))
     }
     existing_decisions = {
         t.lower()
@@ -673,8 +714,10 @@ def extract_meeting(
     mtitle = _meeting_title(m)
     for it in parsed.items:
         key = (it.type, it.title.lower())
-        exists = key in seen or it.title.lower() in (
-            existing_tasks if it.type == "task" else existing_decisions
+        exists = key in seen or (
+            task_key(it.title) in existing_tasks
+            if it.type == "task"
+            else it.title.lower() in existing_decisions
         )
         seen.add(key)
         member = match_member(it.owner_guess, members) if it.type == "task" else None
@@ -722,6 +765,13 @@ def extract_meeting(
     return ExtractOut(dry_run=dry_run, items=items, created=created, skipped=skipped)
 
 
+def meeting_link(db: Session, project: Project, m: Meeting, label: str) -> str:
+    """`[[<meeting file name>|<label>]]` (SPEC-V2 S.5.3, D12): also works in Obsidian."""
+    from cairn.vault import engine
+
+    return engine.body_link(db, project, "meeting", m, label)
+
+
 def _create_task(
     db: Session,
     project: Project,
@@ -735,7 +785,7 @@ def _create_task(
     pos = db.scalar(
         select(func.max(Task.position)).where(Task.project_id == project.id, Task.status == status)
     )
-    lines = [f"From the meeting [[meeting:{m.id}|{mtitle}]] on {m.date.isoformat()}."]
+    lines = [f"From the meeting {meeting_link(db, project, m, mtitle)} on {m.date.isoformat()}."]
     if it.owner_guess:
         lines.append(f"Owner named in the notes: **{it.owner_guess}**")
     lines.append(f"> {it.line}")
@@ -792,7 +842,10 @@ def _create_decision(
         project_id=project.id,
         number=next_number(db, Decision, project.id),
         title=it.title,
-        context=f"Decided in the meeting [[meeting:{m.id}|{mtitle}]] on {m.date.isoformat()}.",
+        context=(
+            f"Decided in the meeting {meeting_link(db, project, m, mtitle)} on "
+            f"{m.date.isoformat()}."
+        ),
         decision=it.text or it.title,
         alternatives="",
         status="accepted",
@@ -979,6 +1032,10 @@ def update_meeting(
         payload.update(
             sync_mentions(db, project.id, actor, Ref("meeting", m.id), m.notes).as_payload()
         )
+    if "notes" in changed or "raw" in changed:
+        closed = sync_done_items(db, project, actor, m)
+        if closed:
+            payload["closed_tasks"] = closed
     record_event(
         db,
         project.id,

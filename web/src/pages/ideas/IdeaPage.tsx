@@ -2,7 +2,7 @@
  *  tags, sub-ideas, "Test this idea", linked evidence and discussion (module I). */
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
-import { ArrowRight, Ellipsis, FlaskConical, GitBranch, Link2, Pencil, Plus, Search, StickyNote, Trash, Unlink } from "lucide-react";
+import { ArrowRight, FlaskConical, GitBranch, Link2, Pencil, Plus, Search, StickyNote, Trash, Unlink } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError, errorMessage } from "@/api/client";
@@ -37,7 +37,6 @@ import {
   DocumentView,
   Markdown,
   MentionTextarea,
-  Menu,
   Modal,
   PageSpinner,
   Select,
@@ -127,22 +126,18 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
             <Button variant="primary" icon={<FlaskConical size={15} />} onClick={() => setTesting(true)}>
               Test this idea
             </Button>
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                  <Ellipsis size={16} />
-                </span>
-              }
-              items={[
-                { label: "Edit the idea", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
-                { label: "Add a sub-idea", icon: <GitBranch size={14} />, onClick: () => setSubIdea(true) },
-                { divider: true },
-                { label: "Delete idea", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
-              ]}
-            />
           </>
         )
+      }
+      moreItems={
+        canWrite
+          ? [
+              { label: "Edit the idea", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+              { label: "Add a sub-idea", icon: <GitBranch size={14} />, onClick: () => setSubIdea(true) },
+              { divider: true },
+              { label: "Delete idea", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+            ]
+          : undefined
       }
       side={<IdeaProps slug={slug} idea={idea} canWrite={canWrite} onSave={save} saving={update.isPending} />}
     >
@@ -190,7 +185,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
         </div>
       )}
 
-      <EvidenceSection slug={slug} idea={idea} canWrite={canWrite} onTest={() => setTesting(true)} />
+      <EvidenceSection slug={slug} idea={idea} canWrite={canWrite} />
       <SubIdeas slug={slug} idea={idea} canWrite={canWrite} onAdd={() => setSubIdea(true)} />
       {idea.source_notes.length > 0 && <SourceNotes slug={slug} idea={idea} />}
 
@@ -327,7 +322,7 @@ function IdeaProps({ slug, idea, canWrite, onSave, saving }: { slug: string; ide
 
 const EVIDENCE_TYPES: EntityType[] = ["run", "finding", "paper", "task", "step", "dataset", "decision", "doc", "thread", "idea", "issue"];
 
-function EvidenceSection({ slug, idea, canWrite, onTest }: { slug: string; idea: IdeaDetail; canWrite: boolean; onTest: () => void }) {
+function EvidenceSection({ slug, idea, canWrite }: { slug: string; idea: IdeaDetail; canWrite: boolean }) {
   const [adding, setAdding] = useState(false);
   const remove = useRemoveLink(slug);
   const update = useUpdateIdea(slug, String(idea.number));
@@ -342,11 +337,9 @@ function EvidenceSection({ slug, idea, canWrite, onTest }: { slug: string; idea:
         <h2 className="text-sm font-semibold text-fg">Tests and evidence</h2>
         {canWrite && (
           <div className="flex gap-2">
+            {/* "Test this idea" is the main button in the page header (no duplicate here) */}
             <Button size="sm" icon={<Link2 size={13} />} onClick={() => setAdding(true)}>
               Link evidence
-            </Button>
-            <Button size="sm" icon={<FlaskConical size={13} />} onClick={onTest}>
-              Test this idea
             </Button>
           </div>
         )}

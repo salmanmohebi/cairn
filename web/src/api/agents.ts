@@ -91,7 +91,16 @@ export type ConnectInfo = {
   project: ProjectAgentRules | null;
 };
 
-export type AgentInput = { name: string; kind: AgentKind; description?: string; create_token?: boolean };
+export type AgentInput = {
+  name: string;
+  kind: AgentKind;
+  description?: string;
+  create_token?: boolean;
+  /** limits of the first token: only these projects (null = all my projects) */
+  projects?: string[] | null;
+  /** the first token stops working after this many days (null = never) */
+  expires_in_days?: number | null;
+};
 export type TokenInput = { name: string; agent_id?: string | null; scopes: Scope[]; projects?: string[] | null; expires_at?: string | null };
 
 // ---------------------------------------------------------------- query keys

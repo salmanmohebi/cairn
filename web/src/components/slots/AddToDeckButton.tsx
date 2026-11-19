@@ -1,5 +1,5 @@
 import { Pin, PinOff, Presentation } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useAttachments, useCanWrite } from "@/api/core";
 import { PIN_TYPES, SLIDE_TYPES, useAddSlide, useDecks, useMakeDeck, usePin, useStatus, type ProjectStatus, type StatusItem } from "@/api/status";
@@ -9,6 +9,7 @@ import { Input } from "../Input";
 import { Modal } from "../Modal";
 import { Select } from "../Select";
 import { Spinner } from "../Spinner";
+import type { MenuItem } from "../Menu";
 import type { EntitySlotProps } from "./types";
 
 const NEW = "__new__";
@@ -47,6 +48,20 @@ export function AddToDeckButton({ projectSlug, targetType, targetId }: EntitySlo
       {open && <AddToDeckModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} />}
     </>
   );
+}
+
+/**
+ * The same action as a "…" menu item (PLAN B5: the entity header keeps one primary action; the
+ * rest go into "…"). `item` is null when you cannot use it here; render `modal` somewhere.
+ */
+export function useAddToDeckAction({ projectSlug, targetType, targetId }: EntitySlotProps): { item: MenuItem | null; modal: ReactNode } {
+  const canWrite = useCanWrite(projectSlug);
+  const [open, setOpen] = useState(false);
+  if (!canWrite || !(SLIDE_TYPES.has(targetType) || targetType === "attachment")) return { item: null, modal: null };
+  return {
+    item: { label: "Add to presentation", icon: <Presentation size={14} />, onClick: () => setOpen(true) },
+    modal: open ? <AddToDeckModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} /> : null,
+  };
 }
 
 function AddToDeckModal({ projectSlug, targetType, targetId, onClose }: EntitySlotProps & { onClose: () => void }) {

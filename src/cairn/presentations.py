@@ -81,6 +81,7 @@ from cairn.status import (
     first_line,
     flat_metrics,
     fmt_num,
+    goal_arrow,
     resolve_ref,
     save_file,
 )
@@ -107,6 +108,18 @@ SLIDE_TYPES = (
 NEXT_STEPS_ON_A_SLIDE = 5
 RESULT_SLIDES = 6
 MODEL_GROUP_SLIDES = 3
+EVIDENCE_ON_A_SLIDE = 4  # names on a result slide, then "and N more"
+GROUP_METRIC_ROWS = 6  # metric rows on a group slide
+RUNS_PER_BACKUP_SLIDE = 9  # rows of the "Backup: all runs" table per slide
+BACKUP_RUN_SLIDES = 3
+# Generated slides with tables use the `dense` class (smaller text, so long run names fit).
+# The deck's `style:` defines it too, so it also works in Marp CLI and older themes.
+DENSE = "<!-- _class: dense -->"
+DENSE_STYLE = (
+    "section.dense { font-size: 22px; padding: 48px 64px; } "
+    "section.dense h2 { font-size: 1.3em; } "
+    "section.dense table { font-size: 0.85em; }"
+)
 
 # --------------------------------------------------------------------------- schemas
 
@@ -347,6 +360,8 @@ class _Gen:
             return self.item(key.removeprefix("item:"))
         if key.startswith("group:"):
             return self.group(key.removeprefix("group:"))
+        if key.startswith("metrics:") and key.removeprefix("metrics:").isdigit():
+            return self.b_metrics(int(key.removeprefix("metrics:")))
         fn = getattr(self, f"b_{key}", None)
         return fn() if fn is not None else None
 
@@ -362,16 +377,27 @@ class _Gen:
         ]:
             bv = next((x["best"] for x in g.metrics if x["name"] == g.metric), None)
             av = next((x["baseline"] for x in g.metrics if x["name"] == g.metric), None)
-            arrow = "↓" if g.goal == "min" else "↑"
+            arrow = goal_arrow(g.goal)
             lines.append(
                 f"- **{g.best.title if g.best else ''}**: {g.metric} {arrow} {fmt_num(bv)} vs "
                 f"{fmt_num(av)} for {g.baseline.title if g.baseline else 'the baseline'} "
-                f"({g.delta_pct:+g} %)"
+                f"({g.delta_pct:+g} %)" + _warn_suffix(g.best)
             )
-        n_res = len([i for i in st.results.items if i.status in ("checked", "published")])
-        n_res += st.results.more if not st.results.pinned else 0
+        shown = [i for i in st.results.items if i.status in ("checked", "published")]
+        n_res = len(shown) + (st.results.more if not st.results.pinned else 0)
+        n_ok = len([i for i in shown if (i.extra or {}).get("checked")])
         if n_res:
-            lines.append(f"- {n_res} checked result{'s' if n_res != 1 else ''}")
+            line = f"- {n_res} result{'s' if n_res != 1 else ''} shared"
+            if n_ok == n_res:
+                line = f"- {n_res} checked result{'s' if n_res != 1 else ''}"
+            elif n_ok:
+                line += f", {n_ok} checked by a teammate"
+            else:
+                line += ", none checked by a teammate yet"
+            n_warn = len([i for i in shown if (i.extra or {}).get("warnings")])
+            if n_warn:
+                line += f" (⚠ {n_warn} with a caveat)"
+            lines.append(line)
         n_data = len(st.data.items) + (st.data.more if not st.data.pinned else 0)
         if n_data:
             lines.append(f"- {n_data} dataset{'s' if n_data != 1 else ''} in use")
@@ -420,35 +446,58 @@ class _Gen:
             return None
         m = st.models.metric or "metric"
         rows = [f"| Group | Best run | {m} | Baseline | {m} |", "|---|---|---|---|---|"]
+        warn: list[str] = []
         for g in groups[:8]:
             best = next((x["best"] for x in g.metrics if x["name"] == m), None)
             base = next((x["baseline"] for x in g.metrics if x["name"] == m), None)
+            flag = " ⚠" if g.best is not None and (g.best.extra or {}).get("warnings") else ""
             rows.append(
-                f"| {g.group} | {g.best.title if g.best else ''} | "
-                f"{'' if best is None else f'{best:g}'} | "
-                f"{g.baseline.title if g.baseline else ''} | "
-                f"{'' if base is None else f'{base:g}'} |"
+                f"| {_cell(g.group)} | {_cell(g.best.title if g.best else '')}{flag} | "
+                f"{'' if best is None else fmt_num(best)} | "
+                f"{_cell(g.baseline.title if g.baseline else '')} | "
+                f"{'' if base is None else fmt_num(base)} |"
             )
+            if flag and g.best is not None:
+                warn.append(f"⚠ {g.best.title}: {(g.best.extra or {})['warnings'][0]}")
+        if warn:
+            rows += [
+                "",
+                *(w + "  " for w in warn[:2]),
+                *([] if len(warn) <= 2 else [f"⚠ and {len(warn) - 2} more"]),
+            ]
+            rows[-1] = rows[-1].rstrip()
         return "\n".join(rows)
 
     def group(self, gslug: str) -> str | None:
         g = next((g for g in self.st.models.groups if slugify(g.group, 60, "group") == gslug), None)
         if g is None or g.best is None:
             return None
-        arrow = "↓" if g.goal == "min" else "↑"
+        arrow = goal_arrow(g.goal)
         base = g.baseline.title if g.baseline else "Baseline"
         rows = [f"| Metric | {_cell(g.best.title)} | {_cell(base)} | Change |", "|---|---|---|---|"]
-        for x in g.metrics:
+        metrics = sorted(g.metrics, key=lambda x: x["name"] != g.metric)[:GROUP_METRIC_ROWS]
+        for x in metrics:
             d = None
             if x["best"] is not None and x["baseline"] not in (None, 0):
                 d = round((x["best"] - x["baseline"]) / abs(x["baseline"]) * 100, 1)
+            if x["name"] == g.metric:
+                d = g.delta_pct if g.delta_pct is not None else d
             name = f"**{x['name']}** {arrow}" if x["name"] == g.metric else x["name"]
             rows.append(
-                f"| {name} | {fmt_num(x['best'])} | {fmt_num(x['baseline'])} | {'' if d is None else f'{d:+g} %'} |"
+                f"| {_cell(name)} | {fmt_num(x['best'])} | {fmt_num(x['baseline'])} | {'' if d is None else f'{d:+g} %'} |"
             )
         c = g.counts
         extra = ", ".join(f"{c[k]} {k}" for k in ("running", "failed") if c.get(k))
-        tail = f"\n\n{g.runs} runs in this group" + (f" ({extra})" if extra else "") + "."
+        hidden = len(g.metrics) - len(metrics)
+        more = (
+            f" {hidden} more metric{'s' if hidden != 1 else ''} on the run page."
+            if hidden > 0
+            else ""
+        )
+        tail = f"\n\n{g.runs} runs in this group" + (f" ({extra})" if extra else "") + "." + more
+        warns = (g.best.extra or {}).get("warnings") or []
+        if warns:
+            tail += "\n\n" + "  \n".join(f"⚠ {w}" for w in warns[:2])
         return "\n".join(rows) + tail
 
     def b_decisions(self) -> str | None:
@@ -476,8 +525,42 @@ class _Gen:
 
         return "\n".join([line(i) for i in items] + tail)
 
-    def b_metrics(self) -> str | None:
-        """Backup slide: the done runs of the groups on the status, with their main metric."""
+    def b_metrics(self, page: int = 1) -> str | None:
+        """Backup slides: the done runs of the groups on the status, with their main metric,
+        RUNS_PER_BACKUP_SLIDE rows per slide (`metrics`, `metrics:2`, ...)."""
+        runs, cols = self._backup_runs()
+        if not runs or not cols:
+            return None
+        per = RUNS_PER_BACKUP_SLIDE
+        chunk = runs[(page - 1) * per : page * per]
+        if not chunk:
+            return None
+        rows = ["| Run | Group | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
+        for r in chunk:
+            fm = flat_metrics(r)
+            rows.append(
+                f"| {_cell(r.name)} | {_cell(r.group)} | "
+                + " | ".join(fmt_num(fm.get(c)) for c in cols)
+                + " |"
+            )
+        last_page = min(BACKUP_RUN_SLIDES, -(-len(runs) // per))
+        if page == last_page and len(runs) > page * per:
+            rows += ["", f"… and {len(runs) - page * per} more runs on the Runs page."]
+        return "\n".join(rows)
+
+    def metric_pages(self) -> int:
+        runs, cols = self._backup_runs()
+        if not runs or not cols:
+            return 0
+        return min(BACKUP_RUN_SLIDES, -(-len(runs) // RUNS_PER_BACKUP_SLIDE))
+
+    def _backup_runs(self) -> tuple[list[Run], list[str]]:
+        if getattr(self, "_runs_cache", None) is not None:
+            return self._runs_cache  # type: ignore[has-type]
+        self._runs_cache = self._backup_runs_now()
+        return self._runs_cache
+
+    def _backup_runs_now(self) -> tuple[list[Run], list[str]]:
         st = self.st
         vis = visibility_for(self.db, self.project, self.actor)
         names = {g.group for g in st.models.groups}
@@ -491,24 +574,13 @@ class _Gen:
         runs.sort(key=lambda r: ((r.group or "").lower(), r.name.lower()))
         m = st.models.metric
         if not runs or not m:
-            return None
+            return [], []
         others: list[str] = []
         for r in runs:
             for k in flat_metrics(r):
                 if k != m and k not in others:
                     others.append(k)
-        cols = [m, *others[:2]]
-        rows = ["| Run | Group | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
-        for r in runs[:14]:
-            fm = flat_metrics(r)
-            rows.append(
-                f"| {_cell(r.name)} | {_cell(r.group)} | "
-                + " | ".join(fmt_num(fm.get(c)) for c in cols)
-                + " |"
-            )
-        if len(runs) > 14:
-            rows.append(f"| … {len(runs) - 14} more | | " + " | ".join("" for _ in cols) + " |")
-        return "\n".join(rows)
+        return runs, [m, *others[:2]]
 
     def b_issues(self) -> str | None:
         """Backup slide: open issues that affect the data in use."""
@@ -587,9 +659,13 @@ def item_slide(
             infos = entities.resolve_many(db, project, refs)
             names = [infos[r].title for r in refs if r in infos and vis.allows(*r)]
             if names:
-                lines += ["Evidence: " + ", ".join(names), ""]
+                shown = names[:EVIDENCE_ON_A_SLIDE]
+                more = len(names) - len(shown)
+                tail = f" and {more} more" if more > 0 else ""
+                lines += ["Evidence: " + ", ".join(shown) + tail, ""]
         if fig and fig.get("caption"):
             lines += [f"*Figure: {fig['caption']}*", ""]
+        lines += caveats(db, project, vis, t, row)
     elif t == "run":
         m = flat_metrics(row)
         if m:
@@ -600,6 +676,7 @@ def item_slide(
             lines += [first_line(row.intent, 300), ""]
         if fig:
             lines += [f"![bg right:42% fit]({fig.get('file') or fig['url']})", ""]
+        lines += caveats(db, project, vis, t, row)
     elif t == "attachment":
         if not row.content_type.startswith("image/"):
             raise HTTPException(422, "Only images can become a slide.")
@@ -619,6 +696,49 @@ def item_slide(
         if fig:
             lines += [f"![bg right:42% fit]({fig.get('file') or fig['url']})", ""]
     return f"{t}:{row.id}", title, "\n".join(lines).strip("\n")
+
+
+def _warn_suffix(item: Any) -> str:
+    warns = ((item.extra or {}).get("warnings") or []) if item is not None else []
+    return f" ⚠ {warns[0]}" if warns else ""
+
+
+def caveats(db: Session, project: Project, vis: Any, t: str, row: Any) -> list[str]:
+    """Warning lines for a run or result slide: open issues on its data or evidence, a fix made
+    after it was made, a check to do again, a published result nobody else checked."""
+    from cairn.api.findings import needs_recheck
+    from cairn.api.steps import fixed_issues, known_issues
+    from cairn.links import Ref
+
+    ref = Ref(t, row.id)
+    out: list[str] = []
+
+    def names(hits: list[Any]) -> list[str]:
+        return [
+            f"#{h.issue.number}" if h.issue.number else h.issue.title
+            for h in hits
+            if vis.allows("issue", h.issue.id)
+        ]
+
+    opened = names(known_issues(db, project, [ref]).get(ref, []))
+    if opened:
+        n = len(opened)
+        out.append(
+            f"⚠ {n} open issue{'s' if n != 1 else ''} may affect this ({', '.join(opened[:3])})"
+        )
+    fixed = names(fixed_issues(db, project, [ref]).get(ref, []))
+    if fixed:
+        out.append(f"⚠ Made before a fix ({', '.join(fixed[:3])}); may need a re-run")
+    if t == "finding":
+        if row.checked_at is not None and row.id in needs_recheck(db, project, [row]):
+            out.append("⚠ Needs a new check: an issue changed after the check")
+        if row.status == "published" and row.checked_at is None:
+            out.append("⚠ Not checked by a teammate yet")
+        elif row.status == "draft":
+            out.append("⚠ Draft: not shared as a result yet")
+    if not out:
+        return []
+    return ["  \n".join(out), ""]
 
 
 def slide_for(
@@ -673,6 +793,7 @@ def _front_matter(
         'size: "16:9"',
         "math: katex",
         f"footer: {json.dumps(project.name, ensure_ascii=False)}",
+        f"style: {json.dumps(DENSE_STYLE)}",
     ]
     if sources:
         lines.append(
@@ -726,23 +847,28 @@ def make_deck(
         gen = _Gen(db, project, actor)
         st = gen.st
 
-        def section(heading: str, key: str) -> None:
+        def section(heading: str, key: str, dense: bool = False) -> None:
             body = gen.block(key)
             if body is not None:
-                slides.append(f"## {heading}\n\n{data_block(key, body)}\n")
+                cls = f"{DENSE}\n\n" if dense else ""
+                slides.append(f"{cls}## {heading}\n\n{data_block(key, body)}\n")
 
         section("Goal", "goal")
         section("TL;DR", "tldr")
-        section("Data now", "data")
-        section("Models", "models")
+        section("Data now", "data", dense=len(st.data.items) > 4)
+        section("Models", "models", dense=True)
         for g in [g for g in st.models.groups if g.best is not None and g.baseline is not None][
             :MODEL_GROUP_SLIDES
         ]:
             key = f"group:{slugify(g.group, 60, 'group')}"
             body = gen.block(key)
             if body is not None and g.best is not None:
+                head = f"{g.group}: {g.best.title} vs the baseline"
+                if len(head) > 48:  # one line on the slide; the table names the run
+                    head = f"{g.group}: best run vs the baseline"
                 slides.append(
-                    f"[//]: # (cairn:ref run:{g.best.id})\n\n## {g.group}: {g.best.title} vs the baseline\n\n{data_block(key, body)}\n"
+                    f"[//]: # (cairn:ref run:{g.best.id})\n\n{DENSE}\n\n"
+                    f"## {head}\n\n{data_block(key, body)}\n"
                 )
         for r in st.results.items[:RESULT_SLIDES]:
             slides.append(slide_for(db, project, actor, f"finding:{r.id}"))
@@ -750,13 +876,21 @@ def make_deck(
         section("Decisions in force", "decisions")
         section("Where we need input", "questions")
         section("Next steps", "next")
-        backup = [("Backup: all runs", "metrics"), ("Backup: open data issues", "issues")]
+        pages = gen.metric_pages()
+        backup = [
+            (
+                "Backup: all runs" + (f" ({p} of {pages})" if pages > 1 else ""),
+                "metrics" if p == 1 else f"metrics:{p}",
+            )
+            for p in range(1, pages + 1)
+        ]
+        backup.append(("Backup: open data issues", "issues"))
         extra = [(h, k, gen.block(k)) for h, k in backup]
         extra = [(h, k, b) for h, k, b in extra if b is not None]
         if extra:
             slides.append("<!-- _class: lead -->\n<!-- _paginate: false -->\n\n# Backup\n")
             for h, k, b in extra:
-                slides.append(f"## {h}\n\n{data_block(k, b or '')}\n")
+                slides.append(f"{DENSE}\n\n## {h}\n\n{data_block(k, b or '')}\n")
         used += [("dataset", i.id) for i in st.data.items[:8]]
         used += [("run", g.best.id) for g in st.models.groups if g.best is not None][:4]
     elif source == "refs":

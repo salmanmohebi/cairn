@@ -1,4 +1,4 @@
-import { Bug, Database, ExternalLink, FileStack, Footprints, MessageSquare, MoreHorizontal, Pencil, Plus, ScrollText, StickyNote, Trash, TriangleAlert, Workflow } from "lucide-react";
+import { Bug, Database, ExternalLink, FileStack, Footprints, MessageSquare, Pencil, Plus, ScrollText, StickyNote, Trash, TriangleAlert, Workflow } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
@@ -14,7 +14,6 @@ import {
   EntityPageShell,
   IssuesAlert,
   ErrorBox,
-  Menu,
   PageSpinner,
   StatusBadge,
   Tabs,
@@ -135,29 +134,25 @@ export default function DatasetPage() {
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
             </Button>
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle">
-                  <MoreHorizontal size={16} />
-                </span>
-              }
-              items={[
-                { label: "Edit card", icon: <ScrollText size={14} />, onClick: () => (setTab("card"), setEditingCard(true)) },
-                { label: "Log a step that used it", icon: <Footprints size={14} />, onClick: () => openLogStep({ stage: "data", inputs: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
-                { divider: true },
-                {
-                  label: "Delete dataset",
-                  icon: <Trash size={14} />,
-                  danger: true,
-                  onClick: () =>
-                    window.confirm(`Delete "${ds.name}" with its ${ds.pointer_count} pointers and annotations? The data itself is not touched. The log keeps a record.`) &&
-                    del.mutate(ds.id, { onSuccess: () => navigate(`/p/${slug}/datasets`) }),
-                },
-              ]}
-            />
           </>
         )
+      }
+      moreItems={
+        canWrite
+          ? [
+              { label: "Edit card", icon: <ScrollText size={14} />, onClick: () => (setTab("card"), setEditingCard(true)) },
+              { label: "Log a step that used it", icon: <Footprints size={14} />, onClick: () => openLogStep({ stage: "data", inputs: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
+              { divider: true },
+              {
+                label: "Delete dataset",
+                icon: <Trash size={14} />,
+                danger: true,
+                onClick: () =>
+                  window.confirm(`Delete "${ds.name}" with its ${ds.pointer_count} pointers and annotations? The data itself is not touched. The log keeps a record.`) &&
+                  del.mutate(ds.id, { onSuccess: () => navigate(`/p/${slug}/datasets`) }),
+              },
+            ]
+          : undefined
       }
       showComments={false}
       side={

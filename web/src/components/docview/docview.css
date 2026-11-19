@@ -146,7 +146,11 @@
 }
 
 /* ---------------------------------------------------------------- print / save as PDF
-   Only the document page is printed: no navigation, toolbars, comments or highlights. */
+   Only the document page is printed: no navigation, toolbars, comments or highlights.
+   This file is loaded on every page (Markdown imports it), so the "hide everything" rule must
+   not apply to pages with their own print layout: the deck print and handout (.print-sheet,
+   PresentPage) and the slide grid of a shared deck (.deck-print-area) print themselves.
+   :where() keeps the specificity of "body *", so ".docview-print-root" below still wins. */
 @media print {
   @page {
     margin: 18mm 16mm;
@@ -156,7 +160,7 @@
     background: #fff !important;
     color: #000 !important;
   }
-  body * {
+  body:where(:not(:has(.print-sheet, .deck-print-area))) * {
     visibility: hidden !important;
   }
   /* the page's ancestors must not clip or move it */

@@ -618,6 +618,9 @@ POINTER_FIELDS = [
 # Fields that change on every check (`cairn check`): kept in the database only, never written
 # (SPEC-V2 S.5.11, no churn in files). An older file that has them is still read.
 POINTER_CHURN = frozenset({"status", "last_checked"})
+# Keys of a pointer's `meta` that change on every check (the host that checked, the newest
+# file time): kept in the database only (S.5.11). The checker compares the old mtime.
+POINTER_META_CHURN = ("checked_on", "mtime")
 
 
 def _pointers_of(db: Session, owner_type: str, owner_id: str) -> list[Pointer]:
@@ -638,6 +641,8 @@ def _pointer_entries(db: Session, owner_type: str, obj: Any) -> list[dict[str, A
             if f.key in POINTER_CHURN:
                 continue
             v = encode(db, p, f)
+            if f.key == "meta" and isinstance(v, dict):
+                v = {k: x for k, x in v.items() if k not in POINTER_META_CHURN}
             if f.always or not _is_empty_like(v, missing_value(Pointer, f)):
                 e[f.key] = v
         e["created"] = _created(p)
@@ -686,11 +691,21 @@ def _with_pointers(owner_type: str) -> tuple[Callable, Callable, Callable]:
         return body
 
     def apply(db: Session, project: Any, obj: Any, payload: dict[str, Any]) -> None:
+        existing = _pointers_of(db, owner_type, obj.id)
+        old_meta = {p.id: p.meta or {} for p in existing}
+        for row in payload.get("pointers", []):
+            meta = row.get("meta")
+            prev = old_meta.get(str(row.get("id") or ""))
+            if isinstance(meta, dict) and prev:
+                # check details that are not in the file: the database keeps them
+                kept = {k: prev[k] for k in POINTER_META_CHURN if k in prev and k not in meta}
+                if kept:
+                    row["meta"] = {**meta, **kept}
         sync_children(
             db,
             project,
             Pointer,
-            _pointers_of(db, owner_type, obj.id),
+            existing,
             payload.get("pointers", []),
             {"owner_type": owner_type, "owner_id": obj.id},
             "pointer",
@@ -1002,6 +1017,40 @@ register(
     )
 )
 
+
+def _meeting_write(db: Session, obj: Meeting, fm: dict[str, Any], body: str) -> str:
+    """Attendees who are members are written by handle (S.5.2). The pasted minutes are not
+    written again when the notes hold them (one copy of the action items in the file; the app
+    keeps the pasted text)."""
+    if isinstance(fm.get("attendees"), list):
+        c = vctx.ctx(db, obj.project_id)
+        vctx._load_people(db, c)
+        out = []
+        for a in fm["attendees"]:
+            uid = c.names.get(str(a).strip().lower())
+            h = vctx.handle_of(db, obj.project_id, uid) if uid else None
+            out.append(h or a)
+        fm["attendees"] = out
+    if (obj.notes or "").strip() and (obj.raw or "").strip():
+        fm.pop("raw", None)
+        return obj.notes or ""
+    return body
+
+
+def _meeting_read(db: Session, project: Any, fm: dict[str, Any], body: str, values: dict) -> str:
+    """Handles of members in `attendees` become their names again (as the app shows them)."""
+    if isinstance(values.get("attendees"), list):
+        c = vctx.ctx(db, project.id)
+        vctx._load_people(db, c)
+        names = []
+        for a in values["attendees"]:
+            uid = c.users.get(str(a).strip().lstrip("@").lower())
+            user = db.get(User, uid) if uid else None
+            names.append(user.name if user is not None and user.name else a)
+        values["attendees"] = names
+    return body
+
+
 register(
     Spec(
         "meeting",
@@ -1017,6 +1066,8 @@ register(
         sections=[("Raw minutes", "raw")],
         title_col=None,
         search=lambda o: (o.title or f"Meeting {o.date}", o.notes or ""),
+        write_extra=_meeting_write,
+        read_extra=_meeting_read,
     )
 )
 
@@ -1213,7 +1264,21 @@ NOTE_W, NOTE_H, PAD = 220, 140, 40
 
 
 def canvas_path(board_path: str) -> str:
+    if board_path.endswith(".canvas"):
+        return board_path  # already the canvas (never "<slug>.canvas.canvas")
     return board_path[:-3] + ".canvas" if board_path.endswith(".md") else board_path + ".canvas"
+
+
+_CANVAS_FM = re.compile(r"\A\ufeff?---[ \t]*\r?\n.*?^---[ \t]*\r?$\r?\n?", re.S | re.M)
+
+
+def canvas_text(text: str) -> str:
+    """The JSON of a canvas file. Older Cairn versions could put a YAML front matter (`id:`) on
+    top of a canvas; that block is dropped here, so such a board can be read again."""
+    text = text.lstrip("\ufeff")
+    if text.startswith("---"):
+        text = _CANVAS_FM.sub("", text, count=1)
+    return text
 
 
 def _notes_of(db: Session, board_id: str) -> list[BoardNote]:
@@ -1314,7 +1379,7 @@ def _canvas_json(text: str | None) -> dict[str, Any] | None:
     if not text or not text.strip():
         return None
     try:
-        data = json.loads(text)
+        data = json.loads(canvas_text(text))
     except ValueError:
         return None
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
@@ -1355,6 +1420,7 @@ def _board_write(db: Session, obj: Board, fm: dict[str, Any], body: str) -> str:
 def read_canvas(text: str) -> list[dict[str, Any]]:
     """Notes from a canvas: [{id, text, x, y, color, cluster}] (cluster = smallest group around
     the note's center; the md file's `cluster` wins when that group still holds the note)."""
+    text = canvas_text(text)
     data = json.loads(text) if text.strip() else {}
     nodes = data.get("nodes") if isinstance(data, dict) else None
     if not isinstance(nodes, list):

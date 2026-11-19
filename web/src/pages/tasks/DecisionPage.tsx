@@ -1,6 +1,6 @@
 /** One decision (ADR style): context, decision, alternatives, status, supersede chain (module D). */
 import clsx from "clsx";
-import { ArrowRight, CalendarDays, Check, Ellipsis, GitCommitVertical, Pencil, Replace, Trash, Undo2, X } from "lucide-react";
+import { ArrowRight, CalendarDays, Check, GitCommitVertical, Pencil, Replace, Trash, Undo2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -17,7 +17,6 @@ import {
   DocumentView,
   Markdown,
   MentionTextarea,
-  Menu,
   Modal,
   PageSpinner,
   StatusBadge,
@@ -118,18 +117,10 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
                 Re-open
               </Button>
             )}
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                  <Ellipsis size={16} />
-                </span>
-              }
-              items={menu}
-            />
           </>
         )
       }
+      moreItems={canWrite ? menu : undefined}
       side={<DecisionSide slug={slug} d={d} canWrite={canWrite} onSave={save} />}
     >
       {d.superseded_by && (

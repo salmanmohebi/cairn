@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Bug, ExternalLink, GitBranch, MoreHorizontal, Pencil, Plus, Trash } from "lucide-react";
+import { AlertTriangle, Bug, ExternalLink, GitBranch, Pencil, Plus, Trash } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, errorMessage } from "@/api/client";
@@ -24,7 +24,6 @@ import {
   IssueBadge,
   ErrorBox,
   Markdown,
-  Menu,
   Modal,
   PageSpinner,
   SideProp,
@@ -33,7 +32,6 @@ import {
   Tabs,
   Textarea,
   TimeAgo,
-  buttonClass,
   formatDate,
   useTabParam,
   type MenuItem,
@@ -199,6 +197,8 @@ export default function RunPage() {
     ...RUN_STATUSES.filter((s) => s !== run.status).map((s) => ({ label: s, onClick: () => update.mutate({ status: s as RunStatus }) })),
     { divider: true },
     { label: "Log a step for this run", icon: <Plus size={14} />, onClick: () => setLoggingStep(true) },
+    { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "run", id: run.id, title: run.name }] }) },
+    { divider: true },
     { label: "Delete run", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
@@ -244,18 +244,11 @@ export default function RunPage() {
               <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
                 Edit
               </Button>
-              <Button
-                icon={<Bug size={14} />}
-                title="Something is wrong with this run or its data? Report it, so others see what it affects."
-                onClick={() => openReportIssue({ affects: [{ type: "run", id: run.id, title: run.name }] })}
-              >
-                Report an issue
-              </Button>
-              <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={statusItems} />
             </>
           )}
         </>
       }
+      moreItems={canWrite ? statusItems : undefined}
       side={
         <>
         <section className="space-y-0.5">

@@ -661,8 +661,8 @@ def vote_route(
     return idea_out(ctx.db, idea, ctx.actor)
 
 
-def _test_body(idea: Idea) -> str:
-    parts = [f"Test idea [[idea:{idea.number}]]: {idea.title}"]
+def _test_body(idea: Idea, link: str | None = None) -> str:
+    parts = [f"Test idea {link or f'[[idea:{idea.number}]]'}: {idea.title}"]
     if idea.hypothesis:
         parts.append(f"**Hypothesis**\n\n{idea.hypothesis}")
     if idea.expected_outcome:
@@ -679,7 +679,12 @@ def test_idea(
     idea = get_idea(db, project, key)
     title = " ".join((data.title or "").split()) or f"Test idea #{idea.number}: {idea.title}"
     title = title[:500] if data.kind == "task" else title[:300]
-    body = data.body if data.body is not None else _test_body(idea)
+    if data.body is not None:
+        body = data.body
+    else:
+        from cairn.vault import engine as vault_engine
+
+        body = _test_body(idea, vault_engine.body_link(db, project, "idea", idea))
     ref: tuple[str, str]
     if data.kind == "task":
         from cairn.api.tasks import create_task

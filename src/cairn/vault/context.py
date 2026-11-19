@@ -284,7 +284,7 @@ def _remember(c: ProjectCtx, path: str, et: str | None, eid: str | None) -> None
     if old and old[0] and old[1] and c.by_ref.get((old[0], old[1])) == path:
         c.by_ref.pop((old[0], old[1]), None)
     c.by_path[path] = (et, eid)
-    if et and eid:
+    if et and eid and not path.endswith(".canvas"):
         c.by_ref[(et, eid)] = path
     if path.startswith("comments/") or not path.endswith(".md"):
         return  # comment files share their item's name; only .md notes are link targets
@@ -435,7 +435,15 @@ def ref_link(db: Session, project_id: str, entity_type: str | None, entity_id: s
             name = path[:-3] if path.endswith(".md") else path
         label = link_label(entity_type, path) if path.endswith(".md") else None
         return f"[[{name}|{label}]]" if label else f"[[{name}]]"
+    if entity_type in NO_FILE_TYPES:
+        # these never get a file of their own: a plain "type:key" (Cairn reads it; in Obsidian a
+        # wikilink to it would make an empty note)
+        return f"{entity_type}:{entity_id}"
     return f"[[{entity_type}:{entity_id}]]"
+
+
+# things that live inside another file or outside the folder (GitHub issues)
+NO_FILE_TYPES = ("github_issue", "pointer", "post", "note", "comment")
 
 
 def split_link(text: Any) -> tuple[str, str]:

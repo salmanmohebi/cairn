@@ -69,6 +69,7 @@ from cairn.models import (
     Submission,
     Task,
     Thread,
+    User,
 )
 from cairn.permissions import visibility_for
 from cairn.vault import engine
@@ -133,6 +134,10 @@ _MAX_HINTS = (
     "ssim",
     "psnr",
     "map",
+    "skill",
+    "corr",
+    "nse",
+    "kge",
 )
 OPEN_TASKS = ("todo", "doing", "review")
 OPEN_ISSUES = ("open", "confirmed")
@@ -238,7 +243,7 @@ class ConfigIn(BaseModel):
     """Status settings in status.md. Only the given fields change; "" removes a setting."""
 
     metric: str | None = Field(None, max_length=200)
-    goal: str | None = Field(None, pattern="^(min|max|)$")
+    goal: str | None = Field(None, pattern="^(min|max|zero|)$")
     section: str | None = Field(
         None, pattern="^(data|results|decisions|questions|next_steps|papers)$"
     )
@@ -401,11 +406,65 @@ def flat_metrics(run: Run) -> dict[str, float]:
     return out
 
 
+# signed error metrics: the best value is the one closest to 0 (goal "zero"), not the lowest
+_ZERO_HINTS = ("bias", "mean_error", "mean-error", "meanerror", "offset", "drift")
+# metrics that summarize quality well; preferred as the default metric over the others
+_MAIN_HINTS = (
+    "rmse",
+    "mse",
+    "mae",
+    "skill",
+    "crps",
+    "acc",
+    "f1",
+    "auc",
+    "r2",
+    "corr",
+    "iou",
+    "loss",
+)
+GOALS = ("min", "max", "zero")
+
+
+def is_zero_metric(metric: str) -> bool:
+    m = metric.lower()
+    return any(h in m for h in _ZERO_HINTS)
+
+
 def goal_for(metric: str, explicit: Any = None) -> str:
-    if str(explicit or "").lower() in ("min", "max"):
+    """ "min" (lower is better), "max" (higher is better) or "zero" (closest to 0 is better, for
+    signed errors such as a bias)."""
+    if str(explicit or "").lower() in GOALS:
         return str(explicit).lower()
     m = metric.lower()
+    if is_zero_metric(m):
+        return "zero"
     return "max" if any(h in m for h in _MAX_HINTS) else "min"
+
+
+def goal_key(goal: str) -> Callable[[float], float]:
+    """Sort key: smaller is better."""
+    if goal == "max":
+        return lambda v: -v
+    if goal == "zero":
+        return abs
+    return lambda v: v
+
+
+def best_value(values: list[Any], goal: str, key: Callable[[Any], float]) -> Any:
+    """The best of `values` (key gives the metric value) for `goal`."""
+    k = goal_key(goal)
+    return min(values, key=lambda x: k(key(x)))
+
+
+def goal_label(goal: str) -> str:
+    return {"max": "higher is better", "zero": "closest to 0 is better"}.get(
+        goal, "lower is better"
+    )
+
+
+def goal_arrow(goal: str) -> str:
+    return {"max": "↑", "zero": "→0"}.get(goal, "↓")
 
 
 def metric_counts(runs: list[Run]) -> dict[str, int]:
@@ -417,10 +476,19 @@ def metric_counts(runs: list[Run]) -> dict[str, int]:
 
 
 def pick_metric(runs: list[Run]) -> str | None:
+    """The default metric: the most common one, but a signed error (a bias) only when there is
+    nothing else, and a main quality metric (RMSE, skill, accuracy ...) before other ones that
+    are as common."""
     counts = metric_counts(runs)
     if not counts:
         return None
-    return sorted(counts, key=lambda k: (-counts[k], k))[0]
+
+    def rank(k: str) -> tuple[int, int, int, str]:
+        low = k.lower()
+        main = 0 if any(h in low for h in _MAIN_HINTS) else 1
+        return (1 if is_zero_metric(low) else 0, -counts[k], main, k)
+
+    return sorted(counts, key=rank)[0]
 
 
 def fmt_num(v: float | None) -> str:
@@ -432,9 +500,12 @@ def fmt_num(v: float | None) -> str:
     return f"{v:g}" if a >= 1 or a == 0 else f"{round(v, 4):g}"
 
 
-def delta_pct(best: float | None, base: float | None) -> float | None:
+def delta_pct(best: float | None, base: float | None, goal: str = "min") -> float | None:
+    """Change of best vs baseline in %. For goal "zero" the change of the distance to 0."""
     if best is None or base is None or base == 0:
         return None
+    if goal == "zero":
+        return round((abs(best) - abs(base)) / abs(base) * 100, 1)
     return round((best - base) / abs(base) * 100, 1)
 
 
@@ -689,7 +760,7 @@ def build_status(
     models = ModelsSection(
         metric=chosen,
         goal=goal,
-        goal_guessed=str(file_goal or "").lower() not in ("min", "max")
+        goal_guessed=str(file_goal or "").lower() not in GOALS
         or bool(metric and metric != file_metric),
         metric_from_file=bool(file_metric) and not metric,
         metrics=sorted(counts, key=lambda k: (-counts[k], k))[:30],
@@ -763,9 +834,10 @@ def build_status(
     def make_f(t: str, f: Any, pinned: bool) -> StatusItem:
         extra = figure_of(db, project, f)
         extra["evidence"] = evidence_of(db, project, f, vis)[:4]
-        cb = getattr(f, "checked_by", None)
-        if cb:
-            extra["checked_by"] = cb.get("name") if isinstance(cb, dict) else None
+        if f.checked_by_user_id:
+            who = db.get(User, f.checked_by_user_id)
+            extra["checked_by"] = who.name if who is not None else None
+        extra["checked"] = f.status == "checked" or f.checked_at is not None
         return _item(db, project, "finding", f, pinned=pinned, line=first_line(f.body), extra=extra)
 
     curate("results", [("finding", f) for f in shown], make_f, ("finding",), results)
@@ -891,6 +963,9 @@ def build_status(
 
     curate("papers", [("submission", s) for s in p_rows], make_p, ("submission",), papers)
 
+    # ---- what may make a shown number or result wrong (open issues, fixes since, checks)
+    add_warnings(db, project, vis, models, results, f_rows)
+
     # ---- Summary and how old it is
     summary = texts.get("summary", "")
     updated = _summary_date(fm, raw is not None and summary != "", project)
@@ -913,6 +988,77 @@ def build_status(
         file_exists=raw is not None,
         problem=problem,
     )
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def add_warnings(
+    db: Session,
+    project: Project,
+    vis: Any,
+    models: ModelsSection,
+    results: StatusSection,
+    f_rows: list[Finding],
+) -> None:
+    """Flags on the best runs, baselines and results that the Status page and the decks show
+    (the same trail as the run and result pages): open issues on their data or evidence, a fix
+    made after they were made ("made before a fix"), a check that needs to be done again, and
+    a published result that nobody else checked (decision D5). Each item gets `extra.warnings`
+    (short lines) plus the counts."""
+    from cairn.api.findings import needs_recheck
+    from cairn.api.steps import fixed_issues, known_issues
+    from cairn.links import Ref
+
+    items: list[StatusItem] = []
+    for g in models.groups:
+        items += [x for x in (g.best, g.baseline) if x is not None]
+    items += models.pinned
+    items += [i for i in results.items if i.type == "finding"]
+    refs = list(dict.fromkeys(Ref(i.type, i.id) for i in items))
+    if not refs:
+        return
+    open_hits = known_issues(db, project, refs)
+    fixed_hits = fixed_issues(db, project, refs)
+    by_id = {f.id: f for f in f_rows}
+    shown_f = [by_id[i.id] for i in items if i.type == "finding" and i.id in by_id]
+    recheck = needs_recheck(db, project, shown_f) if shown_f else set()
+
+    def issue_list(hits: list[Any]) -> list[dict[str, Any]]:
+        out = []
+        for h in hits:
+            if not vis.allows("issue", h.issue.id):
+                continue
+            out.append({"title": h.issue.title, "url": h.issue.url, "number": h.issue.number})
+        return out
+
+    for it in items:
+        ref = Ref(it.type, it.id)
+        warns: list[str] = []
+        opened = issue_list(open_hits.get(ref, []))
+        fixed = issue_list(fixed_hits.get(ref, []))
+        if opened:
+            names = ", ".join(f"#{x['number']}" if x["number"] else x["title"] for x in opened[:3])
+            warns.append(f"{_plural(len(opened), 'open issue')} may affect this ({names})")
+        if fixed:
+            names = ", ".join(f"#{x['number']}" if x["number"] else x["title"] for x in fixed[:3])
+            warns.append(f"Made before a fix ({names}); may need a re-run")
+        extra = dict(it.extra or {})
+        extra["open_issues"] = len(opened)
+        extra["issues"] = opened[:3]
+        extra["fixed_issues"] = len(fixed)
+        extra["fixed"] = fixed[:3]
+        if it.type == "finding":
+            f = by_id.get(it.id)
+            if it.id in recheck:
+                extra["needs_recheck"] = True
+                warns.append("Needs a new check: an issue changed after the check")
+            if f is not None and f.status == "published" and f.checked_at is None:
+                extra["not_checked"] = True
+                warns.append("Not checked by a teammate")
+        extra["warnings"] = warns
+        it.extra = extra
 
 
 def _derived_counts(db: Session, pid: str) -> dict[str, int]:
@@ -960,7 +1106,7 @@ def _model_group(
         done = [(r, v) for r, v in scored if v is not None and r.status == "done"]
         scored = done or [(r, v) for r, v in scored if v is not None]
         if scored:
-            best = (min if g_goal == "min" else max)(scored, key=lambda rv: rv[1])[0]
+            best = best_value(scored, g_goal, key=lambda rv: rv[1])[0]
     base = None
     base_ref = resolve_ref(db, project, conf.get("baseline")) if conf.get("baseline") else None
     if base_ref and base_ref[0] == "run":
@@ -985,9 +1131,9 @@ def _model_group(
         am = flat_metrics(base) if base is not None else {}
         keys = sorted(bm, key=lambda k: (k != m, k))[:8]
         table = [{"name": k, "best": bm[k], "baseline": am.get(k)} for k in sorted(keys)]
-        dp = delta_pct(bm.get(m or ""), am.get(m or ""))
+        dp = delta_pct(bm.get(m or ""), am.get(m or ""), g_goal)
         if dp is not None:
-            better = dp < 0 if g_goal == "min" else dp > 0
+            better = dp > 0 if g_goal == "max" else dp < 0
     counts = {s: 0 for s in ("done", "running", "planned", "failed")}
     for r in all_runs:
         key = "failed" if r.status in ("failed", "discarded") else r.status
@@ -1396,16 +1542,25 @@ def status_markdown(st: StatusOut, project: Project) -> str:
         for g in groups:
             bv = next((x["best"] for x in g.metrics if x["name"] == g.metric), None)
             av = next((x["baseline"] for x in g.metrics if x["name"] == g.metric), None)
-            arrow = "↓" if g.goal == "min" else "↑"
+            arrow = goal_arrow(g.goal)
+            flag = " ⚠" if g.best is not None and (g.best.extra or {}).get("warnings") else ""
             out.append(
-                f"| {g.group} | {g.metric or ''} {arrow} | {g.best.title if g.best else ''} | {fmt_num(bv)} | "
+                f"| {g.group} | {g.metric or ''} {arrow} | {g.best.title if g.best else ''}{flag} | {fmt_num(bv)} | "
                 f"{g.baseline.title if g.baseline else ''} | {fmt_num(av)} | "
                 f"{'' if g.delta_pct is None else f'{g.delta_pct:+g} %'} |"
             )
     else:
         out.append("- (no runs with metrics)")
     out.append("")
-    section("Results", st.results, lambda i: f"**{i.title}**" + (f" — {i.line}" if i.line else ""))
+    section(
+        "Results",
+        st.results,
+        lambda i: (
+            f"**{i.title}**"
+            + (f" — {i.line}" if i.line else "")
+            + "".join(f" ⚠ {w}." for w in (i.extra or {}).get("warnings") or [])
+        ),
+    )
     section("Decisions in force", st.decisions, lambda i: i.title)
     section("Open questions", st.questions, lambda i: i.title)
     section(

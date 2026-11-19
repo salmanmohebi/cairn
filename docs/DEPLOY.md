@@ -348,8 +348,13 @@ git repository. Cairn commits every change with the person (or agent) as the aut
 add a **git remote** (a private GitHub repo) in **Settings → Project folder** and press **Push
 now**. Auto-push is off.
 
-To edit the files by hand, use a remote: clone it on your laptop, edit, push, and pull on the
-server. **Never put `/data/vault` (or any copy that Cairn writes) in iCloud Drive, Dropbox,
+To edit the files by hand, use a remote: clone it on your laptop (or open the clone in
+Obsidian), edit, commit and push. The server gets the pushed changes by itself every 5 minutes
+(`CAIRN_VAULT_PULL_MINUTES`, 0 = off; it needs `CAIRN_BACKGROUND_JOBS=true`). Owners and editors
+can also press **Pull now** in Settings → Project folder. Cairn merges per key and never writes
+conflict markers; when the same text changed on both sides, Vault health names the file. For a
+private GitHub remote, the background pull uses the GitHub token of a project owner (Settings →
+GitHub). Push the server's own commits with **Push now**, so your clone gets them too. **Never put `/data/vault` (or any copy that Cairn writes) in iCloud Drive, Dropbox,
 OneDrive or Google Drive**: sync tools and git in one folder break files, and Cairn refuses to
 start there.
 

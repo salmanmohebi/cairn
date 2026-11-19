@@ -60,7 +60,7 @@ story/01-get-the-data-ready.md    story chapters (numbered)
 repos/<owner>__<name>.md          connected GitHub repos (the link only)
 submissions/<slug>.md             paper submissions with their review points
 presentations/<slug>.md           slide decks (Marp)
-comments/<same path as the item>.md   all comments on one item
+comments/<item path>.comments.md   all comments on one item (comments/ideas/0001-x.comments.md)
 attachments/2026-11-18-loss-curve.png figures, named by date and file name
 .cairn/events/2026-11.jsonl       the event log, one file per month (do not edit)
 .cairn/versions/<doc id>.jsonl    old versions of docs
@@ -130,7 +130,9 @@ Clouds hide up to 40% of the pixels in spring.
    Cairn writes to numbered items carry a short label: `"[[0012-ps-bias-in-era5|#12]]"`. You may
    also type `[[0012-ps-bias-in-era5]]`, `[[issues/0012-ps-bias-in-era5]]` or the older form
    `[[issue:12]]`; Cairn reads all of them and never rewrites what you typed. File names are
-   unique in a project (ignoring case), so Obsidian always finds the right file.
+   unique in a project (ignoring case), so Obsidian always finds the right file. When you make a
+   second file with a name that is already used (say `docs/satellite-snow.md` next to
+   `datasets/satellite-snow.md`), Vault health warns you; rename one of them.
 6. **Votes and reactions** are flat lists of handles: `upvotes: [lena]`, `downvotes: [tom]`,
    `reactions_like: [lena]`, `reactions_agree: [...]`, ... (Obsidian's Properties panel can edit
    lists, not nested maps). Nested maps are used only for machine data people rarely edit
@@ -276,7 +278,9 @@ The claim is the title; `evidence` lists the runs or datasets behind it; `attach
 figures (Cairn writes this list when you upload a figure in the app). A checked result also has
 `checked_by` (a person other than the author), `checked_at` and `check_note`: a check is made in
 the app, so the result page can show it and ask for a new check when the evidence gets a new
-issue.
+issue. Writing `status: checked` in the file does not check a result: the result keeps its
+last status and Vault health says "status 'checked' needs a check in the app by a person other
+than the author". `checked_by`, `checked_at` and `check_note` cannot be changed in the file.
 
 ```markdown
 ---
@@ -396,8 +400,10 @@ Same as the baseline, but the cloud flag is an extra input.
 ### Dataset (`datasets/<slug>.md`)
 
 `card:` describes the data (edit it freely); `pointers:` say where the files are. Each pointer is
-machine data that Cairn and `cairn check` keep; the check result (status, last check) stays in
-the database, so checks never change the file.
+machine data that Cairn and `cairn check` keep; the check result (status, last check, and in
+`meta` the host that checked and the newest file time) stays in the database, so a check that
+finds nothing new never changes the file. Short lists in `meta` and `config` (a shape, chunk
+sizes, dimension names) are written on one line: `shape: [1059, 2760, 4800]`.
 
 ```markdown
 ---
@@ -458,15 +464,19 @@ Most days in this box are more than half cloudy in March and April.
 
 Plain Markdown notes. Lines under `## Action items` become tasks and lines that start with
 `Decision:` become decisions when someone presses **Extract items** (`- [ ] tom: ...`,
-`- [ ] Tom Berger: ...` and `@tom` all name the owner). `## Raw minutes` is optional.
+`- [ ] Tom Berger: ...` and `@tom` all name the owner). A date in the line (`by 2026-11-24`)
+becomes the task's due date. Tick a box (`- [x]`) to close the task that was made from that
+line; Cairn does not untick boxes or reopen tasks. Attendees who are members are written by
+handle. When you paste minutes in the app, the file holds the notes made from them once; the
+pasted text stays in the app ("pasted minutes"). A `## Raw minutes` section is still read.
 
 ```markdown
 ---
 title: Weekly sync
 date: 2026-11-13
 attendees:
-  - Lena Novak
-  - Tom Berger
+  - lena
+  - tom
 ---
 
 ## Action items
@@ -489,7 +499,8 @@ slug: evaluation-plan
 version: 3
 ---
 
-We test on 2021 and 2022. See [[issue:1]] for the cloud problem.
+We test on 2021 and 2022. See [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]
+for the cloud problem.
 ```
 
 ### Paper (`literature/papers/<slug>.md`)
@@ -574,9 +585,16 @@ Edit the text of a post freely; keep the hidden line. To reply by hand, add a he
 same form (`### tom · 2026-11-18 10:32`, your handle and the local time) and your text under it;
 Cairn adds the hidden line later.
 
-### Comments (`comments/<same path as the item>.md`)
+### Comments (`comments/<item path>.comments.md`)
 
-All comments on one item, next to it in a mirror folder. The text is readable: the quoted
+All comments on one item, next to it in a mirror folder: the comments of
+`ideas/0001-add-elevation-as-an-input-channel.md` are in
+`comments/ideas/0001-add-elevation-as-an-input-channel.comments.md`. The `.comments` part keeps
+every file name in the project unique, so the Obsidian link `[[0001-add-elevation-as-an-input-channel]]`
+always opens the idea, never its comments. Older folders used the same name as the item; Cairn
+still reads those files, replaces one with the new name when it next writes the comments, and
+`cairn vault migrate-format` renames all of them at once. Deleting a comments file removes its
+comments. The text is readable: the quoted
 passage (`> ...`), then `**lena** · 2026-11-18 10:32: the comment`, each with a hidden
 `<!-- comment:ID -->` line. `comments:` holds who, when, the anchor and the state (machine data).
 
@@ -752,7 +770,14 @@ Rules:
   the pins and then automatic picks.
 - `models.metric` / `models.goal` choose the metric; `models.groups.<group>.pin` and `.baseline`
   choose the best and the baseline run of a group. The older top-level `metric` and
-  `metric_goal` still work.
+  `metric_goal` still work. `goal` is `min` (lower is better), `max` (higher is better) or
+  `zero` (closest to 0 is better, for a signed error such as a bias). Without a setting, Cairn
+  guesses it from the name (`bias` → `zero`, `acc`/`f1`/`skill`... → `max`, else `min`), and
+  picks the most common metric, preferring RMSE/MAE/skill-like metrics and never a bias when
+  there is another one.
+- The Status page and the decks flag a best run or a result when an open issue may affect it,
+  when it was made before an issue was fixed, when a check needs to be done again, and when a
+  published result was not checked by a teammate (`extra.warnings` in the API).
 - The text under `## <Section>` shows at the top of that section. Cairn changes a section text
   only when someone edits it in the app, and only that section.
 - A broken `status.md` does not break the page: the page says what is wrong, and writes from the

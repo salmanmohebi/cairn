@@ -252,7 +252,16 @@ function Thread({ root, replies, projectSlug, targetType, targetId, canComment, 
           )}
         </button>
       )}
-      <CommentItem comment={root} projectSlug={projectSlug} targetType={targetType} targetId={targetId} canComment={canComment} isEditor={isEditor} myId={myId} />
+      <CommentItem
+        comment={root}
+        projectSlug={projectSlug}
+        targetType={targetType}
+        targetId={targetId}
+        canComment={canComment}
+        isEditor={isEditor}
+        myId={myId}
+        extraItems={isEditor ? [{ label: "Create a GitHub issue", icon: <FolderGit2 size={14} />, onClick: () => setGhOpen(true) }] : undefined}
+      />
       {(root as Comment & V2Fields).suggestion != null && (
         <p className="mt-2 rounded-md bg-subtle/70 px-2.5 py-1.5 text-xs break-words">
           <span className="mr-1 font-medium text-muted">Suggested edit{(root as V2Fields).suggestion_status !== "open" ? ` (${(root as V2Fields).suggestion_status})` : ""}:</span>
@@ -301,20 +310,6 @@ function Thread({ root, replies, projectSlug, targetType, targetId, canComment, 
             {root.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
-        {isEditor && (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<FolderGit2 size={13} />}
-            title="Create a GitHub issue from this comment"
-            onClick={(e) => {
-              e.stopPropagation();
-              setGhOpen(true);
-            }}
-          >
-            GitHub issue
-          </Button>
-        )}
         {resolve.error && <span className="text-xs text-danger">{errorMessage(resolve.error)}</span>}
       </div>
       {ghOpen && <CreateGitHubIssueModal projectSlug={projectSlug} targetType="comment" targetId={root.id} onClose={() => setGhOpen(false)} />}
@@ -337,7 +332,26 @@ function Thread({ root, replies, projectSlug, targetType, targetId, canComment, 
   );
 }
 
-function CommentItem({ comment, projectSlug, targetType, targetId, canComment, isEditor, myId }: { comment: Comment; projectSlug: string; targetType: string; targetId: string; canComment: boolean; isEditor: boolean; myId: string | null }) {
+function CommentItem({
+  comment,
+  projectSlug,
+  targetType,
+  targetId,
+  canComment,
+  isEditor,
+  myId,
+  extraItems,
+}: {
+  comment: Comment;
+  projectSlug: string;
+  targetType: string;
+  targetId: string;
+  canComment: boolean;
+  isEditor: boolean;
+  myId: string | null;
+  /** more "…" items (the first comment of a thread: "Create a GitHub issue") */
+  extraItems?: MenuItem[];
+}) {
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useState(comment.body);
@@ -354,6 +368,7 @@ function CommentItem({ comment, projectSlug, targetType, targetId, canComment, i
         setEditing(true);
       },
     });
+  if (extraItems?.length) items.push(...extraItems);
   if (canComment && (mine || isEditor)) items.push({ label: "Delete", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirm(true) });
 
   const save = () => {

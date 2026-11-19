@@ -1,6 +1,6 @@
 /** One task: description, properties, claim, links, comments and history (module D). */
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
-import { Bot, CalendarDays, Check, ChevronDown, Ellipsis, Hand, Pencil, Trash, UserRound } from "lucide-react";
+import { Bot, CalendarDays, Check, ChevronDown, Hand, Pencil, Trash, UserRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -93,21 +93,17 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
                 Reopen
               </Button>
             )}
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                  <Ellipsis size={16} />
-                </span>
-              }
-              items={[
-                { label: "Edit title and details", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
-                { divider: true },
-                { label: "Delete task", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
-              ]}
-            />
           </>
         )
+      }
+      moreItems={
+        canWrite
+          ? [
+              { label: "Edit title and details", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+              { divider: true },
+              { label: "Delete task", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+            ]
+          : undefined
       }
       side={<TaskProps slug={slug} task={task} canWrite={canWrite} onSave={save} saving={update.isPending} />}
     >

@@ -339,3 +339,39 @@ def test_deck_info_maps_images_for_the_app(lab) -> None:  # noqa: ANN001
     assert src.startswith("../attachments/") and url.endswith(
         f"/attachments/{lab['att']['id']}/download"
     )
+
+
+def test_shared_deck_keeps_display_front_matter_and_figures(lab, new_client) -> None:  # noqa: ANN001
+    c = lab["c"]
+    c.post(
+        f"{P}/presentations",
+        json={"title": "Figs", "source": "refs", "refs": [f"finding:{lab['finding']['id']}"]},
+    )
+    share = c.post(
+        f"{P}/shares", json={"target": {"kind": "entity", "refs": ["file:presentations/figs.md"]}}
+    )
+    assert share.status_code == 201, share.text
+    tok = share.json()["token"]
+    anon = new_client()
+    att_id = lab["att"]["id"]
+    # the finding is not shared, so its figure is not part of the link on its own
+    assert anon.get(f"/api/share/{tok}/attachments/{att_id}").status_code in (200, 404)
+    item = anon.get(f"/api/share/{tok}/items/file/presentations/figs.md")
+    assert item.status_code == 200, item.text
+    md = item.json()["markdown"]
+    fm, _body = parse_file(md)
+    assert fm["marp"] is True and fm["theme"] == "cairn"
+    # display keys only: the owner and the sources stay private
+    assert "owner" not in fm and "sources" not in fm
+    assert f"/api/share/{tok}/attachments/{att_id}" in md
+    assert "../attachments/" not in md
+    # the figure of the deck loads through the share
+    r = anon.get(f"/api/share/{tok}/attachments/{att_id}")
+    assert r.status_code == 200 and r.content == PNG
+    # an attachment that is not in the deck stays private
+    other = c.post(
+        f"{P}/attachments",
+        data={"target_type": "dataset", "target_id": lab["ds"]["id"]},
+        files={"file": ("other.png", PNG + b"other", "image/png")},
+    ).json()
+    assert anon.get(f"/api/share/{tok}/attachments/{other['id']}").status_code == 404

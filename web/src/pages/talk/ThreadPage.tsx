@@ -108,17 +108,6 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
             Resolve
           </Button>
         ))}
-      {menu.length > 0 && (
-        <Menu
-          label="More actions"
-          trigger={
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-control border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-              <Ellipsis size={16} aria-hidden />
-            </span>
-          }
-          items={menu}
-        />
-      )}
     </>
   );
 
@@ -148,6 +137,7 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
         </>
       }
       actions={headerActions}
+      moreItems={menu}
       showComments={false}
       showDiscussions={false}
       showReactions={false}

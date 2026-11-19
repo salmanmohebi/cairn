@@ -38,7 +38,7 @@ Rules:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -442,6 +442,7 @@ def create_agent(
     body: AgentIn, actor: Actor = Depends(require_manager), db: Session = Depends(get_db)
 ) -> AgentCreatedOut:
     _check_unique_name(db, actor, body.name)
+    project_ids = _project_ids_for(db, actor, body.projects) if body.create_token else None
     agent = Agent(
         owner_user_id=actor.user_id, name=body.name, kind=body.kind, description=body.description
     )
@@ -449,8 +450,13 @@ def create_agent(
     db.flush()
     token_out: TokenCreatedOut | None = None
     if body.create_token:
-        tok, raw = _make_token(db, actor, f"{agent.name} token", AGENT_DEFAULT_SCOPES, agent)
-        token_out = TokenCreatedOut(**_token_out(tok).model_dump(), token=raw)
+        expires = utcnow() + timedelta(days=body.expires_in_days) if body.expires_in_days else None
+        tok, raw = _make_token(
+            db, actor, f"{agent.name} token", AGENT_DEFAULT_SCOPES, agent, project_ids, expires
+        )
+        token_out = TokenCreatedOut(
+            **_token_out(tok, _slugs_for(db, [tok])).model_dump(), token=raw
+        )
     db.commit()
     db.refresh(agent)
     return AgentCreatedOut(agent=_agents_out(db, [agent])[0], token=token_out)

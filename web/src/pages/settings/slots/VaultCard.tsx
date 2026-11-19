@@ -64,6 +64,7 @@ function VaultBody({ slug, s }: { slug: string; s: VaultStatus }) {
         </Row>
       </dl>
       {s.can_manage && <RemoteForm slug={slug} s={s} />}
+      {!s.can_manage && s.can_pull && <PullRow slug={slug} s={s} />}
       <Health slug={slug} s={s} />
       {s.can_manage && <Rebuild slug={slug} />}
     </div>
@@ -120,6 +121,33 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
+/** How often the server gets changes that people pushed to the remote (null: only "Pull now"). */
+function pullEveryText(s: VaultStatus): string | null {
+  const n = s.pull_every_minutes;
+  if (!s.remote || !n || n <= 0) return null;
+  const m = Math.round(n * 10) / 10;
+  return `The server gets pushed changes every ${m === 1 ? "minute" : `${m} minutes`}.`;
+}
+
+/** "Pull now" for editors: they cannot change the remote, but may get pushed changes now. */
+function PullRow({ slug, s }: { slug: string; s: VaultStatus }) {
+  const pull = usePullVault(slug);
+  const every = pullEveryText(s);
+  return (
+    <div className="space-y-2 rounded-md border border-line p-3">
+      <p className="font-medium text-fg">Changes from the git remote</p>
+      <p className="text-xs text-muted">
+        People can edit these files in their own clone and push them to <span className="break-all font-mono">{s.remote}</span>. {every ?? "Press Pull now to get their changes."}
+      </p>
+      <Button icon={<Download size={14} />} disabled={!s.git.enabled} loading={pull.isPending} onClick={() => pull.mutate()}>
+        Pull now
+      </Button>
+      {pull.error && <p className="text-sm text-danger">{errorMessage(pull.error)}</p>}
+      {pull.data && <p className={pull.data.conflicts.length ? "text-sm text-warn" : "text-sm text-ok"}>{pull.data.message}</p>}
+    </div>
+  );
+}
+
 function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
   const [remote, setRemote] = useState(s.remote ?? "");
   const setR = useSetRemote(slug);
@@ -165,6 +193,7 @@ function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
       {setR.error && <p className="text-sm text-danger">{errorMessage(setR.error)}</p>}
       {push.error && !askPublic && <p className="text-sm text-danger">{errorMessage(push.error)}</p>}
       {push.data && <p className="text-sm text-ok">{push.data.message}</p>}
+      {pullEveryText(s) && <p className="text-xs text-muted">{pullEveryText(s)}</p>}
       {pull.error && <p className="text-sm text-danger">{errorMessage(pull.error)}</p>}
       {pull.data && <p className={pull.data.conflicts.length ? "text-sm text-warn" : "text-sm text-ok"}>{pull.data.message}</p>}
       <Modal

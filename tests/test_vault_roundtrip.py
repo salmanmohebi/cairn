@@ -53,7 +53,10 @@ def _norm(v: Any) -> Any:
 
 def _row(row: Any, skip: tuple[str, ...] = ()) -> dict[str, Any]:
     cols = [c.key for c in type(row).__mapper__.column_attrs]
-    return {c: _norm(getattr(row, c)) for c in cols if c not in ("updated_at", *skip)}
+    out = {c: _norm(getattr(row, c)) for c in cols if c not in ("updated_at", *skip)}
+    if isinstance(row, Pointer) and isinstance(out.get("meta"), dict):
+        out["meta"] = {k: v for k, v in out["meta"].items() if k not in META_CHURN}
+    return out
 
 
 # Columns that are instance state or a cache, never in files (SPEC-V2 S.1): the GitHub cache of
@@ -64,7 +67,12 @@ INSTANCE_COLUMNS: dict[str, tuple[str, ...]] = {
     # churn fields, never in files (S.5.11)
     "pointers": ("status", "last_checked_at"),
     "radar_queries": ("last_run_at", "last_result"),
+    # the pasted minutes: the meeting file holds the notes made from them, not a second copy
+    # (final review: one copy of the action items in the file)
+    "meeting": ("raw",),
 }
+# pointer `meta` keys that change on every check: in the database only (S.5.11)
+META_CHURN = ("checked_on", "mtime")
 
 
 def snapshot(db, project_id: str) -> dict[str, Any]:  # noqa: ANN001

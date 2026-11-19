@@ -209,7 +209,7 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
 
 /** A shared deck: starts in present mode; Stop shows all slides, click one to present from there. */
 function SharedDeck({ token, title, markdown }: { token: string; title: string; markdown: string }) {
-  const slides = useMemo(() => deckSlides(markdown), [markdown]);
+  const slides = useMemo(() => deckSlides(withDeckDefaults(markdown)), [markdown]);
   const [presenting, setPresenting] = useState<number | null>(slides.length > 0 ? 0 : null);
   const stop = useCallback(() => setPresenting(null), []);
   return (
@@ -242,6 +242,15 @@ function SharedDeck({ token, title, markdown }: { token: string; title: string; 
       {presenting !== null && <PresentMode slides={slides} slug="" shareToken={token} start={presenting} onClose={stop} />}
     </article>
   );
+}
+
+/**
+ * The share API may send a deck without its front matter. Then Marp would use its plain default
+ * theme. Use the Cairn theme and slide numbers, like a new deck in the app (SPEC-V2 P.2).
+ */
+function withDeckDefaults(markdown: string): string {
+  if (/^\uFEFF?---\r?\n/.test(markdown)) return markdown;
+  return `---\nmarp: true\ntheme: cairn\npaginate: true\n---\n\n${markdown}`;
 }
 
 const NAME_STORE = "cairn.share-name";

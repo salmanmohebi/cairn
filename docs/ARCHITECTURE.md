@@ -227,7 +227,7 @@ people is in [VAULT.md](VAULT.md).
 
 - **Write path (DB → files).** `vault/engine.py` installs session hooks. `after_flush` notes every
   changed project-content row and the file it lives in (child rows go to their owner's file:
-  pointer → dataset, post → discussion, vote → idea, comment → `comments/<path>.md`, link →
+  pointer → dataset, post → discussion, vote → idea, comment → `comments/<path>.comments.md`, link →
   source file). `before_commit` writes those files atomically and only when the bytes change,
   records `vault_files` (path, sha256, entity), and appends to `.cairn/events.jsonl`. A failed
   write rolls the transaction back. Routers do nothing extra: the normal write path (permission
@@ -393,8 +393,10 @@ by name. Web: `pages/status/StatusPage.tsx` (one source of truth: `GET /status`)
 remote images and `url()` filtered) inside a Shadow DOM per slide (`MarpSlide.tsx`); Present mode
 is its own full-screen route `/p/:slug/presentations/:name/present` (audience view, `?view=
 presenter` synced by BroadcastChannel, `?print=slides|handout`). `.pptx` export uses pptxgenjs.
-The slot `components/slots/AddToDeckButton.tsx` adds "Add to presentation" next to Share on
-entity pages. Vite replaces Marp's MathJax import with an empty module (`src/stubs/`).
+`EntityPageShell` has one "…" menu in the header: "Add to presentation" (`useAddToDeckAction`
+in `components/slots/AddToDeckButton.tsx`) and "Create a GitHub issue" (`useGitHubIssueAction`),
+then the page's own items from the `moreItems` prop. Pages give one primary action plus Edit in
+`actions` and draw no "…" menu of their own. Vite replaces Marp's MathJax import with an empty module (`src/stubs/`).
 
 ## Final round: hardening and new parts (2026-11)
 

@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # S: also allow ssh, file:// and local path remotes. They push with the server's own ssh
     # keys or into its disk, so turn this on only when you trust every project owner.
     vault_local_remotes: bool = False
+    # S.5.14: get the team's pushed changes (hand edits in Obsidian) from each project's git
+    # remote every this many minutes (0 = off; needs background_jobs). "Pull now" works always.
+    vault_pull_minutes: float = 5.0
     # S.5.16: Cairn refuses a vault folder inside iCloud Drive, Dropbox, OneDrive or Google
     # Drive (sync tools and git in one folder break files). Set true only if you know why.
     vault_allow_synced_dir: bool = False

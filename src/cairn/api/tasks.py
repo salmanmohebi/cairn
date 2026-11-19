@@ -622,11 +622,40 @@ def get_task(key: str, ctx: ProjectContext = Depends(project_dep("viewer", "task
     return task_out(ctx.db, task)
 
 
+# A commenter (or a viewer) who is the assignee of a task may move their own task on the
+# board (status and position), for example a task from meeting minutes. Everything else
+# about tasks needs the editor role.
+ASSIGNEE_FIELDS = frozenset({"status", "position"})
+
+
+def _editor_or_assignee(ctx: ProjectContext, task: Task, fields: set[str]) -> None:
+    from cairn.enums import ROLE_RANK
+
+    if ROLE_RANK.get(ctx.role or "", 0) >= ROLE_RANK["editor"]:
+        return
+    own = (
+        ctx.actor.user_id is not None
+        and ctx.actor.agent is None
+        and task.assignee_user_id == ctx.actor.user_id
+        and ROLE_RANK.get(ctx.role or "", 0) >= ROLE_RANK["commenter"]
+    )
+    if own and fields <= ASSIGNEE_FIELDS:
+        return
+    if own:
+        raise HTTPException(
+            403,
+            "As the assignee you can change the status of this task; other changes need "
+            "the editor role in this project",
+        )
+    raise HTTPException(403, "You need the editor role in this project")
+
+
 @router.patch("/{key}", response_model=TaskOut)
 def patch_task(
-    key: str, patch: TaskPatch, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
+    key: str, patch: TaskPatch, ctx: ProjectContext = Depends(project_dep("commenter", "tasks"))
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
+    _editor_or_assignee(ctx, task, set(patch.model_dump(exclude_unset=True)))
     update_task(ctx.db, ctx.project, ctx.actor, task, patch)
     ctx.db.commit()
     return task_out(ctx.db, task)
@@ -634,9 +663,10 @@ def patch_task(
 
 @router.post("/{key}/move", response_model=TaskOut)
 def move_task_route(
-    key: str, data: TaskMoveIn, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
+    key: str, data: TaskMoveIn, ctx: ProjectContext = Depends(project_dep("commenter", "tasks"))
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
+    _editor_or_assignee(ctx, task, {"status", "position"})
     move_task(ctx.db, ctx.project, ctx.actor, task, data)
     ctx.db.commit()
     return task_out(ctx.db, task)

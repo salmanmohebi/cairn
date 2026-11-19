@@ -229,7 +229,7 @@ def test_comment_typed_by_hand_is_a_new_comment(lab) -> None:  # noqa: ANN001
         json={"target_type": "idea", "target_id": idea["id"], "body": "First comment."},
     )
     assert r.status_code == 201, r.text
-    rel = "comments/ideas/" + _file(lab, "ideas")
+    rel = "comments/ideas/" + _file(lab, "ideas")[:-3] + ".comments.md"
     full = lab["dir"] / rel
     full.write_text(
         full.read_text() + "\n**tom** · 2026-11-18 11:00: A new comment written by hand.\n"

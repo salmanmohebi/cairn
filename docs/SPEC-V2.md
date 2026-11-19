@@ -408,7 +408,9 @@ any picked items) into a **presentation**.
 5. Events: `.cairn/events/YYYY-MM.jsonl` with `merge=union` in `.gitattributes`, **no hash chain in
    files**; rebuild dedupes by id, sorts by (ts, id) and recomputes the chain in the DB.
 6. Steps: `steps/2026-11/2026-11-18-regrid-era5.md` (no id suffix; `-2` on a clash).
-7. Comments: `comments/<same path as target>.md`, one `## Thread` per root comment, readable bodies,
+7. Comments: `comments/<same path as target, without .md>.comments.md` (changed in the final review:
+   the `.comments` part keeps base names unique, S.5.3; the old `comments/<same path>.md` is still
+   read and replaced on the next write), one `## Thread` per root comment, readable bodies,
    machine data in HTML comments.
 8. Attachments: `attachments/<date>-<name>.<ext>`, dedupe by sha256, listed in the owner's front matter.
 9. Boards: text + layout editable in `boards/<slug>.canvas` (no extra keys on canvas nodes); votes,

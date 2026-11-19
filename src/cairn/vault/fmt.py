@@ -320,6 +320,10 @@ def _emit_value(lines: list[str], prefix: str, value: Any, indent: int) -> None:
         if prefix == "-":
             lines.append(f"{pad}- " + _flow(value))
             return
+        if indent > 0 and (short := _short_flow(value)) is not None:
+            # machine data (a shape, chunks, dims): one line, so the file stays short to read
+            lines.append(f"{pad}{prefix} {short}")
+            return
         lines.append(f"{pad}{prefix}")
         for item in value:
             _emit_value(lines, "-", item, indent + 2)
@@ -341,6 +345,28 @@ def _emit_inline_first(lines: list[str], lead: str, prefix: str, value: Any, ind
     _emit_value(lines, prefix, value, indent)
     first = lines[start]
     lines[start] = lead + first[indent:]
+
+
+_SIMPLE_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-/]*$")
+FLOW_MAX_ITEMS = 16
+FLOW_MAX_CHARS = 100
+
+
+def _short_flow(value: list[Any] | tuple[Any, ...]) -> str | None:
+    """`[1059, 2760, 4800]` for a short list of plain values inside a mapping, else None."""
+    if len(value) > FLOW_MAX_ITEMS:
+        return None
+    parts = []
+    for v in value:
+        if isinstance(v, bool) or v is None or isinstance(v, int | float):
+            parts.append(scalar(v))
+        elif isinstance(v, str) and "\n" not in v:
+            ok = _SIMPLE_WORD.match(v) and _plain_ok(v) and scalar(v) == v
+            parts.append(v if ok else _quote(v))
+        else:
+            return None
+    out = "[" + ", ".join(parts) + "]"
+    return out if len(out) <= FLOW_MAX_CHARS else None
 
 
 def _flow(value: Any) -> str:

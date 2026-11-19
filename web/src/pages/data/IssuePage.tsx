@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowRight, Bug, CircleCheck, CircleDot, LifeBuoy, MoreHorizontal, Network, Pencil, Plus, RotateCcw, ShieldCheck, Trash, Wrench, X } from "lucide-react";
+import { ArrowRight, Bug, CircleCheck, CircleDot, LifeBuoy, Network, Pencil, Plus, RotateCcw, ShieldCheck, Trash, Wrench, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
@@ -17,7 +17,6 @@ import {
   ErrorBox,
   DocumentView,
   Markdown,
-  Menu,
   Modal,
   PageSpinner,
   StageBadge,
@@ -372,18 +371,10 @@ export default function IssuePage() {
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
             </Button>
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle">
-                  <MoreHorizontal size={16} />
-                </span>
-              }
-              items={moreItems}
-            />
           </>
         )
       }
+      moreItems={canWrite ? moreItems : undefined}
       side={
         <>
           <PropertiesPanel

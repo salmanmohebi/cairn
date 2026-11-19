@@ -1222,6 +1222,8 @@ def defer_write(
 def defer_stamp(project_id: str, path: str, entity_type: str, entity_id: str) -> None:
     """A hand-made item file has no `id:` (or `number:`) yet: add only these keys later, when
     the person has not saved it for a while. Nothing else in the file changes (S.0.5/S.0.6)."""
+    if not path.endswith(".md"):
+        return  # a board's .canvas is JSON: its id lives in boards/<slug>.md
     with _quiet_lock:
         _stamps[(project_id, path)] = (entity_type, entity_id)
 
@@ -1271,6 +1273,8 @@ def _stamp(db: Session, project: Any, path: str, etype: str, eid: str) -> bool:
     """Add the missing `id:` / `number:` of a hand-made item file. Returns True when written."""
     from cairn.vault.fmt import parse_file
 
+    if not path.endswith(".md"):
+        return False  # only Markdown files get front matter (never a board's .canvas JSON)
     ser = registry.get_serializer(etype)
     if ser is None or ser.model is None:
         return False
@@ -1404,6 +1408,7 @@ def write_entity(
         return
     fm_s, body = ser.to_file(session, row)
     fm = assemble(session, ser, row, fm_s)
+    fm, body = keep_heading_title(project, path, fm, body)
     write_md(
         session,
         project,
@@ -1426,6 +1431,36 @@ def write_entity(
         write_raw(session, project, cpath, board_canvas(session, row, existing), st)
 
 
+_HEADING = re.compile(r"^# +(.+?)[ \t]*(\n|$)")
+
+
+def keep_heading_title(
+    project: Any, path: str, fm: dict[str, Any], body: str
+) -> tuple[dict[str, Any], str]:
+    """A person gave the file its title as a `# Heading` and no `title:` key (S.0.6). Cairn keeps
+    that form: the heading stays in the text (with the current title) and no `title:` key is
+    added, so the person's text is never moved or removed (S.0.5)."""
+    title = fm.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return fm, body
+    full = project_dir(project.slug) / path
+    try:
+        old = full.read_text("utf-8") if full.is_file() else None
+    except (OSError, UnicodeDecodeError):
+        return fm, body
+    if old is None:
+        return fm, body
+    parts = _parts(old)
+    if parts is None or "title" in parts[0]:
+        return fm, body
+    if not _HEADING.match(parts[1].lstrip("\ufeff").lstrip("\n")):
+        return fm, body
+    if _HEADING.match(body):
+        return fm, body
+    out = {k: v for k, v in fm.items() if k != "title"}
+    return out, f"# {title.strip()}\n\n{body}" if body else f"# {title.strip()}"
+
+
 def write_md(
     session: Session,
     project: Any,
@@ -1445,18 +1480,21 @@ def write_md(
         return
     data = text.encode("utf-8")
     if full.exists():
-        old = full.read_bytes()
+        raw_old = full.read_bytes()
+        style = file_style(raw_old)
         vf = vctx.vf_row(session, project.id, path)
         if (
-            old != data
+            raw_old != restyle(data, style)
             and vf is not None
-            and vf.sha256 != sha256_bytes(old)
+            and vf.sha256 != sha256_bytes(raw_old)
             and not session.info.get(FORCE_KEY)
         ):
             # Lost-update guard (SPEC-V2 S.5.13): the file changed on disk after Cairn last
             # wrote or read it, and Cairn has not read that change yet.
-            _write_guarded(session, project, path, full, old, fm, body, managed, st, entity)
+            _write_guarded(session, project, path, full, raw_old, fm, body, managed, st, entity)
             return
+        # a file saved with a BOM or Windows line ends keeps them (one change = one line)
+        old = unstyle(raw_old)
         if old != data:
             kept = _keep_unknown_people(session, project, old, fm)
             kept = _keep_typed_links(session, project, old, kept)
@@ -1468,7 +1506,8 @@ def write_md(
             merged = _merge(old.decode("utf-8", errors="replace"), fm, body, managed)
             if merged is not None:
                 data = merged.encode("utf-8")
-        if old == data:
+        data = restyle(data, style)
+        if raw_old == data:
             _record(session, project, path, sha256_bytes(data), entity, data)
             return
     atomic_write(full, data)
@@ -1686,7 +1725,8 @@ def _write_guarded(
     from cairn.vault import reader
 
     vf = vctx.vf_row(session, project.id, path)
-    old_text = old.decode("utf-8", errors="replace")
+    style = file_style(old)
+    old_text = unstyle(old).decode("utf-8", errors="replace")
     disk = _parts(old_text)
     base_text = _base_text(project, path, vf.sha256) if vf is not None else None
     base = _parts(base_text) if base_text is not None else None
@@ -1697,6 +1737,7 @@ def _write_guarded(
         out_fm, out_body, took, conflicts = fm, body, [], ["(the whole file)"]
     merged = _merge(old_text, out_fm, out_body, managed)
     data = (merged if merged is not None else render_file(out_fm, out_body)).encode("utf-8")
+    data = restyle(data, style)
     if conflicts:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
         copy = f"{CONFLICTS_DIR}/{stamp}-{path.replace('/', '__')}"
@@ -1722,6 +1763,30 @@ def _write_guarded(
     else:
         _record(session, project, path, sha256_bytes(data), entity, data)
     _changed(st, project.id, path)
+
+
+def file_style(data: bytes) -> tuple[bool, bool]:
+    """(starts with a UTF-8 BOM, uses Windows line ends) of a file as it is on disk."""
+    bom = data.startswith(b"\xef\xbb\xbf")
+    rest = data[3:] if bom else data
+    return bom, b"\r\n" in rest and rest.count(b"\r\n") * 2 >= rest.count(b"\n")
+
+
+def unstyle(data: bytes) -> bytes:
+    """The text with plain line ends and no BOM (the form Cairn renders)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    return data.replace(b"\r\n", b"\n")
+
+
+def restyle(data: bytes, style: tuple[bool, bool]) -> bytes:
+    """Cairn's text (plain line ends, no BOM) in the style of the file on disk."""
+    bom, crlf = style
+    if crlf:
+        data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if bom and not data.startswith(b"\xef\xbb\xbf"):
+        data = b"\xef\xbb\xbf" + data
+    return data
 
 
 def _merge(old_text: str, fm: dict[str, Any], body: str, managed: set[str]) -> str | None:
@@ -1827,6 +1892,11 @@ def _record(
         vctx.put_vf_row(session, project.id, vf)
     if vf.sha256 != sha:
         vf.sha256 = sha
+    if path.endswith(".canvas"):
+        # a board's canvas is a second file of the board: the board's own file is the .md
+        entity = (None, None)
+        if vf.entity_type is not None:
+            vf.entity_type, vf.entity_id = None, None
     if entity[0] is not None and (vf.entity_type, vf.entity_id) != entity:
         vf.entity_type, vf.entity_id = entity
     vctx.remember_path(session, project.id, path, vf.entity_type, vf.entity_id)
@@ -1854,13 +1924,70 @@ def write_radar(session: Session, project: Any, st: _State | None) -> None:
         _remove_file(session, project, OLD_RADAR_PATH, st)
 
 
+SIDECAR_SUFFIX = ".comments.md"
+
+
+def sidecar_path(path: str) -> str:
+    """The comments file of an item's file: `ideas/0001-x.md` -> `comments/ideas/0001-x.comments.md`.
+    The `.comments` part keeps file names unique in the project, so an Obsidian link
+    `[[0001-x]]` always opens the item and never its comments (S.5.3)."""
+    base = path[:-3] if path.endswith(".md") else path
+    return f"comments/{base}{SIDECAR_SUFFIX}"
+
+
+def legacy_sidecar_path(path: str) -> str:
+    """The name older versions gave the comments file: `comments/<same path>`."""
+    return f"comments/{path}"
+
+
+def sidecar_targets(inner: str) -> list[str]:
+    """Paths (inside the project) that the comments file `comments/<inner>` may belong to."""
+    if inner.endswith(SIDECAR_SUFFIX):
+        base = inner[: -len(SIDECAR_SUFFIX)]
+        return [base + ".md", base]
+    return [inner]
+
+
 def comments_path(session: Session, project: Any, owner: tuple[str, str]) -> str:
     if owner[0] == "file":
-        return f"comments/{owner[1]}"
+        return sidecar_path(owner[1])
     path = vctx.path_of(session, project.id, owner[0], owner[1])
     if path is None:
         return f"comments/_other/{owner[0]}/{owner[1]}.md"
-    return f"comments/{path}"
+    return sidecar_path(path)
+
+
+def _legacy_comments_path(session: Session, project: Any, owner: tuple[str, str]) -> str | None:
+    if owner[0] == "file":
+        return legacy_sidecar_path(owner[1])
+    path = vctx.path_of(session, project.id, owner[0], owner[1])
+    return legacy_sidecar_path(path) if path is not None else None
+
+
+def body_link(
+    session: Session, project: Any, entity_type: str, row: Any, label: str | None = None
+) -> str:
+    """The link Cairn writes into a text it makes (a task from a meeting, a decision from a
+    discussion): `[[<file name>|<label>]]` (SPEC-V2 S.5.3, D12), so it works in Obsidian too.
+    A new item gets the name its file will have when the transaction commits. Falls back to the
+    `[[type:id]]` form, which Cairn reads too."""
+    path = vctx.path_of(session, project.id, entity_type, row.id)
+    if path is None:
+        ser = registry.get_serializer(entity_type)
+        try:
+            if ser is not None and ser.path_for is not None:
+                path = unique_path(session, project, clean_rel(ser.path_for(row)))
+        except Exception:  # noqa: BLE001 - the id form always works in Cairn
+            path = None
+    if not path:
+        key = getattr(row, "number", None) or row.id
+        return f"[[{entity_type}:{key}|{label}]]" if label else f"[[{entity_type}:{key}]]"
+    if label is None:
+        label = vctx.link_label(entity_type, path)
+    if label:
+        label = label.replace("|", "-").replace("[", "(").replace("]", ")")
+    name = vctx.stem(path)
+    return f"[[{name}|{label}]]" if label else f"[[{name}]]"
 
 
 def comment_refs(session: Session, owner: tuple[str, str]) -> list[tuple[str, str]]:
@@ -1880,11 +2007,30 @@ def write_comments(
 
     path = comments_path(session, project, owner)
     out = comments_to_file(session, project.id, owner, comment_refs(session, owner))
+    _drop_legacy_comments(session, project, owner, path, st)
     if out is None:
         _remove_file(session, project, path, st)
         return
     fm, body = out
     write_md(session, project, path, fm, body, set(fm) | {"target", "comments", "cairn_type"}, st)
+
+
+def _drop_legacy_comments(
+    session: Session, project: Any, owner: tuple[str, str], path: str, st: _State | None
+) -> None:
+    """An older comments file (`comments/<same path>`) goes away when Cairn writes the new one
+    (`<name>.comments.md`); its comments are in the database, so nothing is lost. A file that
+    was changed by hand and not read yet stays."""
+    old = _legacy_comments_path(session, project, owner)
+    if old is None or old == path:
+        return
+    full = project_dir(project.slug) / old
+    if not full.is_file():
+        return
+    vf = vctx.vf_row(session, project.id, old)
+    if vf is None or vf.sha256 != sha256_bytes(full.read_bytes()):
+        return
+    _remove_file(session, project, old, st)
 
 
 def write_orphan_links(session: Session, project: Any, st: _State | None) -> None:
@@ -2375,6 +2521,36 @@ def _commit_plan(
 # --------------------------------------------------------------------------- lifespan
 
 
+def pull_enabled(settings: Settings) -> bool:
+    """The background pull from git remotes runs (CAIRN_VAULT_PULL_MINUTES > 0)."""
+    return (
+        bool(settings.background_jobs)
+        and bool(settings.vault_git)
+        and float(settings.vault_pull_minutes or 0) > 0
+    )
+
+
+async def pull_loop(settings: Settings, stop: asyncio.Event) -> None:
+    """Every CAIRN_VAULT_PULL_MINUTES: get what the team pushed to each project's git remote, so
+    hand edits made in a clone (Obsidian, VS Code) reach the server without anyone pressing
+    "Pull now" (S.0, S.5.14)."""
+    from starlette.concurrency import run_in_threadpool
+
+    from cairn.api.vault import pull_all
+
+    every = max(30.0, float(settings.vault_pull_minutes) * 60)
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=every)
+            return
+        except TimeoutError:
+            pass
+        try:
+            await run_in_threadpool(pull_all)
+        except Exception:  # noqa: BLE001 - never stop the loop
+            log.exception("vault: background pull failed")
+
+
 @asynccontextmanager
 async def lifespan(settings: Settings) -> AsyncIterator[None]:
     """Startup export of projects without a folder, the folder watcher (CAIRN_VAULT_WATCH)
@@ -2402,6 +2578,8 @@ async def lifespan(settings: Settings) -> AsyncIterator[None]:
 
         tasks.append(asyncio.create_task(watch(settings, stop)))
         tasks.append(asyncio.create_task(reconcile_loop(stop)))
+    if pull_enabled(settings):
+        tasks.append(asyncio.create_task(pull_loop(settings, stop)))
     try:
         yield
     finally:

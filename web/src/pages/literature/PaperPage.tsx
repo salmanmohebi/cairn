@@ -1,11 +1,11 @@
-import { Check, Copy, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
+import { Check, Copy, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { duplicateOf, PAPER_STATUS_LABELS, PAPER_STATUSES, parseTags, useDeletePaper, usePaper, useUpdatePaper, type Backlink, type PaperDetail, type PaperStatus } from "@/api/lit";
 import { PropertiesPanel } from "@/components/PropertiesPanel";
-import { ActorBadge, Button, ButtonLink, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Menu, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { ActorBadge, Button, ButtonLink, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, TagChip, type PaperFormValues } from "./shared";
 
 /** One paper: abstract, why it matters, notes, status, tags, comments and where it is used. */
@@ -57,19 +57,11 @@ export default function PaperPage() {
               <Button icon={<Pencil size={15} />} onClick={() => setEditOpen(true)}>
                 Edit
               </Button>
-              <Menu
-                label="More actions"
-                trigger={
-                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-control border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                    <MoreHorizontal size={16} aria-hidden />
-                  </span>
-                }
-                items={[{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: remove, danger: true }]}
-              />
             </>
           )}
         </>
       }
+      moreItems={canWrite ? [{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: remove, danger: true }] : undefined}
       side={<SideFacts slug={slug} p={p} canWrite={canWrite} />}
     >
       <ErrorBox error={del.error} />

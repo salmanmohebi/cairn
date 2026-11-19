@@ -120,10 +120,15 @@ def test_modal_and_palette_use_the_focus_trap():
     assert "aria-labelledby" in modal
 
 
-def test_entity_shell_wires_add_to_deck_next_to_share():
+def test_entity_shell_has_one_more_menu_with_add_to_deck():
+    # PLAN B5: "Add to presentation" and "Create a GitHub issue" live in the one "…" header menu
     shell = (SRC / "components/EntityPageShell.tsx").read_text(encoding="utf-8")
-    share = shell.index("<ShareButton {...target} />")
-    deck = shell.index("<AddToDeckButton {...target} />")
-    assert 0 < deck - share < 80, "AddToDeckButton must come right after ShareButton"
-    # exactly one "Add to presentation" button: the old slot is not rendered a second time
+    assert "<ShareButton {...target} />" in shell
+    assert "useAddToDeckAction(target)" in shell
+    assert "useGitHubIssueAction(target)" in shell
+    assert 'label="More actions"' in shell
+    # exactly one "Add to presentation" entry: the old slot is not rendered a second time
     assert "<PresentationButton" not in shell
+    assert "<AddToDeckButton" not in shell
+    deck = (SRC / "components/slots/AddToDeckButton.tsx").read_text(encoding="utf-8")
+    assert "export function useAddToDeckAction" in deck

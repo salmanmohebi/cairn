@@ -203,6 +203,7 @@ def test_guest_with_files_scope_reads_only_what_scopes_show(lab, vault_git) -> N
     for path in (
         ".cairn/events.jsonl",
         "comments/ideas/0001-secret-idea-xyzzy.md",
+        "comments/ideas/0001-secret-idea-xyzzy.comments.md",
         "ideas/0001-secret-idea-xyzzy.md",
     ):
         assert g.get(f"{F}/raw", params={"path": path}).status_code == 404, path
@@ -236,6 +237,7 @@ def test_files_share_shows_free_notes_only(lab, anon_client) -> None:  # noqa: A
     for path in (
         "ideas/0001-secret-idea.md",
         "comments/ideas/0001-secret-idea.md",
+        "comments/ideas/0001-secret-idea.comments.md",
         "project.md",
     ):
         assert anon_client.get(f"/api/share/{tok}/items/file/{path}").status_code == 404, path

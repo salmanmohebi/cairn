@@ -157,7 +157,7 @@ def test_links_comments_reactions_and_agent(team, db) -> None:  # noqa: ANN001
         headers=agent,
     )
     assert r.status_code == 201, r.text
-    cfm, cbody = _read(team, f"comments/{rel}")
+    cfm, cbody = _read(team, f"comments/{rel[:-3]}.comments.md")
     assert cfm["comments"][0]["by"] == "ana" and cfm["comments"][0]["via"] == "claude-code"
     assert "**claude-code (for ana)**" in cbody and "I see it too." in cbody
     # reactions are flat lists by handle in the target file (S.5.4)
@@ -356,9 +356,9 @@ def test_post_and_comment_edits_in_files(team, db) -> None:  # noqa: ANN001
         json={"target_type": "doc", "target_id": d["id"], "body": "Looks good."},
     )
     drel = _path_of(db, team["p"], "doc", d["id"])
-    cfile = team["dir"] / "comments" / drel
+    cfile = team["dir"] / "comments" / f"{drel[:-3]}.comments.md"
     cfile.write_text(cfile.read_text().replace("Looks good.", "Looks very good."))
-    _ingest(db, team, f"comments/{drel}")
+    _ingest(db, team, f"comments/{drel[:-3]}.comments.md")
     assert db.scalar(select(Comment.body).where(Comment.target_id == d["id"])) == "Looks very good."
 
 

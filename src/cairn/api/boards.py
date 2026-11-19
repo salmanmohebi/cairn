@@ -689,12 +689,15 @@ def arrange_board(
     return ArrangeOut(moved=len(moved), cursor=_cursor(db, project.id))
 
 
-def _promote_body(notes: list[BoardNote], board: Board, cluster: str | None) -> str:
+def _promote_body(
+    notes: list[BoardNote], board: Board, cluster: str | None, link: str | None = None
+) -> str:
+    link = link or f"[[board:{board.id}]]"
     lines = []
     if cluster:
-        lines.append(f'From the "{cluster}" cluster of brainstorm board [[board:{board.id}]]:')
+        lines.append(f'From the "{cluster}" cluster of brainstorm board {link}:')
     else:
-        lines.append(f"From brainstorm board [[board:{board.id}]].")
+        lines.append(f"From brainstorm board {link}.")
     if board.prompt:
         lines.append(f"\n> {_short(board.prompt, 300)}\n")
     if cluster or len(notes) > 1:
@@ -732,7 +735,13 @@ def promote(
     title = " ".join((data.title or "").split()) or default_title
     if len(title) > 120 and not data.title:
         title = _short(title, 120)
-    body = data.body if data.body is not None else _promote_body(notes, board, cluster)
+    if data.body is not None:
+        body = data.body
+    else:
+        from cairn.vault import engine as vault_engine
+
+        link = vault_engine.body_link(db, project, "board", board, board.title)
+        body = _promote_body(notes, board, cluster, link)
     idea = create_idea(
         db,
         project,

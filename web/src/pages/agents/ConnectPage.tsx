@@ -5,6 +5,7 @@ import {
   ACCESS_SCOPES,
   AGENT_KIND_LABELS,
   AGENT_KINDS,
+  EXPIRY_CHOICES,
   expiryDate,
   fillToken,
   useAgents,
@@ -98,7 +99,7 @@ function ConnectSteps({ slug }: { slug: string | null }) {
       <StepSection n={1} title="Choose the agent and get a token" description="Use one agent for each tool or machine, so the log shows which one did what.">
         {agents.isLoading && <PageSpinner />}
         <ErrorBox error={agents.error} />
-        {agents.data && list.length === 0 && <NewAgentInline onCreated={onToken} />}
+        {agents.data && list.length === 0 && <NewAgentInline onCreated={onToken} choice={choice} />}
         {list.length > 0 && (
           <Card className="min-w-0">
             <div className="space-y-4">
@@ -125,7 +126,7 @@ function ConnectSteps({ slug }: { slug: string | null }) {
             <details className="mt-3 text-sm">
               <summary className="cursor-pointer text-muted hover:text-fg">Add another agent</summary>
               <div className="mt-3">
-                <NewAgentInline onCreated={onToken} />
+                <NewAgentInline onCreated={onToken} choice={choice} />
               </div>
             </details>
           </Card>
@@ -197,13 +198,18 @@ function TokenButton({ agent, hasToken, choice, onCreated }: { agent: Agent; has
   );
 }
 
-function NewAgentInline({ onCreated }: { onCreated: (t: ApiTokenCreated | null) => void }) {
+function NewAgentInline({ onCreated, choice }: { onCreated: (t: ApiTokenCreated | null) => void; choice: TokenChoice }) {
   const [name, setName] = useState("claude-code");
   const [kind, setKind] = useState<AgentKind>("claude-code");
   const create = useCreateAgent();
+  // the first token gets the limits this page shows: this project (or all) and the expiry
+  const days = EXPIRY_CHOICES.find((c) => c.value === choice.expiry)?.days ?? null;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    create.mutate({ name: name.trim(), kind, create_token: true }, { onSuccess: (r) => onCreated(r.token) });
+    create.mutate(
+      { name: name.trim(), kind, create_token: true, projects: choice.project ? [choice.project] : null, expires_in_days: days },
+      { onSuccess: (r) => onCreated(r.token) },
+    );
   };
   return (
     <form onSubmit={submit} className="grid gap-3 rounded-lg border border-dashed border-line p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
@@ -221,6 +227,10 @@ function NewAgentInline({ onCreated }: { onCreated: (t: ApiTokenCreated | null) 
       <Button type="submit" variant="primary" icon={<Plus size={16} />} loading={create.isPending} disabled={!name.trim()}>
         Create agent and token
       </Button>
+      <p className="text-xs text-muted sm:col-span-3">
+        The token can log work in {choice.project ? <span className="font-medium text-fg">{choice.project}</span> : "all your projects"}
+        {days ? ` and stops working in ${days} days.` : "."} You can make other tokens later.
+      </p>
       {create.error ? <ErrorBox error={create.error} className="sm:col-span-3" /> : null}
     </form>
   );

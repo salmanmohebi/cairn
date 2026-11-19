@@ -408,8 +408,9 @@ def _code(obj: Any) -> str:
     return "```json\n" + json.dumps(obj, indent=2, sort_keys=True, default=str) + "\n```"
 
 
-def _read_vault_file(project: Project, path: str) -> str:
-    """Text of a Markdown file of the project folder (module S), or "" when it cannot be read."""
+def _read_vault_file(project: Project, path: str, keep_front: bool = False) -> str:
+    """Text of a Markdown file of the project folder (module S), or "" when it cannot be read.
+    With keep_front, the raw text (front matter included) is returned."""
     try:
         from cairn.vault.engine import project_dir
 
@@ -427,6 +428,8 @@ def _read_vault_file(project: Project, path: str) -> str:
         text = target.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    if keep_front:
+        return text
     if text.startswith("---\n"):  # front matter: show the body only
         end = text.find("\n---", 4)
         if end != -1:
@@ -737,6 +740,99 @@ def _with_figures(md: str, atts: list[ShareAttachmentOut]) -> str:
     return _join(md, "\n\n".join(lines))
 
 
+# --------------------------------------------------------------------------- shared decks (P)
+# A shared deck keeps the Marp display settings of its front matter (theme, size, footer, ...)
+# and its figures (`../attachments/<file>` paths) load through the share. Other front matter
+# keys (owner, sources, presented, ...) stay private (P9 least exposure).
+
+DECK_DISPLAY_KEYS = (
+    "marp",
+    "theme",
+    "paginate",
+    "size",
+    "math",
+    "footer",
+    "header",
+    "class",
+    "style",
+)
+_DECK_RE = re.compile(r"^presentations/[^/]+\.md$")
+
+
+def is_deck_path(path: str | None) -> bool:
+    return bool(path) and bool(_DECK_RE.match(path or ""))
+
+
+def _deck_front(project: Project, path: str) -> dict[str, Any]:
+    from cairn.presentations import _front
+
+    text = _read_vault_file(project, path, keep_front=True)
+    return _front(text) if text.startswith("---") else {}
+
+
+def _deck_images(acc: ShareAccess, text: str) -> dict[str, str]:
+    """{image path as written in the deck: attachment id} for figures of the project folder."""
+    import posixpath
+
+    from cairn.presentations import DECKS_DIR, IMAGE_SRC
+    from cairn.vault import context as vctx
+
+    out: dict[str, str] = {}
+    for m in IMAGE_SRC.finditer(text or ""):
+        src = m.group(1)
+        if src in out or re.match(r"^([a-z]+:|/)", src):
+            continue
+        rel = posixpath.normpath(posixpath.join(DECKS_DIR, src))
+        if rel.startswith("..") or not rel.startswith("attachments/"):
+            continue
+        ref = vctx.ref_of_path(acc.db, acc.project.id, rel)
+        if ref and ref[0] == "attachment" and ref[1]:
+            out[src] = ref[1]
+    return out
+
+
+def _shared_decks(acc: ShareAccess) -> list[str]:
+    """Paths of the decks this share names one by one (a deck is shown only when that exact
+    file is shared, see shared_file_ok)."""
+    return sorted({k for t, k in acc.vis.ref_ids if t == "file" and is_deck_path(k)})
+
+
+def _deck_attachment_ids(acc: ShareAccess) -> set[str]:
+    """Attachment ids that a shared deck shows as figures: the share allows those files."""
+    ids: set[str] = set()
+    for path in _shared_decks(acc):
+        ids.update(_deck_images(acc, _read_vault_file(acc.project, path)).values())
+    return ids
+
+
+def _shared_deck_markdown(acc: ShareAccess, path: str, body: str) -> str:
+    """The deck as the shared view shows it: display front matter + body with figure URLs."""
+    import yaml
+
+    images = _deck_images(acc, body)
+    if images:
+
+        def fix(m: re.Match[str]) -> str:
+            src = m.group(1)
+            att_id = images.get(src)
+            if att_id is None:
+                return m.group(0)
+            url = f"/api/share/{acc.token}/attachments/{att_id}"
+            if acc.key:
+                url += f"?k={quote(acc.key, safe='')}"
+            return m.group(0).replace(src, url, 1)
+
+        from cairn.presentations import IMAGE_SRC
+
+        body = IMAGE_SRC.sub(fix, body)
+    fm = _deck_front(acc.project, path)
+    keep = {k: fm[k] for k in DECK_DISPLAY_KEYS if k in fm and isinstance(fm[k], str | int | bool)}
+    if not keep:
+        return body
+    front = yaml.safe_dump(keep, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{front}\n---\n\n{body.lstrip()}"
+
+
 def _section_of(t: str) -> str:
     from cairn.permissions import section_for_entity
 
@@ -750,6 +846,8 @@ def get_item(entity_type: str, key: str, acc: ShareAccess = Depends(share_access
     token = acc.token
     md, fields = render_item(acc.db, acc.project, t, row)
     md = rewrite_markdown(md, acc, token)
+    if t == "file" and is_deck_path(row.path):
+        md = _shared_deck_markdown(acc, row.path, md)
     atts = _attachments_of(acc, t, row)
     md = _with_figures(md, atts)
     if t == "chapter":
@@ -877,7 +975,7 @@ def get_attachment(att_id: str, acc: ShareAccess = Depends(share_access)) -> Fil
     a = acc.db.scalar(
         select(Attachment).where(Attachment.id == att_id, Attachment.project_id == acc.project.id)
     )
-    if a is None or not acc.allows("attachment", a.id):
+    if a is None or not (acc.allows("attachment", a.id) or a.id in _deck_attachment_ids(acc)):
         raise HTTPException(404, "This file is not part of the link")
     try:
         path = att_service.file_path(a)

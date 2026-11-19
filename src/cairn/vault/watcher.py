@@ -134,6 +134,8 @@ def _after_hand_save(project, pdir: Path, rel: str, result: dict) -> None:  # no
     et, eid = result.get("type"), result.get("id")
     if not et or not eid or result.get("action") not in ("created", "edited"):
         return
+    if not rel.endswith(".md"):
+        return  # a board's .canvas is JSON; its `id:` lives in boards/<slug>.md
     ser = registry.get_serializer(et)
     if ser is None:
         return

@@ -1,3 +1,4 @@
+import { MoreHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router";
 import { OpenFileLink } from "@/pages/files/OpenFileLink";
@@ -10,10 +11,12 @@ import { PageHeader, type Crumb } from "./PageHeader";
 import { Reactions } from "./Reactions";
 import { COLLAPSE_KEYS } from "./collapse";
 import { SideColumnLayout } from "./SideColumn";
-import { AddToDeckButton } from "./slots/AddToDeckButton";
+import { buttonClass } from "./Button";
+import { Menu, type MenuItem } from "./Menu";
+import { useAddToDeckAction } from "./slots/AddToDeckButton";
 import { ChapterChip } from "./slots/ChapterChip";
 import { GitHubChips } from "./slots/GitHubChips";
-import { GitHubIssueButton } from "./slots/GitHubIssueButton";
+import { useGitHubIssueAction } from "./slots/GitHubIssueButton";
 import { ShareButton } from "./slots/ShareButton";
 
 export type EntityPageShellProps = {
@@ -26,8 +29,11 @@ export type EntityPageShellProps = {
   subtitle?: ReactNode;
   /** status / stage badges next to the title */
   badges?: ReactNode;
-  /** buttons on the right of the header (Edit, Delete, …) */
+  /** buttons on the right of the header: one primary action and Edit (PLAN B5) */
   actions?: ReactNode;
+  /** the page's other actions. They go into the one "…" menu of the header, after the shell's own
+   * ("Add to presentation", "Create a GitHub issue"). Render no "…" menu of your own. */
+  moreItems?: MenuItem[];
   breadcrumbs?: Crumb[];
   /** main column content */
   children: ReactNode;
@@ -44,8 +50,8 @@ export type EntityPageShellProps = {
 
 /**
  * Standard layout for every entity page:
- *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Add to presentation (P),
- *           Create GitHub issue (K))
+ *   header (breadcrumbs, title, badges; Follow, Share (L), your `actions`, then one "…" menu with
+ *           Add to presentation (P), Create a GitHub issue (K) and your `moreItems`)
  *   main column | side column (collapsible, SPEC-V2 U.1): your `side`, v2 slots ("Open file" (S), story chapter (M),
  *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
  *   comments below the main column.
@@ -58,6 +64,7 @@ export function EntityPageShell({
   subtitle,
   badges,
   actions,
+  moreItems,
   breadcrumbs,
   children,
   side,
@@ -72,6 +79,11 @@ export function EntityPageShell({
   // opened from the Story (level 3 -> 4): keep the zoom path "Story › stage › chapter" as the breadcrumb
   const location = useLocation();
   const storyTrail = storyTrailOf(location.state);
+  const deck = useAddToDeckAction(target);
+  const github = useGitHubIssueAction(target);
+  const shellItems = [deck.item, github.item].filter((x): x is MenuItem => x !== null);
+  const pageItems = (moreItems ?? []).filter((x, i, all) => !("divider" in x) || (i > 0 && i < all.length - 1));
+  const menu: MenuItem[] = [...shellItems, ...(shellItems.length > 0 && pageItems.length > 0 && !("divider" in pageItems[0]) ? [{ divider: true as const }] : []), ...pageItems];
   return (
     <div>
       <PageHeader
@@ -83,9 +95,20 @@ export function EntityPageShell({
           <>
             {showFollow && <FollowButton {...target} />}
             <ShareButton {...target} />
-            <AddToDeckButton {...target} />
-            <GitHubIssueButton {...target} />
             {actions}
+            {menu.length > 0 && (
+              <Menu
+                label="More actions"
+                trigger={
+                  <span className={buttonClass("secondary", "md", "px-2.5")}>
+                    <MoreHorizontal size={16} aria-hidden />
+                  </span>
+                }
+                items={menu}
+              />
+            )}
+            {deck.modal}
+            {github.modal}
           </>
         }
       />

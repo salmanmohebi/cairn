@@ -404,7 +404,10 @@ def thread_to_decision(
     answer = db.scalar(select(Post).where(Post.thread_id == t.id, Post.is_answer.is_(True)))
     context = data.context
     if context is None:
-        context = f"From discussion [[thread:{t.number}]].\n\n{first.body if first else ''}".strip()
+        from cairn.vault import engine as vault_engine
+
+        link = vault_engine.body_link(db, project, "thread", t)
+        context = f"From discussion {link}.\n\n{first.body if first else ''}".strip()
     decision_text = data.decision
     if decision_text is None:
         decision_text = t.resolution or (answer.body if answer else "")
@@ -439,7 +442,11 @@ def thread_to_decision(
     t.resolved_decision_id = d.id
     t.status = "resolved"
     if not t.resolution.strip():
-        t.resolution = decision_text or f"Decided: [[decision:{d.number}]]"
+        from cairn.vault import engine as vault_engine
+
+        t.resolution = (
+            decision_text or f"Decided: {vault_engine.body_link(db, project, 'decision', d)}"
+        )
     t.last_activity_at = utcnow()
     record_event(
         db,

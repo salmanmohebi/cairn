@@ -176,7 +176,8 @@ def test_turn_into_decision(client, new_client, login, team, db):
     assert out["thread"]["status"] == "resolved"
     assert out["thread"]["resolved_decision"]["id"] == out["decision"]["id"]
     d = db.get(Decision, out["decision"]["id"])
-    assert d.decision == "We use the 1 km grid." and "[[thread:1]]" in d.context
+    # the link names the discussion file (D12), so it also works in Obsidian
+    assert d.decision == "We use the 1 km grid." and "[[0001-pick-a-grid|#1]]" in d.context
     assert d.status == "accepted" and d.decided_on is not None
     assert db.scalar(
         select(Link).where(

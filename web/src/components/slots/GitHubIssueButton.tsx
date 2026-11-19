@@ -1,5 +1,5 @@
 import { CircleCheck, ExternalLink, FolderGit2, KeyRound } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useCanWrite } from "@/api/core";
 import { ISSUE_SOURCE_TYPES, useCreateGitHubIssue, useGitHubToken, useIssueDraft, useRepos, type GhItem } from "@/api/github";
@@ -11,6 +11,7 @@ import { Modal } from "../Modal";
 import { Select } from "../Select";
 import { Spinner } from "../Spinner";
 import { Textarea } from "../Textarea";
+import type { MenuItem } from "../Menu";
 import type { EntitySlotProps } from "./types";
 
 /**
@@ -30,6 +31,17 @@ export function GitHubIssueButton({ projectSlug, targetType, targetId }: EntityS
       {open && <CreateGitHubIssueModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} />}
     </>
   );
+}
+
+/** The same action as a "…" menu item (PLAN B5). `item` is null when you cannot use it here. */
+export function useGitHubIssueAction({ projectSlug, targetType, targetId }: EntitySlotProps): { item: MenuItem | null; modal: ReactNode } {
+  const canWrite = useCanWrite(projectSlug);
+  const [open, setOpen] = useState(false);
+  if (!canWrite || !(ISSUE_SOURCE_TYPES as readonly string[]).includes(targetType)) return { item: null, modal: null };
+  return {
+    item: { label: "Create a GitHub issue", icon: <FolderGit2 size={14} aria-hidden />, onClick: () => setOpen(true) },
+    modal: open ? <CreateGitHubIssueModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} /> : null,
+  };
 }
 
 export function CreateGitHubIssueModal({ projectSlug, targetType, targetId, onClose }: EntitySlotProps & { onClose: () => void }) {

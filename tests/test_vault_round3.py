@@ -297,14 +297,14 @@ def test_hand_reply_attaches_to_the_comment_above(lab) -> None:  # noqa: ANN001
         ),
         201,
     )
-    cpath = lab["dir"] / "comments" / "docs" / "data-pipeline.md"
+    cpath = lab["dir"] / "comments" / "docs" / "data-pipeline.comments.md"
     assert cpath.is_file()
     cpath.write_text(
         cpath.read_text().rstrip("\n")
         + "\n\n**lena** · 2026-11-19 11:00: A hand-written comment.\n"
         + "**tom** · 2026-11-19 11:05 (reply): And a hand reply.\n"
     )
-    _ingest(lab, "comments/docs/data-pipeline.md")
+    _ingest(lab, "comments/docs/data-pipeline.comments.md")
     db = lab["db"]
     db.rollback()
     rows = {c.body: c for c in db.scalars(select(Comment).where(Comment.target_id == d["id"]))}

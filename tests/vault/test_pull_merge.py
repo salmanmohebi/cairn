@@ -145,9 +145,45 @@ def test_pull_with_a_text_conflict_keeps_this_side_and_saves_the_other(two) -> N
     assert any(p["path"] == "docs/notes.md" and "remote" in p["error"] for p in probs)
 
 
-def test_pull_needs_owner_and_a_remote(two, new_client, make_user, add_member, login) -> None:  # noqa: ANN001
+def test_pull_needs_an_editor_and_a_remote(two, new_client, make_user, add_member, login) -> None:  # noqa: ANN001
+    # final review: editors may pull (it only brings in the team's pushed edits); commenters
+    # and viewers may not
     ed = make_user("ed@example.org", "Ed Moreau")
-    add_member(two["db"].get(Project, two["p"].id), ed, "editor")
+    add_member(two["db"].get(Project, two["p"].id), ed, "commenter")
     assert login(new_client(), ed).post("/api/projects/lab/vault/pull").status_code == 403
     two["c"].put("/api/projects/lab/vault/remote", json={"remote": None})
     assert two["c"].post("/api/projects/lab/vault/pull").status_code == 400
+
+
+def test_background_pull_and_editors_get_hand_edits(two, new_client, make_user, login) -> None:  # noqa: ANN001
+    """Final review: a hand edit pushed from a clone reaches the server without the owner
+    pressing "Pull now" (the background pull), and editors may pull too."""
+    from cairn.api.vault import pull_all
+    from cairn.config import get_settings
+    from cairn.vault.engine import pull_enabled
+
+    clone = two["clone"]
+    task_file = next((clone / "tasks").glob("0001-*.md"))
+    task_file.write_text(task_file.read_text().replace("priority: normal", "priority: high"))
+    git(clone, "commit", "-q", "-am", "Edit in Obsidian")
+    git(clone, "push", "-q", "origin", "HEAD:main")
+    out = pull_all()
+    assert out and out[0]["project"] == "lab" and out[0]["status"] == "fast_forward", out
+    db = two["db"]
+    db.rollback()
+    assert db.get(Task, two["task"]["id"]).priority == "high"
+    # an editor may pull now
+    tom = db.scalar(select(Project).where(Project.slug == "lab"))
+    assert tom is not None
+    from cairn.models import User
+
+    tom_user = db.scalar(select(User).where(User.email == "tom@example.org"))
+    ed = login(new_client(), tom_user)
+    r = ed.post("/api/projects/lab/vault/pull")
+    assert r.status_code == 200, r.text
+    st = ed.get("/api/projects/lab/vault/status").json()
+    assert st["can_pull"] is True and st["can_manage"] is False
+    # the loop runs with background jobs and git on, every CAIRN_VAULT_PULL_MINUTES
+    s = get_settings().model_copy(update={"background_jobs": True, "vault_git": True})
+    assert pull_enabled(s) is True
+    assert pull_enabled(s.model_copy(update={"vault_pull_minutes": 0})) is False

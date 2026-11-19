@@ -28,8 +28,13 @@ class AgentIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     kind: AgentKind = "custom"
     description: str = Field("", max_length=5000)
-    # Also create a read+write token for the new agent and return it once.
+    # Also create a token for the new agent (scopes log + read) and return it once.
     create_token: bool = True
+    # Limits of that first token (like POST /api/tokens): only these projects (slugs or ids;
+    # None = all the person's projects), and it stops working after this many days (None =
+    # never). The Connect page of a project sends that project and 90 days.
+    projects: list[str] | None = Field(None, max_length=200)
+    expires_in_days: int | None = Field(None, ge=1, le=3650)
 
     @field_validator("name")
     @classmethod

@@ -1044,6 +1044,12 @@ def _limit(value: int, top: int = 200) -> int:
     return max(1, min(int(value or 1), top))
 
 
+def _body_link(db: Session, p: Project, etype: str, row: Any, label: str | None = None) -> str:
+    from cairn.vault import engine as vault_engine
+
+    return vault_engine.body_link(db, p, etype, row, label)
+
+
 def _short(text: str | None, n: int = 80) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -3823,7 +3829,7 @@ def create_meeting_notes(
             project_id=p.id,
             number=next_number(db, Task, p.id),
             title=_short(item, 480),
-            body=f"From meeting [[meeting:{m.id}]].",
+            body=f"From meeting {_body_link(db, p, 'meeting', m, m.title or None)}.",
             status="todo",
             position=(pos or 0.0) + 1.0,
             source_meeting_id=m.id,
@@ -3850,7 +3856,7 @@ def create_meeting_notes(
             number=next_number(db, Decision, p.id),
             title=_short(item, 200),
             decision=item,
-            context=f"Decided in meeting [[meeting:{m.id}]].",
+            context=f"Decided in meeting {_body_link(db, p, 'meeting', m, m.title or None)}.",
             status="accepted",
             decided_on=day,
             source_meeting_id=m.id,

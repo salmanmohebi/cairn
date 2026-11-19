@@ -9,7 +9,24 @@ export type MenuItem =
   | { heading: ReactNode };
 
 /** Small dropdown menu. `trigger` is rendered inside a button. */
-export function Menu({ trigger, items, align = "right", className, label, children }: { trigger: ReactNode; items?: MenuItem[]; align?: "left" | "right"; className?: string; label?: string; children?: ReactNode }) {
+export function Menu({
+  trigger,
+  items,
+  align = "right",
+  className,
+  buttonClassName,
+  label,
+  children,
+}: {
+  trigger: ReactNode;
+  items?: MenuItem[];
+  align?: "left" | "right";
+  className?: string;
+  /** extra classes for the trigger button (e.g. "w-full" for a trigger that should fill its box) */
+  buttonClassName?: string;
+  label?: string;
+  children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -71,7 +88,8 @@ export function Menu({ trigger, items, align = "right", className, label, childr
           viaKeyboard.current = e.detail === 0;
           setOpen((o) => !o);
         }}
-        className="flex items-center"
+        // min-w-0 + max-w-full: a long trigger (e.g. a project name) truncates inside its box
+        className={clsx("flex min-w-0 max-w-full items-center", buttonClassName)}
       >
         {trigger}
       </button>

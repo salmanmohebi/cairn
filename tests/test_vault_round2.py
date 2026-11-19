@@ -271,7 +271,7 @@ def test_renamed_hand_made_file_keeps_its_item_and_comments(lab, quiet) -> None:
         "/api/projects/lab/comments",
         json={"target_type": "idea", "target_id": iid, "body": "Good one"},
     )
-    assert (lab["dir"] / "comments" / "ideas" / "night-passes.md").is_file()
+    assert (lab["dir"] / "comments" / "ideas" / "night-passes.comments.md").is_file()
     # the comment write did not touch the idea file: it still has no id
     assert "id:" not in src.read_text()
     dest = lab["dir"] / "ideas" / "use-night-passes.md"
@@ -281,8 +281,8 @@ def test_renamed_hand_made_file_keeps_its_item_and_comments(lab, quiet) -> None:
     db.rollback()
     rows = list(db.scalars(select(Idea)))
     assert [(r.id, r.number) for r in rows] == [(iid, number)]
-    assert (lab["dir"] / "comments" / "ideas" / "use-night-passes.md").is_file()
-    assert not (lab["dir"] / "comments" / "ideas" / "night-passes.md").exists()
+    assert (lab["dir"] / "comments" / "ideas" / "use-night-passes.comments.md").is_file()
+    assert not (lab["dir"] / "comments" / "ideas" / "night-passes.comments.md").exists()
     # a rebuild finds the comment of the renamed file
     report = reader.rebuild_project(db, lab["dir"], db.get(Project, lab["p"].id))
     db.commit()
