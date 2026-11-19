@@ -325,6 +325,24 @@ docker compose logs -f cairn
 Migrations run on start. If something goes wrong: check out the previous version, restore the
 backup (5.2) and start again.
 
+**Small servers (2 GB RAM or less): build on your own machine.** Building the image needs more
+memory than running it. Keep the deploy folder on the server (`/srv/cairn` with `.env`), and run
+from your clone on a machine with Docker:
+
+```sh
+CAIRN_HOST=ubuntu@<server-ip> deploy/push-update.sh
+```
+
+It refuses to run with uncommitted changes, builds `linux/amd64`, makes a backup on the server,
+copies the compose and deploy files (never `.env`), sends the image over ssh, restarts, waits for
+"healthy" and removes old images (it keeps the current and the previous one). Start the first
+deploy with `docker compose up -d --no-build`, so the server never tries to build.
+
+**Backups to your own machine.** `CAIRN_HOST=ubuntu@<server-ip> deploy/pull-backups.sh` copies
+`backups/` to `~/Backups/cairn` (or `CAIRN_BACKUP_DEST`). It never deletes local copies. Run it
+daily from cron, or on macOS from a launch agent with `StartCalendarInterval` (it runs after the
+Mac wakes up if it slept at that time).
+
 **Project folders from before 2026-11-19** (the file format of [VAULT.md](VAULT.md) is frozen
 since then): Cairn still reads them, but move them to the new format once, after the backup:
 
