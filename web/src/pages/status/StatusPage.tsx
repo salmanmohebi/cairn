@@ -537,7 +537,8 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
   const counts = [c.running ? `${c.running} running` : "", c.failed ? `${c.failed} failed` : ""].filter(Boolean).join(", ");
   const rows: { label: string; it: StatusItem; kind: "best" | "baseline" }[] = [];
   if (g.best) rows.push({ label: "best", it: g.best, kind: "best" });
-  if (g.baseline) rows.push({ label: "baseline", it: g.baseline, kind: "baseline" });
+  const baseWord = g.baseline_named === false ? "compared to" : "baseline";
+  if (g.baseline) rows.push({ label: baseWord, it: g.baseline, kind: "baseline" });
   const others = g.metrics.filter((x) => x.name !== metric).slice(0, 3);
   return (
     <div className="px-4 py-3">
@@ -549,9 +550,9 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
           {g.last_activity && ` · last ${formatDate(g.last_activity)}`}
         </span>
         {g.delta_pct !== null && g.delta_pct !== undefined && (
-          <Badge tone={g.better ? "ok" : "warn"} title={`Best vs baseline on ${metric}`}>
+          <Badge tone={g.better ? "ok" : "warn"} title={`Best vs ${g.baseline_named === false ? g.baseline?.title ?? "the other run" : "baseline"} on ${metric}`}>
             {g.delta_pct > 0 ? "+" : ""}
-            {g.delta_pct} % vs baseline
+            {g.delta_pct} % vs {g.baseline_named === false ? "compared run" : "baseline"}
           </Badge>
         )}
         {ctx.canEdit && g.group !== "(no group)" && (

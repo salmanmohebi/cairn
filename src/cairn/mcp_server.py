@@ -1167,7 +1167,8 @@ def _by_text(by: Any) -> str:
     agent = (by.get("agent") or {}).get("name")
     if agent:
         return f"{agent} (for {user or 'someone'})"
-    return str(user or "someone")
+    # no user and no agent: made by hand in the project folder (a file without `by:`)
+    return str(user or "someone (in a file)")
 
 
 def _cut(text: str | None, n: int = CONCISE_CHARS) -> tuple[str, bool]:
@@ -4957,18 +4958,32 @@ def request_check(
     users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(list(members))))}
     chosen: list[str] = []
     if people:
+        from cairn.vault.context import handle_of
+
+        handles = {uid: (handle_of(db, p.id, uid) or "").lower() for uid in users}
         for raw in people:
             key = (raw or "").strip().lstrip("@").lower()
             hit = next(
                 (
                     u.id
                     for u in users.values()
-                    if key in (u.id.lower(), (u.email or "").lower(), (u.name or "").lower())
+                    if key
+                    in (
+                        u.id.lower(),
+                        (u.email or "").lower(),
+                        (u.name or "").lower(),
+                        handles[u.id],
+                    )
                 ),
                 None,
             )
             if hit is None:
-                names = ", ".join(sorted(u.name for u in users.values()))
+                names = ", ".join(
+                    sorted(
+                        f"{u.name} (@{handles[u.id]})" if handles[u.id] else u.name
+                        for u in users.values()
+                    )
+                )
                 raise CairnToolError(f"{raw!r} is not a member of this project. Members: {names}.")
             chosen.append(hit)
     else:

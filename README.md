@@ -32,8 +32,14 @@ A cairn is a pile of stones that hikers leave to mark the trail for the next peo
   answers, and "Export rebuttal as Markdown".
 - **This week.** A digest of any period: results, decisions, issues, ideas, steps and who did
   what. Optional weekly e-mail.
-- **Status and presentations.** One page with the current situation (data in use, best runs,
-  checked results, open questions), and slide decks as Markdown (Marp) files.
+- **Status and presentations.** One page with the current situation (data in use, best runs
+  against their baseline, checked results, open questions), kept in `status.md`. **Make
+  presentation** turns it into a draft slide deck (a Marp Markdown file) with tables that you
+  can refresh from the data later; present it with a presenter view, or share it with a link.
+- **Checked results.** Ask a teammate to check a result. Only a person who is not the author can
+  mark it checked, and a result built on data with a new issue shows "Needs a new check".
+- **Agent tokens with limits.** Log work (add only), Full access or Read only, for all projects
+  or only some; pause or revoke an agent at any time.
 - Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
 
 ## Quick start (local)

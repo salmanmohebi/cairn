@@ -270,7 +270,7 @@ function VotingBar({ board, canVote }: { board: BoardDetail; canVote: boolean })
       <span className="font-medium">Voting is open.</span>
       {canVote ? (
         <>
-          <span className="inline-flex items-center gap-1" aria-label={`${board.my_votes_left} of ${board.votes_per_person} votes left`}>
+          <span className="inline-flex items-center gap-1" role="img" aria-label={`${board.my_votes_left} of ${board.votes_per_person} votes left`}>
             {Array.from({ length: board.votes_per_person }).map((_, i) => (
               <span key={i} className={clsx("h-3 w-3 rounded-full border border-violet", i < board.my_votes_left ? "bg-violet" : "bg-transparent opacity-50")} />
             ))}

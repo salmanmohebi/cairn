@@ -26,8 +26,8 @@ project folders of plain Markdown files) is built so that none of these needs a 
 
 The frozen file format is in place (docs/VAULT.md), with `cairn vault migrate-format` for older
 folders. Left over: board moves are not debounced yet (a position-only change rewrites the
-`.canvas` file at once), there is no `vault_conflicts` table and no 5-minute pull poll (pull is
-"Pull now" or `POST /vault/pull`; conflicts are files in `.cairn/conflicts/`), and front matter
+`.canvas` file at once), there is no `vault_conflicts` table (conflicts are files in
+`.cairn/conflicts/`; the background pull runs every `CAIRN_VAULT_PULL_MINUTES`), and front matter
 with small YAML anchors is still read (alias bombs and front matter over 64 KB are refused).
 
 ## Known gaps after v2
@@ -191,3 +191,79 @@ Interface
 - Shared decks cannot show images written as relative paths yet (the share API has no image map).
 - Weekly digest lines for trail health and results that need a re-check (PLAN E22) are not in yet.
 - The calendar feed has no rebuttal dates (submissions have only a deadline and a decision date).
+
+## Ideas and open findings from the last review (2026-11-19)
+
+Fixed in the last round: wrapped first sentences on slides and status lines, ragged lines on the
+Goal slide (it now shows the project goal, then "Where we stand"), a difference instead of a %
+change for signed metrics such as a bias, group tables that keep the chosen variable first and
+skip `*_baseline` reference values, `a/b` time ranges on dataset cards, present mode following
+the URL `#slide`, the overflow check on slides with a split background, `migrate-format` adding
+`.gitattributes` and `.obsidian/`, MCP `get_status` `can_edit`, dry-run refresh for log and read
+tokens, handles in `request_check`, "compared to" for a baseline picked automatically, backup
+tables without empty rows, the auto-push text in Settings, fullscreen only after a click, the
+drawer focus trap, axe fixes (roles, keyboard-scrollable code blocks, contrast), draft and
+"won't address" labels in the rebuttal export, figure captions in share views, "someone (in a
+file)" for items made by hand, the Reproduce card using steps linked by `produced_by`, the Mark
+fixed dialog showing the fix already linked, "Report an issue" in the dataset header, title and
+date from a plain first line of pasted minutes, duplicate YAML keys refused with both lines,
+and a hint for values with `: ` that need quotes.
+
+Still open (small):
+- Links Cairn writes in v1 form (`[[pointer:<id>]]`, `[[board:<id>]]`, `[[issue:5]]` in
+  generated text) do not resolve in Obsidian. Write `[[<board-slug>|board]]` and a readable
+  pointer form, and offer "convert v1 links" in `migrate-format`.
+- Discussion files keep `last_activity:` (a churn field, S.5.11) and a `posts:` list that
+  repeats the body; tasks keep `position:`. Drop or move machine-only keys to the end.
+- Link notes are written inside the wikilink value (`"[[x]] discussion about"`); keep notes in
+  a separate key.
+- Cairn moves a key a person added in their own place on the next write (new keys are not kept
+  in place), and YAML error lines can point past the real error (a broken quote). A bad date
+  (`due: 2026-13-45`) gives no key name or line and refuses the whole file. The `project.md`
+  role warning names the `members:` line.
+- Changing `timezone:` in `project.md` rewrites front-matter times but not the readable times in
+  bodies, new comment lines use UTC, and the commit message does not say so. No UI sets the
+  project time zone.
+- Git messages: a hand rename reads as "Edited", a change in the 30 s quiet window becomes two
+  commits with the same message, "Refresh from data" reads as "Edited the file", hand edits do
+  not say what changed.
+- `status.md`: an unresolved pin or a misspelled key is ignored without a problem, and an app
+  pin can replace a hand-typed pin line.
+- After a rename, the comment file's `target:` keeps the old name until the next full write.
+- Deleting `boards/<x>.md` leaves the `.canvas`; the "copy of a file" health note stays after it
+  is resolved; numbers of deleted items are given again.
+- Readability of some files: `## Raw minutes` repeats the note, annotation files are named by
+  id, board files list notes by id only, empty keys on submissions, file names cut mid-word,
+  overlapping demo canvas groups, hand-made files get `id:` before `number:`.
+- Story path: a chapter's stage overrides its steps' own stage, several stages are "active" at
+  once, and a stage before a done stage can show "not started". Mark a stage done when a later
+  one is done, and use each step's own stage.
+- MCP: unknown arguments are dropped without a hint (`what=` for `title=`), "did you mean"
+  suggests ids instead of slugs, a step that fixes issue #1 is warned about issue #1, `impact`
+  answers are large, and a first-session `briefing` lists everything since the start.
+- Navigation: the project name shows three times on Home; Settings and Agents are in the footer
+  and in the header menu; a deck page highlights Docs, not Status.
+- Start here can be read only in the narrow Home column; editing it is under Story → Numbers.
+- The sidebar project name can run under the header icon at 1280 px, and the sidebar
+  background stops at the window height on long pages. Header buttons squeeze long titles on
+  result and issue pages.
+- Status rounds 0.9996 to "1" in some places.
+
+Ideas:
+- One trust chip per result and run (checked / not checked / affected by an open issue / made
+  before a fix) on Results, Status, Story, slides and MCP; require "checked" before "published".
+- Serve each project folder as a git remote from Cairn (smart HTTP with Cairn tokens), so
+  `git clone` and the Obsidian Git plugin work without GitHub.
+- Two-way link between meeting action items and tasks (checkbox and task status in sync).
+- "Freeze this status" for a talk or paper (git tag + deck + status.md, read-only link), and
+  simple SVG charts from run metrics on Status and slides.
+- Smaller MCP tool sets per scope (`/mcp?tools=log`, about 15 tools).
+- Type-aware labels in `status.md` (`issue #5`, `discussion #5`, `D11`) instead of `#5`.
+- Share links: "show team comments" off by default for people outside the team.
+- Notify a result's author (and the person behind an agent) when it is checked or needs a new
+  check.
+- A Share button on the deck page, and generated speaker notes (evidence, check status, who
+  checked).
+- The invite "link ready" dialog should show role, e-mail and end date next to the link.
+- Conflict copies in a visible `conflicts/` folder (Obsidian hides `.cairn/`), relation keys as
+  `multitext` in `.obsidian/types.json`, and the changed keys in `edited_in_file` events.

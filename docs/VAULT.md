@@ -946,6 +946,14 @@ folder** with the line number, for example:
 
 > This file has a problem: status 'doing-it' is unknown — use one of: backlog, todo, doing, review, done (line 3)
 
+Two mistakes are common when you type YAML by hand:
+
+- **A value with `: ` in it needs quotes.** `title: Idea: use snow depth` is not valid YAML;
+  write `title: "Idea: use snow depth"`. Cairn says so, with the line.
+- **The same key twice.** YAML tools keep only the last one, so the first list would be lost.
+  Cairn refuses such a file and names both lines ("The key related appears twice (lines 11 and
+  13)"). Put the values in one list.
+
 A value Cairn cannot use never resets the item: the item keeps its last good value, and Cairn
 keeps your text in the file when it writes the file again, until you fix it. A link to a name
 that is not a file stays in the file too. `cairn vault lint` prints the same list.
@@ -982,8 +990,9 @@ cairn vault migrate-format              # all projects (stop the server first), 
 
 It reads hand edits first, renames step files and attachments (comment files move along),
 writes every file again in this format (your own keys, comments and typed links stay), makes the
-monthly event files and removes the old ones, and makes **one git commit "Migrate file format"**
-per project. Running it again changes nothing. Links that a person typed in a text to an old
+monthly event files and removes the old ones, adds `.gitattributes` (the event files merge
+with `merge=union`) and the `.obsidian/` settings when the folder has none, and makes **one git
+commit "Migrate file format"** per project. Running it again changes nothing. Links that a person typed in a text to an old
 step file name are not changed.
 
 ## What is not in the files

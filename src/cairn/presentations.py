@@ -78,10 +78,10 @@ from cairn.status import (
     edit_front_matter,
     figure_dict,
     figure_of,
-    first_line,
     flat_metrics,
     fmt_num,
     goal_arrow,
+    lead_text,
     resolve_ref,
     save_file,
 )
@@ -341,6 +341,35 @@ def _cell(s: Any) -> str:
     return str(s if s is not None else "").replace("|", "\\|").replace("\n", " ").strip()
 
 
+def join_wrapped(text: str | None) -> str:
+    """Join the soft-wrapped lines of each paragraph. Marp turns a single newline into a line
+    break, so text wrapped at about 100 columns would show ragged lines on a slide. Lists,
+    headings, tables, quotes and code keep their lines."""
+    out: list[str] = []
+    in_code = False
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            out.append(line)
+            continue
+        structural = in_code or not s or bool(re.match(r"([-*+>|#]|\d+[.)])\s?", s))
+        prev = out[-1].strip() if out else ""
+        prev_plain = bool(prev) and not re.match(r"([-*+>|#]|\d+[.)]|```)", prev)
+        if not structural and prev_plain and not out[-1].endswith("  ") and not in_code:
+            out[-1] = out[-1].rstrip() + " " + s
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def signed_metric(name: str, best: float, base: float) -> bool:
+    """True for a metric whose sign matters (a bias, a mean error) or a value that crosses 0:
+    then the deck shows an absolute difference, not a % change."""
+    low = name.lower().rsplit("/", 1)[-1]
+    return "bias" in low or low in ("me", "mean_error") or best < 0 or base < 0
+
+
 class _Gen:
     """Builds the generated text of data blocks for one deck (status computed once)."""
 
@@ -367,7 +396,13 @@ class _Gen:
 
     # ---- status blocks
     def b_goal(self) -> str | None:
-        return (self.st.summary or self.st.goal).strip() or None
+        """The project goal (description or Start here), then the Status summary ("where we
+        stand") when there is one."""
+        goal = join_wrapped(self.st.goal).strip()
+        summary = join_wrapped(self.st.summary).strip()
+        if goal and summary and goal != summary:
+            return f"{goal}\n\n**Where we stand:** {summary}"
+        return goal or summary or None
 
     def b_tldr(self) -> str | None:
         st = self.st
@@ -474,18 +509,23 @@ class _Gen:
             return None
         arrow = goal_arrow(g.goal)
         base = g.baseline.title if g.baseline else "Baseline"
+        if g.baseline is not None and not g.baseline_named:
+            base = f"Compared to: {base}"
         rows = [f"| Metric | {_cell(g.best.title)} | {_cell(base)} | Change |", "|---|---|---|---|"]
         metrics = sorted(g.metrics, key=lambda x: x["name"] != g.metric)[:GROUP_METRIC_ROWS]
         for x in metrics:
-            d = None
-            if x["best"] is not None and x["baseline"] not in (None, 0):
-                d = round((x["best"] - x["baseline"]) / abs(x["baseline"]) * 100, 1)
-            if x["name"] == g.metric:
-                d = g.delta_pct if g.delta_pct is not None else d
+            change = ""
+            b, a = x["best"], x["baseline"]
+            if b is not None and a is not None and signed_metric(x["name"], b, a):
+                # A % change of a signed value near 0 (a bias) has no clear meaning.
+                change = f"{b - a:+.3g}"
+            elif b is not None and a not in (None, 0):
+                d = round((b - a) / abs(a) * 100, 1)
+                if x["name"] == g.metric and g.delta_pct is not None:
+                    d = g.delta_pct
+                change = f"{d:+g} %"
             name = f"**{x['name']}** {arrow}" if x["name"] == g.metric else x["name"]
-            rows.append(
-                f"| {_cell(name)} | {fmt_num(x['best'])} | {fmt_num(x['baseline'])} | {'' if d is None else f'{d:+g} %'} |"
-            )
+            rows.append(f"| {_cell(name)} | {fmt_num(b)} | {fmt_num(a)} | {change} |")
         c = g.counts
         extra = ", ".join(f"{c[k]} {k}" for k in ("running", "failed") if c.get(k))
         hidden = len(g.metrics) - len(metrics)
@@ -580,7 +620,10 @@ class _Gen:
             for k in flat_metrics(r):
                 if k != m and k not in others:
                     others.append(k)
-        return runs, [m, *others[:2]]
+        cols = [m, *others[:2]]
+        # Runs that log none of these metrics (another group's own metric) would be empty rows.
+        runs = [r for r in runs if any(c in flat_metrics(r) for c in cols)]
+        return runs, cols
 
     def b_issues(self) -> str | None:
         """Backup slide: open issues that affect the data in use."""
@@ -642,7 +685,7 @@ def item_slide(
         fig = figure_dict(project, a)
     if t == "finding":
         if row.body:
-            lines += [first_line(row.body, 300), ""]
+            lines += [lead_text(row.body, 300), ""]
         fig = fig or figure_of(db, project, row).get("figure")
         if fig:
             lines += [f"![bg right:42% fit]({fig.get('file') or fig['url']})", ""]
@@ -673,7 +716,7 @@ def item_slide(
             lines += [f"| {k} | {v:g} |" for k, v in sorted(m.items())[:10]]
             lines.append("")
         if row.intent:
-            lines += [first_line(row.intent, 300), ""]
+            lines += [lead_text(row.intent, 300), ""]
         if fig:
             lines += [f"![bg right:42% fit]({fig.get('file') or fig['url']})", ""]
         lines += caveats(db, project, vis, t, row)
@@ -689,7 +732,7 @@ def item_slide(
         for attr in ("summary", "decision", "description", "body", "why", "prompt", "abstract"):
             v = getattr(row, attr, None)
             if isinstance(v, str) and v.strip():
-                text = first_line(v, 300)
+                text = lead_text(v, 300)
                 break
         if text:
             lines += [text, ""]
@@ -863,9 +906,10 @@ def make_deck(
             key = f"group:{slugify(g.group, 60, 'group')}"
             body = gen.block(key)
             if body is not None and g.best is not None:
-                head = f"{g.group}: {g.best.title} vs the baseline"
+                other = "the baseline" if g.baseline_named else "another run"
+                head = f"{g.group}: {g.best.title} vs {other}"
                 if len(head) > 48:  # one line on the slide; the table names the run
-                    head = f"{g.group}: best run vs the baseline"
+                    head = f"{g.group}: best run vs {other}"
                 slides.append(
                     f"[//]: # (cairn:ref run:{g.best.id})\n\n{DENSE}\n\n"
                     f"## {head}\n\n{data_block(key, body)}\n"

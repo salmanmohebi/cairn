@@ -311,7 +311,7 @@ function StageCard({ stages, base }: { stages: StageProgress[]; base: string }) 
                       />
                     </div>
                   ) : (
-                    <div className="h-2 rounded-full border border-dashed border-line" aria-label={`${s.stage}: no steps`} />
+                    <div className="h-2 rounded-full border border-dashed border-line" role="img" aria-label={`${s.stage}: no steps`} />
                   )}
                 </div>
                 <span className="text-right text-sm tabular-nums text-fg">{s.steps}</span>

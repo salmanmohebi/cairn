@@ -736,7 +736,12 @@ def _with_figures(md: str, atts: list[ShareAttachmentOut]) -> str:
     ]
     if not figs:
         return md
-    lines = [f"![{_md_escape(a.caption or a.filename)}]({a.url})" for a in figs]
+    lines = []
+    for a in figs:
+        img = f"![{_md_escape(a.caption or a.filename)}]({a.url})"
+        # the caption as visible text too (the alt text alone is not shown under the figure)
+        cap = " ".join(a.caption.split()).replace("*", "\\*")
+        lines.append(f"{img}\n\n*{_md_escape(cap)}*" if cap else img)
     return _join(md, "\n\n".join(lines))
 
 

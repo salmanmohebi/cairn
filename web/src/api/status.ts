@@ -53,6 +53,8 @@ export type ModelGroup = {
   pinned?: boolean;
   /** the baseline was picked by hand */
   baseline_pinned?: boolean;
+  /** false: an automatic pick that is not named "baseline" (shown as "compared to") */
+  baseline_named?: boolean;
   last_activity?: string | null;
 };
 

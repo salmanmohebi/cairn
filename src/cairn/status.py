@@ -186,6 +186,9 @@ class ModelGroup(BaseModel):
     counts: dict[str, int] = {}  # {"running": 2, "failed": 1, "done": 5, "planned": 0}
     pinned: bool = False  # the best run was picked by hand (status.md models.groups.<g>.pin)
     baseline_pinned: bool = False  # the baseline was picked by hand (models.groups.<g>.baseline)
+    # The baseline was picked by hand or has "baseline" in its name. False: an automatic pick
+    # (e.g. the best run's compare_to), shown as "compared to", not "baseline".
+    baseline_named: bool = True
     last_activity: str | None = None
 
 
@@ -380,6 +383,12 @@ def first_paragraph(text: str | None, n: int = 600) -> str:
     return out if len(out) <= n else out[: n - 1].rstrip() + "…"
 
 
+def lead_text(text: str | None, n: int = 160) -> str:
+    """The first paragraph with its wrapped lines joined (hand-written Markdown is often wrapped
+    at about 100 columns), or the first line when the text is only a heading."""
+    return first_paragraph(text, n) or first_line(text, n)
+
+
 def num(v: Any) -> float | None:
     if isinstance(v, bool):
         return None
@@ -551,6 +560,10 @@ def dataset_parts(d: Dataset) -> dict[str, str]:
             when = f"{tc.get('start') or '…'} to {tc.get('end') or '…'}"
         else:
             when = plain(tc.get("description"))
+    elif isinstance(tc, str) and tc.strip():
+        # An ISO 8601 interval such as "1941-01-01/1978-12-31" (v1 manifests).
+        a, sep, b = tc.strip().partition("/")
+        when = f"{a.strip() or '…'} to {b.strip() or '…'}" if sep else plain(tc)
     return {
         "what": plain(card.get("summary")) or first_line(d.description, 100),
         "resolution": plain(card.get("resolution")),
@@ -568,9 +581,9 @@ def line_for(t: str, row: Any) -> str:
     if t == "run":
         return first_line(row.intent, 120) or (row.model_summary or "")[:120]
     if t == "finding":
-        return first_line(row.body)
+        return lead_text(row.body)
     if t == "decision":
-        return first_line(row.decision)
+        return lead_text(row.decision)
     for attr in ("summary", "body", "description", "why"):
         v = getattr(row, attr, None)
         if isinstance(v, str) and v.strip():
@@ -838,7 +851,7 @@ def build_status(
             who = db.get(User, f.checked_by_user_id)
             extra["checked_by"] = who.name if who is not None else None
         extra["checked"] = f.status == "checked" or f.checked_at is not None
-        return _item(db, project, "finding", f, pinned=pinned, line=first_line(f.body), extra=extra)
+        return _item(db, project, "finding", f, pinned=pinned, line=lead_text(f.body), extra=extra)
 
     curate("results", [("finding", f) for f in shown], make_f, ("finding",), results)
 
@@ -860,7 +873,7 @@ def build_status(
             "decision",
             d,
             pinned=pinned,
-            line=first_line(d.decision),
+            line=lead_text(d.decision),
             extra={"decided_on": d.decided_on.isoformat() if d.decided_on else None},
         )
 
@@ -1079,6 +1092,23 @@ def _derived_counts(db: Session, pid: str) -> dict[str, int]:
     return {dst: int(n) for dst, n in rows}
 
 
+def metric_rows(metrics: dict[str, Any], chosen: str | None, n: int = 8) -> list[str]:
+    """The metric names of a group table: the chosen metric first, then the metrics of the same
+    variable (``tas/*`` for ``tas/skill``), then the rest. Reference values such as
+    ``tas/rmse_baseline`` are not model scores and are left out."""
+    prefix = chosen.rsplit("/", 1)[0] + "/" if chosen and "/" in chosen else None
+
+    def rank(k: str) -> tuple[int, str]:
+        if k == chosen:
+            return (0, k)
+        if prefix and k.startswith(prefix):
+            return (1, k)
+        return (2, k)
+
+    keys = [k for k in metrics if k == chosen or not k.endswith("_baseline")]
+    return sorted(keys, key=rank)[:n]
+
+
 def _model_group(
     db: Session,
     project: Project,
@@ -1129,8 +1159,8 @@ def _model_group(
     if best is not None:
         bm = flat_metrics(best)
         am = flat_metrics(base) if base is not None else {}
-        keys = sorted(bm, key=lambda k: (k != m, k))[:8]
-        table = [{"name": k, "best": bm[k], "baseline": am.get(k)} for k in sorted(keys)]
+        keys = metric_rows(bm, m)
+        table = [{"name": k, "best": bm[k], "baseline": am.get(k)} for k in keys]
         dp = delta_pct(bm.get(m or ""), am.get(m or ""), g_goal)
         if dp is not None:
             better = dp > 0 if g_goal == "max" else dp < 0
@@ -1157,6 +1187,7 @@ def _model_group(
         counts=counts,
         pinned=pinned_best is not None and best is not None,
         baseline_pinned=base_by_hand and base is not None,
+        baseline_named=base is None or base_by_hand or "baseline" in (base.name or "").lower(),
         last_activity=last.date().isoformat() if last.year > 1 else None,
     )
 

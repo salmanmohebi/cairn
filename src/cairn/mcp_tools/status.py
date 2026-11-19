@@ -52,10 +52,12 @@ def get_status(
         drafts: also show draft results (not checked yet).
         metric: rank the runs by this metric, e.g. "val_rmse".
     """
-    from cairn.permissions import PROJECT_WIDE
+    from cairn.permissions import PROJECT_WIDE, can
 
     p = project_for(db, actor, project, "viewer", section=PROJECT_WIDE)
     out = _service("build_status")(db, p, actor, drafts=drafts, metric=metric)
+    # Same rule as the web page: may this token pin items (pin_to_status)?
+    out.can_edit = actor.can_write and can(actor, p, "write", "files", db=db)
     data = _dump(out)
     data["url"] = absolute_url(f"/p/{p.slug}/status")
     return data
@@ -175,7 +177,8 @@ def refresh_presentation(
         dry_run: true (default) = only show the changes; false = write them.
         take: keys of edited blocks to replace anyway (from a dry run).
     """
-    p = project_for(db, actor, project, "editor", section="files")
+    # A dry run only reads: viewers and log or read tokens may preview what is out of date.
+    p = project_for(db, actor, project, "viewer" if dry_run else "editor", section="files")
     out = _service("refresh_deck")(db, p, actor, deck, dry_run=dry_run, take=take or [])
     return _dump(out)
 

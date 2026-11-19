@@ -263,6 +263,17 @@ export function AudienceView({ deck, start, onExit, channel, presenterUrl, hash,
     if (window.location.hash !== want) window.history.replaceState(window.history.state, "", want);
   }, [index, hash]);
 
+  // follow the URL: an edited hash, back / forward or a link to "#5" moves to that slide
+  useEffect(() => {
+    if (!hash) return;
+    const onHash = () => {
+      const n = Number(window.location.hash.replace(/^#/, ""));
+      if (n >= 1) setIndex(() => Math.min(count - 1, n - 1));
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [hash, count, setIndex]);
+
   useEffect(() => {
     if (title) document.title = `${title} · ${index + 1}/${count}`;
   }, [title, index, count]);
@@ -316,10 +327,12 @@ export function AudienceView({ deck, start, onExit, channel, presenterUrl, hash,
     };
   }, []);
 
-  // try full screen at start (works when the click that opened present mode was just now)
+  // try full screen at start, only right after the click that opened present mode (a direct
+  // page load has no user gesture, and the browser would log a warning); F works any time
   useEffect(() => {
     try {
-      void box.current?.requestFullscreen?.().catch(() => undefined);
+      const active = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
+      if (active) void box.current?.requestFullscreen?.().catch(() => undefined);
     } catch {
       /* ignore */
     }

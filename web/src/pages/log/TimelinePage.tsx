@@ -88,7 +88,7 @@ function EventRow({ item }: { item: TimelineItem }) {
       {item.entity && (
         <>
           {" "}
-          <Link to={item.entity.url} className="text-accent hover:underline" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
+          <Link to={item.entity.url} className="text-accent underline decoration-1 underline-offset-2" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
             open
           </Link>
         </>
@@ -337,7 +337,7 @@ function Swimlanes({ slug, onPick }: { slug: string; onPick: (stage: Stage, sinc
                           disabled={!c}
                           onClick={() => onPick(l.stage, data.buckets[i], bucketEnd(data.buckets[i], data.bucket))}
                           title={`${l.stage}, ${bucketLabel(data.buckets[i], data.bucket)}: ${c} item${c === 1 ? "" : "s"}`}
-                          className={clsx("block h-7 w-full min-w-8 rounded text-meta tabular-nums", c ? "cursor-pointer text-fg hover:ring-2 hover:ring-accent" : "bg-subtle/60 text-transparent")}
+                          className={clsx("block h-7 w-full min-w-8 rounded text-meta tabular-nums", c ? clsx("cursor-pointer hover:ring-2 hover:ring-accent", pct >= 55 ? "font-medium text-accent-fg" : "text-fg") : "bg-subtle/60 text-transparent")}
                           style={c ? { background: `color-mix(in oklab, var(--c-accent) ${pct}%, transparent)` } : undefined}
                         >
                           {c || ""}

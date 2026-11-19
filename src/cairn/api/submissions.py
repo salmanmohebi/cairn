@@ -908,6 +908,11 @@ def rebuttal_markdown(
         out += [("> " + line) if line else ">" for line in p.quote.split("\n")]
         out.append("")
         response = p.response.strip()
+        # a draft (often written by an agent) must not read like a final answer
+        if response and p.status == "drafted":
+            out += ["**[Draft: not checked yet]**", ""]
+        elif p.status == "wont_address":
+            out += ["**[Won't address]**", ""]
         out += [response if response else "_No response yet._", ""]
     return "\n".join(out).rstrip("\n") + "\n"
 

@@ -791,7 +791,8 @@ def _add_lines(path: Path, lines: tuple[str, ...]) -> None:
 
 
 def _init_folder_files(pdir: Path) -> None:
-    """A new project folder: .gitattributes, and Obsidian settings when there are none."""
+    """A new project folder (or an old one in migrate-format): .gitattributes, and Obsidian
+    settings when there are none. Files that exist are not changed."""
     ga = pdir / GITATTRIBUTES
     if not ga.exists():
         atomic_write(ga, GITATTRIBUTES_TEXT.encode())
@@ -799,6 +800,9 @@ def _init_folder_files(pdir: Path) -> None:
     if not obs.exists():
         atomic_write(obs / "app.json", (json.dumps(OBSIDIAN_APP, indent=2) + "\n").encode())
         atomic_write(obs / "types.json", (json.dumps(OBSIDIAN_TYPES, indent=2) + "\n").encode())
+
+
+init_folder_files = _init_folder_files
 
 
 def _retire_folder(slug: str, project_id: str) -> None:
@@ -1756,7 +1760,7 @@ def _write_guarded(
             project,
             copy,
             f"{path} was changed by hand while the same part was changed in Cairn ("
-            + ", ".join(conflicts)
+            + ", ".join(c.strip("()") for c in conflicts)
             + f"). Cairn kept the app's version; the hand-made version is saved in {copy}.",
         )
     atomic_write(full, data)

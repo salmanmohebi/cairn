@@ -98,7 +98,11 @@ break?" (the Impact view of an issue). A ref is `type:key`, for example `dataset
   next steps): `get_status`; `pin_to_status(ref)` puts an item first. To draft a talk:
   `make_presentation(title, source="status")`, then `add_slide(deck, ref=...)` or
   `add_slide(deck, markdown=...)`; `list_presentations` shows the decks. Decks are Marp Markdown
-  files in `presentations/`.
+  files in `presentations/`. `get_status` returns `can_edit`: true when your token may pin.
+  `refresh_presentation(deck, dry_run=true)` only reads, so log and read tokens can use it to see
+  which tables of a deck are out of date.
+- `request_check(people=[...])`: name a member by handle (`tom` or
+  `@tom`), full name or e-mail.
 
 ## Tools added in v2
 

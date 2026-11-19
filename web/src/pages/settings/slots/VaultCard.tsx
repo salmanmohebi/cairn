@@ -169,7 +169,7 @@ function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
   return (
     <div className="space-y-2 rounded-md border border-line p-3">
       <p className="font-medium text-fg">Back up to a git remote</p>
-      <p className="text-xs text-muted">For example a private GitHub repository. Cairn pushes after each saved version, using your GitHub token for https links. Do not put a password in the link.</p>
+      <p className="text-xs text-muted">For example a private GitHub repository. Cairn does not push by itself: use Push now, which first checks that the repository is private. For https links Cairn uses your GitHub token. Do not put a password in the link.</p>
       <form
         className="flex flex-col gap-2 sm:flex-row"
         onSubmit={(e) => {

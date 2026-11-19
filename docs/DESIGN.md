@@ -87,7 +87,12 @@ list, for example). `typeLabel(type)` gives the name people see for an entity ty
 - `aria-label` only on elements with a role (`button`, `nav`, `aside`, `role="group"`, `role="img"`, …).
   For a plain element, use visible text or `sr-only` text.
 - Inline links inside running text are underlined (done in `index.css` for prose and for
-  `text-accent` links in paragraphs).
+  `text-accent` links in paragraphs). A link inside a list row next to other text gets
+  `underline` itself.
+- A `<pre>` block that can scroll sideways gets `tabIndex={0}`, `role="region"` and an
+  `aria-label`, so the keyboard can reach it.
+- Text on a colored cell (heat maps) picks its color from the cell: `text-accent-fg` on dark
+  cells, `text-fg` on light ones. Do not dim small counts with `opacity`.
 - Placeholders use `text-muted` (no lighter shade). Avatars use background lightness 0.50 so white
   initials keep 4.5:1.
 - Reduced motion: `index.css` turns off CSS animations and smooth scrolling when the system asks

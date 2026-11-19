@@ -352,6 +352,7 @@ def parse_minutes(text: str, known_names: list[str] | None = None) -> ParsedMinu
     notes_lines: list[str] = []
     in_code = False
     attendees_section = False
+    seen_text = False  # a non-empty line was read
     for raw in (text or "").splitlines():
         line = raw.rstrip()
         if line.strip().startswith(("```", "~~~")):
@@ -363,6 +364,7 @@ def parse_minutes(text: str, known_names: list[str] | None = None) -> ParsedMinu
             continue
         hm = _HEADING.match(line)
         if hm:
+            seen_text = True
             head = hm.group(1)
             name = _norm_section(head)
             attendees_section = False
@@ -388,6 +390,22 @@ def parse_minutes(text: str, known_names: list[str] | None = None) -> ParsedMinu
             notes_lines.append(line)
             continue
         lm = _LABEL.match(line) if not _BULLET.match(line) else None
+        first = line.strip()
+        if first and not seen_text:
+            seen_text = True
+            # a usual first line without a heading: "Friday sync 2026-11-20"
+            plain_line = not lm and not _BULLET.match(line) and len(first) <= 120
+            if plain_line and not section and not out.title and not out.items:
+                d = parse_date(first)
+                rest = re.sub(r"\d{4}-\d{2}-\d{2}", "", re.sub(r"[*_`]", "", first))
+                rest = " ".join(rest.strip(" -–—:|,").split())
+                if d and out.date is None:
+                    out.date = d
+                short = len(rest) <= 60 and not rest.endswith((".", "?", "!"))
+                if re.search(r"[A-Za-z]{3}", rest) and not parse_date(rest) and (d or short):
+                    out.title = rest[:300]
+                if d:
+                    continue  # without a date the line also stays in the notes
         if lm:
             label, value = _norm_section(lm.group(1)), lm.group(2)
             if label in ("date", "when") and value and parse_date(value):

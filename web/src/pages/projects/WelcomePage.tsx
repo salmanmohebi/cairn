@@ -1,9 +1,27 @@
-import { BookOpen, Compass, Eye, LogIn } from "lucide-react";
+import { BookOpen, Bot, ClipboardList, Compass, Eye, FolderTree, LogIn } from "lucide-react";
 import { useProjects } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { PARTS } from "../guide/parts";
 import { ProjectCard } from "./ProjectCard";
+
+const HIGHLIGHTS = [
+  {
+    icon: FolderTree,
+    title: "Plain files you own",
+    text: "Every idea, result and doc is a Markdown file in a git folder. Edit it in Obsidian or VS Code; Cairn keeps up.",
+  },
+  {
+    icon: ClipboardList,
+    title: "Status and slides from your data",
+    text: "One page with where the project stands now, and a draft deck for the group meeting made from it.",
+  },
+  {
+    icon: Bot,
+    title: "Your agents, with limits",
+    text: "Claude Code or Codex log their work through MCP, with a token that can only add work, or only read.",
+  },
+];
 
 /** "/" for visitors who are not logged in: what Cairn is, and how to get in. */
 export function WelcomePage() {
@@ -49,6 +67,17 @@ export function WelcomePage() {
             </div>
             <p className="mt-1 text-sm text-muted">{p.summary}</p>
           </Card>
+        ))}
+      </section>
+
+      <section className="grid gap-4 md:grid-cols-3">
+        {HIGHLIGHTS.map((h) => (
+          <div key={h.title} className="rounded-lg border border-line bg-surface p-4">
+            <div className="flex items-center gap-2 font-semibold text-fg">
+              <h.icon size={16} className="shrink-0 text-accent" aria-hidden /> {h.title}
+            </div>
+            <p className="mt-1.5 text-sm text-muted">{h.text}</p>
+          </div>
         ))}
       </section>
 

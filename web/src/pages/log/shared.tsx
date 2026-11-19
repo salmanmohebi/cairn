@@ -56,7 +56,7 @@ export function CodeLine({ children }: { children: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="group relative">
-      <pre className="overflow-x-auto rounded-md border border-line bg-subtle px-3 py-2 pr-10 font-mono text-xs leading-relaxed text-fg">{children}</pre>
+      <pre tabIndex={0} role="region" aria-label="Command" className="overflow-x-auto rounded-md border border-line bg-subtle px-3 py-2 pr-10 font-mono text-xs leading-relaxed text-fg focus-visible:outline-2 focus-visible:outline-accent">{children}</pre>
       <button
         type="button"
         onClick={() => {

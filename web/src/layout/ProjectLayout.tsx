@@ -17,6 +17,7 @@ import { ReportIssueHost } from "./ReportIssueHost";
 import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { MAIN_ID, SkipLink } from "./SkipLink";
+import { useFocusTrap } from "@/components/focusTrap";
 import { TopBar } from "./TopBar";
 
 /** Layout for /p/:slug/*: top bar, project sidebar (drawer on small screens) and the page. */
@@ -41,20 +42,9 @@ export function ProjectLayout() {
     return () => document.removeEventListener("keydown", onKey);
   }, [setNavCollapsed]);
   useEffect(() => setDrawer(false), [location.pathname]);
-  // the drawer is a modal dialog: Escape closes it, focus moves into it while open
-  useEffect(() => {
-    if (!drawer) return;
-    const before = document.activeElement as HTMLElement | null;
-    drawerRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawer(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      before?.focus?.();
-    };
-  }, [drawer]);
+  // the drawer is a modal dialog: Escape closes it, Tab stays inside it, focus moves into it while
+  // open and goes back to the menu button when it closes (DESIGN.md: overlays use useFocusTrap)
+  useFocusTrap(drawerRef, drawer, { onEscape: () => setDrawer(false) });
   useEffect(() => {
     if (project) document.title = `${project.name} · Cairn`;
   }, [project]);

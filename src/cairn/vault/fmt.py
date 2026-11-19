@@ -421,6 +421,28 @@ def check_tree(data: Any, max_nodes: int = MAX_FM_NODES, max_depth: int = MAX_FM
             stack.extend((v, depth + 1) for v in value)
 
 
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w-]*)[ \t]*:(?:[ \t]|$)")
+
+
+def check_duplicate_keys(text: str, line_offset: int = 0) -> None:
+    """Refuse front matter with the same top-level key twice. YAML loaders keep the last one
+    without a word, and the next write by Cairn would drop the first one (and the data in it)."""
+    seen: dict[str, int] = {}
+    for i, raw in enumerate(text.splitlines(), start=1):
+        m = _TOP_KEY.match(raw)
+        if not m:
+            continue
+        key = m.group(1)
+        if key in seen:
+            a, b = seen[key] + line_offset, i + line_offset
+            raise VaultParseError(
+                f"The key {key} appears twice (lines {a} and {b}). Keep one of them, or put "
+                "the values together in one list.",
+                b,
+            )
+        seen[key] = i
+
+
 def load_yaml(text: str, *, line_offset: int = 0) -> Any:
     try:
         data = yaml.load(text, Loader=_Loader)  # noqa: S506 - safe loader
@@ -431,6 +453,11 @@ def load_yaml(text: str, *, line_offset: int = 0) -> Any:
         mark = exc.problem_mark or exc.context_mark
         line = (mark.line + 1 + line_offset) if mark is not None else None
         problem = exc.problem or exc.context or "bad YAML"
+        if "mapping values are not allowed" in problem:
+            problem = (
+                'a value that has ": " in it needs quotes, for example '
+                'title: "Idea: use snow depth"'
+            )
         raise VaultParseError(f"The front matter is not valid YAML: {problem}", line) from exc
     except yaml.YAMLError as exc:
         raise VaultParseError(f"The front matter is not valid YAML: {exc}") from exc
@@ -485,6 +512,8 @@ def parse_file(text: str) -> tuple[dict[str, Any], str]:
     data = load_yaml(fm_text, line_offset=1) if fm_text.strip() else {}
     if data is None:
         data = {}
+    if isinstance(data, dict):
+        check_duplicate_keys(fm_text, line_offset=1)
     if not isinstance(data, dict):
         raise VaultParseError("The front matter must be a list of 'key: value' lines.", 2)
     return {str(k): unwrap_links(v) for k, v in data.items()}, body

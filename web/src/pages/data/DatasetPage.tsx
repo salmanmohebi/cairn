@@ -22,6 +22,7 @@ import {
   uniqueIssues,
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import { openReportIssue } from "@/layout/reportIssue";
 import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
@@ -131,6 +132,9 @@ export default function DatasetPage() {
       actions={
         canWrite && (
           <>
+            <Button icon={<Bug size={14} />} onClick={() => openReportIssue({ affects: [{ type: "dataset", id: ds.id, title: ds.name }] })}>
+              Report an issue
+            </Button>
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
             </Button>

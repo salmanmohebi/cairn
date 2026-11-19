@@ -1,4 +1,4 @@
-import { Bot, CalendarRange, ClipboardList, Database, FolderGit2, FolderTree, LayoutTemplate, Link2, LogIn, MessageSquareText, Presentation, Route, Send, UserPlus, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Bot, CalendarRange, ClipboardList, Database, FolderGit2, FolderTree, KeyRound, LayoutTemplate, Link2, LogIn, MessageSquareText, Presentation, Route, Send, UserPlus, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useMe } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
@@ -51,7 +51,18 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         On <b>Home</b>, use <b>Share a result</b>: a short text, a figure, and links to the runs. Your team sees it in the feed,
-        reacts and asks questions in the comments or in a <b>Discussion</b>.
+        reacts and asks questions in the comments or in a <b>Discussion</b>. Press <b>Request a check</b>: a teammate reads it
+        and marks it <b>checked</b>, so everyone knows it is more than a first look.
+      </>
+    ),
+  },
+  {
+    when: "Friday: group meeting",
+    what: (
+      <>
+        Open <b>Status</b> and press <b>Make presentation</b>. Cairn writes a draft deck from the current data: goal, data, best
+        runs against their baseline, results and open questions. Edit the text, then <b>Present</b>. Before the next meeting,{" "}
+        <b>Refresh from data</b> updates the tables and keeps your own text.
       </>
     ),
   },
@@ -79,7 +90,8 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         Your own AI agent (Claude Code, Codex, …) connects to Cairn and does the same things for you: reads the context, logs
-        steps, reports issues, drafts results. Its work shows as “agent (for You)” in <b>Log → Live</b>.
+        steps, reports issues, drafts results. Its work shows as “agent (for You)” in <b>Log → Live</b>. Give it a{" "}
+        <b>Log work</b> token: it can add work, but not close, accept or overwrite anything.
       </>
     ),
   },
@@ -91,7 +103,8 @@ const FIRST_STEPS: { title: string; text: ReactNode }[] = [
   { title: "Read “Start here”", text: "On Home, the “Start here” box on the right says what the project is about and what to read first." },
   { title: "Look around", text: "Open Status (where we are now) and Story (how we got here). Then Issues (known data problems), Decisions and Ideas." },
   { title: "Add one thing", text: "Share a result, propose an idea, or comment on a discussion. Use @name to ask someone." },
-  { title: "Connect your agent", text: "Optional. Agents → Connect your agent gives a copy-paste setup for Claude Code and Codex." },
+  { title: "Connect your agent", text: "Optional. Agents → Connect your agent gives a copy-paste setup for Claude Code and Codex, with a token you can limit to one project." },
+  { title: "Open the folder", text: "Optional. Every item is a Markdown file. Open the project folder in Obsidian or VS Code and edit there; Cairn picks up the change." },
 ];
 
 const WORDS: [string, string][] = [
@@ -108,6 +121,10 @@ const WORDS: [string, string][] = [
   ["Guest", "A member who sees only some parts or items of a project."],
   ["Handle", "A short name for a person in the project files, for example lena. Use it in files and in meeting notes (“lena: rerun eval”)."],
   ["Submission", "A paper sent to a venue, with its deadline, status, review points and your answers."],
+  ["Status", "One page with where the project stands now. Pins and texts are kept in the file status.md."],
+  ["Deck", "A presentation: one Markdown file (Marp format) in the presentations folder. Tables made from data can be refreshed."],
+  ["Checked", "A result that a teammate (not the author, not an agent) has read and marked as checked."],
+  ["Agent token", "The key an AI agent uses. Full access, Log work (add only) or Read only; for all your projects or only some."],
 ];
 
 /** The v2 features: what they do and where to find them. */
@@ -130,20 +147,24 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     where: "Status",
     text: (
       <>
-        The data in use, the best run per group, the checked results, the decisions in force, open questions, next tasks and papers. No
-        history noise. <b>Pin</b> the items that matter so they show first; the pins live in <code>status.md</code>.
+        The data in use, the best run per group against its baseline, the checked results, the decisions in force, open questions,
+        next tasks and papers. No history noise. <b>Pin</b> the items that matter so they show first, choose the metric and the
+        baseline, and write a short summary. All of it is kept in the file <code>status.md</code>, which you can also edit by hand.
       </>
     ),
   },
   {
     icon: Presentation,
     title: "Presentations",
-    where: "Docs → Presentations",
+    where: "Status → Make presentation, or Docs → Presentations",
     text: (
       <>
         <b>Make presentation</b> on the Status page writes a draft slide deck. <b>Add to presentation</b> on a result, run, dataset,
-        decision or chapter adds a slide. A deck is a Markdown file (Marp format) you can edit anywhere. <b>Present</b> shows it full
-        screen (arrow keys, N for notes); <b>Print / PDF</b> gives one slide per page.
+        decision or chapter adds a slide. A deck is a Markdown file (Marp format) you can edit anywhere. The deck page lists
+        things to check before the talk (text that is too long, results not checked yet, data with open issues).{" "}
+        <b>Refresh from data</b> updates the generated tables and never changes your own text. <b>Present</b> shows it full
+        screen (arrow keys, F for full screen, P for the presenter view with notes and a timer); <b>Print / PDF</b> gives one
+        slide per page. A share link shows a deck to people outside the team.
       </>
     ),
   },
@@ -154,9 +175,11 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     text: (
       <>
         Every idea, task, result and doc is a plain Markdown file in the project folder. Open the folder in <b>Obsidian</b> or
-        VS Code and edit it: Cairn picks the change up in a few seconds. Every change is saved in git with who made it, so each
-        file has a <b>History</b> with a side-by-side diff and <b>Restore</b>. <b>New note</b> adds a free page; <b>Download .zip</b>{" "}
-        gives you the whole folder.
+        VS Code and edit it: Cairn picks the change up in a few seconds. Links are normal <code>[[wikilinks]]</code>, so the
+        Obsidian graph works too. Every change is saved in git with who made it, so each file has a <b>History</b> with a
+        side-by-side diff and <b>Restore</b>. A file Cairn cannot read (for example a value with <code>: </code> that needs quotes)
+        is listed under <b>Settings → Project folder</b> with the line to fix. <b>New note</b> adds a free page;{" "}
+        <b>Download .zip</b> gives you the whole folder, and <b>Push now</b> copies it to a private git remote.
       </>
     ),
   },
@@ -179,7 +202,8 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     text: (
       <>
         Connect one or more repos: you see their issues, pull requests, commits and README. Press <b>Create GitHub issue</b> on
-        a Cairn issue, task or idea, or import a GitHub issue into Cairn. Add your GitHub token in your account settings.
+        a Cairn issue, task or idea, or import a GitHub issue into Cairn. Add your GitHub token in your account settings. Steps
+        logged with <code>cairn run</code> keep the git commit, so a run page can show how to run it again.
       </>
     ),
   },
@@ -189,7 +213,7 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     where: "Settings → Members and sharing",
     text: (
       <>
-        Send an invite link to people who should join the project; it works even when sign-up is closed. Roles: <b>owner</b>,{" "}
+        Send an invite link to people who should join the project; it works even when sign-up is closed, and it expires. Roles: <b>owner</b>,{" "}
         <b>editor</b>, <b>commenter</b> (can comment and vote, not edit), <b>viewer</b>, and <b>guest</b> (sees only the parts or
         single items you choose, in a private project).
       </>
@@ -208,10 +232,33 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     ),
   },
   {
+    icon: BadgeCheck,
+    title: "Checked results",
+    where: "Results → a result → Request a check",
+    text: (
+      <>
+        Ask a teammate to check a result. Only a person who is not the author can mark it <b>checked</b>; agents never can. If an
+        issue is found later in the data behind it, the result shows <b>Needs a new check</b>, on Status and on the slides too.
+      </>
+    ),
+  },
+  {
+    icon: KeyRound,
+    title: "Agent tokens",
+    where: "Agents → Connect your agent",
+    text: (
+      <>
+        Each agent gets its own token. Choose <b>Log work</b> (adds steps, runs, draft results, issues and comments; never
+        closes, accepts or overwrites), <b>Full access</b> (everything you can do) or <b>Read only</b>. A token can be limited
+        to some projects, can expire, and can be paused or revoked at any time on the Agents page.
+      </>
+    ),
+  },
+  {
     icon: Send,
     title: "Submissions and rebuttal",
     where: "Submissions",
-    text: <>Deadlines and status of each paper. Review points per reviewer with your answers and a progress bar; export the rebuttal as Markdown.</>,
+    text: <>Deadlines and status of each paper. Review points per reviewer with your answers and a progress bar; export the rebuttal as Markdown. Answers that are still drafts are marked, so an unchecked draft is not sent by mistake.</>,
   },
   {
     icon: CalendarRange,

@@ -149,7 +149,7 @@ function MarkFixedModal({ slug, issue, open, onClose, addOnly }: { slug: string;
             Cancel
           </Button>
           <Button variant="primary" icon={<CircleCheck size={14} />} loading={update.isPending} disabled={addOnly && picked.length === 0} onClick={submit}>
-            {addOnly ? "Add fix" : picked.length === 0 ? "Mark fixed without a fix" : "Mark fixed"}
+            {addOnly ? "Add fix" : picked.length === 0 && issue.fixed_by.length === 0 ? "Mark fixed without a fix" : "Mark fixed"}
           </Button>
         </>
       }
@@ -158,11 +158,25 @@ function MarkFixedModal({ slug, issue, open, onClose, addOnly }: { slug: string;
         <p className="text-muted">
           Which step or run fixed it? Cairn links them to the issue. Runs, steps and results made before the fix then show a warning that they may need a re-run.
         </p>
+        {issue.fixed_by.length > 0 && (
+          <div>
+            <p className="mb-1 text-meta font-medium text-muted">Already linked as the fix</p>
+            <ul className="divide-y divide-line rounded-md border border-line">
+              {issue.fixed_by.map((f) => (
+                <li key={`${f.type}:${f.id}`} className="flex items-center gap-2 px-3 py-2">
+                  <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
+                  <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(f.type)}</span>
+                  <span className="min-w-0 flex-1 truncate">{f.title}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <EntityPicker
           projectSlug={slug}
           types={["step", "run"]}
           manualTypes={["step", "run"]}
-          placeholder="Search steps and runs…"
+          placeholder={issue.fixed_by.length > 0 ? "Add another step or run (optional)…" : "Search steps and runs…"}
           exclude={[...already, ...picked.map((p) => `${p.type}:${p.id}`)]}
           onPick={(p) => setPicked((prev) => [...prev, p])}
         />

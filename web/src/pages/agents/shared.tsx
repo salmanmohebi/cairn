@@ -60,7 +60,7 @@ export function CodeBlock({ code, title, className }: { code: string; title?: Re
         <span className="truncate text-xs font-medium text-muted">{title}</span>
         <CopyButton text={code} />
       </div>
-      <pre className="overflow-x-auto px-3 py-2.5 text-meta leading-relaxed text-fg">
+      <pre tabIndex={0} role="region" aria-label={typeof title === "string" ? `${title} (code)` : "Code"} className="overflow-x-auto px-3 py-2.5 text-meta leading-relaxed text-fg focus-visible:outline-2 focus-visible:outline-accent">
         <code className="font-mono whitespace-pre">{code}</code>
       </pre>
     </div>

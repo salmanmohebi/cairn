@@ -3029,6 +3029,9 @@ def migrate_format(db: Session, project: Any) -> dict[str, Any]:
             db.delete(vf)
         db.flush()
         vctx.drop_cache(db)
+    # .gitattributes (events merge=union, S.5.5) and .obsidian/ settings (S.5.16): folders made
+    # by an older Cairn do not have them; only missing files are added
+    engine.init_folder_files(pdir)
     # 3. every file again, in the new format
     out = export_project(db, project)
     report["written"] = out["written"]

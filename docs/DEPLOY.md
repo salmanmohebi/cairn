@@ -325,6 +325,18 @@ docker compose logs -f cairn
 Migrations run on start. If something goes wrong: check out the previous version, restore the
 backup (5.2) and start again.
 
+**Project folders from before 2026-11-19** (the file format of [VAULT.md](VAULT.md) is frozen
+since then): Cairn still reads them, but move them to the new format once, after the backup:
+
+```sh
+docker compose stop cairn
+docker compose run --rm --no-deps cairn cairn vault migrate-format   # all projects, one commit each
+docker compose up -d
+```
+
+It also adds `.gitattributes` and `.obsidian/` settings to folders that have none. Running it
+again changes nothing.
+
 **Volumes from before this version.** The image now runs as uid 10001, not root. An old volume
 belongs to root, so Cairn cannot write to it (the health check fails). Fix it once:
 

@@ -461,7 +461,7 @@ function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail;
           {s.reviewers.map((g) => (
             <FilterChip key={g.reviewer} active={reviewer === g.reviewer} onClick={() => setReviewer(reviewer === g.reviewer ? "" : g.reviewer)}>
               {g.reviewer}
-              <span className="text-meta opacity-70">
+              <span className="text-meta">
                 {g.progress.addressed}/{g.progress.total}
               </span>
             </FilterChip>

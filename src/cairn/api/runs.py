@@ -386,10 +386,22 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     refs += [(link.src_type, link.src_id) for link in result_links]
     refs += [("run", rid) for rid in run.compare_to or []]
     info = infos(db, project, refs)
+    # the steps of this run: step.run set, or a step that lists the run as an output
+    # (run -produced_by-> step, e.g. log_step(outputs=["run:<id>"]))
+    produced_by = select(Link.dst_id).where(
+        Link.project_id == project.id,
+        Link.src_type == "run",
+        Link.src_id == run.id,
+        Link.rel == "produced_by",
+        Link.dst_type == "step",
+    )
     steps = list(
         db.scalars(
             select(Step)
-            .where(Step.project_id == project.id, Step.run_id == run.id)
+            .where(
+                Step.project_id == project.id,
+                or_(Step.run_id == run.id, Step.id.in_(produced_by)),
+            )
             .order_by(func.coalesce(Step.started_at, Step.created_at))
         )
     )

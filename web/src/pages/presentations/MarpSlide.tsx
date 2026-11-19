@@ -53,8 +53,10 @@ export function MarpSlide({
     }
     if (overflowRef.current) {
       const id = window.requestAnimationFrame(() => {
-        const sec = root.querySelector("section");
-        if (sec) overflowRef.current?.(sec.scrollHeight > sec.clientHeight + 4);
+        // A slide with a split background ("![bg right]") has several <section> layers: the
+        // first ones hold the image, the text is in the "content" layer. Check every layer.
+        const secs = [...root.querySelectorAll("section")];
+        if (secs.length) overflowRef.current?.(secs.some((sec) => sec.scrollHeight > sec.clientHeight + 4));
       });
       return () => window.cancelAnimationFrame(id);
     }
