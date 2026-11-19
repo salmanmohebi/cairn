@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import io
 import json
@@ -22,7 +23,8 @@ import os
 import re
 import tempfile
 import unicodedata
-from datetime import UTC, date, datetime
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -71,9 +73,73 @@ def to_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+# --------------------------------------------------------------------------- time zone
+#
+# SPEC-V2 S.5.2: times in files are written in the project's time zone (`timezone:` in
+# project.md, default UTC) without an offset, e.g. `2026-11-18T10:32`. The database stays UTC.
+# The engine sets the zone of the project whose files it writes or reads (`tz_scope`); a time
+# with an offset or a `Z` (older files, or typed by a person) is read as written.
+
+_TZ: contextvars.ContextVar[tzinfo] = contextvars.ContextVar("cairn_vault_tz", default=UTC)
+
+
+def get_tz(name: Any) -> tzinfo:
+    """The time zone for a name such as "Europe/Zurich" (UTC for an empty or unknown name)."""
+    if not name or str(name).strip().upper() in ("UTC", "Z", "GMT"):
+        return UTC
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(str(name).strip())
+    except (ValueError, KeyError, OSError, ImportError):
+        return UTC
+
+
+def valid_tz(name: Any) -> bool:
+    if not name or str(name).strip().upper() in ("UTC", "Z", "GMT"):
+        return True
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(str(name).strip())
+        return True
+    except (ValueError, KeyError, OSError, ImportError):
+        return False
+
+
+def file_tz() -> tzinfo:
+    return _TZ.get()
+
+
+@contextmanager
+def tz_scope(tz: tzinfo | str | None):
+    """Write and read times of files in this time zone inside the block."""
+    token = _TZ.set(tz if isinstance(tz, tzinfo) else get_tz(tz))
+    try:
+        yield
+    finally:
+        _TZ.reset(token)
+
+
+def local(value: datetime) -> datetime:
+    """A datetime in the file time zone (aware)."""
+    return to_utc(value).astimezone(file_tz())
+
+
+def local_date(value: datetime | date | None) -> date | None:
+    """The calendar date of a time in the file time zone (`created: 2026-11-18`)."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return local(value).date()
+    return value
+
+
 def fmt_datetime(value: datetime) -> str:
-    """Datetimes in files: UTC, seconds precision, e.g. 2026-11-18T10:32:05Z."""
-    return to_utc(value).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Datetimes in files: the project's local time without an offset, minutes precision, plus
+    seconds when they are not zero: 2026-11-18T10:32 or 2026-11-18T10:32:05."""
+    loc = local(value)
+    return loc.strftime("%Y-%m-%dT%H:%M:%S" if loc.second else "%Y-%m-%dT%H:%M")
 
 
 def trunc_seconds(value: datetime | None) -> datetime | None:
@@ -84,13 +150,16 @@ def trunc_seconds(value: datetime | None) -> datetime | None:
 
 
 def parse_datetime(value: Any) -> datetime | None:
-    """Read a datetime written by a person or by Cairn (YAML timestamp, date, or string)."""
+    """Read a datetime written by a person or by Cairn (YAML timestamp, date, or string). A
+    time without an offset is in the project's time zone (file_tz)."""
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=file_tz())
         return trunc_seconds(value)
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day, tzinfo=UTC)
+        return trunc_seconds(datetime(value.year, value.month, value.day, tzinfo=file_tz()))
     s = str(value).strip()
     if not s:
         return None
@@ -100,8 +169,19 @@ def parse_datetime(value: Any) -> datetime | None:
     try:
         dt = datetime.fromisoformat(s2)
     except ValueError as exc:
-        raise ValueError(f"'{s}' is not a date and time (use 2026-11-18T10:32:05Z)") from exc
+        raise ValueError(f"'{s}' is not a date and time (use 2026-11-18T10:32)") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=file_tz())
     return trunc_seconds(dt)
+
+
+def is_date_only(value: Any) -> bool:
+    """True for a value that names a day, not a time (`2026-11-18`)."""
+    if isinstance(value, datetime):
+        return False
+    if isinstance(value, date):
+        return True
+    return bool(re.match(r"^\s*\d{4}-\d\d-\d\d\s*$", str(value or "")))
 
 
 def parse_date(value: Any) -> date | None:
@@ -364,17 +444,56 @@ def split_front_matter(text: str) -> tuple[str | None, str, int]:
     return fm_text, rest, head_lines
 
 
+MAX_FM_BYTES = 64 * 1024  # A11: a longer front matter is refused
+
+
 def parse_file(text: str) -> tuple[dict[str, Any], str]:
     """(front matter dict, body). Raises VaultParseError."""
     fm_text, body, _ = split_front_matter(text)
     if fm_text is None:
         return {}, body
+    if len(fm_text.encode("utf-8")) > MAX_FM_BYTES:
+        raise VaultParseError("The front matter is larger than 64 KB.", 1)
+    # YAML anchors and aliases stay allowed (small ones are handy); an alias bomb is refused
+    # by load_yaml / check_tree before anything walks the tree
     data = load_yaml(fm_text, line_offset=1) if fm_text.strip() else {}
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise VaultParseError("The front matter must be a list of 'key: value' lines.", 2)
-    return {str(k): v for k, v in data.items()}, body
+    return {str(k): unwrap_links(v) for k, v in data.items()}, body
+
+
+def _link_of(value: Any) -> str | None:
+    """`[[x]]` typed without quotes is a list in a list for YAML: [["x"]] -> "[[x]]"."""
+    if (
+        isinstance(value, list)
+        and len(value) == 1
+        and isinstance(value[0], list)
+        and len(value[0]) == 1
+        and isinstance(value[0][0], str)
+        and value[0][0].strip()
+        and "[" not in value[0][0]
+    ):
+        return f"[[{value[0][0].strip()}]]"
+    return None
+
+
+def unwrap_links(value: Any) -> Any:
+    """Lenient reading (SPEC-V2 S.5.12): a wikilink written without quotes (`part_of: [[x]]`,
+    `related: [[[a]], [[b]]]`, or `- [[a]]` list items) comes back as the text "[[x]]" (or a
+    list of such texts). Other values are returned as they are."""
+    link = _link_of(value)
+    if link is not None:
+        return link
+    if not isinstance(value, list) or not value:
+        return value
+    links = [_link_of(v) for v in value]
+    if not any(x is not None for x in links):
+        return value
+    if all(x is not None or isinstance(v, str) for x, v in zip(links, value, strict=True)):
+        return [x if x is not None else v for x, v in zip(links, value, strict=True)]
+    return value
 
 
 # --------------------------------------------------------------------------- body sections
@@ -463,21 +582,36 @@ def plain(value: Any) -> Any:
 # --------------------------------------------------------------------------- merge (ruamel)
 
 
-def _ruamel() -> Any:
+def _ruamel(sequence: int = 4, offset: int = 2) -> Any:
     from ruamel.yaml import YAML
 
     y = YAML(typ="rt")
     y.preserve_quotes = True
     y.width = 4096
-    y.indent(mapping=2, sequence=4, offset=2)
+    y.indent(mapping=2, sequence=sequence, offset=offset)
     return y
+
+
+def list_indent(fm_text: str) -> tuple[int, int]:
+    """(sequence, offset) of the list style a file uses, for ruamel: "key:\n  - a" (Cairn and
+    Obsidian) is (4, 2); "key:\n- a" (some editors) is (2, 0). Cairn keeps the file's style."""
+    lines = fm_text.split("\n")
+    for prev, line in zip(lines, lines[1:], strict=False):
+        if prev.rstrip().endswith(":") and not prev.startswith((" ", "-")):
+            if line.startswith("- "):
+                return 2, 0
+            m = re.match(r"^( +)- ", line)
+            if m:
+                n = len(m.group(1))
+                return n + 2, n
+    return 4, 2
 
 
 def merge_front_matter(old_fm_text: str, new_fm: dict[str, Any], managed: set[str]) -> str:
     """Update YAML text `old_fm_text` to the values of `new_fm`, keeping everything a person
     wrote that Cairn does not manage. Keys in `managed` that are not in `new_fm` are removed;
     other unknown keys stay. Returns the new YAML text (ends with a newline)."""
-    y = _ruamel()
+    y = _ruamel(*list_indent(old_fm_text))
     try:
         load_yaml(old_fm_text)  # refuses alias bombs before ruamel walks the tree
     except VaultParseError:
@@ -491,7 +625,7 @@ def merge_front_matter(old_fm_text: str, new_fm: dict[str, Any], managed: set[st
             del old[k]
     for i, k in enumerate(keys_new):
         v = new_fm[k]
-        if k in old and plain(old[k]) == plain(v):
+        if k in old and plain(unwrap_links(plain(old[k]))) == plain(v):
             continue
         node = y.load(dump_yaml({k: v}))[k]
         if k in old:

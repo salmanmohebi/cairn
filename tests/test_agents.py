@@ -24,7 +24,8 @@ def test_create_agent_returns_token_once_and_it_works(client, make_user, login):
     assert agent["name"] == "claude-code" and agent["owner"]["name"] == "Ann"
     assert agent["token_count"] == 1
     assert token["token"].startswith("cairn_") and token["token"].startswith(token["prefix"])
-    assert token["scopes"] == ["read", "write"] and token["agent"]["id"] == agent["id"]
+    # final round (D6): a new agent token can log work, not change others' work
+    assert token["scopes"] == ["log", "read"] and token["agent"]["id"] == agent["id"]
 
     # the full token is never shown again
     listed = client.get("/api/tokens").json()
@@ -186,7 +187,7 @@ def test_project_agents_and_agent_detail(
     assert [r["agent"]["name"] for r in rows] == ["claude-code", "idle"]
     active = rows[0]
     assert active["event_count"] == 1 and active["is_mine"] is True
-    assert active["owner"]["name"] == "Ann" and "celebrate" in active["last_summary"]
+    assert active["owner"]["name"] == "Ann" and "celebrate" in active["last_summary"].lower()
     assert rows[1]["event_count"] == 0 and rows[1]["agent"]["id"] == idle["id"]
 
     # outsiders cannot see a private project's agents

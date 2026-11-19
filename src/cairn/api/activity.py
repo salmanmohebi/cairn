@@ -36,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from cairn.api.steps import duration_s, infos, parse_dt, split_csv
 from cairn.db import SessionLocal, utcnow
 from cairn.enums import STAGES, StepStatus
-from cairn.models.core import ApiToken, Event, Membership, Project
+from cairn.models.core import ApiToken, Event, Project
 from cairn.models.log import Step
 from cairn.permissions import (
     GuestScope,
@@ -440,27 +440,30 @@ def activity(
 
 
 def _still_allowed(project_id: str, user_id: str | None, token_id: str | None) -> bool:
-    """Re-check access while a stream is open (membership removed, project made private, token revoked)."""
+    """Re-check access while a stream is open (membership removed, project made private, token
+    revoked or expired, account disabled). Uses the same rule as every read: permissions.can()."""
+    from cairn.auth import FULL_SCOPES, Actor, token_usable
+    from cairn.models.core import User
+    from cairn.permissions import PROJECT_WIDE, can
+
     with SessionLocal() as db:
         project = db.get(Project, project_id)
         if project is None:
             return False
+        actor = Actor(user=None)
         if token_id is not None:
             tok = db.get(ApiToken, token_id)
-            if tok is None or tok.revoked_at is not None:
+            if tok is None or not token_usable(tok):
                 return False
-        if project.visibility == "public":
-            return True
-        if user_id is None:
-            return False
-        return (
-            db.scalar(
-                select(Membership.id).where(
-                    Membership.project_id == project_id, Membership.user_id == user_id
-                )
+            actor = Actor(
+                user=tok.user, agent=tok.agent, scopes=frozenset(tok.scopes or ["read"]), token=tok
             )
-            is not None
-        )
+        elif user_id is not None:
+            user = db.get(User, user_id)
+            if user is None or user.disabled_at is not None:
+                return False
+            actor = Actor(user=user, scopes=FULL_SCOPES)
+        return can(actor, project, "read", PROJECT_WIDE, db=db)
 
 
 GUEST_SCAN = 2000  # guests: events looked at per request (filtered in Python)
@@ -511,6 +514,17 @@ def _sse(
     return "\n".join(lines) + "\n\n"
 
 
+# At most this many open live streams per person (or per IP for visitors), PLAN A6.
+MAX_STREAMS = 5
+
+
+def _stream_counts(request: Request) -> dict[str, int]:
+    counts = getattr(request.app.state, "open_streams", None)
+    if counts is None:
+        counts = request.app.state.open_streams = {}
+    return counts
+
+
 @router.get("/activity/stream")
 async def activity_stream(
     request: Request,
@@ -521,8 +535,16 @@ async def activity_stream(
     last_event_id: str | None = Header(None, alias="Last-Event-ID"),
     ctx: ProjectContext = Depends(project_dep("viewer", "project")),
 ) -> StreamingResponse:
-    """Live feed of new events (Server-Sent Events). Same read rules as the rest of the project."""
+    """Live feed of new events (Server-Sent Events). Same read rules as the rest of the project.
+    At most MAX_STREAMS open streams per person (or IP); more get 429."""
     db, project, actor = ctx.db, ctx.project, ctx.actor
+    counts = _stream_counts(request)
+    ip = request.client.host if request.client else "unknown"
+    stream_key = f"u:{actor.user_id}" if actor.user_id else f"ip:{ip}"
+    if counts.get(stream_key, 0) >= MAX_STREAMS:
+        raise HTTPException(
+            429, "Too many live views are open. Close some tabs and try again in a minute."
+        )
     # On an automatic browser reconnect the URL still has the first after_seq, and the
     # Last-Event-ID header has the last event the browser got: use the later one.
     resume = int(last_event_id) if last_event_id and last_event_id.isdigit() else None
@@ -536,6 +558,18 @@ async def activity_stream(
     db.close()  # do not hold the request session open while streaming
 
     async def gen() -> AsyncIterator[str]:
+        counts[stream_key] = counts.get(stream_key, 0) + 1
+        try:
+            async for chunk in _events():
+                yield chunk
+        finally:
+            left = counts.get(stream_key, 1) - 1
+            if left > 0:
+                counts[stream_key] = left
+            else:
+                counts.pop(stream_key, None)
+
+    async def _events() -> AsyncIterator[str]:
         seq = start
         t0 = last_ping = last_check = time.monotonic()
         yield "retry: 3000\n\n"

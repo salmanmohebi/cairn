@@ -1,8 +1,12 @@
-import { Archive, ArchiveRestore, Bot, Globe, Lock, MapPin, Share2, Trash2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import clsx from "clsx";
+import { Archive, ArchiveRestore, Bot, Globe, HardDrive, Lock, MapPin, Share2, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
+import { api } from "@/api/client";
 import { useProject, useProjectSlug, type Project } from "@/api/core";
 import { useArchiveProject, useDeleteProject, useUpdateProject } from "@/api/overview";
+import { AgentRulesCard } from "@/pages/agents/shared";
 import { ImportCard } from "./ImportCard";
 import { VaultCard } from "./slots/VaultCard";
 import { Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Textarea } from "@/components";
@@ -32,6 +36,8 @@ export default function ProjectSettingsPage() {
           Let Claude Code, Codex or another agent log steps and read this project.
         </ShortcutCard>
       </div>
+      <StorageCard slug={slug} />
+      {project.can_write && <AgentRulesCard slug={slug} />}
       {project.can_write && <ImportCard slug={slug} />}
       <VaultCard projectSlug={slug} />
       {isOwner && <DangerZone project={project} />}
@@ -48,6 +54,49 @@ function ShortcutCard({ to, icon, title, children }: { to: string; icon: React.R
       </div>
       <p className="mt-1 text-sm text-muted">{children}</p>
     </Link>
+  );
+}
+
+// ---------------------------------------------------------------- storage (PLAN A6)
+
+type Storage = { attachments_bytes: number; files_bytes: number; used_bytes: number; max_project_mb: number; my_bytes: number; max_user_mb: number };
+
+/** "12.4 MB" from bytes. */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** One line: how much space the project uses, against the server limit (members only). */
+function StorageCard({ slug }: { slug: string }) {
+  const q = useQuery({ queryKey: ["project", slug, "storage"], queryFn: () => api.get<Storage>(`/projects/${slug}/storage`), retry: false, staleTime: 60_000 });
+  if (!q.data) return null;
+  const s = q.data;
+  const limit = s.max_project_mb > 0 ? s.max_project_mb * 1024 * 1024 : 0;
+  const share = limit ? Math.min(1, s.used_bytes / limit) : 0;
+  const tone = share >= 0.9 ? "bg-danger" : share >= 0.75 ? "bg-warn" : "bg-accent";
+  return (
+    <section aria-label="Storage" className="rounded-card border border-line bg-surface p-4 shadow-xs" data-storage-line>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <p className="flex items-center gap-2 text-sm font-medium text-fg">
+          <HardDrive size={15} className="text-muted" aria-hidden />
+          Storage: {formatBytes(s.used_bytes)}
+          {limit ? ` of ${formatBytes(limit)} used` : " used"}
+        </p>
+        <p className="text-meta text-muted">
+          Attachments {formatBytes(s.attachments_bytes)} · Project files {formatBytes(s.files_bytes)}
+          {s.max_user_mb > 0 && <> · Your uploads in all projects: {formatBytes(s.my_bytes)} of {formatBytes(s.max_user_mb * 1024 * 1024)}</>}
+        </p>
+      </div>
+      {limit > 0 && (
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-subtle" role="meter" aria-label="Storage used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}>
+          <div className={clsx("h-full rounded-full", tone)} style={{ width: `${Math.max(share * 100, s.used_bytes > 0 ? 1 : 0)}%` }} />
+        </div>
+      )}
+      {share >= 0.9 && <p className="mt-2 text-meta text-danger">Almost full. Delete old attachments, or ask the person who runs this server for more space.</p>}
+    </section>
   );
 }
 

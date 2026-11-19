@@ -1,6 +1,7 @@
-import { BookOpen, Inbox, Plus, Radar, Search, X } from "lucide-react";
+import { BookOpen, Download, Inbox, Plus, Radar, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { apiUrl } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import {
   PAPER_STATUS_LABELS,
@@ -12,7 +13,7 @@ import {
   type Paper,
   type PaperListParams,
 } from "@/api/lit";
-import { ActorBadge, Button, ButtonLink, EmptyState, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, TimeAgo } from "@/components";
+import { ActorBadge, Button, ButtonLink, EmptyState, buttonClass, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, TimeAgo } from "@/components";
 import { AddPaperModal, LitNav, litPath, OutsideLink, StatusPicker, TagChip, useDebounced } from "./shared";
 
 const PAGE = 50;
@@ -69,16 +70,28 @@ export default function PapersPage() {
         title="Literature"
         description="Papers the team reads and uses: why they matter, notes, and where we use them."
         actions={
-          canWrite && (
-            <>
-              <Button icon={<Inbox size={15} />} onClick={() => setModal("suggest")}>
-                Suggest
-              </Button>
-              <Button variant="primary" icon={<Plus size={15} />} onClick={() => setModal("paper")}>
-                Add paper
-              </Button>
-            </>
-          )
+          <>
+            {total > 0 && (
+              <a
+                href={apiUrl(`/projects/${slug}/papers/export.bib`, { status: status || undefined, tag: tags.join(",") || undefined })}
+                download
+                className={buttonClass("ghost", "md")}
+                title={filtered ? "BibTeX of the papers that match the status and tag filters" : "BibTeX of all papers"}
+              >
+                <Download size={15} aria-hidden /> Export .bib
+              </a>
+            )}
+            {canWrite && (
+              <>
+                <Button icon={<Inbox size={15} />} onClick={() => setModal("suggest")}>
+                  Suggest
+                </Button>
+                <Button variant="primary" icon={<Plus size={15} />} onClick={() => setModal("paper")}>
+                  Add paper
+                </Button>
+              </>
+            )}
+          </>
         }
       />
       <LitNav slug={slug} />
@@ -182,7 +195,16 @@ function PaperRow({ slug, paper: p, canWrite, activeTags, onTag }: { slug: strin
         <Link to={litPath(slug, `/${p.id}`)} className="font-medium text-fg hover:text-accent">
           {p.title}
         </Link>
-        {meta.length > 0 && <p className="mt-0.5 truncate text-sm text-muted">{meta.join(" · ")}</p>}
+        {(meta.length > 0 || p.citekey) && (
+          <p className="mt-0.5 truncate text-sm text-muted">
+            {meta.join(" · ")}
+            {p.citekey && (
+              <code className="ml-2 rounded bg-subtle px-1 text-xs" title="BibTeX key (used in Export .bib)">
+                {p.citekey}
+              </code>
+            )}
+          </p>
+        )}
         {p.why && <p className="mt-1 line-clamp-2 text-sm text-fg/80">{plainText(p.why)}</p>}
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
           {p.tags.map((t) => (

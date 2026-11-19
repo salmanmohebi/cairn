@@ -11,10 +11,9 @@ A repo file (SPEC-V2 S.0: human keys first, people by handle, machine keys last)
     connected_by: lena
     auto_import_label: cairn        # only when auto-import is on
     url: https://github.com/example-lab/snow-model
-    created: 2026-11-18T09:30:00Z
-    created_by: lena
+    created: 2026-11-18
+    by: lena
     id: 01J...
-    cairn_type: repo
     ---
     Why this repo matters (Markdown).
 
@@ -27,7 +26,6 @@ People use the shared helpers of module S (cairn.vault.context.person / parse_pe
 from __future__ import annotations
 
 import re
-from datetime import UTC, date, datetime, time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -35,7 +33,6 @@ from sqlalchemy.orm import Session
 from cairn.github import parse_repo_spec, repo_html_url
 from cairn.models import Repo
 from cairn.vault.context import parse_person, person
-from cairn.vault.fmt import trunc_seconds
 from cairn.vault.registry import register_serializer
 
 FOLDER = "repos"
@@ -63,7 +60,9 @@ def _kept_url(db: Session, repo: Repo) -> str | None:
     except Exception:  # noqa: BLE001 - no file yet, or one Cairn cannot read: write a new url
         return None
     url = fm.get("url") if isinstance(fm, dict) else None
-    if isinstance(url, str) and url.rstrip("/").lower().endswith(f"/{repo.owner}/{repo.name}".lower()):
+    if isinstance(url, str) and url.rstrip("/").lower().endswith(
+        f"/{repo.owner}/{repo.name}".lower()
+    ):
         return url
     return None
 
@@ -81,41 +80,10 @@ def to_file(db: Session, repo: Repo) -> tuple[dict[str, Any], str]:
     if settings:
         fm["settings"] = {k: settings[k] for k in sorted(settings)}
     fm["url"] = _kept_url(db, repo) or repo_html_url(repo.owner, repo.name)
-    if repo.created_at is not None:
-        fm["created"] = trunc_seconds(repo.created_at)  # exact (round-trip, SPEC-V2 S.3)
-    creator = person(db, repo.project_id, repo.created_by_user_id, repo.created_by_agent_id)
-    if creator:
-        fm["created_by"] = creator
     if repo.id:
-        fm["id"] = repo.id
-    fm["cairn_type"] = "repo"
+        fm["id"] = repo.id  # the engine adds created (a date), by / via before it
     body = (repo.why or "").strip("\n")
     return fm, (body + "\n") if body else ""
-
-
-def _created_at(db: Session, repo_id: str | None, value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        existing = db.get(Repo, repo_id) if repo_id else None
-        if existing is not None and trunc_seconds(existing.created_at) == trunc_seconds(value):
-            return existing.created_at  # keep the exact time from the database
-        return trunc_seconds(value)
-    elif isinstance(value, date):
-        day = value
-    elif isinstance(value, str) and value.strip():
-        try:
-            day = date.fromisoformat(value.strip()[:10])
-        except ValueError:
-            return None
-    else:
-        return None
-    existing = db.get(Repo, repo_id) if repo_id else None
-    if (
-        existing is not None
-        and existing.created_at is not None
-        and existing.created_at.date() == day
-    ):
-        return existing.created_at  # keep the exact time from the database
-    return datetime.combine(day, time(0, 0), tzinfo=UTC)
 
 
 def _connected_by(
@@ -174,13 +142,6 @@ def from_file(db: Session, project: Any, fm: dict[str, Any], body: str) -> dict[
     if fm.get("id"):
         values["id"] = str(fm["id"]).strip()
     values["connected_by_user_id"] = _connected_by(db, project, fm, values, owner, name)
-    created = _created_at(db, values.get("id"), fm.get("created"))
-    if created is not None:
-        values["created_at"] = created
-    if "created_by" in fm:
-        user_id, agent_id = parse_person(db, project.id, fm.get("created_by"))
-        values["created_by_user_id"] = user_id
-        values["created_by_agent_id"] = agent_id
     return values
 
 
@@ -199,10 +160,7 @@ register_serializer(
             "auto_import_label",
             "settings",
             "url",
-            "created",
-            "created_by",
             "id",
-            "cairn_type",
         }
     },
 )

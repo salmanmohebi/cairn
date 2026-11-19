@@ -7,7 +7,7 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase() || "?";
 }
 
-/** Small round avatar with initials. */
+/** Small round avatar with initials. Background lightness 0.50 keeps white initials at 4.5:1 or more (A13). */
 export function Avatar({ name, size = 20, className }: { name: string; size?: number; className?: string }) {
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
@@ -16,7 +16,7 @@ export function Avatar({ name, size = 20, className }: { name: string; size?: nu
     <span
       aria-hidden
       className={clsx("inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white", className)}
-      style={{ width: size, height: size, fontSize: size * 0.42, background: `oklch(0.58 0.09 ${hue})` }}
+      style={{ width: size, height: size, fontSize: size * 0.42, background: `oklch(0.50 0.09 ${hue})` }}
     >
       {initials(name)}
     </span>

@@ -1,8 +1,10 @@
 """Per-project lookups used while files are written or read (module S).
 
-People are written by **handle** (`lena`), agents as `claude-code (for lena)` (SPEC-V2 S.0.2).
-References to other entities are Obsidian wikilinks to their file name (`"[[0003-bad-tiles]]"`),
-or the v1 form `"[[pointer:01ABC]]"` for things without a file of their own.
+People are written by **handle** (`lena`); an agent's work is `by: lena` + `via: claude-code`
+(SPEC-V2 S.5.2; one-value fields such as `assignee` write `claude-code (for lena)`).
+References to other entities are Obsidian wikilinks to their file name (`"[[0003-bad-tiles|#3]]"`
+for numbered items, `"[[era5-global-surface]]"` for the others), or the v1 form
+`"[[pointer:01ABC]]"` for things without a file of their own.
 
 Serializers of every module may use the public helpers:
 
@@ -195,6 +197,31 @@ def person(db: Session, project_id: str, user_id: str | None, agent_id: str | No
     return handle_of(db, project_id, user_id)
 
 
+def by_via(
+    db: Session, project_id: str, user_id: str | None, agent_id: str | None = None
+) -> tuple[str | None, str | None]:
+    """("lena", None) for a person, ("lena", "claude-code") for an agent working for lena
+    (SPEC-V2 S.5.2: `by: lena`, `via: claude-code`)."""
+    c = ctx(db, project_id)
+    if agent_id:
+        label = _agent_label(db, c, agent_id)
+        if label is not None:
+            return handle_of(db, project_id, user_id or label[1]) or "unknown", label[0]
+    return handle_of(db, project_id, user_id), None
+
+
+def parse_by_via(db: Session, project_id: str, by: Any, via: Any) -> tuple[str | None, str | None]:
+    """Inverse of by_via: (user_id, agent_id). `by` may also be the older "agent (for lena)"."""
+    if via not in (None, "") and by not in (None, ""):
+        uid, _aid = parse_person(db, project_id, by)
+        if uid is None:
+            return None, None
+        c = ctx(db, project_id)
+        _load_people(db, c)
+        return uid, _find_agent(db, c, uid, str(via).strip())
+    return parse_person(db, project_id, by)
+
+
 def parse_person(db: Session, project_id: str, text: Any) -> tuple[str | None, str | None]:
     """(user_id, agent_id) for a handle, "agent (for handle)", or a member's full name.
     Unknown people give (None, None)."""
@@ -327,7 +354,18 @@ def prefetched(db: Session, project_id: str, what: str) -> dict[tuple[str, str],
     return getattr(c, f"pre_{what}") if c is not None else None
 
 
+# file names (stems, lower case) that were files of a project and are gone (renamed or deleted)
+# in this process: a link to such a name is stale, not a link a person typed for later
+_FORMER: dict[str, set[str]] = {}
+
+
+def former_name(project_id: str, name: str) -> bool:
+    return stem(name).lower() in _FORMER.get(project_id, set())
+
+
 def forget_path(db: Session, project_id: str, path: str) -> None:
+    if path.endswith(".md") and not path.startswith("comments/"):
+        _FORMER.setdefault(project_id, set()).add(stem(path).lower())
     c = ctx(db, project_id)
     _load_files(db, c)
     old = c.by_path.pop(path, None)
@@ -369,8 +407,23 @@ def name_taken(db: Session, project_id: str, path: str) -> bool:
     return any(p != path for p in c.by_name.get(stem(path).lower(), []))
 
 
+# numbered types get a short label in the links Cairn writes: [[0012-ps-bias-in-era5|#12]]
+_NUMBERED_LABEL = re.compile(r"^(\d{1,6})-")
+
+
+def link_label(entity_type: str, path: str) -> str | None:
+    """The label Cairn writes in a link to this file (SPEC-V2 S.5.3, D12): "#12" for numbered
+    items (issues, tasks, ideas, decisions, discussions), none for the others (their file name
+    already reads well)."""
+    if entity_type not in ("issue", "task", "idea", "decision", "thread"):
+        return None
+    m = _NUMBERED_LABEL.match(stem(path))
+    return f"#{int(m.group(1))}" if m else None
+
+
 def ref_link(db: Session, project_id: str, entity_type: str | None, entity_id: str | None) -> Any:
-    """A wikilink string for a ref: "[[file-name]]" when it has a file, else "[[type:id]]"."""
+    """A wikilink string for a ref: "[[file-name]]" (or "[[0012-name|#12]]" for numbered items)
+    when it has a file, else "[[type:id]]"."""
     if not entity_type or not entity_id:
         return None
     path = path_of(db, project_id, entity_type, entity_id)
@@ -380,7 +433,8 @@ def ref_link(db: Session, project_id: str, entity_type: str | None, entity_id: s
         if len(c.by_name.get(name.lower(), [])) > 1 or not path.endswith(".md"):
             # not unique: use the path form, which Obsidian also understands
             name = path[:-3] if path.endswith(".md") else path
-        return f"[[{name}]]"
+        label = link_label(entity_type, path) if path.endswith(".md") else None
+        return f"[[{name}|{label}]]" if label else f"[[{name}]]"
     return f"[[{entity_type}:{entity_id}]]"
 
 

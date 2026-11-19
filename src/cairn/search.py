@@ -88,14 +88,32 @@ def _fts_query(q: str) -> str:
 
 
 def _plain_snippet(body: str, q: str, width: int = 160) -> str:
+    """A short piece of `body` around the first query word, as plain text (PLAN B4: no
+    `[[dataset:x]]` or Markdown marks in search results)."""
+    from cairn.wikilinks import to_plain_text
+
+    body = to_plain_text(body)
     if not body:
         return ""
     words = _TOKEN.findall(q.lower())
     low = body.lower()
     pos = min((low.find(w) for w in words if low.find(w) >= 0), default=0)
     start = max(0, pos - width // 3)
-    snip = body[start : start + width].replace("\n", " ")
+    snip = body[start : start + width]
     return ("…" if start > 0 else "") + snip + ("…" if start + width < len(body) else "")
+
+
+def _clean_fts_snippet(snip: str) -> str:
+    """FTS5 snippets are cut from the raw Markdown: make them plain text too."""
+    from cairn.wikilinks import to_plain_text
+
+    if not snip:
+        return ""
+    lead = "…" if snip.startswith("…") else ""
+    tail = "…" if snip.endswith("…") and len(snip) > 1 else ""
+    core = snip[len(lead) : len(snip) - len(tail)] if tail else snip[len(lead) :]
+    text = to_plain_text(core)
+    return (lead + text + tail) if text else ""
 
 
 def search(
@@ -142,7 +160,10 @@ def search(
             params,
         ).all()
         hits = [
-            SearchHit(r[0], r[1], r[2], r[3] or "", r[4] or "", -float(r[5] or 0)) for r in rows
+            SearchHit(
+                r[0], r[1], r[2], r[3] or "", _clean_fts_snippet(r[4] or ""), -float(r[5] or 0)
+            )
+            for r in rows
         ]
         return hits, int(total)
 

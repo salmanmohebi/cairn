@@ -1,20 +1,24 @@
 /** Inbox: your notifications (mentions, replies, assignments, things you follow). Module J. */
+import clsx from "clsx";
 import { CheckCheck, Inbox } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useMe, useProjects } from "@/api/core";
 import type { Notification } from "@/api/core";
-import { useMarkRead, useNotifications, useUnreadCount } from "@/api/talk";
+import { REASON_LABELS, useMarkRead, useNotifications, useUnreadCount } from "@/api/talk";
 import { Button, ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
-import { NotificationRow, useOpenNotification } from "@/components/NotificationsBell";
+import { useOpenNotification } from "@/components/NotificationsBell";
+import { ActorBadge } from "@/components/ActorBadge";
+import { TypeLabel } from "@/components/Badge";
+import { typeLabel } from "@/components/EntityLink";
 import { PageHeader } from "@/components/PageHeader";
 import { Select } from "@/components/Select";
 import { PageSpinner } from "@/components/Spinner";
 import { Tabs } from "@/components/Tabs";
-import { formatDate } from "@/components/TimeAgo";
+import { formatDate, TimeAgo } from "@/components/TimeAgo";
 
 const PAGE = 30;
 
@@ -26,6 +30,36 @@ function dayLabel(iso: string): string {
   if (d.toDateString() === today.toDateString()) return "Today";
   if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
   return formatDate(d, "EEEE d MMM yyyy");
+}
+
+/** One notification: who, why, what (with the item type as people call it), project name and time. */
+function InboxRow({ n, onOpen, projectName }: { n: Notification; onOpen: (n: Notification) => void; projectName: string }) {
+  const unread = !n.read_at;
+  return (
+    <button type="button" onClick={() => onOpen(n)} className="flex w-full items-start gap-2.5 rounded-control px-3 py-2.5 text-left hover:bg-subtle" data-inbox-row>
+      <span className={clsx("mt-1.5 h-2 w-2 shrink-0 rounded-full", unread ? "bg-accent" : "bg-transparent")} aria-hidden />
+      {unread && <span className="sr-only">Unread: </span>}
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
+          <ActorBadge actor={n.event.actor} size="sm" />
+          <span aria-hidden>·</span>
+          <span>{REASON_LABELS[n.reason] ?? n.reason}</span>
+        </span>
+        <span className={clsx("mt-0.5 block text-sm", unread ? "font-medium text-fg" : "text-fg/80")}>{n.event.summary}</span>
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-meta text-muted">
+          {n.event.entity_type && n.event.entity_type !== "project" && (
+            <>
+              <TypeLabel>{typeLabel(n.event.entity_type)}</TypeLabel>
+              <span aria-hidden>·</span>
+            </>
+          )}
+          <span className="truncate">{projectName}</span>
+          <span aria-hidden>·</span>
+          <TimeAgo date={n.created_at} className="shrink-0" />
+        </span>
+      </span>
+    </button>
+  );
 }
 
 export default function InboxPage() {
@@ -41,6 +75,8 @@ export default function InboxPage() {
   const { data: projects } = useProjects("mine");
   const markAll = useMarkRead();
   const open = useOpenNotification();
+  // the inbox shows the project name, not its short name (B4)
+  const projectNames = useMemo(() => new Map((projects?.items ?? []).map((p) => [p.slug, p.name])), [projects]);
 
   const set = (key: string, value: string, empty: string) => {
     const next = new URLSearchParams(params);
@@ -128,7 +164,7 @@ export default function InboxPage() {
               <Card flush>
                 <div className="divide-y divide-line p-1">
                   {g.items.map((n) => (
-                    <NotificationRow key={n.id} n={n} onOpen={open} />
+                    <InboxRow key={n.id} n={n} onOpen={open} projectName={projectNames.get(n.project_slug) ?? n.project_slug} />
                   ))}
                 </div>
               </Card>

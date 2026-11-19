@@ -5,7 +5,7 @@
  * The backend (cairn.notify) turns "@Full Name" into a notification for that member.
  */
 import clsx from "clsx";
-import { forwardRef, useCallback, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { forwardRef, useCallback, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { useMembers, type Member } from "@/api/core";
 import { Avatar } from "./ActorBadge";
 import { Textarea, type TextareaProps } from "./Textarea";
@@ -91,6 +91,7 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
   };
 
   const open = !!query && matches.length > 0;
+  const listId = "mentions" + useId().replace(/[^a-zA-Z0-9]/g, "");
 
   const handleKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (open) {
@@ -124,8 +125,11 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
       <Textarea
         ref={setRefs}
         {...rest}
+        // a textarea cannot be a combobox (ARIA in HTML), so no aria-expanded: the list is announced
+        // through aria-controls + aria-activedescendant while it is open (A13)
         aria-autocomplete="list"
-        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open ? `${listId}-${Math.min(index, matches.length - 1)}` : undefined}
         onFocus={(e) => {
           setActive(true);
           onFocus?.(e);
@@ -145,22 +149,23 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
         }}
       />
       {open && (
-        <ul role="listbox" aria-label="Mention a member" className="absolute left-0 z-40 mt-1 w-full max-w-xs overflow-hidden rounded-lg border border-line bg-surface p-1 shadow-lg">
+        <ul id={listId} role="listbox" aria-label="Mention a member" className="absolute left-0 z-40 mt-1 w-full max-w-xs overflow-hidden rounded-lg border border-line bg-surface p-1 shadow-lg">
           {matches.map((m, i) => (
-            <li key={m.user.id} role="option" aria-selected={i === index}>
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  pick(m);
-                }}
-                onMouseEnter={() => setIndex(i)}
-                className={clsx("flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm", i === index ? "bg-subtle text-fg" : "text-fg")}
-              >
-                <Avatar name={m.user.name} size={20} />
-                <span className="min-w-0 flex-1 truncate font-medium">{m.user.name}</span>
-                <span className="hidden truncate text-xs text-muted sm:inline">{m.email}</span>
-              </button>
+            <li
+              key={m.user.id}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === index}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(m);
+              }}
+              onMouseEnter={() => setIndex(i)}
+              className={clsx("flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-sm", i === index ? "bg-subtle text-fg" : "text-fg")}
+            >
+              <Avatar name={m.user.name} size={20} />
+              <span className="min-w-0 flex-1 truncate font-medium">{m.user.name}</span>
+              <span className="hidden truncate text-xs text-muted sm:inline">{m.email}</span>
             </li>
           ))}
         </ul>

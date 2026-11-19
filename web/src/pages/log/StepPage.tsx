@@ -1,7 +1,7 @@
 import { Bug, CheckCircle2, Footprints, GitCommit, MoreHorizontal, Pencil, Square, Trash, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
-import { ENTITY_LABELS, STAGES, useCanWrite, useProjectSlug, type EntityInfo, type Stage } from "@/api/core";
+import { STAGES, useCanWrite, useProjectSlug, type EntityInfo, type Stage } from "@/api/core";
 import { STEP_STATUSES, useDeleteStep, useFinishStep, useStep, useUpdateStep, type Step, type StepStatus } from "@/api/log";
 import {
   ActorBadge,
@@ -19,7 +19,6 @@ import {
   Modal,
   PageSpinner,
   Select,
-  SideProp,
   StageBadge,
   StatusBadge,
   Textarea,
@@ -27,8 +26,11 @@ import {
   buttonClass,
   formatDate,
   type MenuItem,
-} from "@/components";
+  typeLabel,
+ } from "@/components";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { openLogStep } from "@/layout/logStep";
+import { FormFooter, isSubmitShortcut, MoreDetails } from "@/pages/data/MoreDetails";
 import { openReportIssue } from "@/layout/reportIssue";
 import { CodeLine, JsonView, RefPicker, Section, formatDuration, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
 
@@ -38,7 +40,7 @@ function RefList({ items, empty }: { items: EntityInfo[]; empty: string }) {
     <ul className="space-y-1">
       {items.map((i) => (
         <li key={`${i.type}:${i.id}`} className="flex min-w-0 items-center gap-2 text-sm">
-          <span className="w-16 shrink-0 text-xs text-muted">{ENTITY_LABELS[i.type] ?? i.type}</span>
+          <span className="w-16 shrink-0 text-xs text-muted">{typeLabel(i.type)}</span>
           <Link to={i.url} className="truncate font-medium text-accent hover:underline">
             {i.title}
           </Link>
@@ -69,6 +71,8 @@ function EditStepModal({ slug, step, open, onClose }: { slug: string; step: Step
   const [command, setCommand] = useState(step.command);
   const [gitRepo, setGitRepo] = useState(step.git_repo);
   const [gitCommit, setGitCommit] = useState(step.git_commit);
+  const [outcome, setOutcome] = useState(step.outcome ?? "");
+  const [doneOn, setDoneOn] = useState(step.done_on ?? "");
   const [inputs, setInputs] = useState<PickedRef[]>(pickedFromInfo(step.inputs));
   const [outputs, setOutputs] = useState<PickedRef[]>(pickedFromInfo(step.outputs));
   useEffect(() => {
@@ -81,6 +85,8 @@ function EditStepModal({ slug, step, open, onClose }: { slug: string; step: Step
     setCommand(step.command);
     setGitRepo(step.git_repo);
     setGitCommit(step.git_commit);
+    setOutcome(step.outcome ?? "");
+    setDoneOn(step.done_on ?? "");
     setInputs(pickedFromInfo(step.inputs));
     setOutputs(pickedFromInfo(step.outputs));
     save.reset();
@@ -88,7 +94,7 @@ function EditStepModal({ slug, step, open, onClose }: { slug: string; step: Step
   const submit = () =>
     title.trim() &&
     save.mutate(
-      { title: title.trim(), stage, status, why, how, command, git_repo: gitRepo, git_commit: gitCommit, inputs: toRefs(inputs), outputs: toRefs(outputs) },
+      { title: title.trim(), stage, status, why, how, outcome, done_on: doneOn || null, command, git_repo: gitRepo, git_commit: gitCommit, inputs: toRefs(inputs), outputs: toRefs(outputs) },
       { onSuccess: onClose },
     );
   return (
@@ -97,32 +103,27 @@ function EditStepModal({ slug, step, open, onClose }: { slug: string; step: Step
       onClose={onClose}
       title="Edit step"
       size="lg"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" loading={save.isPending} disabled={!title.trim()} onClick={submit}>
-            Save
-          </Button>
-        </>
-      }
+      footer={<FormFooter onCancel={onClose} onSubmit={submit} submitLabel="Save" loading={save.isPending} disabled={!title.trim()} />}
     >
-      <div className="space-y-4">
+      <div className="space-y-4" onKeyDown={(e) => isSubmitShortcut(e) && (e.preventDefault(), submit())}>
         <Input label="What" value={title} onChange={(e) => setTitle(e.target.value)} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value as Stage)} options={[...STAGES]} />
           <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as StepStatus)} options={[...STEP_STATUSES]} />
         </div>
         <Textarea label="Why" value={why} onChange={(e) => setWhy(e.target.value)} rows={3} />
-        <Textarea label="How" value={how} onChange={(e) => setHow(e.target.value)} rows={4} />
+        <Textarea label="Outcome" hint="What came out of it: a number, a file, “it did not work because…”." value={outcome} onChange={(e) => setOutcome(e.target.value)} rows={3} />
         <RefPicker projectSlug={slug} label="Inputs" value={inputs} onChange={setInputs} />
         <RefPicker projectSlug={slug} label="Outputs" value={outputs} onChange={setOutputs} />
-        <Input label="Command" value={command} onChange={(e) => setCommand(e.target.value)} className="font-mono" />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input label="Git repository" value={gitRepo} onChange={(e) => setGitRepo(e.target.value)} />
-          <Input label="Git commit" value={gitCommit} onChange={(e) => setGitCommit(e.target.value)} className="font-mono" />
-        </div>
+        <MoreDetails count={[!!how.trim(), !!command.trim(), !!gitRepo.trim(), !!gitCommit.trim(), !!doneOn].filter(Boolean).length}>
+          <Textarea label="How" value={how} onChange={(e) => setHow(e.target.value)} rows={4} />
+          <Input label="Command" value={command} onChange={(e) => setCommand(e.target.value)} className="font-mono" />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input label="Git repository" value={gitRepo} onChange={(e) => setGitRepo(e.target.value)} />
+            <Input label="Git commit" value={gitCommit} onChange={(e) => setGitCommit(e.target.value)} className="font-mono" />
+          </div>
+          <Input label="Done on" type="date" value={doneOn} onChange={(e) => setDoneOn(e.target.value)} hint="The day the work was done, when it is not the day it was logged." wrapperClassName="sm:max-w-xs" />
+        </MoreDetails>
         <ErrorBox error={save.error} />
       </div>
     </Modal>
@@ -135,32 +136,25 @@ function FinishModal({ slug, step, open, onClose }: { slug: string; step: Step; 
   const [exitCode, setExitCode] = useState("");
   const [how, setHow] = useState(step.how);
   const [outputs, setOutputs] = useState<PickedRef[]>([]);
-  const submit = () =>
-    finish.mutate(
-      { status, exit_code: exitCode.trim() === "" ? null : Number(exitCode), how, outputs: toRefs(outputs) },
-      { onSuccess: onClose },
-    );
+  const [outcome, setOutcome] = useState(step.outcome ?? "");
+  const submit = () => {
+    // `outcome` is new in the final round (StepFinishIn.outcome)
+    const body = { status, exit_code: exitCode.trim() === "" ? null : Number(exitCode), how, outputs: toRefs(outputs), outcome };
+    finish.mutate(body, { onSuccess: onClose });
+  };
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Finish step"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" loading={finish.isPending} onClick={submit}>
-            Finish
-          </Button>
-        </>
-      }
+      footer={<FormFooter onCancel={onClose} onSubmit={submit} submitLabel="Finish" loading={finish.isPending} />}
     >
-      <div className="space-y-4">
+      <div className="space-y-4" onKeyDown={(e) => isSubmitShortcut(e) && (e.preventDefault(), submit())}>
         <div className="grid gap-3 sm:grid-cols-2">
           <Select label="Result" value={status} onChange={(e) => setStatus(e.target.value as typeof status)} options={["done", "failed", "abandoned"]} />
           <Input label="Exit code" type="number" value={exitCode} onChange={(e) => setExitCode(e.target.value)} placeholder="0" />
         </div>
+        <Textarea label="Outcome" hint="What came out of it, in a sentence or two." value={outcome} onChange={(e) => setOutcome(e.target.value)} rows={3} />
         <Textarea label="How (update)" value={how} onChange={(e) => setHow(e.target.value)} rows={3} />
         <RefPicker projectSlug={slug} label="Outputs made" value={outputs} onChange={setOutputs} />
         <ErrorBox error={finish.error} />
@@ -178,6 +172,7 @@ export default function StepPage() {
   const canWrite = useCanWrite(slug);
   const { data: step, isLoading, error } = useStep(slug, stepId);
   const del = useDeleteStep(slug);
+  const update = useUpdateStep(slug, step?.id ?? stepId);
   const [editing, setEditing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -188,6 +183,8 @@ export default function StepPage() {
   const link = commitUrl(step.git_repo, step.git_commit);
   const menu: MenuItem[] = [
     { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "step", id: step.id, title: step.title }] }) },
+    { divider: true },
     { label: "Delete step", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
@@ -240,44 +237,51 @@ export default function StepPage() {
             >
               Log next step
             </Button>
-            <Button
-              icon={<Bug size={14} />}
-              title="Something is wrong with this step or what it made? Report it, so others see what it affects."
-              onClick={() => openReportIssue({ affects: [{ type: "step", id: step.id, title: step.title }] })}
-            >
-              Report an issue
-            </Button>
             <Menu trigger={<span className={buttonClass("secondary", "md", "px-2.5")}><MoreHorizontal size={16} /></span>} label="More actions" items={menu} />
           </>
         )
       }
       side={
-        <section className="space-y-0.5">
-          <SideProp label="Stage">
-            <StageBadge stage={step.stage} />
-          </SideProp>
-          <SideProp label="Status">
-            <StatusBadge status={step.status} />
-          </SideProp>
-          <SideProp label="Started">{step.started_at ? formatDate(step.started_at, "d MMM yyyy HH:mm") : "—"}</SideProp>
-          <SideProp label="Ended">{step.ended_at ? formatDate(step.ended_at, "d MMM yyyy HH:mm") : "—"}</SideProp>
-          {step.exit_code !== null && (
-            <SideProp label="Exit code">
-              <span className="inline-flex items-center gap-1 font-mono">
-                {step.exit_code === 0 ? <CheckCircle2 size={13} className="text-ok" /> : <XCircle size={13} className="text-danger" />}
-                {step.exit_code}
-              </span>
-            </SideProp>
-          )}
-          {step.run && (
-            <SideProp label="Run">
-              <Link to={step.run.url} className="text-accent hover:underline">
-                {step.run.title}
-              </Link>
-            </SideProp>
-          )}
-          <SideProp label="Logged from">{step.source}</SideProp>
-        </section>
+        <>
+          <PropertiesPanel
+            title="Step properties"
+            canEdit={canWrite}
+            saving={update.isPending}
+            rows={[
+              { label: "Stage", value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
+              { label: "Status", value: <StatusBadge status={step.status} />, edit: { type: "select", value: step.status, options: STEP_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as StepStatus }) } },
+              {
+                label: "Done on",
+                hidden: !step.done_on && !canWrite,
+                value: step.done_on ? formatDate(step.done_on + "T00:00:00") : undefined,
+                edit: { type: "date", value: step.done_on ?? "", onChange: (v) => update.mutate({ done_on: v || null }) },
+              },
+              { label: "Started", value: step.started_at ? formatDate(step.started_at, "d MMM yyyy HH:mm") : undefined },
+              { label: "Ended", value: step.ended_at ? formatDate(step.ended_at, "d MMM yyyy HH:mm") : undefined },
+              {
+                label: "Exit code",
+                hidden: step.exit_code === null,
+                value: (
+                  <span className="inline-flex items-center gap-1 font-mono">
+                    {step.exit_code === 0 ? <CheckCircle2 size={13} className="text-ok" aria-hidden /> : <XCircle size={13} className="text-danger" aria-hidden />}
+                    {step.exit_code}
+                  </span>
+                ),
+              },
+              {
+                label: "Run",
+                hidden: !step.run,
+                value: step.run && (
+                  <Link to={step.run.url} className="text-accent hover:underline">
+                    {step.run.title}
+                  </Link>
+                ),
+              },
+              { label: "Logged from", value: step.source },
+            ]}
+          />
+          {update.error && <ErrorBox error={update.error} />}
+        </>
       }
     >
       <IssuesAlert
@@ -292,6 +296,11 @@ export default function StepPage() {
       {step.how && (
         <Section title="How">
           <Markdown projectSlug={slug}>{step.how}</Markdown>
+        </Section>
+      )}
+      {step.outcome && (
+        <Section title="Outcome">
+          <Markdown projectSlug={slug}>{step.outcome}</Markdown>
         </Section>
       )}
       <div className="grid gap-6 sm:grid-cols-2">

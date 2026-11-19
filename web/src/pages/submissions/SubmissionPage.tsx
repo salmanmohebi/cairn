@@ -1,5 +1,6 @@
 /** One submission (module O1): status, deadline, linked paper and repos, and the rebuttal:
  * every reviewer point with our response, grouped by reviewer, with progress and export. */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import {
   Check,
@@ -21,7 +22,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
-import { ENTITY_LABELS, useCanWrite, useProject, useProjectSlug, type EntityType } from "@/api/core";
+import { useCanWrite, useProject, useProjectSlug, type EntityType } from "@/api/core";
 import { useDocs } from "@/api/docs";
 import {
   fetchRebuttalMarkdown,
@@ -64,15 +65,16 @@ import {
   Modal,
   PageSpinner,
   Select,
-  SideProp,
   Tabs,
   Textarea,
   TimeAgo,
   formatDate,
   useTabParam,
   type MenuItem,
-} from "@/components";
+  typeLabel,
+ } from "@/components";
 import { EntityPicker } from "@/pages/data/EntityPicker";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { DeadlineChip, PointStatusBadge, ProgressBar, statusOptions, SubmissionFormModal, SubmissionStatusBadge } from "./shared";
 
 const SUBMISSION_LINK_TYPES: EntityType[] = ["repo", "task", "run", "doc", "finding", "decision", "issue", "dataset", "paper", "chapter"];
@@ -203,29 +205,36 @@ function SubmissionSide({ slug, s, canWrite }: { slug: string; s: SubmissionDeta
   const dateText = (d: string | null) => (d ? formatDate(d + "T00:00:00") : <span className="text-muted">—</span>);
   return (
     <>
-      <section className="space-y-0.5">
-        <SideProp label="Status">
-          <SubmissionStatusBadge status={s.status} />
-        </SideProp>
-        <SideProp label="Venue">{s.venue || <span className="text-muted">—</span>}</SideProp>
-        {s.track && <SideProp label="Track">{s.track}</SideProp>}
-        <SideProp label="Deadline">{dateText(s.deadline)}</SideProp>
-        <SideProp label="Decision">{dateText(s.decision_date)}</SideProp>
-        {s.arxiv_url && (
-          <SideProp label="arXiv">
-            <a href={s.arxiv_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
-              open <ExternalLink size={12} aria-hidden />
-            </a>
-          </SideProp>
-        )}
-        {s.openreview_url && (
-          <SideProp label="OpenReview">
-            <a href={s.openreview_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
-              open <ExternalLink size={12} aria-hidden />
-            </a>
-          </SideProp>
-        )}
-      </section>
+      <PropertiesPanel
+        title="Submission properties"
+        canEdit={canWrite}
+        saving={update.isPending}
+        rows={[
+          { label: "Status", value: <SubmissionStatusBadge status={s.status} />, edit: { type: "select", value: s.status, options: statusOptions, onChange: (v) => update.mutate({ status: v as SubmissionStatus }) } },
+          { label: "Venue", edit: { type: "text", value: s.venue, placeholder: "e.g. NeurIPS", onChange: (v) => update.mutate({ venue: v.trim() }) } },
+          { label: "Track", hidden: !s.track && !canWrite, edit: { type: "text", value: s.track, placeholder: "e.g. Datasets", onChange: (v) => update.mutate({ track: v.trim() }) } },
+          { label: "Deadline", value: s.deadline ? dateText(s.deadline) : undefined, edit: { type: "date", value: s.deadline ?? "", onChange: (v) => update.mutate({ deadline: v || null }) } },
+          { label: "Decision", value: s.decision_date ? dateText(s.decision_date) : undefined, edit: { type: "date", value: s.decision_date ?? "", onChange: (v) => update.mutate({ decision_date: v || null }) } },
+          {
+            label: "arXiv",
+            hidden: !s.arxiv_url,
+            value: (
+              <a href={s.arxiv_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
+                open <ExternalLink size={12} aria-hidden />
+              </a>
+            ),
+          },
+          {
+            label: "OpenReview",
+            hidden: !s.openreview_url,
+            value: (
+              <a href={s.openreview_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
+                open <ExternalLink size={12} aria-hidden />
+              </a>
+            ),
+          },
+        ]}
+      />
 
       <section>
         <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Paper</h3>
@@ -303,7 +312,7 @@ function LinkedList({ items, onRemove, empty }: { items: LinkedRef[]; onRemove?:
     <ul className="space-y-1">
       {items.map((x) => (
         <li key={`${x.type}:${x.id}`} className="group flex items-center gap-2 text-sm">
-          <Badge className="shrink-0">{ENTITY_LABELS[x.type as EntityType] ?? x.type}</Badge>
+          <Badge className="shrink-0">{typeLabel(x.type)}</Badge>
           <Link to={x.url} className="min-w-0 flex-1 truncate text-fg hover:text-accent hover:underline" title={x.title}>
             {x.title}
           </Link>
@@ -329,7 +338,7 @@ function NotesTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; ca
   if (editing) {
     return (
       <div className="space-y-3">
-        <MentionTextarea projectSlug={slug} label="Notes" rows={10} value={text} onChange={(e) => setText(e.target.value)} hint="Markdown. Link things with [[issue:12]] or [[Doc title]]." autoFocus />
+        <MentionTextarea projectSlug={slug} label="Notes" rows={10} value={text} onChange={(e) => setText(e.target.value)} hint={<>Markdown works. <FormattingHelp /></>} autoFocus />
         <ErrorBox error={update.error} />
         <div className="flex justify-end gap-2">
           <Button onClick={() => setEditing(false)}>Cancel</Button>
@@ -460,7 +469,7 @@ function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail;
           {s.reviewers.map((g) => (
             <FilterChip key={g.reviewer} active={reviewer === g.reviewer} onClick={() => setReviewer(reviewer === g.reviewer ? "" : g.reviewer)}>
               {g.reviewer}
-              <span className="text-[11px] opacity-70">
+              <span className="text-meta opacity-70">
                 {g.progress.addressed}/{g.progress.total}
               </span>
             </FilterChip>

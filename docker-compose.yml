@@ -1,22 +1,82 @@
+# Cairn on one server. See docs/DEPLOY.md.
+#
+#   docker compose up -d --build          # Cairn on 127.0.0.1:8000 + daily backups in ./backups
+#
+# For HTTPS with Caddy, add deploy/docker-compose.caddy.yml (set COMPOSE_FILE in .env, see
+# .env.example). Port 8000 is published on 127.0.0.1 only: nothing outside the server reaches it.
+
+x-cairn-env: &cairn-env
+  # Everything that must survive an upgrade is on the /data volume. These win over .env.
+  CAIRN_DATABASE_URL: sqlite:////data/cairn.db
+  CAIRN_ATTACHMENTS_DIR: /data/attachments
+  CAIRN_VAULT_DIR: /data/vault
+  # Run migrations on start (a CAIRN_DB_INIT in .env must not change this).
+  CAIRN_DB_INIT: migrate
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   cairn:
     build: .
     image: cairn:latest
+    init: true
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${CAIRN_PORT:-8000}:8000"
     env_file:
       - path: .env
         required: false
     environment:
-      CAIRN_DATABASE_URL: sqlite:////data/cairn.db
-      CAIRN_ATTACHMENTS_DIR: /data/attachments
-      # the project folders must be on the volume (a CAIRN_VAULT_DIR in .env must not move them)
-      CAIRN_VAULT_DIR: /data/vault
-      # Empty = take the public URL from each request. Behind a proxy, set it to https://...
+      <<: *cairn-env
+      # Public https URL (required in production). Empty only with CAIRN_ENV=dev.
       CAIRN_BASE_URL: ${CAIRN_BASE_URL:-}
     volumes:
       - cairn-data:/data
+    networks:
+      - cairn_net
+    logging: *logging
     restart: unless-stopped
+
+  # A backup every 24 h into ./backups on the host (the last CAIRN_BACKUP_KEEP are kept).
+  # It reads the same volume, needs no network and gets no secrets. Copy ./backups to another
+  # machine (restic or rsync, see docs/DEPLOY.md). On Linux the folder must belong to uid 10001:
+  #   sudo install -d -o 10001 -g 10001 -m 700 backups
+  backup:
+    image: cairn:latest
+    pull_policy: never
+    init: true
+    command:
+      - python
+      - -m
+      - cairn.backup
+      - loop
+      - /backups
+      - --keep
+      - "${CAIRN_BACKUP_KEEP:-14}"
+      - --every-hours
+      - "${CAIRN_BACKUP_EVERY_HOURS:-24}"
+    environment: *cairn-env
+    volumes:
+      - cairn-data:/data
+      - ./backups:/backups
+    network_mode: none
+    healthcheck:
+      disable: true
+    depends_on:
+      cairn:
+        condition: service_healthy
+    logging: *logging
+    restart: unless-stopped
+
+networks:
+  cairn_net:
+    ipam:
+      config:
+        # fixed, so uvicorn can trust proxy headers from this network only (FORWARDED_ALLOW_IPS)
+        - subnet: 172.30.0.0/24
 
 volumes:
   cairn-data:

@@ -73,7 +73,7 @@ export function LinksPanel({ projectSlug, targetType, targetId }: { projectSlug:
               <ul className="space-y-1">
                 {items.map((r) => (
                   <li key={r.key} className="group flex items-start gap-1.5 text-sm">
-                    <span className="mt-0.5 shrink-0 rounded bg-subtle px-1 text-[10px] uppercase text-muted">{ENTITY_LABELS[r.other.type as EntityType] ?? r.other.type}</span>
+                    <span className="mt-0.5 shrink-0 rounded bg-subtle px-1 text-meta uppercase text-muted">{ENTITY_LABELS[r.other.type as EntityType] ?? r.other.type}</span>
                     <Link to={r.other.url} className="min-w-0 flex-1 truncate text-fg hover:text-accent hover:underline" title={r.link.note || r.other.title}>
                       {r.other.title}
                     </Link>

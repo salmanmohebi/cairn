@@ -1,11 +1,12 @@
 /** Ideas: cards or list, sort by score/new/status, filter by status, tag and owner (module I). */
 import clsx from "clsx";
-import { GitBranch, LayoutGrid, Lightbulb, List, MessageSquare, Microscope, Plus, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { GitBranch, LayoutGrid, Lightbulb, List, MessageSquare, Microscope, Plus, Search } from "lucide-react";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCanContribute, useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import { IDEA_STATUSES, IDEA_STATUS_LABELS, useIdeaStats, useIdeas, type Idea, type IdeaSort } from "@/api/ideas";
-import { ActorBadge, Button, EmptyState, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, PageHeader, Spinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { EffortBadge, NewIdeaModal, RiskBadge, TagChips, useOwnerOptions, VoteControl } from "./shared";
 
 const SORTS: { value: IdeaSort; label: string }[] = [
@@ -38,7 +39,6 @@ export default function IdeasPage() {
   const owner = params.get("owner") ?? "";
   const sort = (params.get("sort") as IdeaSort) || "score";
   const qParam = params.get("q") ?? "";
-  const [q, setQ] = useState(qParam);
   const [view, setViewState] = useState<View>(readView);
   const [creating, setCreating] = useState(false);
 
@@ -48,14 +48,6 @@ export default function IdeasPage() {
     else next.delete(key);
     setParams(next, { replace: true });
   };
-  // debounce the search box into the URL
-  useEffect(() => {
-    if (q === qParam) return;
-    const t = setTimeout(() => setParam("q", q.trim()), 250);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
-
   const setView = (v: View) => {
     setViewState(v);
     try {
@@ -71,12 +63,6 @@ export default function IdeasPage() {
   const filtered = !!(status || tag || owner || qParam);
   const ideas = data?.items ?? [];
 
-  const toggleStatus = (s: string) => {
-    const cur = status ? status.split(",") : [];
-    const next = cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s];
-    setParam("status", next.join(","));
-  };
-
   return (
     <div>
       <PageHeader
@@ -91,89 +77,31 @@ export default function IdeasPage() {
         }
       />
 
-      {/* status chips */}
-      <div className="-mx-1 mb-3 flex gap-1 overflow-x-auto px-1 pb-1">
-        {IDEA_STATUSES.map((s) => {
-          const active = status.split(",").includes(s);
-          const n = stats?.by_status[s] ?? 0;
-          return (
-            <button
-              key={s}
-              type="button"
-              onClick={() => toggleStatus(s)}
-              aria-pressed={active}
-              className={clsx(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors",
-                active ? "border-accent bg-accent-soft font-medium text-accent" : "border-line bg-surface text-muted hover:text-fg",
-              )}
-            >
-              {IDEA_STATUS_LABELS[s]}
-              <span className="tabular-nums opacity-70">{n}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* filters */}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1 basis-56">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
-          <Input aria-label="Search ideas" placeholder="Search ideas…" value={q} onChange={(e) => setQ(e.target.value)} className="pl-8" />
-        </div>
-        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
-          <Select
-            aria-label="Tag"
-            className="sm:w-36"
-            placeholder="Any tag"
-            options={(stats?.tags ?? []).map((t) => ({ value: t.tag, label: `#${t.tag} (${t.count})` }))}
-            value={tag}
-            onChange={(e) => setParam("tag", e.target.value)}
-          />
-          <Select
-            aria-label="Owner"
-            className="sm:w-36"
-            placeholder="Any owner"
-            options={[...(me?.user ? [{ value: "me", label: "Me" }] : []), { value: "none", label: "No owner" }, ...owners.filter((o) => o.value !== me?.user?.id)]}
-            value={owner}
-            onChange={(e) => setParam("owner", e.target.value)}
-          />
-          <Select aria-label="Sort" className="col-span-2 sm:col-span-1 sm:w-40" options={SORTS} value={sort} onChange={(e) => setParam("sort", e.target.value === "score" ? "" : e.target.value)} />
-        </div>
-        <div className="inline-flex rounded-md border border-line bg-surface p-0.5" role="group" aria-label="View">
-          {(
-            [
-              ["cards", LayoutGrid, "Cards"],
-              ["list", List, "List"],
-            ] as const
-          ).map(([v, Icon, label]) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => setView(v)}
-              aria-pressed={view === v}
-              title={label}
-              className={clsx("flex h-7 w-8 items-center justify-center rounded", view === v ? "bg-subtle text-fg" : "text-muted hover:text-fg")}
-            >
-              <Icon size={15} />
-              <span className="sr-only">{label}</span>
-            </button>
-          ))}
-        </div>
-        {filtered && (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<X size={13} />}
-            onClick={() => {
-              setQ("");
-              setParams(new URLSearchParams(sort !== "score" ? { sort } : {}), { replace: true });
-            }}
-          >
-            Clear filters
-          </Button>
-        )}
-        {isFetching && !isLoading && <Spinner size={14} className="text-muted" />}
-      </div>
+      <FilterBar
+        search={{ value: qParam, onChange: (v) => setParam("q", v.trim()), placeholder: "Search ideas…", label: "Search ideas" }}
+        filters={[
+          { id: "status", label: "Status", multiple: true, value: status, onChange: (v) => setParam("status", v), options: IDEA_STATUSES.map((st) => ({ value: st, label: IDEA_STATUS_LABELS[st], count: stats?.by_status[st] ?? 0 })) },
+          { id: "tag", label: "Tag", value: tag, onChange: (v) => setParam("tag", v), options: (stats?.tags ?? []).map((t) => ({ value: t.tag, label: `#${t.tag}`, count: t.count })), hidden: !(stats?.tags ?? []).length && !tag },
+          {
+            id: "owner",
+            label: "Owner",
+            value: owner,
+            onChange: (v) => setParam("owner", v),
+            options: [...(me?.user ? [{ value: "me", label: "Me" }] : []), { value: "none", label: "No owner" }, ...owners.filter((o) => o.value !== me?.user?.id)],
+          },
+        ]}
+        sort={{ value: sort, onChange: (v) => setParam("sort", v === "score" ? "" : v), options: SORTS }}
+        view={{
+          value: view,
+          onChange: (v) => setView(v as View),
+          options: [
+            { value: "cards", label: "Cards", icon: <LayoutGrid size={15} aria-hidden /> },
+            { value: "list", label: "List", icon: <List size={15} aria-hidden /> },
+          ],
+        }}
+        onClear={() => setParams(new URLSearchParams(sort !== "score" ? { sort } : {}), { replace: true })}
+        extra={isFetching && !isLoading ? <Spinner size={14} className="text-muted" /> : undefined}
+      />
 
       {error ? (
         <ErrorBox error={error} />

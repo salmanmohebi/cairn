@@ -37,6 +37,7 @@ import {
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
+import { CheckModal, CheckPanel, useCheckBlocker } from "./ResultCheck";
 import { ResultFormModal } from "./ResultForm";
 import { RefPicker, Section, toRefs, type PickedRef } from "./shared";
 
@@ -151,6 +152,9 @@ function Evidence({ slug, result, canWrite }: { slug: string; result: Result; ca
 
 function StatusSwitch({ slug, result }: { slug: string; result: Result }) {
   const update = useUpdateResult(slug, result.id);
+  // "checked" needs a teammate and a note (decision D5): it opens the check form
+  const blocker = useCheckBlocker(result);
+  const [checking, setChecking] = useState(false);
   return (
     <div>
       <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Result status">
@@ -160,12 +164,17 @@ function StatusSwitch({ slug, result }: { slug: string; result: Result }) {
             type="button"
             role="radio"
             aria-checked={result.status === s}
-            title={RESULT_STATUS_HELP[s]}
-            disabled={update.isPending}
-            onClick={() => result.status !== s && update.mutate({ status: s as ResultStatus })}
+            title={s === "checked" && blocker && result.status !== s ? blocker : RESULT_STATUS_HELP[s]}
+            disabled={update.isPending || (s === "checked" && result.status !== s && blocker !== null)}
+            onClick={() => {
+              if (result.status === s) return;
+              if (s === "checked") setChecking(true);
+              else update.mutate({ status: s as ResultStatus });
+            }}
             className={clsx(
               "rounded-full border px-2.5 py-0.5 text-xs capitalize transition",
               result.status === s ? "border-accent bg-accent-soft font-medium text-accent" : "border-line text-muted hover:border-line-strong hover:text-fg",
+              "disabled:cursor-not-allowed disabled:opacity-50",
             )}
           >
             {s}
@@ -173,6 +182,7 @@ function StatusSwitch({ slug, result }: { slug: string; result: Result }) {
         ))}
       </div>
       <ErrorBox error={update.error} className="mt-2" />
+      <CheckModal slug={slug} result={result} open={checking} onClose={() => setChecking(false)} />
     </div>
   );
 }
@@ -250,6 +260,7 @@ export default function ResultPage() {
             </SideProp>
           )}
           <SideProp label="Shared">{formatDate(result.created_at)}</SideProp>
+          {result.checked_by && <SideProp label="Checked by">{result.checked_by.name}</SideProp>}
           {new Date(result.updated_at).getTime() - new Date(result.created_at).getTime() > 60_000 && (
             <SideProp label="Updated">
               <TimeAgo date={result.updated_at} />
@@ -263,6 +274,7 @@ export default function ResultPage() {
           This result was retracted. It is kept so the trail stays complete.
         </div>
       )}
+      <CheckPanel slug={slug} result={result} canWrite={canWrite} />
       <IssuesAlert hits={result.open_issues} noun="result" />
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />

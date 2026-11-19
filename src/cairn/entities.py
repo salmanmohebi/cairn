@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 
 from cairn.enums import ENTITY_TYPES
 from cairn.models import (
@@ -378,7 +378,8 @@ def resolve_many(
                     out[(t, key)] = info_for(db, project.slug, t, row)
             continue
         model = kind.model
-        stmt = select(model).where(model.id.in_(ids))
+        # titles only: do not load the authors of every row (query budget, PLAN A8)
+        stmt = select(model).where(model.id.in_(ids)).options(lazyload("*"))
         if model is Project:
             # never resolve another project's name (that would leak private project titles)
             stmt = stmt.where(Project.id == project.id)

@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { ENTITY_LABELS, useProjectSlug, type ActorRef, type EntityType } from "@/api/core";
 import { useActivity, useActivityStream, type ActiveActor, type ActivityItem, type StreamState } from "@/api/log";
 import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, TimeAgo, actorName } from "@/components";
+import { groupReactions, isReactionKind } from "./reactionGroups";
 
 const MAX_ITEMS = 300;
 
@@ -111,6 +112,8 @@ export default function ActivityPage() {
   const qc = useQueryClient();
   const [who, setWho] = useState<"" | "user" | "agent">("");
   const [paused, setPaused] = useState(false);
+  // reactions are off unless asked for, and grouped per item when on (PLAN B1)
+  const [withReactions, setWithReactions] = useState(false);
   const { data, isLoading, error } = useActivity(slug);
   const [startSeq, setStartSeq] = useState<number | null>(null);
   const [live, setLive] = useState<ActivityItem[]>([]);
@@ -154,8 +157,20 @@ export default function ActivityPage() {
       all.push(it);
     }
     all.sort((a, b) => b.event.seq - a.event.seq);
-    return all.filter((i) => (who === "agent" ? !!i.event.actor.agent : who === "user" ? !i.event.actor.agent : true));
-  }, [live, data, who]);
+    const mine = all.filter((i) => (who === "agent" ? !!i.event.actor.agent : who === "user" ? !i.event.actor.agent : true));
+    if (!withReactions) return mine.filter((i) => !isReactionKind(i.event.kind));
+    return groupReactions(
+      mine,
+      (i) => ({
+        kind: i.event.kind,
+        actor: i.event.actor,
+        summary: i.event.summary,
+        entityKey: `${i.event.entity_type}:${i.event.entity_id}`,
+        entityTitle: i.entity?.title ?? "",
+      }),
+      (i, summary) => ({ ...i, event: { ...i.event, summary } }),
+    );
+  }, [live, data, who, withReactions]);
 
   const active = useMemo(() => {
     const map = new Map<string, ActiveActor>();
@@ -204,6 +219,10 @@ export default function ActivityPage() {
                 </button>
               ))}
             </div>
+            <label className="mb-3 ml-0 inline-flex items-center gap-1.5 text-xs text-muted sm:ml-3">
+              <input type="checkbox" checked={withReactions} onChange={(e) => setWithReactions(e.target.checked)} className="accent-[var(--c-accent)]" />
+              Include reactions
+            </label>
             {items.length === 0 ? (
               <EmptyState icon={<ActivityIcon />} title="Quiet for now">
                 New steps, results, comments and changes appear here the moment they happen, from people and from agents.

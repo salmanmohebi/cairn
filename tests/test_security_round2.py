@@ -130,9 +130,10 @@ def test_rebuild_does_not_take_roles_or_visibility_from_project_md(lab, vault_di
     db, o, v = lab["db"], lab["owner"], lab["viewer"]
     pdir = vault_dir / "lab"
     text = (pdir / "project.md").read_text("utf-8")
-    assert "role: viewer" in text and "visibility: private" in text
+    # S.5.10: visibility is not in the file; a person who adds it changes nothing
+    assert "role: viewer" in text and "visibility:" not in text
     text = text.replace("role: viewer", "role: owner").replace(
-        "visibility: private", "visibility: public"
+        "timezone: UTC", "timezone: UTC\nvisibility: public"
     )
     (pdir / "project.md").write_text(text, "utf-8")
     reader.ingest_path(db, lab["p"], "project.md")

@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useCollapsed } from "./collapse";
 
 /**
@@ -34,6 +34,7 @@ export function SideColumnLayout({
   className?: string;
 }) {
   const [collapsed, setCollapsed] = useCollapsed(storageKey);
+  const sideId = "side" + useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <div
       className={clsx(
@@ -52,6 +53,7 @@ export function SideColumnLayout({
             className="sticky top-20 flex w-9 flex-col items-center gap-2 rounded-lg border border-line bg-surface py-3 text-xs text-muted shadow-sm hover:text-fg"
             aria-label={`Show ${label}`}
             aria-expanded={false}
+            aria-controls={sideId}
             title={`Show ${label}`}
           >
             <PanelRightOpen size={15} aria-hidden />
@@ -59,7 +61,7 @@ export function SideColumnLayout({
           </button>
         </div>
       )}
-      <aside className={clsx("relative min-w-0", collapsed && "lg:hidden", sideClassName)} aria-label={label[0].toUpperCase() + label.slice(1)}>
+      <aside id={sideId} className={clsx("relative min-w-0", collapsed && "lg:hidden", sideClassName)} aria-label={label[0].toUpperCase() + label.slice(1)}>
         <div className="mb-2 hidden justify-end lg:flex">
           <button
             type="button"
@@ -67,6 +69,7 @@ export function SideColumnLayout({
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted hover:bg-subtle hover:text-fg"
             aria-label={`Hide ${label}`}
             aria-expanded
+            aria-controls={sideId}
             title={`Hide ${label}`}
           >
             <PanelRightClose size={14} aria-hidden />

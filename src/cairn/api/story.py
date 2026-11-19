@@ -540,9 +540,7 @@ def _collect(db: Session, project: Project, visible: Visible) -> _Data:
     # with a stage is a plan, not where the work was. Stages are inferred from every item, so a
     # shared view (which hides some items) shows the same stages as the team's view.
     anchors = [
-        (i.when, i.own_stage)
-        for i in items
-        if i.own_stage and (i.type in AUTO_TYPES or i.chapters)
+        (i.when, i.own_stage) for i in items if i.own_stage and (i.type in AUTO_TYPES or i.chapters)
     ]
     times = [a[0] for a in anchors]
     for i in items:

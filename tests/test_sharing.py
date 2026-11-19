@@ -162,7 +162,7 @@ def test_register_with_invite_when_signup_is_off(lab, settings, new_client) -> N
     anon = new_client()
     r = anon.post(
         "/api/auth/register",
-        json={"email": "new@example.org", "name": "New", "password": "password123"},
+        json={"email": "new@example.org", "name": "New", "password": "snowy-river-42"},
     )
     assert r.status_code == 403
     inv = (
@@ -179,7 +179,7 @@ def test_register_with_invite_when_signup_is_off(lab, settings, new_client) -> N
             "token": inv["token"],
             "email": "other@example.org",
             "name": "Other",
-            "password": "password123",
+            "password": "snowy-river-42",
         },
     )
     assert wrong.status_code == 403
@@ -189,7 +189,7 @@ def test_register_with_invite_when_signup_is_off(lab, settings, new_client) -> N
             "token": inv["token"],
             "email": "new@example.org",
             "name": "New",
-            "password": "password123",
+            "password": "snowy-river-42",
         },
     )
     assert r.status_code == 201, r.text
@@ -197,15 +197,18 @@ def test_register_with_invite_when_signup_is_off(lab, settings, new_client) -> N
     assert anon.get("/api/projects/lab").json()["my_role"] == "viewer"
 
 
-def test_members_scopes_and_emails(lab, make_user) -> None:
+def test_members_scopes_and_emails(lab, make_user, login, new_client) -> None:
     gus = make_user("gus@example.org", "Gus")
     o = lab["owner"]
+    # "add a member" makes an invite for the email (final round, PLAN A5); Gus opens it
     r = o.post(
         "/api/projects/lab/members",
         json={"email": "gus@example.org", "role": "guest", "scopes": ["story"]},
     )
     assert r.status_code == 201, r.text
     assert r.json()["scopes"] == ["story"]
+    gus_client = login(new_client(), gus)
+    assert gus_client.post(f"/api/invites/{r.json()['token']}/accept").status_code == 200
     r = o.patch(f"/api/projects/lab/members/{gus.id}", json={"scopes": ["results", "comment"]})
     assert r.status_code == 200 and r.json()["scopes"] == ["results", "comment"]
     r = o.patch(f"/api/projects/lab/members/{gus.id}", json={"role": "viewer"})
@@ -474,7 +477,9 @@ def test_old_share_file_cannot_reopen_a_link(lab, db, vault_dir, anon_client) ->
     from cairn.vault import reader
 
     o = lab["owner"]
-    assert o.patch("/api/projects/lab/sharing", json={"editors_can_share": False}).status_code == 200
+    assert (
+        o.patch("/api/projects/lab/sharing", json={"editors_can_share": False}).status_code == 200
+    )
     s = _share(
         o,
         target={"kind": "entity", "refs": [f"doc:{lab['doc']['id']}"]},

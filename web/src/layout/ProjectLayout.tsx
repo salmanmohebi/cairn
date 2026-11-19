@@ -16,6 +16,7 @@ import { LogStepHost } from "./LogStepHost";
 import { ReportIssueHost } from "./ReportIssueHost";
 import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
+import { MAIN_ID, SkipLink } from "./SkipLink";
 import { TopBar } from "./TopBar";
 
 /** Layout for /p/:slug/*: top bar, project sidebar (drawer on small screens) and the page. */
@@ -60,10 +61,11 @@ export function ProjectLayout() {
 
   return (
     <div className="min-h-screen bg-bg">
+      <SkipLink />
       <TopBar onMenu={() => setDrawer(true)} />
       {isLoading && <PageSpinner />}
       {error && (
-        <main className="mx-auto max-w-xl px-4 py-16">
+        <main id={MAIN_ID} tabIndex={-1} className="mx-auto max-w-xl px-4 py-16 outline-none">
           {error instanceof ApiError && error.status === 404 ? (
             <EmptyState title="Project not found" action={<ButtonLink to="/explore">Explore public projects</ButtonLink>}>
               This project does not exist, or it is private and you are not a member. Try logging in.
@@ -76,12 +78,14 @@ export function ProjectLayout() {
       {project && (
         <div className="flex">
           <aside
+            id="project-nav"
+            aria-label="Project navigation"
             className={clsx(
               "sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 border-r border-line bg-surface transition-[width] duration-150 lg:block",
               navCollapsed ? "w-14" : "w-56",
             )}
           >
-            <Sidebar project={project} collapsed={navCollapsed} onToggle={() => setNavCollapsed((c) => !c)} />
+            <Sidebar project={project} collapsed={navCollapsed} onToggle={() => setNavCollapsed((c) => !c)} controls="project-nav" />
           </aside>
           {drawer && (
             <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Project navigation">
@@ -91,7 +95,7 @@ export function ProjectLayout() {
               </aside>
             </div>
           )}
-          <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 px-4 py-6 outline-none sm:px-6 lg:px-8">
             <div className="mx-auto max-w-6xl">
               {project.archived_at && (
                 <div className="mb-4 flex items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">

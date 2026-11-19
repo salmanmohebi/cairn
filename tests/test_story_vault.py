@@ -59,12 +59,17 @@ def test_path_is_numbered_and_stable(chapter):
 def test_round_trip(db, chapter):
     c, p = chapter["c"], chapter["p"]
     fm, body = chapter_to_file(db, c)
-    # human keys first, machine keys last; people by handle, agents "name (for handle)"
+    # human keys first, machine keys last; no type key (SPEC-V2 S.5.1)
     assert list(fm)[:3] == ["title", "status", "stage"]
-    assert list(fm)[-2:] == ["id", "cairn_type"]
-    assert fm["created_by"] == "claude-code (for lena)"
-    assert fm["start"] == date(2026, 10, 1) and fm["created"].date() == date(2026, 10, 1)
-    assert "user_id" not in str(fm) and chapter["lena"].id not in str(fm)
+    assert list(fm)[-1] == "id" and "cairn_type" not in fm and "created_by" not in fm
+    # the engine adds the keys every item has: a date, people by handle, agents as `via`
+    from cairn.vault import engine, registry
+
+    full = engine.assemble(db, registry.get_serializer("chapter"), c, fm)
+    assert full["by"] == "lena" and full["via"] == "claude-code"
+    assert fm["start"] == date(2026, 10, 1) and full["created"] == date(2026, 10, 1)
+    assert list(full)[-1] == "id"
+    assert "user_id" not in str(full) and chapter["lena"].id not in str(full)
     assert body.endswith("\n")
     values = chapter_from_file(db, p, fm, body)
     for key in (
@@ -77,9 +82,6 @@ def test_round_trip(db, chapter):
         "start_date",
         "end_date",
         "position",
-        "created_at",
-        "created_by_user_id",
-        "created_by_agent_id",
     ):
         assert values[key] == getattr(c, key), key
     # deterministic

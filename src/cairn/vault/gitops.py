@@ -10,7 +10,10 @@
 - Only the paths Cairn wrote or read are staged (never `git add -A`), plus `.cairn/`. A file
   that looks like it holds a secret (a token or a private key) is not committed (secret scan).
 - `log`, `show`, `status`, `push` for the API. git runs without the server user's global git
-  config (no credential helpers); the GitHub token goes only to the GitHub host.
+  config (no credential helpers); the GitHub token goes only to the GitHub host, per call
+  (an http.extraheader in the environment, never in the URL or .git/config).
+- Every call (PLAN A11): no hooks, no fsmonitor, no signing, only https remotes
+  (GIT_ALLOW_PROTOCOL; file and ssh only with CAIRN_VAULT_LOCAL_REMOTES), a timeout.
 A per-folder lock keeps git calls of one folder in order.
 """
 
@@ -27,7 +30,6 @@ from pathlib import Path
 from typing import Any
 
 from cairn.config import get_settings
-from cairn.secrets import SECRET_PATTERNS
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +81,8 @@ def _env(
             "GIT_CONFIG_GLOBAL": os.devnull,
             "HOME": env.get("HOME", "/tmp"),
             "LC_ALL": "C",
+            # only https remotes (A11); file/ssh only when the operator allows local remotes
+            "GIT_ALLOW_PROTOCOL": allowed_protocols(),
         }
     )
     if extra:
@@ -86,9 +90,27 @@ def _env(
     return env
 
 
+def allowed_protocols() -> str:
+    """The git transports Cairn may use: https; also file and ssh when the operator allows
+    local remotes (CAIRN_VAULT_LOCAL_REMOTES). Never ext:: or fd:: (they run commands)."""
+    try:
+        local = bool(get_settings().vault_local_remotes)
+    except Exception:  # noqa: BLE001 - no settings yet
+        local = False
+    return "https:file:ssh" if local else "https"
+
+
+# Every git call (PLAN A11): no hooks, no fsmonitor (both run programs named in .git/config of
+# a folder someone copied in), no signing, no ext:: / file:: transports.
 _BASE = [
     "-c",
     "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.file.allow=never",
     "-c",
     "commit.gpgsign=false",
     "-c",
@@ -191,7 +213,8 @@ class _Pending:
     # the bytes of each path as this author's writes left it (None = deleted): the commit holds
     # exactly this author's version, also when another person changed the file afterwards
     snap: dict[str, bytes | None] = field(default_factory=dict)
-    events_end: int | None = None  # .cairn/events.jsonl up to this byte: this burst's events
+    # {event log file: size}: commit each up to this byte (the events of this burst)
+    events_end: dict[str, int] | None = None
     seqs: list[int] = field(default_factory=list)  # event numbers (trailer Cairn-Events)
     sealed: bool = False  # another author wrote after this burst: it takes no more writes
 
@@ -214,13 +237,13 @@ def schedule(
     paths: set[str] | list[str] | None = None,
     *,
     snap: dict[str, bytes | None] | None = None,
-    events_end: int | None = None,
+    events_end: dict[str, int] | None = None,
     seqs: list[int] | None = None,
 ) -> None:
     """Add writes to the pending commit of `author` in `pdir`. `paths`: the files written or
     read (relative to the folder); None stages every change (whole-folder operations).
     `snap`: the bytes of those paths right after the write (the commit holds these, not what
-    the file holds later); `events_end`: the size of .cairn/events.jsonl after the write;
+    the file holds later); `events_end`: {event log file: size} after the write;
     `seqs`: the event numbers of the write."""
     global _seq
     if not enabled():
@@ -250,8 +273,11 @@ def schedule(
         elif paths is not None:
             for rel in paths:  # no bytes given: stage the file as it is at commit time
                 p.snap.pop(rel, None)
-        if events_end is not None:
-            p.events_end = max(p.events_end or 0, events_end)
+        if events_end:
+            merged = dict(p.events_end or {})
+            for rel, end in events_end.items():
+                merged[rel] = max(merged.get(rel, 0), int(end))
+            p.events_end = merged
         p.seqs.extend(seqs or [])
         p.due = min(now + delay, p.first + max(delay, MAX_DELAY))
         _ensure_thread()
@@ -387,10 +413,9 @@ def secret_skips(pdir: Path) -> list[str]:
 
 
 def has_secret(data: bytes) -> bool:
-    if len(data) > _SCAN_LIMIT:
-        data = data[:_SCAN_LIMIT]
-    text = data.decode("utf-8", errors="ignore")
-    return any(p.search(text) for p in SECRET_PATTERNS)
+    from cairn.vault.secretscan import has_secret as _scan
+
+    return _scan(data)
 
 
 def _secret_files(pdir: Path, paths: list[str]) -> set[str]:
@@ -428,7 +453,7 @@ def _safe_rel(rel: str) -> bool:
     return bool(rel) and not rel.startswith("/") and ".." not in parts and ".git" not in parts
 
 
-EVENTS_PATH = ".cairn/events.jsonl"
+EVENTS_PATH = ".cairn/events.jsonl"  # the older single event log file
 
 
 def _stage_bytes(pdir: Path, rel: str, data: bytes) -> None:
@@ -437,10 +462,10 @@ def _stage_bytes(pdir: Path, rel: str, data: bytes) -> None:
     run(pdir, "update-index", "--add", "--cacheinfo", f"100644,{sha},{rel}")
 
 
-def _stage_events(pdir: Path, end: int) -> bool:
-    """Stage .cairn/events.jsonl up to byte `end` (the events of this burst and before).
+def _stage_events(pdir: Path, rel: str, end: int) -> bool:
+    """Stage an event log file up to byte `end` (the events of this burst and before).
     Returns False when that is not possible (then the file is staged as it is)."""
-    full = pdir / EVENTS_PATH
+    full = pdir / rel
     try:
         data = full.read_bytes()[:end]
     except OSError:
@@ -448,9 +473,9 @@ def _stage_events(pdir: Path, end: int) -> bool:
     if not data.endswith(b"\n") and data:
         return False
     if has_secret(data):
-        note_secret(pdir, EVENTS_PATH)
+        note_secret(pdir, rel)
         return True  # never committed; the vault status says so
-    _stage_bytes(pdir, EVENTS_PATH, data)
+    _stage_bytes(pdir, rel, data)
     return True
 
 
@@ -461,12 +486,12 @@ def commit(
     paths: set[str] | list[str] | None = None,
     *,
     snap: dict[str, bytes | None] | None = None,
-    events_end: int | None = None,
+    events_end: dict[str, int] | None = None,
 ) -> str | None:
     """Stage `paths` (and `.cairn/`) and commit. `paths=None` stages every change (only for
     whole-folder operations: import, the first commit). `snap`: the bytes to commit for some
-    paths (the version this author's write left; None = deleted). `events_end`: commit
-    .cairn/events.jsonl only up to this byte (the events of this burst). Files that look like
+    paths (the version this author's write left; None = deleted). `events_end`: commit each
+    event log file only up to this byte (the events of this burst). Files that look like
     they hold a secret are never staged. Returns the new commit sha, or None when nothing
     changed."""
     if not enabled() or not pdir.is_dir():
@@ -480,16 +505,27 @@ def commit(
             wanted = _porcelain_paths(st.stdout)
         else:
             wanted = sorted(p for p in set(paths) if _safe_rel(p))
-            # Cairn's own folder files: .cairn/, and .gitignore / .gitattributes (written when
-            # the folder was made; they were never staged before)
-            own = [x for x in (".cairn", ".gitignore", ".gitattributes") if (pdir / x).exists()]
+            # Cairn's own folder files: .cairn/, .gitignore / .gitattributes and the two Obsidian
+            # settings files (written when the folder was made; they were never staged before)
+            own = [
+                x
+                for x in (
+                    ".cairn",
+                    ".gitignore",
+                    ".gitattributes",
+                    ".obsidian/app.json",
+                    ".obsidian/types.json",
+                )
+                if (pdir / x).exists()
+            ]
             if own:
                 st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", "--", *own)
                 wanted += _porcelain_paths(st.stdout)
         wanted = [p for p in dict.fromkeys(wanted) if _safe_rel(p)]
-        if events_end is not None and EVENTS_PATH in wanted and paths is not None:
-            if _stage_events(pdir, events_end):
-                wanted.remove(EVENTS_PATH)
+        if events_end and paths is not None:
+            for rel, end in sorted(events_end.items()):
+                if rel in wanted and _stage_events(pdir, rel, end):
+                    wanted.remove(rel)
         exact = {p: d for p, d in snap.items() if p in wanted and d is not None}
         secret = _secret_files(pdir, [p for p in wanted if p not in exact])
         secret |= {p for p, d in exact.items() if has_secret(d)}
@@ -629,6 +665,34 @@ def github_hosts() -> set[str]:
     return hosts
 
 
+def remote_ok(remote: str) -> str | None:
+    """None when Cairn may push to `remote`, else the reason (simple English). Allowed: an
+    https URL of a GitHub host (github.com, or the GitHub Enterprise host of
+    CAIRN_GITHUB_API_URL) without a user name or token in it; other https hosts, ssh and local
+    paths only when the operator allows local remotes (CAIRN_VAULT_LOCAL_REMOTES)."""
+    from urllib.parse import urlparse
+
+    remote = (remote or "").strip()
+    if not remote or remote.startswith("-") or any(c in remote for c in "\n\r\0 "):
+        return "This is not a git URL."
+    low = remote.lower()
+    if low.startswith(("ext::", "fd::")) or "::" in low.split("/", 1)[0]:
+        return "This kind of git remote can run programs on the server, so it is refused."
+    if low.startswith("https://"):
+        try:
+            u = urlparse(remote)
+        except ValueError:
+            return "This is not a git URL."
+        if u.username or u.password:
+            return "Do not put a password or token in the remote URL. Cairn uses your GitHub token."
+        if (u.hostname or "").lower() in github_hosts() or get_settings().vault_local_remotes:
+            return None
+        return "Use a GitHub URL such as https://github.com/me/my-project.git."
+    if get_settings().vault_local_remotes:
+        return None
+    return "Use an https URL such as https://github.com/me/my-project.git."
+
+
 def token_host_ok(remote: str) -> bool:
     """True when `remote` is an https URL on a GitHub host (no user name or port tricks)."""
     from urllib.parse import urlparse
@@ -649,6 +713,14 @@ def push(pdir: Path, remote: str, token: str | None = None) -> str:
         raise GitError("git is not available on this server.")
     if not is_repo(pdir):
         raise GitError("This folder is not a git repository yet.")
+    why = remote_ok(remote)
+    if why is not None:
+        raise GitError(why)
+    if secret_skips(pdir):
+        raise GitError(
+            "Some files look like they hold a secret (see Settings → Project folder). Remove "
+            "the secret first; Cairn does not push until then."
+        )
     extra: dict[str, str] = {}
     if token and not token_host_ok(remote):
         token = None  # the GitHub token goes only to GitHub (never to another host)
@@ -673,3 +745,201 @@ def push(pdir: Path, remote: str, token: str | None = None) -> str:
             text = text.replace(token, "***")
         raise GitError(text)
     return branch
+
+
+# --------------------------------------------------------------------------- pull (merge-tree)
+#
+# SPEC-V2 S.5.14, D10: after a pull Cairn merges with `git merge-tree` (git >= 2.38) and never
+# leaves conflict markers in a file. Front matter is merged per key (both sides' changes stay);
+# when both sides changed the body of a file, Cairn keeps this server's body, saves the other
+# version in .cairn/conflicts/ and reports the file (the caller shows it on Vault health).
+# Event log files merge as a union of lines.
+
+
+@dataclass
+class PullResult:
+    status: str  # "up_to_date" | "fast_forward" | "merged" | "ahead"
+    head: str | None = None
+    changed: list[str] = field(default_factory=list)  # paths that changed in the folder
+    conflicts: list[str] = field(default_factory=list)  # files whose body kept this side
+
+
+def _auth_env(remote: str, token: str | None) -> dict[str, str]:
+    if not token or not token_host_ok(remote):
+        return {}
+    import base64
+
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraheader",
+        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+    }
+
+
+def _show_text(pdir: Path, rev: str, path: str) -> str | None:
+    proc = run(pdir, "show", f"{rev}:{path}", check=False, binary=True)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def _merge_text(
+    path: str, base: str | None, ours: str | None, theirs: str | None
+) -> tuple[str | None, bool]:
+    """(merged text or None = deleted, body conflict?) of one file both sides changed."""
+    if ours is None or theirs is None:
+        # deleted on one side, changed on the other: keep the changed file
+        return (ours if ours is not None else theirs), False
+    if path.endswith(".jsonl"):
+        seen: set[str] = set()
+        lines = []
+        for line in (base or "").splitlines() + ours.splitlines() + theirs.splitlines():
+            if line.strip() and line not in seen:
+                seen.add(line)
+                lines.append(line)
+        return "\n".join(lines) + ("\n" if lines else ""), False
+    if path.endswith(".md"):
+        from cairn.vault.engine import _parts, three_way
+        from cairn.vault.fmt import render_file
+
+        b = _parts(base) if base is not None else ({}, "")
+        o, t = _parts(ours), _parts(theirs)
+        if b is not None and o is not None and t is not None:
+            # this server's side wins where both changed the same key; the remote's other
+            # changes come in (three_way(base, disk=remote, new=ours))
+            fm, body, _took, conflicts = three_way(b, t, o)
+            return render_file(fm, body), "(text)" in conflicts
+    return ours, ours != theirs
+
+
+def pull(
+    pdir: Path, remote: str, token: str | None = None, branch: str | None = None
+) -> PullResult:
+    """Fetch `remote` and merge it into the folder without conflict markers (see above). The
+    working tree must hold no uncommitted changes of Cairn (call flush() first)."""
+    if not available():
+        raise GitError("git is not available on this server.")
+    if not is_repo(pdir):
+        raise GitError("This folder is not a git repository yet.")
+    why = remote_ok(remote)
+    if why is not None:
+        raise GitError(why)
+    env = _auth_env(remote, token)
+    with lock(pdir):
+        local = run(pdir, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip() or "main"
+        if local == "HEAD":
+            raise GitError("The folder is not on a branch (detached HEAD). Fix it with git first.")
+        for marker in ("MERGE_HEAD", "rebase-merge", "rebase-apply"):
+            if (pdir / ".git" / marker).exists():
+                raise GitError(
+                    "A git merge or rebase is in progress in the folder. Finish it first."
+                )
+        proc = run(pdir, "fetch", "-q", remote, branch or local, check=False, env=env, timeout=120)
+        if proc.returncode != 0:
+            msg = (proc.stderr.strip().splitlines() or ["fetch failed"])[-1]
+            if token:
+                msg = msg.replace(token, "***")
+            raise GitError(msg)
+        theirs = run(pdir, "rev-parse", "FETCH_HEAD").stdout.strip()
+        head = run(pdir, "rev-parse", "--verify", "--quiet", "HEAD", check=False).stdout.strip()
+        if not head:
+            run(pdir, "reset", "-q", "--hard", theirs)
+            return PullResult("fast_forward", theirs, _tree_paths(pdir, theirs))
+        if head == theirs or _is_ancestor(pdir, theirs, head):
+            return PullResult("up_to_date" if head == theirs else "ahead", head)
+        if _is_ancestor(pdir, head, theirs):
+            changed = _diff_paths(pdir, head, theirs)
+            run(pdir, "merge", "-q", "--ff-only", theirs)
+            return PullResult("fast_forward", theirs, changed)
+        # both sides have new commits: merge without touching the working tree first
+        mt = run(pdir, "merge-tree", "--write-tree", "--name-only", "-z", head, theirs, check=False)
+        if mt.returncode not in (0, 1):
+            raise GitError(
+                mt.stderr.strip() or "git merge-tree failed (git 2.38 or newer is needed)"
+            )
+        parts = mt.stdout.split("\0")
+        tree = parts[0].strip()
+        conflicted = [p for p in parts[1:] if p and "\n" not in p] if mt.returncode == 1 else []
+        conflicts: list[str] = []
+        if conflicted:
+            base = run(pdir, "merge-base", head, theirs, check=False).stdout.strip()
+            tmp_index = pdir / ".git" / "cairn-merge-index"
+            idx_env = {"GIT_INDEX_FILE": str(tmp_index)}
+            try:
+                run(pdir, "read-tree", tree, env=idx_env)
+                for path in sorted(set(conflicted)):
+                    text, body_conflict = _merge_text(
+                        path,
+                        _show_text(pdir, base, path) if base else None,
+                        _show_text(pdir, head, path),
+                        _show_text(pdir, theirs, path),
+                    )
+                    if body_conflict:
+                        conflicts.append(path)
+                        other = _show_text(pdir, theirs, path)
+                        if other is not None:
+                            from cairn.vault.engine import CONFLICTS_DIR
+
+                            keep = pdir / CONFLICTS_DIR / f"{path}.{theirs[:7]}"
+                            keep.parent.mkdir(parents=True, exist_ok=True)
+                            keep.write_text(other, "utf-8")
+                    if text is None:
+                        run(pdir, "update-index", "--force-remove", "--", path, env=idx_env)
+                    else:
+                        sha = run(
+                            pdir, "hash-object", "-w", "--stdin", input=text.encode()
+                        ).stdout.strip()
+                        run(
+                            pdir,
+                            "update-index",
+                            "--add",
+                            "--cacheinfo",
+                            f"100644,{sha},{path}",
+                            env=idx_env,
+                        )
+                tree = run(pdir, "write-tree", env=idx_env).stdout.strip()
+            finally:
+                tmp_index.unlink(missing_ok=True)
+        msg = f"Merge {remote.rsplit('/', 1)[-1]} into {local}"
+        if conflicts:
+            msg += "\n\nBoth sides changed the text of: " + ", ".join(conflicts)
+        merged = run(
+            pdir, "commit-tree", tree, "-p", head, "-p", theirs, "-m", msg, author=SYSTEM_AUTHOR
+        ).stdout.strip()
+        changed = _diff_paths(pdir, head, merged)
+        run(pdir, "merge", "-q", "--ff-only", merged)
+        return PullResult("merged", merged, changed, conflicts)
+
+
+def busy(pdir: Path) -> str | None:
+    """Why the folder must not be read now (SPEC-V2 S.5.14), or None: a git merge, rebase,
+    cherry-pick or bisect is in progress (files may hold conflict markers), or HEAD is
+    detached (an old version is checked out). Cheap: only looks at files in .git/."""
+    git = pdir / ".git"
+    if not git.is_dir():
+        return None
+    for name in ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "BISECT_LOG"):
+        if (git / name).exists():
+            return "A git merge or rebase is in progress in this folder. Finish it with git first."
+    try:
+        head = (git / "HEAD").read_text("utf-8").strip()
+    except OSError:
+        return None
+    if head and not head.startswith("ref:"):
+        return "The folder shows an old version (detached HEAD). Run 'git switch main' first."
+    return None
+
+
+def _is_ancestor(pdir: Path, a: str, b: str) -> bool:
+    return run(pdir, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
+
+def _diff_paths(pdir: Path, a: str, b: str) -> list[str]:
+    out = run(pdir, "diff", "--name-only", "-z", a, b, check=False).stdout
+    return [p for p in out.split("\0") if p]
+
+
+def _tree_paths(pdir: Path, rev: str) -> list[str]:
+    out = run(pdir, "ls-tree", "-r", "--name-only", "-z", rev, check=False).stdout
+    return [p for p in out.split("\0") if p]

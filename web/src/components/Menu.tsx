@@ -12,32 +12,77 @@ export type MenuItem =
 export function Menu({ trigger, items, align = "right", className, label, children }: { trigger: ReactNode; items?: MenuItem[]; align?: "left" | "right"; className?: string; label?: string; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const viaKeyboard = useRef(false);
   useEffect(() => {
     if (!open) return;
+    const items = () => [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    if (viaKeyboard.current) items()[0]?.focus();
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    // capture phase + preventDefault: Escape closes only the menu, not a dialog around it
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        button.current?.focus();
+        return;
+      }
+      if (!menu.current?.contains(document.activeElement) && document.activeElement !== button.current) return;
+      const list = items();
+      const i = list.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const next = e.key === "ArrowDown" ? (i + 1) % list.length : (i - 1 + list.length) % list.length;
+        list[i < 0 ? 0 : next]?.focus();
+      } else if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        list[e.key === "Home" ? 0 : list.length - 1]?.focus();
+      } else if (e.key === "Tab") {
+        setOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
   const itemClass = (danger?: boolean) =>
     clsx("flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-sm", danger ? "text-danger hover:bg-danger-soft" : "text-fg hover:bg-subtle");
   return (
     <div ref={ref} className={clsx("relative", className)}>
-      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={label} onClick={() => setOpen((o) => !o)} className="flex items-center">
+      <button
+        ref={button}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") viaKeyboard.current = true;
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+        onClick={(e) => {
+          // a click from the keyboard (Enter/Space) has detail 0
+          viaKeyboard.current = e.detail === 0;
+          setOpen((o) => !o);
+        }}
+        className="flex items-center"
+      >
         {trigger}
       </button>
       {open && (
-        <div role="menu" className={clsx("absolute z-40 mt-1.5 min-w-52 max-w-80 rounded-lg border border-line bg-surface p-1 shadow-lg", align === "right" ? "right-0" : "left-0")}>
+        <div ref={menu} role="menu" aria-label={label} className={clsx("absolute z-40 mt-1.5 min-w-52 max-w-80 rounded-lg border border-line bg-surface p-1 shadow-lg", align === "right" ? "right-0" : "left-0")}>
           {children}
           {items?.map((item, i) => {
             if ("divider" in item) return <div key={i} className="my-1 h-px bg-line" />;
             if ("heading" in item)
               return (
-                <div key={i} className="px-2.5 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                <div key={i} className="px-2.5 pt-2 pb-1 text-meta font-semibold uppercase tracking-wide text-muted">
                   {item.heading}
                 </div>
               );

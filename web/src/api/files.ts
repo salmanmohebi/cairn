@@ -19,16 +19,7 @@ export type TreeItem = {
 };
 export type FileTree = { items: TreeItem[]; folder: string | null; exists: boolean };
 
-export type RawFile = {
-  path: string;
-  content: string;
-  sha256: string;
-  size: number;
-  entity: TreeItem["entity"];
-  editable: boolean;
-  problem: string | null;
-  free: boolean;
-};
+export type RawFile = { path: string; content: string; sha256: string; size: number; entity: TreeItem["entity"]; editable: boolean; problem: string | null; free: boolean };
 
 export type SaveResult = { path: string; sha256: string; created: boolean; entity: TreeItem["entity"]; warnings: string[] };
 
@@ -76,12 +67,7 @@ export function useFileTree(slug: string) {
 }
 
 export function useRawFile(slug: string, path: string | null) {
-  return useQuery({
-    queryKey: fileKeys.raw(slug, path ?? ""),
-    queryFn: () => api.get<RawFile>(`${base(slug)}/raw`, { path }),
-    enabled: !!path,
-    retry: false,
-  });
+  return useQuery({ queryKey: fileKeys.raw(slug, path ?? ""), queryFn: () => api.get<RawFile>(`${base(slug)}/raw`, { path }), enabled: !!path, retry: false });
 }
 
 export function useSaveFile(slug: string) {
@@ -96,28 +82,16 @@ export function useSaveFile(slug: string) {
 }
 
 export function useFileHistory(slug: string, path: string | null) {
-  return useQuery({
-    queryKey: fileKeys.history(slug, path ?? ""),
-    queryFn: () => api.get<FileHistory>(`${base(slug)}/history`, { path }),
-    enabled: !!path,
-  });
+  return useQuery({ queryKey: fileKeys.history(slug, path ?? ""), queryFn: () => api.get<FileHistory>(`${base(slug)}/history`, { path }), enabled: !!path });
 }
 
 export function useFileAt(slug: string, path: string, sha: string | null) {
-  return useQuery({
-    queryKey: fileKeys.at(slug, path, sha ?? ""),
-    queryFn: () => api.get<FileAt>(`${base(slug)}/at`, { path, sha }),
-    enabled: !!sha,
-  });
+  return useQuery({ queryKey: fileKeys.at(slug, path, sha ?? ""), queryFn: () => api.get<FileAt>(`${base(slug)}/at`, { path, sha }), enabled: !!sha });
 }
 
 /** Diff from `from` to `to` (a commit sha, or "current" for the file as it is now). */
 export function useFileDiff(slug: string, path: string, from: string | null, to: string) {
-  return useQuery({
-    queryKey: fileKeys.diff(slug, path, from ?? "", to),
-    queryFn: () => api.get<FileDiff>(`${base(slug)}/diff`, { path, from, to }),
-    enabled: !!from,
-  });
+  return useQuery({ queryKey: fileKeys.diff(slug, path, from ?? "", to), queryFn: () => api.get<FileDiff>(`${base(slug)}/diff`, { path, from, to }), enabled: !!from });
 }
 
 export function useRestoreFile(slug: string) {
@@ -133,12 +107,7 @@ export function useRestoreFile(slug: string) {
 
 /** The file of an item ("Open file" on entity pages). */
 export function useFileOfEntity(slug: string, type: string, id: string | undefined) {
-  return useQuery({
-    queryKey: fileKeys.entity(slug, type, id ?? ""),
-    queryFn: () => api.get<FileOfEntity>(`${base(slug)}/entity`, { type, id, soft: true }),
-    enabled: !!id,
-    retry: false,
-  });
+  return useQuery({ queryKey: fileKeys.entity(slug, type, id ?? ""), queryFn: () => api.get<FileOfEntity>(`${base(slug)}/entity`, { type, id, soft: true }), enabled: !!id, retry: false });
 }
 
 export function useVaultStatus(slug: string) {
@@ -147,26 +116,40 @@ export function useVaultStatus(slug: string) {
 
 export function useSetRemote(slug: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (remote: string | null) => api.put<VaultStatus>(`/projects/${slug}/vault/remote`, { remote }),
-    onSuccess: (data) => qc.setQueryData(fileKeys.status(slug), data),
-  });
+  return useMutation({ mutationFn: (remote: string | null) => api.put<VaultStatus>(`/projects/${slug}/vault/remote`, { remote }), onSuccess: (data) => qc.setQueryData(fileKeys.status(slug), data) });
 }
 
 export function usePushVault(slug: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post<{ ok: boolean; branch: string | null; message: string }>(`/projects/${slug}/vault/push`),
+    // confirm_public: the person saw that the GitHub repo is public and still wants to push
+    mutationFn: (opts?: { confirm_public?: boolean }) =>
+      api.post<{ ok: boolean; branch: string | null; message: string }>(`/projects/${slug}/vault/push`, opts?.confirm_public ? { confirm_public: true } : undefined),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["vault", slug] }),
+  });
+}
+
+/** Pull from the git remote and merge (front matter per key; body conflicts go to .cairn/conflicts/). */
+export function usePullVault(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<{ status: string; changed: number; conflicts: string[]; message: string }>(`/projects/${slug}/vault/pull`),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+}
+
+/** Write an older project folder again in the current file format (one git commit). */
+export function useMigrateFormat(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<{ changed: boolean; written: number; renamed: number; removed: number; commit: string | null; was: string; message: string }>(`/projects/${slug}/vault/migrate-format`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["vault", slug] }),
   });
 }
 
 export function useRebuildVault(slug: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.post<RebuildReport>(`/projects/${slug}/vault/rebuild`),
-    onSuccess: () => qc.invalidateQueries(),
-  });
+  return useMutation({ mutationFn: () => api.post<RebuildReport>(`/projects/${slug}/vault/rebuild`), onSuccess: () => qc.invalidateQueries() });
 }
 
 /** URL of the .zip download (a plain link: the browser sends the session cookie). */

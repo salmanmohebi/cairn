@@ -1,15 +1,18 @@
 import clsx from "clsx";
 import { ArrowLeft, ArrowUpRight, Copy, FilePen, FileText, History, Link2, MoreHorizontal, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import { conflictOf, useBacklinks, useDeleteDoc, useDoc, useDocVersion, useDocVersions, useSaveDoc, type Doc, type DocVersion } from "@/api/docs";
 import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, TimeAgo, useTabParam } from "@/components";
-import { DocEditor } from "./DocEditor";
+import { EditorFallback } from "@/components/LazyMarkdownEditor";
 import { DocShell } from "./DocLayout";
 import { NewDocModal } from "./DocsPage";
 import { ConfirmDialog, DiffView, KindBadge, KIND_LABELS, Segmented } from "./shared";
+
+/** The source-mode editor (CodeMirror) loads only when someone opens it (PLAN A14). */
+const DocEditor = lazy(() => import("./DocEditor").then((m) => ({ default: m.DocEditor })));
 
 export default function DocPage() {
   const slug = useProjectSlug();
@@ -28,7 +31,12 @@ export default function DocPage() {
       );
     return <ErrorBox error={error ?? "Could not load this doc."} />;
   }
-  if (tab === "edit" && canWrite) return <DocEditor key={doc.id} doc={doc} projectSlug={slug} onClose={() => setTab("read")} />;
+  if (tab === "edit" && canWrite)
+    return (
+      <Suspense fallback={<EditorFallback minHeight="60vh" />}>
+        <DocEditor key={doc.id} doc={doc} projectSlug={slug} onClose={() => setTab("read")} />
+      </Suspense>
+    );
   return <DocView doc={doc} slug={slug} tab={tab === "history" ? "history" : "read"} setTab={setTab} canWrite={canWrite} />;
 }
 
@@ -155,7 +163,6 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
 function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: boolean }) {
   const { data, isLoading } = useBacklinks(slug, doc.id);
   const [newTitle, setNewTitle] = useState<string | null>(null);
-  const resolved = (data?.outgoing ?? []).filter((o) => o.resolved);
   const missing = (data?.outgoing ?? []).filter((o) => !o.resolved);
   return (
     <>
@@ -197,20 +204,14 @@ function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: bo
         )}
       </section>
 
-      {(resolved.length > 0 || missing.length > 0) && (
+      {/* Links that point to other items are in the Links panel below (B4). Only links to docs that
+          do not exist yet stay here, so you can create them. */}
+      {missing.length > 0 && (
         <section>
           <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
-            <Link2 size={13} aria-hidden /> Links in this doc
+            <Link2 size={13} aria-hidden /> Missing pages
           </h3>
           <ul className="space-y-1">
-            {resolved.map((o) => (
-              <li key={o.raw} className="flex items-baseline gap-1.5 text-sm">
-                <span className="shrink-0 text-xs text-muted">{ENTITY_LABELS[o.resolved!.type as EntityType] ?? o.type}</span>
-                <Link to={o.resolved!.url} className="min-w-0 truncate font-medium text-accent hover:underline" title={o.resolved!.title}>
-                  {o.label ?? o.resolved!.title}
-                </Link>
-              </li>
-            ))}
             {missing.map((o) => (
               <li key={o.raw} className="flex items-center gap-1.5 text-sm">
                 <span className="min-w-0 truncate text-muted line-through decoration-muted/50" title="Not found in this project">

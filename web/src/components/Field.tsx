@@ -19,5 +19,5 @@ export function Field({ label, hint, error, htmlFor, className, children }: Fiel
 }
 
 export const controlClass =
-  "w-full rounded-md border border-line bg-surface px-3 text-sm text-fg placeholder:text-muted/70 shadow-xs transition-colors " +
+  "w-full rounded-control border border-line bg-surface px-3 text-sm text-fg placeholder:text-muted shadow-xs transition-colors " +
   "focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60";

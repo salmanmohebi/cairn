@@ -1,4 +1,4 @@
-import { BookOpen, Compass, FolderPlus, Plus, Search, Star } from "lucide-react";
+import { Compass, FolderPlus, Plus, Search, Star } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useMe, useProjects } from "@/api/core";
@@ -58,9 +58,6 @@ export default function ProjectsPage() {
         description="Spaces where your team and your agents think, share and work together."
         actions={
           <>
-            <ButtonLink to="/guide" variant="ghost" icon={<BookOpen size={15} />}>
-              How it works
-            </ButtonLink>
             <ButtonLink to="/explore" icon={<Compass size={15} />}>
               Explore
             </ButtonLink>

@@ -41,6 +41,7 @@ import { Modal } from "./Modal";
 import { CreateGitHubIssueModal } from "./slots/GitHubIssueButton";
 import { Spinner } from "./Spinner";
 import { TimeAgo } from "./TimeAgo";
+import { scrollBehavior } from "./motion";
 
 export type CommentsPanelProps = {
   projectSlug: string;
@@ -97,7 +98,7 @@ export function CommentsPanel({ projectSlug, targetType, targetId, title = "Comm
     const root = roots.find((r) => r.id === activeId);
     if (root?.resolved && filter === "open") setFilter("all");
     const el = document.getElementById(`comment-${activeId}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    el?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" });
   }, [activeId, roots, filter]);
 
   return (
@@ -522,7 +523,7 @@ function Composer({
 function AnchoredComposer({ projectSlug, targetType, targetId, anchor, onDone }: { projectSlug: string; targetType: string; targetId: string; anchor: Anchor; onDone: (c?: Comment) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    ref.current?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
   }, [anchor]);
   return (
     <div ref={ref} className="rounded-lg border border-accent bg-surface p-3 ring-2 ring-accent/15 sm:p-4">

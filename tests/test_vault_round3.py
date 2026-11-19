@@ -278,7 +278,9 @@ def test_renamed_file_updates_cairn_written_links(lab, tmp_path) -> None:  # noq
     reader.rebuild_project(db, lab["dir"], db.get(Project, lab["p"].id))
     db.commit()
     assert db.scalar(
-        select(Link.id).where(Link.dst_type == "idea", Link.dst_id == idea["id"], Link.rel == "relates")
+        select(Link.id).where(
+            Link.dst_type == "idea", Link.dst_id == idea["id"], Link.rel == "relates"
+        )
     )
 
 
@@ -319,7 +321,9 @@ def test_hand_reply_attaches_to_the_comment_above(lab) -> None:  # noqa: ANN001
         201,
     )
     text = cpath.read_text()
-    order = [text.index(s) for s in ("Lena's comment", "A hand-written", "And a hand reply", "Newest")]
+    order = [
+        text.index(s) for s in ("Lena's comment", "A hand-written", "And a hand reply", "Newest")
+    ]
     assert order == sorted(order), text
 
 
@@ -370,7 +374,7 @@ def test_git_commits_never_mix_authors(lab, vault_git) -> None:  # noqa: ANN001
     lena_file = _git(lab, "show", f"{lena_sha}:{rel}")
     assert "Lena title" in lena_file and "priority: high" not in lena_file
     assert "priority: high" in _git(lab, "show", f"{tom_sha}:{rel}")
-    lena_events = _git(lab, "show", f"{lena_sha}", "--", ".cairn/events.jsonl")
+    lena_events = _git(lab, "show", f"{lena_sha}", "--", ".cairn/events")
     assert "Lena title" in lena_events and "priority" not in lena_events.split("Lena title")[-1]
     assert _git(lab, "status", "--porcelain", "--untracked-files=no").strip() == ""
 
@@ -408,11 +412,11 @@ def test_a_token_in_an_event_never_blocks_the_event_log(lab, vault_git) -> None:
     )
     _ok(lena.post("/api/projects/lab/tasks", json={"title": "A normal task"}), 201)
     flush_commits()
-    events = (lab["dir"] / ".cairn" / "events.jsonl").read_text()
+    events = "".join(f.read_text() for f in engine.event_files(lab["dir"]))
     assert fake not in events
     dirty = _git(lab, "status", "--porcelain")
-    assert ".cairn/events.jsonl" not in dirty
-    assert "A normal task" in _git(lab, "show", "HEAD", "--", ".cairn/events.jsonl")
+    assert ".cairn/events" not in dirty
+    assert "A normal task" in _git(lab, "show", "HEAD", "--", ".cairn/events")
     # the discussion file holds the token: not in git, and Vault health says so
     assert fake not in _git(lab, "log", "-p", "--all")
     probs = [p for p in _problems(lab) if p["path"].startswith("discussions/")]
@@ -442,7 +446,7 @@ def test_new_folder_gets_gitattributes_and_obsidian_settings(lab) -> None:  # no
     _ok(lab["lena"].post("/api/projects/lab/tasks", json={"title": "Any"}), 201)
     root = lab["dir"]
     assert "merge=union" in (root / ".gitattributes").read_text()
-    assert ".cairn/" in json.loads((root / ".obsidian" / "app.json").read_text())[
-        "userIgnoreFilters"
-    ]
+    assert (
+        ".cairn/" in json.loads((root / ".obsidian" / "app.json").read_text())["userIgnoreFilters"]
+    )
     assert "types" in json.loads((root / ".obsidian" / "types.json").read_text())

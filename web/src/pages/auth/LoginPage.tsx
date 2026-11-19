@@ -2,10 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api } from "@/api/client";
-import { qk, useAuthOptions, type Me } from "@/api/core";
+import { qk, type Me } from "@/api/core";
 import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
+import { useInstance } from "@/layout/instance";
 import { CairnMark } from "@/layout/Logo";
 
 /** Only allow local redirects after login. */
@@ -15,7 +16,8 @@ export function safeNext(next: string | null): string {
 
 export default function LoginPage() {
   const [params] = useSearchParams();
-  const signupOpen = useAuthOptions().data?.signup_open ?? true;
+  // "Sign up" only when the server says sign-up is open (PLAN A5)
+  const { signupOpen, smtpEnabled } = useInstance();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
@@ -53,22 +55,32 @@ export default function LoginPage() {
           Log in
         </Button>
       </form>
-      <p className="mt-4 text-center text-sm text-muted">
+      <div className="mt-4 space-y-2 text-center text-sm text-muted">
         {signupOpen ? (
-          <>
+          <p>
             No account yet?{" "}
-            <Link to={`/register${params.get("next") ? `?next=${encodeURIComponent(params.get("next")!)}` : ""}`} className="font-medium text-accent hover:underline">
+            <Link to={`/register${params.get("next") ? `?next=${encodeURIComponent(params.get("next")!)}` : ""}`} className="font-medium text-accent underline-offset-2 hover:underline">
               Sign up
             </Link>
-          </>
+          </p>
         ) : (
-          <>Have an invite link? Open it to join.</>
+          <p>Have an invite link? Open it to join.</p>
         )}
-        {" · "}
-        <Link to="/explore" className="hover:text-fg">
-          Explore public projects
-        </Link>
-      </p>
+        <p>
+          {smtpEnabled ? (
+            <Link to="/forgot" className="font-medium text-accent underline-offset-2 hover:underline">
+              Forgot your password?
+            </Link>
+          ) : (
+            <>Forgot your password? Ask an admin to reset it.</>
+          )}
+        </p>
+        <p>
+          <Link to="/explore" className="underline underline-offset-2 hover:text-fg">
+            Explore public projects
+          </Link>
+        </p>
+      </div>
     </div>
   );
 }

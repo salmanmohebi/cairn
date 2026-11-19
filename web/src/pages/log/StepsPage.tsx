@@ -3,16 +3,20 @@
  * and above all what failed or was abandoned, so nobody repeats it.
  * v2 (module M): editors can select steps and put them in a story chapter.
  */
+import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Bot, Footprints, FolderInput, Plus, Search, Terminal, Users, X } from "lucide-react";
-import { useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Footprints, FolderInput, Plus, Search, Terminal, X } from "lucide-react";
+import { useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { api } from "@/api/client";
 import { STAGES, useCanWrite, useProjectSlug, type Stage } from "@/api/core";
 import { STEP_STATUSES, useSteps, type Step } from "@/api/log";
-import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, formatDate, type Column } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { ChapterPickerModal } from "@/pages/story/ChapterForms";
-import { FilterSelect, formatDuration } from "./shared";
+import { FilterBar } from "@/components/FilterBar";
+import { NewItemsBanner } from "@/layout/NewItemsBanner";
+import { formatDuration } from "./shared";
 
 const PAGE = 50;
 
@@ -20,8 +24,129 @@ const PAGE = 50;
 const STATUS_CHIPS: { value: string; label: string }[] = [
   { value: "", label: "All" },
   { value: "failed,abandoned", label: "Did not work" },
-  ...STEP_STATUSES.map((s) => ({ value: s, label: s[0].toUpperCase() + s.slice(1) })),
+  ...STEP_STATUSES.map((s) => ({
+    value: s,
+    label: s[0].toUpperCase() + s.slice(1),
+  })),
 ];
+
+/** "17 Nov 2026" for a YYYY-MM-DD day (no time zone shift). */
+export function formatDay(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  if (!y || !m || !d) return day;
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** When the work was done: the day it was done (done_on) when set, else the time it started. */
+function When({ step }: { step: Step }) {
+  if (step.done_on) {
+    return (
+      <span title={`Logged ${formatDate(step.created_at, "d MMM yyyy HH:mm")}`} className="whitespace-nowrap">
+        {formatDay(step.done_on)}
+      </span>
+    );
+  }
+  return <TimeAgo date={step.started_at ?? step.created_at} />;
+}
+
+function Outcome({ step }: { step: Step }) {
+  if (!step.outcome) return null;
+  return (
+    <p className="line-clamp-1 max-w-xl text-xs text-fg">
+      <span className="text-muted">Outcome: </span>
+      {step.outcome}
+    </p>
+  );
+}
+
+/** One step as a card (phones and small windows, below md). */
+function StepCard({ step, selectable, selected, onToggle, onOpen }: { step: Step; selectable: boolean; selected: boolean; onToggle: () => void; onOpen: () => void }) {
+  return (
+    <li className="flex gap-2 px-3 py-3">
+      {selectable && <input type="checkbox" className="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--c-accent)]" checked={selected} onChange={onToggle} aria-label={`Select step ${step.title}`} />}
+      <button type="button" onClick={onOpen} className="min-w-0 flex-1 space-y-1 text-left">
+        <span className="block font-medium break-words text-fg">{step.title}</span>
+        {step.why && <span className="line-clamp-2 block text-xs text-muted">{step.why}</span>}
+        <Outcome step={step} />
+        {step.command && (
+          <span className="flex items-center gap-1.5 overflow-hidden rounded bg-subtle px-2 py-0.5 font-mono text-xs text-fg">
+            <Terminal size={11} className="shrink-0 text-muted" aria-hidden />
+            <span className="truncate">{step.command}</span>
+          </span>
+        )}
+        <span className="flex flex-wrap items-center gap-1.5">
+          <StageBadge stage={step.stage} />
+          <StatusBadge status={step.status} />
+          {step.exit_code !== null && step.exit_code !== 0 && <span className="text-xs text-danger">exit {step.exit_code}</span>}
+          <IssueBadge hits={step.open_issues} />
+          <FixedIssueBadge hits={step.fixed_issues} />
+          <span className="text-xs text-muted">
+            <When step={step} />
+            {step.duration_s !== null && ` · ${formatDuration(step.duration_s)}`}
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 text-xs text-muted">
+          <ActorBadge actor={step.created_by} size="sm" />
+          {step.source !== "web" && <span>via {step.source}</span>}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+type TrailHealth = {
+  counts: Record<string, number>;
+  fixes: {
+    type: string;
+    id: string;
+    title: string;
+    url: string;
+    labels: string[];
+  }[];
+  ok: boolean;
+};
+
+const TRAIL_LINES: [string, string][] = [
+  ["stale_running_steps", "running for more than 24 h"],
+  ["steps_without_why", "without a why"],
+  ["steps_without_outcome", "without an outcome"],
+  ["steps_without_commit", "code, train or eval steps without a commit"],
+  ["runs_without_code", "runs without code"],
+  ["runs_without_environment", "runs without an environment"],
+];
+
+/** A quiet, collapsed line: what the reproducible trail still misses (PLAN C4). */
+function TrailHealthLine({ slug }: { slug: string }) {
+  const { data } = useQuery({
+    queryKey: ["project", slug, "log", "trail-health"],
+    queryFn: () => api.get<TrailHealth>(`/projects/${slug}/trail-health`),
+    staleTime: 60_000,
+  });
+  if (!data || data.ok) return null;
+  const parts = TRAIL_LINES.filter(([k]) => (data.counts[k] ?? 0) > 0).map(([k, label]) => `${data.counts[k]} ${label}`);
+  return (
+    <details className="mb-3 rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+      <summary className="cursor-pointer text-muted marker:text-muted">
+        <span className="font-medium text-fg">Trail to fill in:</span> {parts.join(" · ")}
+      </summary>
+      <ul className="mt-2 divide-y divide-line">
+        {data.fixes.slice(0, 15).map((f) => (
+          <li key={`${f.type}:${f.id}`} className="flex flex-wrap items-baseline gap-x-2 py-1.5">
+            <Link to={f.url} className="min-w-0 truncate font-medium text-accent hover:underline">
+              {f.title}
+            </Link>
+            <span className="text-xs text-muted">{f.labels.join(" · ")}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 export default function StepsPage() {
   const slug = useProjectSlug();
@@ -34,7 +159,6 @@ export default function StepsPage() {
   const source = params.get("source") ?? "";
   const q = params.get("q") ?? "";
   const [limit, setLimit] = useState(PAGE);
-  const qTimer = useRef<number | undefined>(undefined);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [picking, setPicking] = useState(false);
 
@@ -47,7 +171,14 @@ export default function StepsPage() {
     setSelected(new Set());
   };
 
-  const { data, isLoading, error, isFetching } = useSteps(slug, { status, stage, actor_kind: who, source, q, limit });
+  const { data, isLoading, error, isFetching } = useSteps(slug, {
+    status,
+    stage,
+    actor_kind: who,
+    source,
+    q,
+    limit,
+  });
   const steps = data?.items ?? [];
   const filtered = !!(status || stage || who || source || q);
   const logStep = () => openLogStep({ stage: (stage || undefined) as Stage | undefined });
@@ -92,25 +223,22 @@ export default function StepsPage() {
         <div className="min-w-0">
           <div className="font-medium break-words text-fg">{s.title}</div>
           {s.why && <p className="line-clamp-1 max-w-xl text-xs text-muted">{s.why}</p>}
+          <Outcome step={s} />
           {s.command && (
             <div className="mt-1 flex max-w-xl items-center gap-1.5 overflow-hidden rounded bg-subtle px-2 py-0.5 font-mono text-xs text-fg">
               <Terminal size={11} className="shrink-0 text-muted" aria-hidden />
               <span className="truncate">{s.command}</span>
             </div>
           )}
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 md:hidden">
-            <StageBadge stage={s.stage} />
-            <StatusBadge status={s.status} />
-            <IssueBadge hits={s.open_issues} />
-            <FixedIssueBadge hits={s.fixed_issues} />
-            <span className="text-xs text-muted">
-              <TimeAgo date={s.started_at ?? s.created_at} />
-            </span>
-          </div>
         </div>
       ),
     },
-    { key: "stage", header: "Stage", hideOnMobile: true, render: (s) => <StageBadge stage={s.stage} /> },
+    {
+      key: "stage",
+      header: "Stage",
+      hideOnMobile: true,
+      render: (s) => <StageBadge stage={s.stage} />,
+    },
     {
       key: "status",
       header: "Status",
@@ -141,7 +269,7 @@ export default function StepsPage() {
       hideOnMobile: true,
       render: (s) => (
         <div className="text-xs whitespace-nowrap text-muted">
-          <TimeAgo date={s.started_at ?? s.created_at} />
+          <When step={s} />
           {s.duration_s !== null && <div>{formatDuration(s.duration_s)}</div>}
         </div>
       ),
@@ -164,73 +292,62 @@ export default function StepsPage() {
         }
       />
 
-      <div className="-mx-1 mb-3 flex gap-1.5 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0" role="group" aria-label="Status">
-        {STATUS_CHIPS.map((c) => (
-          <button
-            key={c.value || "all"}
-            type="button"
-            aria-pressed={status === c.value}
-            onClick={() => set("status", c.value)}
-            className={clsx(
-              "inline-flex h-7 shrink-0 items-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-              status === c.value ? "border-accent/40 bg-accent-soft text-fg" : "border-line bg-surface text-muted hover:bg-subtle hover:text-fg",
-              c.value === "failed,abandoned" && status !== c.value && "text-danger",
-            )}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
+      {canWrite && <TrailHealthLine slug={slug} />}
 
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            defaultValue={q}
-            onChange={(e) => {
-              const v = e.target.value;
-              window.clearTimeout(qTimer.current);
-              qTimer.current = window.setTimeout(() => set("q", v.trim()), 300);
-            }}
-            placeholder="Search what, why, how and command"
-            aria-label="Search steps"
-            className="h-9 w-full rounded-md border border-line bg-surface pr-3 pl-8 text-sm text-fg outline-none placeholder:text-muted focus:border-accent"
-          />
-        </div>
-        <FilterSelect width="sm:w-32" aria-label="Stage" value={stage} onChange={(e) => set("stage", e.target.value)} options={[{ value: "", label: "All stages" }, ...STAGES.map((s) => ({ value: s, label: s }))]} />
-        <FilterSelect
-          width="sm:w-32"
-          aria-label="Logged from"
-          value={source}
-          onChange={(e) => set("source", e.target.value)}
-          options={[
-            { value: "", label: "Any source" },
-            { value: "web", label: "web" },
-            { value: "cli", label: "cli" },
-            { value: "mcp", label: "agent (mcp)" },
-            { value: "import", label: "import" },
-          ]}
-        />
-        <div className="flex h-9 items-center rounded-md border border-line bg-surface p-0.5" role="group" aria-label="People or agents">
-          {[
-            { v: "", label: "All", icon: null },
-            { v: "user", label: "People", icon: <Users size={13} /> },
-            { v: "agent", label: "Agents", icon: <Bot size={13} /> },
-          ].map((o) => (
-            <button
-              key={o.v}
-              type="button"
-              aria-pressed={who === o.v}
-              onClick={() => set("who", o.v)}
-              className={clsx("inline-flex h-full items-center gap-1 rounded px-2 text-xs", who === o.v ? "bg-subtle font-medium text-fg" : "text-muted hover:text-fg")}
-            >
-              {o.icon}
-              {o.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <FilterBar
+        search={{
+          value: q,
+          onChange: (v) => set("q", v.trim()),
+          placeholder: "Search what, why, how, outcome and command",
+          label: "Search steps",
+          debounce: 300,
+        }}
+        filters={[
+          {
+            id: "status",
+            label: "Status",
+            value: status,
+            onChange: (v) => set("status", v),
+            anyLabel: "All",
+            options: STATUS_CHIPS.filter((c) => c.value),
+          },
+          {
+            id: "stage",
+            label: "Stage",
+            value: stage,
+            onChange: (v) => set("stage", v),
+            anyLabel: "All stages",
+            options: STAGES.map((st) => ({ value: st, label: st })),
+          },
+          {
+            id: "source",
+            label: "Logged from",
+            value: source,
+            onChange: (v) => set("source", v),
+            anyLabel: "Any source",
+            options: [
+              { value: "web", label: "web" },
+              { value: "cli", label: "cli" },
+              { value: "mcp", label: "agent (mcp)" },
+              { value: "import", label: "import" },
+            ],
+          },
+          {
+            id: "who",
+            label: "People or agents",
+            value: who,
+            onChange: (v) => set("who", v),
+            anyLabel: "All",
+            options: [
+              { value: "user", label: "People" },
+              { value: "agent", label: "Agents" },
+            ],
+          },
+        ]}
+        onClear={() => setParams({}, { replace: true })}
+      />
+
+      <NewItemsBanner slug={slug} list="steps" />
 
       <ErrorBox error={error} />
       {isLoading ? (
@@ -238,7 +355,9 @@ export default function StepsPage() {
       ) : steps.length === 0 ? (
         filtered ? (
           <EmptyState icon={<Search />} title="No steps match" action={<Button onClick={() => setParams({}, { replace: true })}>Clear filters</Button>}>
-            {status === "failed,abandoned" ? "No failed or abandoned steps were logged. When something does not work, log it too: it saves the next person time." : "Try another status, stage or search."}
+            {status === "failed,abandoned"
+              ? "No failed or abandoned steps were logged. When something does not work, log it too: it saves the next person time."
+              : "Try another status, stage or search."}
           </EmptyState>
         ) : (
           <EmptyState
@@ -270,7 +389,14 @@ export default function StepsPage() {
               </Button>
             </div>
           )}
-          <Table columns={columns} rows={steps} rowKey={(s) => s.id} onRowClick={(s) => navigate(`/p/${slug}/steps/${s.id}`)} />
+          <div className="hidden md:block">
+            <Table columns={columns} rows={steps} rowKey={(s) => s.id} onRowClick={(s) => navigate(`/p/${slug}/steps/${s.id}`)} />
+          </div>
+          <ul className="divide-y divide-line md:hidden">
+            {steps.map((s) => (
+              <StepCard key={s.id} step={s} selectable={canWrite} selected={selected.has(s.id)} onToggle={() => toggle(s.id)} onOpen={() => navigate(`/p/${slug}/steps/${s.id}`)} />
+            ))}
+          </ul>
           {data && data.total > steps.length && (
             <div className="border-t border-line p-2 text-center">
               <Button size="sm" variant="ghost" loading={isFetching} onClick={() => setLimit((l) => l + PAGE)}>

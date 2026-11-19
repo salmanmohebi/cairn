@@ -107,7 +107,7 @@ export function StoryPath({ story, selected, onSelect }: { story: Story; selecte
               >
                 <span className="relative flex flex-col items-center">
                   {s.here && (
-                    <span className="absolute -top-0.5 left-11 z-20 hidden items-center gap-0.5 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-accent-fg shadow-sm md:-top-6 md:left-1/2 md:flex md:-translate-x-1/2">
+                    <span className="absolute -top-0.5 left-11 z-20 hidden items-center gap-0.5 rounded-full bg-accent px-1.5 py-0.5 text-meta font-semibold whitespace-nowrap text-accent-fg shadow-sm md:-top-6 md:left-1/2 md:flex md:-translate-x-1/2">
                       <MapPin size={10} aria-hidden /> You are here
                     </span>
                   )}
@@ -117,16 +117,16 @@ export function StoryPath({ story, selected, onSelect }: { story: Story; selecte
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 md:justify-center">
                     <span className={clsx("text-sm font-semibold", s.status === "not_started" ? "text-muted" : "text-fg")}>{stageLabel(s.stage)}</span>
                     {s.here && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-fg md:hidden">
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-accent px-1.5 py-0.5 text-meta font-semibold text-accent-fg md:hidden">
                         <MapPin size={10} aria-hidden /> You are here
                       </span>
                     )}
-                    {s.status !== "not_started" && <span className="text-[11px] text-muted md:hidden">{STAGE_STATUS_LABEL[s.status]}</span>}
+                    {s.status !== "not_started" && <span className="text-meta text-muted md:hidden">{STAGE_STATUS_LABEL[s.status]}</span>}
                   </span>
-                  <span className={clsx("mt-0.5 block text-xs leading-snug md:line-clamp-3", s.status === "not_started" ? "text-muted/80" : "text-muted group-hover:text-fg")}>{s.abstract}</span>
-                  {(s.start_date || s.end_date) && <span className="mt-1 block text-[11px] text-muted tabular-nums">{monthRange(s.start_date, s.end_date)}</span>}
+                  <span className={clsx("mt-0.5 block text-xs leading-snug md:line-clamp-3", s.status === "not_started" ? "text-muted" : "text-muted group-hover:text-fg")}>{s.abstract}</span>
+                  {(s.start_date || s.end_date) && <span className="mt-1 block text-meta text-muted tabular-nums">{monthRange(s.start_date, s.end_date)}</span>}
                   {(s.chapters > 0 || s.unsorted > 0) && (
-                    <span className="mt-1 block text-[11px] text-muted">
+                    <span className="mt-1 block text-meta text-muted">
                       {s.chapters > 0 && `${s.chapters} ${s.chapters === 1 ? "chapter" : "chapters"}`}
                       {s.chapters > 0 && s.unsorted > 0 && " · "}
                       {s.unsorted > 0 && `${s.unsorted} not in a chapter`}
@@ -167,7 +167,7 @@ export function MiniPath({ story, selected, onSelect }: { story: Story; selected
                     isSel && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
                   )}
                 />
-                <span className={clsx("mt-1 block truncate text-center text-[10px]", isSel ? "font-semibold text-fg" : s.here ? "font-medium text-accent" : "text-muted")}>
+                <span className={clsx("mt-1 block truncate text-center text-meta", isSel ? "font-semibold text-fg" : s.here ? "font-medium text-accent" : "text-muted")}>
                   {s.stage}
                 </span>
               </button>
@@ -179,16 +179,19 @@ export function MiniPath({ story, selected, onSelect }: { story: Story; selected
   );
 }
 
-/** Compact story strip for the Overview: one segment per stage and the current stage's abstract. */
-export function StoryStrip({ story, base }: { story: Story; base: string }) {
+/** Compact story strip: one segment per stage and the current stage's abstract. `openLink`
+ * shows "Open the story" (off on Story › Numbers, where the Path tab is right above). */
+export function StoryStrip({ story, base, openLink = true }: { story: Story; base: string; openLink?: boolean }) {
   const here = story.stages.find((s) => s.here) ?? null;
   return (
     <div className="rounded-lg border border-line bg-surface px-4 py-3 shadow-xs">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-fg">Story</h3>
-        <Link to={`${base}/story${here ? `?stage=${here.stage}` : ""}`} className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
-          Open the story <ArrowRight size={12} aria-hidden />
-        </Link>
+        <h3 className="text-sm font-semibold text-fg">{openLink ? "Story" : "Where we are"}</h3>
+        {openLink && (
+          <Link to={`${base}/story${here ? `?stage=${here.stage}` : ""}`} className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+            Open the story <ArrowRight size={12} aria-hidden />
+          </Link>
+        )}
       </div>
       <ol className="mt-3 flex gap-1" aria-label="Stages">
         {story.stages.map((s) => (
@@ -208,7 +211,7 @@ export function StoryStrip({ story, base }: { story: Story; base: string }) {
                   s.here && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
                 )}
               />
-              <span className={clsx("mt-1 block truncate text-center text-[10px] sm:text-[11px]", s.here ? "font-semibold text-accent" : s.status === "not_started" ? "text-muted/70" : "text-muted")}>
+              <span className={clsx("mt-1 block truncate text-center text-xs", s.here ? "font-semibold text-accent" : s.status === "not_started" ? "text-muted italic" : "text-muted")}>
                 {s.stage}
               </span>
             </Link>

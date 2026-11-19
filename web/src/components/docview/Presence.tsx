@@ -77,7 +77,7 @@ export function PresenceAvatars({ viewers }: { viewers: PresenceViewer[] }) {
   const shown = viewers.slice(0, 4);
   const names = viewers.map((v) => actorName(v.actor) + (v.editing ? " (editing)" : "")).join(", ");
   return (
-    <div className="docview-noprint flex items-center gap-1.5" title={`Here now: ${names}`} aria-label={`Here now: ${names}`}>
+    <div className="docview-noprint flex items-center gap-1.5" role="group" title={`Here now: ${names}`} aria-label={`Here now: ${names}`}>
       <div className="flex -space-x-1.5">
         {shown.map((v) => (
           <span key={`${v.actor.user?.id}:${v.actor.agent?.id ?? ""}`} className="relative rounded-full ring-2 ring-surface">

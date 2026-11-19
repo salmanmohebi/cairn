@@ -1,7 +1,7 @@
-import { Badge, type BadgeTone } from "./Badge";
+import { DotBadge, type BadgeTone } from "./Badge";
 
 /** Colors for every status value used in the SPEC. Unknown values are neutral. */
-const statusTone: Record<string, BadgeTone> = {
+const statusTones: Record<string, BadgeTone> = {
   // generic progress
   open: "info", todo: "neutral", backlog: "neutral", doing: "warn", running: "warn", review: "violet",
   done: "ok", closed: "neutral", planned: "neutral", failed: "danger", abandoned: "neutral", discarded: "neutral",
@@ -26,15 +26,21 @@ const statusTone: Record<string, BadgeTone> = {
   low: "neutral", normal: "neutral", medium: "info", high: "warn", critical: "danger",
 };
 
+/** The meaning color of a status value (neutral when unknown). */
+export function statusTone(status: string | null | undefined): BadgeTone {
+  return (status && statusTones[status]) || "neutral";
+}
+
 export function statusLabel(status: string): string {
   return status.replace(/_/g, " ");
 }
 
+/** A status as a dot in its meaning color + the word (B2). */
 export function StatusBadge({ status, className }: { status: string | null | undefined; className?: string }) {
   if (!status) return null;
   return (
-    <Badge tone={statusTone[status] ?? "neutral"} className={className}>
+    <DotBadge tone={statusTone(status)} className={className}>
       {statusLabel(status)}
-    </Badge>
+    </DotBadge>
   );
 }

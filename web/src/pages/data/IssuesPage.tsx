@@ -1,10 +1,11 @@
 import clsx from "clsx";
-import { Bug, Plus, Search } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { Bug, Plus } from "lucide-react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { ENTITY_LABELS, STAGES, useCanWrite, useProjectSlug } from "@/api/core";
+import { STAGES, useCanWrite, useProjectSlug } from "@/api/core";
 import { ISSUE_KIND_LABELS, ISSUE_KINDS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useIssues, type Issue, type Severity } from "@/api/data";
-import { ActorBadge, Badge, Button, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StageBadge, StatusBadge, TimeAgo, type BadgeTone } from "@/components";
+import { ActorBadge, Badge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, TimeAgo, type BadgeTone, typeLabel } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { IssueFormModal } from "./IssueForm";
 
 export const SEVERITY_TONE: Record<Severity, BadgeTone> = { low: "neutral", medium: "info", high: "warn", critical: "danger" };
@@ -40,7 +41,7 @@ export function IssueList({ slug, issues }: { slug: string; issues: Issue[] }) {
                     affects{" "}
                     {i.affects
                       .slice(0, 2)
-                      .map((a) => `${ENTITY_LABELS[a.target.type] ?? a.target.type} ${a.target.title}`)
+                      .map((a) => `${typeLabel(a.target.type)} ${a.target.title}`)
                       .join(", ")}
                     {i.affects.length > 2 && ` +${i.affects.length - 2}`}
                   </span>
@@ -57,14 +58,6 @@ export function IssueList({ slug, issues }: { slug: string; issues: Issue[] }) {
         );
       })}
     </ul>
-  );
-}
-
-function FilterSelect(props: ComponentProps<typeof Select>) {
-  return (
-    <div className="w-[calc(50%-0.25rem)] sm:w-40">
-      <Select {...props} />
-    </div>
   );
 }
 
@@ -90,7 +83,8 @@ export default function IssuesPage() {
     <div>
       <PageHeader
         title="Issues"
-        description="Data bugs, code bugs and errata. Say what each one affects, and Cairn shows what it breaks downstream."
+        // on phones the list starts right under the title (B3)
+        description={<span className="hidden sm:inline">Data bugs, code bugs and errata. Say what each one affects, and Cairn shows what it breaks downstream.</span>}
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setReporting(true)}>
@@ -99,37 +93,34 @@ export default function IssuesPage() {
           )
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-64">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
-          <Input aria-label="Search issues" placeholder="Search or #number…" value={filters.q} onChange={(e) => set("q", e.target.value)} className="pl-8" />
-        </div>
-        <FilterSelect
-          aria-label="Status"
-          value={status}
-          onChange={(e) => set("status", e.target.value === "active" ? "" : e.target.value)}
-          options={[{ value: "active", label: "Open + confirmed" }, { value: "all", label: "All statuses" }, ...ISSUE_STATUSES.map((s) => ({ value: s, label: ISSUE_STATUS_LABELS[s] }))]}
-        />
-        <FilterSelect aria-label="Severity" value={filters.severity} onChange={(e) => set("severity", e.target.value)} placeholder="Any severity" options={[...SEVERITIES]} />
-        <FilterSelect aria-label="Kind" value={filters.kind} onChange={(e) => set("kind", e.target.value)} placeholder="Any kind" options={ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }))} />
-        <FilterSelect aria-label="Stage" value={filters.stage} onChange={(e) => set("stage", e.target.value)} placeholder="Any stage" options={[...STAGES]} />
-        <FilterSelect
-          aria-label="Sort"
-          value={filters.sort}
-          onChange={(e) => set("sort", e.target.value === "new" ? "" : e.target.value)}
-          options={[
+      <FilterBar
+        search={{ value: filters.q, onChange: (v) => set("q", v), placeholder: "Search or #number…", label: "Search issues" }}
+        filters={[
+          {
+            id: "status",
+            label: "Status",
+            value: status,
+            emptyValue: "active",
+            anyLabel: "Open + confirmed",
+            onChange: (v) => set("status", v === "active" ? "" : v),
+            options: [{ value: "all", label: "All statuses" }, ...ISSUE_STATUSES.map((st) => ({ value: st, label: ISSUE_STATUS_LABELS[st] }))],
+          },
+          { id: "severity", label: "Severity", value: filters.severity, onChange: (v) => set("severity", v), options: SEVERITIES.map((sv) => ({ value: sv, label: sv })) },
+          { id: "kind", label: "Kind", value: filters.kind, onChange: (v) => set("kind", v), options: ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] })) },
+          { id: "stage", label: "Stage", value: filters.stage, onChange: (v) => set("stage", v), options: STAGES.map((st) => ({ value: st, label: st })) },
+        ]}
+        sort={{
+          value: filters.sort,
+          onChange: (v) => set("sort", v === "new" ? "" : v),
+          options: [
             { value: "new", label: "Newest first" },
             { value: "severity", label: "Most severe first" },
             { value: "updated", label: "Recently updated" },
             { value: "old", label: "Oldest first" },
-          ]}
-        />
-        {filtered && (
-          <Button variant="ghost" size="sm" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
-            Clear filters
-          </Button>
-        )}
-      </div>
+          ],
+        }}
+        onClear={() => setParams(new URLSearchParams(), { replace: true })}
+      />
       {error ? (
         <ErrorBox error={error} />
       ) : isLoading ? (

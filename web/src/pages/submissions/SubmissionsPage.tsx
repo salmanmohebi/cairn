@@ -4,7 +4,8 @@ import { useDeferredValue, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useCreateSubmission, useSubmissions, type Submission } from "@/api/extras";
-import { Button, EmptyState, ErrorBox, Input, PageHeader, Spinner, Tabs, useTabParam } from "@/components";
+import { Button, EmptyState, ErrorBox, PageHeader, Spinner, useTabParam } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { DeadlineChip, ProgressBar, SubmissionFormModal, SubmissionStatusBadge } from "./shared";
 
 const VIEWS = [
@@ -34,13 +35,11 @@ export default function SubmissionsPage() {
   return (
     <div>
       <PageHeader title="Submissions" description="Papers sent to venues: deadlines, status, the reviewers' points and our answers." actions={newButton} />
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <Tabs tabs={VIEWS} value={view} onChange={setView} className="sm:border-b-0" />
-        <div className="relative sm:w-72">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title or venue" aria-label="Search submissions" className="h-9 pl-9" />
-        </div>
-      </div>
+      <FilterBar
+        search={{ value: q, onChange: setQ, placeholder: "Search title or venue", label: "Search submissions", debounce: 0 }}
+        filters={[{ id: "view", label: "Status", value: view, emptyValue: "active", anyLabel: "In progress", onChange: setView, options: VIEWS.filter((v) => v.id !== "active").map((v) => ({ value: v.id, label: v.label })) }]}
+        onClear={() => (setQ(""), setView("active"))}
+      />
 
       {error ? (
         <ErrorBox error={error} />

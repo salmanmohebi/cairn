@@ -271,8 +271,10 @@ def recipients(db: Session, ev: Event) -> dict[str, str]:
         )
         give(followers, "follow")
 
-    # never the actor; in private projects only members
-    out.pop(ev.actor_user_id or "", None)
+    # never the actor; in private projects only members. An agent may ask its own person to
+    # check something (request_check): that one request still reaches the person.
+    if not (ev.actor_agent_id and out.get(ev.actor_user_id or "") == "review_requested"):
+        out.pop(ev.actor_user_id or "", None)
     if out:
         project = db.get(Project, ev.project_id)
         if project is None or project.visibility != "public":
@@ -312,11 +314,46 @@ def _drop_guests_who_cannot_see(
     return keep
 
 
+# PLAN A10: agents cannot flood a person. At most this many follow/reply notifications per person
+# per hour come from agent events; mentions, assignments and check requests always come through.
+AGENT_NOTIFY_PER_HOUR = 5
+_ALWAYS = {"mention", "assigned", "review_requested"}
+
+
+def _agent_quota_left(db: Session, user_ids: list[str]) -> dict[str, int]:
+    from datetime import timedelta
+
+    from sqlalchemy import func
+
+    from cairn.db import utcnow
+
+    if not user_ids:
+        return {}
+    since = utcnow() - timedelta(hours=1)
+    rows = db.execute(
+        select(Notification.user_id, func.count())
+        .join(Event, Event.id == Notification.event_id)
+        .where(
+            Notification.user_id.in_(user_ids),
+            Notification.created_at >= since,
+            Event.actor_agent_id.is_not(None),
+            Notification.reason.not_in(list(_ALWAYS)),
+        )
+        .group_by(Notification.user_id)
+    ).all()
+    used = {u: n for u, n in rows}
+    return {u: AGENT_NOTIFY_PER_HOUR - used.get(u, 0) for u in user_ids}
+
+
 def on_event(db: Session, event: Event) -> None:
     """Create Notification rows for this event."""
     if not event.project_id:
         return
-    for user_id, reason in recipients(db, event).items():
+    found = recipients(db, event)
+    if event.actor_agent_id and found:
+        left = _agent_quota_left(db, [u for u, r in found.items() if r not in _ALWAYS])
+        found = {u: r for u, r in found.items() if r in _ALWAYS or left.get(u, 0) > 0}
+    for user_id, reason in found.items():
         db.add(
             Notification(
                 user_id=user_id, project_id=event.project_id, event_id=event.id, reason=reason

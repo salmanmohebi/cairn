@@ -1,0 +1,5 @@
+# Links whose source has no file of its own (written by Cairn).
+links:
+  - from: "review_point:01M7S2FNANCX1ZR3Y6Z8T1XK8W"
+    rel: relates
+    to: "task:01M7S2FN3VC33CRSXG7KDCA0PH"

@@ -125,7 +125,7 @@ export function RefPicker({
                   onMouseEnter={() => setIndex(i)}
                   className={clsx("flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm", i === index && "bg-subtle")}
                 >
-                  <span className="shrink-0 rounded bg-subtle px-1.5 text-[11px] text-muted">{ENTITY_LABELS[h.type] ?? h.type}</span>
+                  <span className="shrink-0 rounded bg-subtle px-1.5 text-meta text-muted">{ENTITY_LABELS[h.type] ?? h.type}</span>
                   <span className="truncate">{h.title}</span>
                 </button>
               </li>

@@ -175,7 +175,23 @@ def create_github_issue(
     """Create an issue on GitHub in a connected repo ("owner/name"), with the GitHub account of
     the person you act for (they add their token in Cairn's Account settings). With link_to (a
     Cairn ref like "issue:12", "task:3", "idea:4", "decision:2" or "finding:<id>") the Cairn
-    entity tracks the new issue, and the body gets a link back to it."""
+    entity tracks the new issue, and the body gets a link back to it.
+
+    Agents write a draft: unless the repo allows agents to post (repo setting
+    "agents_may_post"), Cairn makes a task "Post on GitHub: <title>" for your person with the
+    text, and returns created=false and the draft. The person then posts it.
+
+    Args:
+        project: the project slug.
+        repo: the connected repo, "owner/name".
+        title: the issue title.
+        body: the issue text (Markdown).
+        link_to: optional Cairn ref that should track the new issue, e.g. "issue:<number>".
+    """
+    if actor.agent_id is not None:
+        draft = _agent_draft(db, actor, project, repo, title, body, link_to)
+        if draft is not None:
+            return draft
     ref = None
     if link_to:
         t, k = _parse_ref(link_to)
@@ -194,6 +210,43 @@ def create_github_issue(
             "url": absolute_url(out.linked.url),
         }
     return result
+
+
+def _agent_draft(
+    db: Session, actor: Actor, project: str, repo: str, title: str, body: str, link_to: str
+) -> dict | None:
+    """A Cairn task with the GitHub issue text, for a person to post (None = agent may post)."""
+    from cairn.mcp_server import create_task
+
+    p = project_for(db, actor, project, "editor", section=SECTION)
+    row = api.repo_by_spec(db, p, repo)
+    if (row.settings or {}).get("agents_may_post"):
+        return None
+    if not (title or "").strip():
+        raise ToolFailed("Please give a title.")
+    text = (
+        f"An agent drafted this GitHub issue for **{row.owner}/{row.name}**. Check it, then "
+        "create it on GitHub (or from the item it is about) and close this task.\n\n"
+        f"**Title:** {title.strip()}\n\n{(body or '').strip()}"
+    )
+    if link_to:
+        text += f"\n\nAbout: [[{link_to.strip()}]]"
+    task = create_task(
+        db,
+        actor,
+        project,
+        title=f"Post on GitHub: {title.strip()}"[:300],
+        body=text,
+        related=[link_to.strip()] if link_to else None,
+    )
+    return {
+        "created": False,
+        "draft": task,
+        "hint": (
+            f"Agents may not post to {row.owner}/{row.name} directly, so a task with your draft "
+            "was made. Your person posts it. (A repo setting can allow agents to post.)"
+        ),
+    }
 
 
 @tool(write=True, title="Import a GitHub issue")

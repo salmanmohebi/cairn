@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { Outlet } from "react-router";
 import { PageSpinner } from "@/components/Spinner";
+import { MAIN_ID, SkipLink } from "./SkipLink";
 
 /**
  * Minimal layout for share links (/s/:token): no top bar, no sidebar, no search, no feed.
@@ -9,7 +10,8 @@ import { PageSpinner } from "@/components/Spinner";
 export function SharedLayout() {
   return (
     <div className="min-h-screen bg-bg">
-      <main className="px-4 py-8 sm:px-6">
+      <SkipLink />
+      <main id={MAIN_ID} tabIndex={-1} className="px-4 py-8 outline-none sm:px-6">
         <div className="mx-auto max-w-5xl">
           <Suspense fallback={<PageSpinner />}>
             <Outlet />

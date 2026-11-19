@@ -1,4 +1,9 @@
-"""Projects and members API. Prefix: /api/projects."""
+"""Projects and members API. Prefix: /api/projects.
+
+Adding a member by email always makes an invite link for that email (PLAN A5): the answer is
+the same whether the email has an account or not, so this route cannot be used to find out who
+has an account. `GET /{slug}/storage` shows used space and the quotas (PLAN A6).
+"""
 
 from __future__ import annotations
 
@@ -11,6 +16,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import search
+from cairn.api.invites import InviteCreated, InviteIn, create_invite
 from cairn.attachments import delete_file
 from cairn.auth import Actor, current_actor, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
@@ -156,6 +162,8 @@ def list_projects(
     mine = select(Membership.project_id).where(Membership.user_id == actor.user_id)
     pins = select(ProjectPin.project_id).where(ProjectPin.user_id == actor.user_id)
     stmt = select(Project)
+    if actor.project_ids is not None:  # a token limited to some projects sees only those
+        stmt = stmt.where(Project.id.in_(actor.project_ids))
     if scope == "mine":
         stmt = stmt.where(Project.id.in_(mine))
     elif scope == "public":
@@ -187,6 +195,8 @@ def list_projects(
 def create_project(
     body: ProjectIn, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
 ) -> ProjectOutV2:
+    if actor.project_ids is not None:
+        raise HTTPException(403, "This token is limited to some projects and cannot make new ones")
     if body.slug:
         if db.scalar(select(Project.id).where(Project.slug == body.slug)) is not None:
             raise HTTPException(409, "This short name (slug) is already taken")
@@ -361,40 +371,82 @@ def _owner_count(db: Session, project_id: str) -> int:
     )
 
 
-@router.post("/{slug}/members", response_model=MemberOutV2, status_code=201)
+class MemberInviteOut(InviteCreated):
+    """The answer of "add a member": always an invite link for that email."""
+
+    message: str
+
+
+@router.post("/{slug}/members", response_model=MemberInviteOut, status_code=201)
 def add_member(
     slug: str,
     body: MemberInV2,
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
-) -> MemberOutV2:
-    """Add an existing user by email (owner only). Guests get `scopes` (sections, refs, and
-    "comment" to let them comment)."""
+) -> MemberInviteOut:
+    """Invite someone by email (owner only). This always creates an invite link for that email
+    (used once, valid 14 days), whether or not the email has an account, and answers the same
+    text, so it never tells who has an account. They join when they open the link (log in or
+    create the account there). Guests get `scopes` (sections, refs, and "comment")."""
     project = require_project_role(db, slug, actor, "owner", section="project")
-    scopes = normalize_scopes(db, project, body.scopes) if body.role == "guest" else []
-    user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
-    if user is None:
-        raise HTTPException(404, "No user with this email. Ask them to sign up first.")
-    if db.scalar(
-        select(Membership).where(Membership.project_id == project.id, Membership.user_id == user.id)
-    ):
-        raise HTTPException(409, "This user is already a member")
-    m = Membership(project_id=project.id, user_id=user.id, role=body.role, scopes=scopes)
-    db.add(m)
-    db.flush()
-    record_event(
-        db,
-        project.id,
-        actor,
-        "member.added",
-        "project",
-        project.id,
-        f"Added {user.name} as {body.role}",
-        {"user_id": user.id, "role": body.role, **({"scopes": scopes} if scopes else {})},
+    email = body.email.strip().lower()
+    if "@" not in email or email.startswith("@") or email.endswith("@") or len(email) > 320:
+        raise HTTPException(422, "Please enter a valid email address")
+    member = db.scalar(
+        select(Membership.id)
+        .join(User, User.id == Membership.user_id)
+        .where(Membership.project_id == project.id, User.email == email)
     )
-    db.commit()
-    db.refresh(m)
-    return _member_out(m)
+    if member is not None:  # owners see the member list (with emails) anyway
+        raise HTTPException(409, "This person is already a member")
+    out = create_invite(
+        slug,
+        InviteIn(role=body.role, email=email, scopes=body.scopes, max_uses=1),
+        actor=actor,
+        db=db,
+    )
+    sent = " We also sent it by email." if out.emailed else ""
+    return MemberInviteOut(
+        **out.model_dump(),
+        message=f"Invite created. Send this link: {out.url}{sent}",
+    )
+
+
+# --------------------------------------------------------------------------- storage
+
+
+class StorageOut(BaseModel):
+    """Space used by a project, in bytes, and the quotas in MB (0 = no limit)."""
+
+    attachments_bytes: int
+    files_bytes: int  # the project folder (vault), without .git
+    used_bytes: int
+    max_project_mb: float
+    my_bytes: int  # attachments you uploaded in all projects
+    max_user_mb: float
+
+
+@router.get("/{slug}/storage", response_model=StorageOut)
+def project_storage(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> StorageOut:
+    """How much space this project uses (members only)."""
+    from cairn.attachments import project_usage, user_usage
+    from cairn.config import get_settings
+
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    if project_role(db, project, actor) in (None, "guest"):
+        raise HTTPException(403, "Only members can see the storage use")
+    att, files = project_usage(db, project)
+    settings = get_settings()
+    return StorageOut(
+        attachments_bytes=att,
+        files_bytes=files,
+        used_bytes=att + files,
+        max_project_mb=settings.max_project_storage_mb,
+        my_bytes=user_usage(db, actor.user_id) if actor.user_id else 0,
+        max_user_mb=settings.max_user_storage_mb,
+    )
 
 
 def _membership_or_404(db: Session, project_id: str, user_id: str) -> Membership:

@@ -2,16 +2,11 @@ import { Eye, KeyRound, LogIn, PencilLine, Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router";
 import {
+  ACCESS_SCOPES,
   AGENT_KIND_LABELS,
   AGENT_KINDS,
-  agentInstructions,
-  claudeCodeCommand,
-  codexConfig,
-  codexEnv,
-  cursorConfig,
-  genericMcpJson,
-  mcpUrlFromBrowser,
-  TOKEN_PLACEHOLDER,
+  expiryDate,
+  fillToken,
   useAgents,
   useConnectInfo,
   useCreateAgent,
@@ -19,12 +14,14 @@ import {
   type Agent,
   type AgentKind,
   type ApiTokenCreated,
+  type ConnectClient,
+  type ConnectInfo,
 } from "@/api/agents";
 import { useMe, useProjects } from "@/api/core";
 import { Badge, Button, ButtonLink, Card, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, Tabs, type Crumb } from "@/components";
-import { CodeBlock, rememberToken, StepSection, TokenRevealModal, useLastToken } from "./shared";
+import { AgentRulesCard, CodeBlock, rememberToken, StepSection, TokenOptions, TokenRevealModal, useLastToken, type TokenChoice } from "./shared";
 
-type ClientTab = "claude" | "codex" | "cursor" | "other";
+type ClientTab = ConnectClient;
 
 const TAB_FOR_KIND: Record<string, ClientTab> = { "claude-code": "claude", codex: "codex", cursor: "cursor", custom: "other" };
 
@@ -44,7 +41,7 @@ export default function ConnectPage() {
         description="Give your AI agent (Claude Code, Codex, Cursor or any MCP client) access to Cairn. It then works in your projects for you, and everything it does shows in the log as “agent (for you)”."
       />
       {loggedIn ? (
-        <ConnectSteps slug={slug ?? null} />
+        <ConnectSteps key={slug ?? ""} slug={slug ?? null} />
       ) : (
         <EmptyState icon={<KeyRound />} title="Log in to connect an agent" action={<ButtonLink to="/login" variant="primary" icon={<LogIn size={16} />}>Log in</ButtonLink>}>
           Each agent gets its own token, made from your account.
@@ -58,7 +55,9 @@ export default function ConnectPage() {
 function ConnectSteps({ slug }: { slug: string | null }) {
   const [params, setParams] = useSearchParams();
   const agents = useAgents();
+  const info = useConnectInfo(slug);
   const lastToken = useLastToken();
+  const [choice, setChoice] = useState<TokenChoice>({ project: slug ?? "", access: "log", expiry: "90" });
   const [revealed, setRevealed] = useState<ApiTokenCreated | null>(null);
   const agentId = params.get("agent") ?? "";
   const list = useMemo(() => agents.data ?? [], [agents.data]);
@@ -92,6 +91,7 @@ function ConnectSteps({ slug }: { slug: string | null }) {
     setRevealed(t);
     if (t.agent) chooseAgent(t.agent.id);
   };
+  const placeholder = info.data?.token_placeholder ?? "<YOUR_CAIRN_TOKEN>";
 
   return (
     <div className="space-y-8">
@@ -101,21 +101,23 @@ function ConnectSteps({ slug }: { slug: string | null }) {
         {agents.data && list.length === 0 && <NewAgentInline onCreated={onToken} />}
         {list.length > 0 && (
           <Card className="min-w-0">
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <div className="space-y-4">
               <Select
                 label="Agent"
                 value={agent?.id ?? ""}
                 onChange={(e) => chooseAgent(e.target.value)}
-                options={list.map((a) => ({ value: a.id, label: `${a.name} (${AGENT_KIND_LABELS[a.kind] ?? a.kind})` }))}
+                options={list.map((a) => ({ value: a.id, label: `${a.name} (${AGENT_KIND_LABELS[a.kind] ?? a.kind})${a.paused_at ? " - paused" : ""}` }))}
+                wrapperClassName="max-w-md"
               />
-              {agent && <TokenButton agent={agent} hasToken={!!token} onCreated={onToken} />}
+              <TokenOptions value={choice} onChange={setChoice} fixedProject={slug} />
+              {agent && <TokenButton agent={agent} hasToken={!!token} choice={choice} onCreated={onToken} />}
             </div>
             <div className="mt-3 text-sm">
               {token ? (
                 <p className="text-ok">The new token is filled in below. It is shown only on this page, until you leave it.</p>
               ) : (
                 <p className="text-muted">
-                  The snippets below show <code className="font-mono text-xs">{TOKEN_PLACEHOLDER}</code>. Replace it with your token, or create a new token to fill it in.
+                  The snippets below show <code className="font-mono text-xs">{placeholder}</code>. Replace it with your token, or create a new token to fill it in.
                   {agent && agent.token_count > 0 && ` ${agent.name} already has ${agent.token_count} active ${agent.token_count === 1 ? "token" : "tokens"}.`}
                 </p>
               )}
@@ -141,7 +143,7 @@ function ConnectSteps({ slug }: { slug: string | null }) {
             { id: "other", label: "Other MCP client" },
           ]}
         />
-        <ClientSnippets tab={tab} token={token ?? TOKEN_PLACEHOLDER} />
+        <ClientSnippets tab={tab} info={info.data} token={token} loading={info.isLoading} error={info.error} />
       </StepSection>
 
       <StepSection
@@ -150,14 +152,15 @@ function ConnectSteps({ slug }: { slug: string | null }) {
         description="Put this in CLAUDE.md (Claude Code) or AGENTS.md (Codex and others) at the top of your code repo, so the agent logs its work without being asked."
       >
         <InstructionsSnippet slug={slug} />
+        {slug && <AgentRulesCard slug={slug} />}
       </StepSection>
 
       <StepSection n={4} title="Check that it works" description="Start a new session of your agent and ask:">
-        <CodeBlock code="Use the cairn whoami tool, then list my Cairn projects." title="Ask your agent" />
+        <CodeBlock code={`Use the cairn briefing tool for the project ${slug ?? "<project-slug>"} and tell me what you found.`} title="Ask your agent" />
         <p className="text-sm text-muted">
-          It should answer with <span className="font-medium text-fg">{agent ? `${agent.name} (for …)` : "your agent’s name (for you)"}</span> and your projects. In Claude Code you can also type{" "}
-          <code className="font-mono text-xs">/mcp</code> to see the connection. Cairn also offers a <code className="font-mono text-xs">log-my-work</code> prompt and a{" "}
-          <code className="font-mono text-xs">cairn://guide</code> resource.
+          It should answer as <span className="font-medium text-fg">{agent ? `${agent.name} (for …)` : "your agent’s name (for you)"}</span>, with the rules for agents and what is open. In Claude Code you can also type{" "}
+          <code className="font-mono text-xs">/mcp</code> to see the connection. Cairn also offers the prompts <code className="font-mono text-xs">start-session</code>,{" "}
+          <code className="font-mono text-xs">wrap-up</code> and <code className="font-mono text-xs">log-my-work</code>, and the <code className="font-mono text-xs">cairn://guide</code> resource.
         </p>
       </StepSection>
 
@@ -166,15 +169,26 @@ function ConnectSteps({ slug }: { slug: string | null }) {
   );
 }
 
-function TokenButton({ agent, hasToken, onCreated }: { agent: Agent; hasToken: boolean; onCreated: (t: ApiTokenCreated) => void }) {
+function TokenButton({ agent, hasToken, choice, onCreated }: { agent: Agent; hasToken: boolean; choice: TokenChoice; onCreated: (t: ApiTokenCreated) => void }) {
   const create = useCreateToken();
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col items-start gap-1">
       <Button
         variant={hasToken ? "secondary" : "primary"}
         icon={<KeyRound size={16} />}
         loading={create.isPending}
-        onClick={() => create.mutate({ name: `${agent.name} token`, agent_id: agent.id, scopes: ["read", "write"] }, { onSuccess: onCreated })}
+        onClick={() =>
+          create.mutate(
+            {
+              name: `${agent.name} token${choice.project ? ` (${choice.project})` : ""}`,
+              agent_id: agent.id,
+              scopes: ACCESS_SCOPES[choice.access],
+              projects: choice.project ? [choice.project] : null,
+              expires_at: expiryDate(choice.expiry),
+            },
+            { onSuccess: onCreated },
+          )
+        }
       >
         {hasToken ? "Create another token" : "Create a token"}
       </Button>
@@ -212,44 +226,29 @@ function NewAgentInline({ onCreated }: { onCreated: (t: ApiTokenCreated | null) 
   );
 }
 
-function ClientSnippets({ tab, token }: { tab: ClientTab; token: string }) {
-  const url = mcpUrlFromBrowser();
-  if (tab === "claude")
-    return (
-      <div className="space-y-3">
-        <CodeBlock title="Terminal" code={claudeCodeCommand(url, token)} />
-        <p className="text-sm text-muted">
-          This adds Cairn for you on this machine. Add <code className="font-mono text-xs">--scope project</code> to share it with a repo through{" "}
-          <code className="font-mono text-xs">.mcp.json</code> — but then do not commit the token: use an environment variable instead.
-        </p>
-      </div>
-    );
-  if (tab === "codex")
-    return (
-      <div className="space-y-3">
-        <CodeBlock title="~/.codex/config.toml" code={codexConfig(url)} />
-        <CodeBlock title="Shell" code={codexEnv(token)} />
-        <p className="text-sm text-muted">Codex reads the token from the CAIRN_TOKEN environment variable. You need a recent Codex version with HTTP MCP servers.</p>
-      </div>
-    );
-  if (tab === "cursor")
-    return (
-      <div className="space-y-3">
-        <CodeBlock title="~/.cursor/mcp.json" code={cursorConfig(url, token)} />
-        <p className="text-sm text-muted">Or open Cursor settings → MCP → Add a new server, and paste the same URL and header.</p>
-      </div>
-    );
+function ClientSnippets({ tab, info, token, loading, error }: { tab: ClientTab; info: ConnectInfo | undefined; token: string | null; loading: boolean; error: unknown }) {
+  if (loading) return <PageSpinner />;
+  if (error) return <ErrorBox error={error} />;
+  const snippets = info?.snippets[tab] ?? [];
+  const placeholder = info?.token_placeholder ?? "";
   return (
     <div className="space-y-3">
-      <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-        <dt className="text-muted">Transport</dt>
-        <dd>Streamable HTTP</dd>
-        <dt className="text-muted">URL</dt>
-        <dd className="break-all font-mono text-xs">{url}</dd>
-        <dt className="text-muted">Header</dt>
-        <dd className="break-all font-mono text-xs">Authorization: Bearer {token}</dd>
-      </dl>
-      <CodeBlock title="MCP config (JSON)" code={genericMcpJson(url, token)} />
+      {tab === "other" && info && (
+        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+          <dt className="text-muted">Transport</dt>
+          <dd>Streamable HTTP</dd>
+          <dt className="text-muted">URL</dt>
+          <dd className="break-all font-mono text-xs">{info.mcp_url}</dd>
+          <dt className="text-muted">Header</dt>
+          <dd className="break-all font-mono text-xs">Authorization: Bearer ${"{"}{info.env_var}{"}"}</dd>
+        </dl>
+      )}
+      {snippets.map((sn) => (
+        <div key={sn.title} className="space-y-1.5">
+          <CodeBlock title={sn.title} code={fillToken(sn.code, placeholder, token)} />
+          {sn.note && <p className="text-sm text-muted">{sn.note}</p>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -258,6 +257,7 @@ function InstructionsSnippet({ slug }: { slug: string | null }) {
   const projects = useProjects("mine");
   const [picked, setPicked] = useState("");
   const project = slug ?? (picked || null);
+  const info = useConnectInfo(project);
   return (
     <div className="space-y-3">
       {!slug && projects.data && projects.data.items.length > 0 && (
@@ -270,7 +270,8 @@ function InstructionsSnippet({ slug }: { slug: string | null }) {
           wrapperClassName="max-w-sm"
         />
       )}
-      <CodeBlock title="CLAUDE.md or AGENTS.md" code={agentInstructions(project)} />
+      <ErrorBox error={info.error} />
+      {info.data && <CodeBlock title="CLAUDE.md or AGENTS.md" code={info.data.instructions} />}
     </div>
   );
 }

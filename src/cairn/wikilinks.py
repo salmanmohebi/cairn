@@ -284,3 +284,117 @@ def sync_mentions_safe(
         log.exception("could not sync wikilink mentions of %s", src)
         return {}
     return res.as_payload() if res.added or res.removed else {}
+
+
+# --------------------------------------------------------------------------- plain text
+# PLAN B4: excerpts, cards and search snippets show readable text, never `[[dataset:era5]]`.
+
+_NUMBERED_TYPES = frozenset({"issue", "task", "idea", "thread", "decision", "chapter"})
+_PT_FENCED = re.compile(r"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)")
+_PT_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_PT_LINK = re.compile(r"\[([^\]\[]*)\]\([^)]*\)")
+_PT_LIST = re.compile(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+_PT_HEADING = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
+_PT_QUOTE = re.compile(r"(?m)^\s*>+\s?")
+_PT_HTML_COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|$)")
+_PT_EMPHASIS = re.compile(r"(\*\*|__|~~|`)")
+_PT_STRAY = re.compile(r"\[\[(?:[a-z_]+:)?|\]\]")  # parts of a wikilink cut by a snippet
+
+
+def _fallback_label(ref: WikiRef) -> str:
+    """Readable text for a wikilink without a database lookup."""
+    if ref.label:
+        return ref.label
+    key = ref.key.strip()
+    if ref.type in _NUMBERED_TYPES:
+        num = _number_key(key) or (key if key.isdigit() else None)
+        if num:
+            return f"#{num}"
+    return key.rsplit("/", 1)[-1]
+
+
+def wikilinks_to_text(
+    md: str | None,
+    db: Session | None = None,
+    project_id: str | None = None,
+    *,
+    cache: dict[tuple[str | None, str], str | None] | None = None,
+) -> str:
+    """Replace every `[[...]]` with readable text: the label after "|", else the title of the
+    item it points to (when `db` and `project_id` are given and the item exists), else a short
+    form of the key ("#12" for numbered items, the file name for paths).
+
+    `cache` (a dict the caller keeps) saves lookups when many texts are converted in one request.
+    """
+    if not md or "[[" not in md:
+        return md or ""
+    memo = cache if cache is not None else {}
+
+    def title_of(ref: WikiRef) -> str | None:
+        if db is None or project_id is None:
+            return None
+        ident = (ref.type, ref.key.lower())
+        if ident not in memo:
+            title: str | None = None
+            try:
+                hit = resolve_wikilink(db, project_id, ref)
+                if hit is not None:
+                    from cairn.entities import entity_title
+
+                    title = entity_title(hit[0], hit[1]) or None
+            except Exception:  # noqa: BLE001 - plain text must never fail a page
+                log.debug("could not resolve %s for plain text", ref.raw, exc_info=True)
+            memo[ident] = title
+        return memo[ident]
+
+    def repl(m: re.Match[str]) -> str:
+        target = m.group(1).strip()
+        label = (m.group(2) or "").strip() or None
+        if not target:
+            return label or ""
+        typed = _TYPED.match(target)
+        etype = normalize_type(typed.group(1)) if typed else None
+        key = typed.group(2).strip() if typed and etype else target
+        ref = WikiRef(raw=m.group(0), type=etype, key=key, label=label)
+        if label:
+            return label
+        return title_of(ref) or _fallback_label(ref)
+
+    return WIKILINK.sub(repl, md)
+
+
+def to_plain_text(
+    md: str | None,
+    db: Session | None = None,
+    project_id: str | None = None,
+    *,
+    limit: int | None = None,
+    cache: dict[tuple[str | None, str], str | None] | None = None,
+) -> str:
+    """Short plain text of Markdown for cards, lists and search results (PLAN B4).
+
+    - `[[a|label]]` -> "label"; `[[issue:12]]` -> the item's title when `db` is given, else "#12"
+    - code blocks, images, HTML comments, headings, list and quote markers, bold/italic marks
+      are removed; `[text](url)` -> "text"; whitespace is collapsed to single spaces
+    - `limit`: cut to this many characters with "…"
+    """
+    text = md or ""
+    if limit is not None:
+        # Only the start is shown: do not resolve links far below the cut.
+        text = text[: max(limit * 8, 2000)]
+    text = _PT_FENCED.sub(" ", text)
+    text = _PT_HTML_COMMENT.sub(" ", text)
+    text = _INLINE_CODE.sub(lambda m: m.group(0)[1:-1], text)
+    text = wikilinks_to_text(text, db, project_id, cache=cache)
+    text = _PT_IMAGE.sub(" ", text)
+    text = _PT_LINK.sub(r"\1", text)
+    text = _PT_LIST.sub("", text)
+    text = _PT_HEADING.sub("", text)
+    text = _PT_QUOTE.sub("", text)
+    text = _PT_EMPHASIS.sub("", text)
+    text = _PT_STRAY.sub("", text)
+    text = re.sub(r"(?<![\w*])[*_](?=\S)|(?<=\S)[*_](?![\w*])", "", text)  # *italic* / _italic_
+    text = " ".join(text.split())
+    if limit is not None and len(text) > limit:
+        text = text[: max(1, limit - 1)].rstrip() + "…"
+    return text

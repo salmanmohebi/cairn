@@ -15,3 +15,5 @@ pilot/
 playwright-report/
 test-results/
 tests/
+/backups
+deploy/

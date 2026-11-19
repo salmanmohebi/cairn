@@ -1,23 +1,29 @@
 import clsx from "clsx";
 import { ChevronsLeft, ChevronsRight, Eye, EyeOff, History, MessageSquare, MessagesSquare, Pencil, Printer, X } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
 import { useIsGuest, useMe } from "@/api/core";
 import { fileUrl } from "@/api/files";
 import { Button, ButtonLink } from "./Button";
+import { COLLAPSE_KEYS, useCollapsed } from "./collapse";
+import { useFocusTrap } from "./focusTrap";
 import { anchorFromSelection, caretAt, findAnchor, highlightsSupported, indexText, linkToHere, rangeFor, type Anchor } from "./docview/anchors";
 import { presenceTarget, targetRef, useAcceptSuggestion, useAddDocComment, useDocComments, useDocContext, type DocComment } from "./docview/api";
 import { CommentCard, CommentInput, GuestName, readGuestName, saveGuestName, SectionTitle, type Abilities } from "./docview/CommentCard";
 import { DraftCard, type Draft } from "./docview/DraftCard";
-import { LiveEditor } from "./docview/LiveEditor";
 import { marginKey, registerMargin } from "./docview/marginRegistry";
 import { applySuggestion, sha256Hex } from "./docview/markdownSource";
 import { Outline, readOutline, type OutlineItem } from "./docview/Outline";
 import { clearPaint, H, paint, type HighlightName } from "./docview/paint";
 import { EditingWarning, PresenceAvatars, usePresence } from "./docview/Presence";
 import { SelectionToolbar } from "./docview/SelectionToolbar";
-import { Markdown } from "./Markdown";
+import { EditorFallback } from "./LazyMarkdownEditor";
+import { Markdown, sameTitle } from "./Markdown";
+import { scrollBehavior } from "./motion";
+
+/** The in-place editor (CodeMirror) loads only when someone presses Edit (PLAN A14). */
+const LiveEditor = lazy(() => import("./docview/LiveEditor").then((m) => ({ default: m.LiveEditor })));
 
 /**
  * DocumentView (module N): Google-Docs-like reading of a Markdown text with comments in the
@@ -72,20 +78,13 @@ export type DocumentViewProps = {
 type Mode = "full" | "margin" | "compact";
 type Hit = { range: Range; exact: boolean };
 const GAP = 8;
-const MARGIN_KEY = "cairn-docview-margin";
-
-function readCollapsed(): boolean {
+/** Before the final round the margin state was kept under this key ("collapsed" / "open"). */
+const OLD_MARGIN_KEY = "cairn-docview-margin";
+function oldCollapsed(): boolean {
   try {
-    return localStorage.getItem(MARGIN_KEY) === "collapsed";
+    return localStorage.getItem(OLD_MARGIN_KEY) === "collapsed";
   } catch {
     return false;
-  }
-}
-function writeCollapsed(v: boolean) {
-  try {
-    localStorage.setItem(MARGIN_KEY, v ? "collapsed" : "open");
-  } catch {
-    /* storage may be blocked */
   }
 }
 
@@ -144,7 +143,8 @@ export function DocumentView(props: DocumentViewProps) {
   const mode: Mode = width >= 960 ? "full" : width >= 700 ? "margin" : "compact";
   /** Between 960 and 1120 px the outline and the margin are a bit narrower, so the page keeps its room. */
   const narrowFull = width < 1120;
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  // SPEC-V2 U.1: the comment margin collapses to a thin bar with the comment count (remembered per browser)
+  const [collapsed, setCollapsed] = useCollapsed(COLLAPSE_KEYS.docMargin, oldCollapsed());
   const showMargin = commentsOn && mode !== "compact" && !collapsed;
 
   const [editing, setEditing] = useState(false);
@@ -164,6 +164,7 @@ export function DocumentView(props: DocumentViewProps) {
   const [params] = useSearchParams();
 
   const canEdit = !!editable && !!onEdit && !shareToken;
+  const titleDropped = !!title && sameTitle(/^\s*#\s+(.*)$/m.exec(markdown.trimStart().split("\n", 1)[0] ?? "")?.[1] ?? "", title);
   const hasText = !!markdown.trim();
   const can: Abilities = shareToken
     ? { comment: commentsOn && comments === true, moderate: false, accept: false, myUserId: null, guest: true }
@@ -214,11 +215,11 @@ export function DocumentView(props: DocumentViewProps) {
   );
   const content = useMemo(
     () => (
-      <Markdown projectSlug={projectSlug} shareToken={shareToken} onChange={onTaskChange}>
+      <Markdown projectSlug={projectSlug} shareToken={shareToken} onChange={onTaskChange} dropTitle={title}>
         {markdown}
       </Markdown>
     ),
-    [projectSlug, shareToken, onTaskChange, markdown],
+    [projectSlug, shareToken, onTaskChange, markdown, title],
   );
 
   // Re-find anchors when the rendered text changes (links resolve their titles later, images load).
@@ -396,7 +397,6 @@ export function DocumentView(props: DocumentViewProps) {
     if (!showMargin) setSheetOpen(true);
     if (collapsed && mode !== undefined && commentsOn && width >= 700) {
       setCollapsed(false);
-      writeCollapsed(false);
     }
   };
 
@@ -443,7 +443,7 @@ export function DocumentView(props: DocumentViewProps) {
     if (!h) return;
     const rect = h.range.getBoundingClientRect();
     if (rect.top < 80 || rect.bottom > window.innerHeight - 24) {
-      window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight / 3, behavior: "smooth" });
+      window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight / 3, behavior: scrollBehavior() });
     }
   }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -476,6 +476,16 @@ export function DocumentView(props: DocumentViewProps) {
       el.scrollIntoView({ block: "start" });
     }
   }, [tick, markdown]);
+
+  // ---------------------------------------------------------------- comment sheet (phones): a dialog (A13)
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const sheetActive = commentsOn && mode === "compact" && sheetOpen;
+  useFocusTrap(sheetRef, sheetActive, {
+    onEscape: () => {
+      setSheetOpen(false);
+      setActiveId(null);
+    },
+  });
 
   // ---------------------------------------------------------------- presence
   const presenceKey = ref && !shareToken ? (ref.type === "file" ? `file:${ref.id}` : presenceTarget(ref.type, ctx?.target_id ?? ref.id)) : null;
@@ -597,9 +607,12 @@ export function DocumentView(props: DocumentViewProps) {
         variant === "page" ? "rounded-xl border border-line bg-surface px-5 py-7 shadow-sm sm:px-10 sm:py-10 lg:px-14" : "",
       )}
     >
-      {title && !/^\s*#\s/.test(markdown) && <h1 className="docview-print-only mb-6 text-2xl font-bold">{title}</h1>}
+      {/* the page header shows the title; a first "# heading" equal to it is hidden in the text (B4), so print it here */}
+      {title && (!/^\s*#\s/.test(markdown) || titleDropped) && <h1 className="docview-print-only mb-6 text-2xl font-bold">{title}</h1>}
       {editing && onEdit ? (
-        <LiveEditor projectSlug={projectSlug} initial={markdown} onSave={onEdit} onClose={() => setEditing(false)} onSourceMode={onSourceMode} />
+        <Suspense fallback={<EditorFallback />}>
+          <LiveEditor projectSlug={projectSlug} initial={markdown} onSave={onEdit} onClose={() => setEditing(false)} onSourceMode={onSourceMode} />
+        </Suspense>
       ) : hasText ? (
         <div ref={rootRef} onClick={onTextClick} onMouseMove={onTextMove} onMouseLeave={() => setHoverId(null)} onMouseUp={updateToolbar} onKeyUp={updateToolbar}>
           {content}
@@ -628,10 +641,10 @@ export function DocumentView(props: DocumentViewProps) {
         type="button"
         onClick={() => {
           setCollapsed(true);
-          writeCollapsed(true);
         }}
         className="ml-auto rounded p-1 hover:bg-subtle hover:text-fg"
         aria-label="Hide comments"
+        aria-expanded
         title="Hide comments"
       >
         <ChevronsRight size={14} aria-hidden />
@@ -646,10 +659,10 @@ export function DocumentView(props: DocumentViewProps) {
           type="button"
           onClick={() => {
             setCollapsed(false);
-            writeCollapsed(false);
           }}
           className="sticky top-20 flex w-9 flex-col items-center gap-1 rounded-lg border border-line bg-surface py-2 text-xs text-muted shadow-sm hover:text-fg"
           aria-label={`Show comments (${openCount} open)`}
+          aria-expanded={false}
           title="Show comments"
         >
           <ChevronsLeft size={14} aria-hidden />
@@ -688,8 +701,8 @@ export function DocumentView(props: DocumentViewProps) {
     if (ra && rb) return ra.compareBoundaryPoints(Range.START_TO_START, rb);
     return ra ? -1 : rb ? 1 : 0;
   });
-  const sheet = commentsOn && mode === "compact" && sheetOpen && (
-    <div className="docview-noprint fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Comments">
+  const sheet = sheetActive && (
+    <div ref={sheetRef} className="docview-noprint fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Comments">
       <div
         className="absolute inset-0 bg-black/30"
         onClick={() => {

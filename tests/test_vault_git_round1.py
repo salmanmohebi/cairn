@@ -68,6 +68,13 @@ def test_push_sends_no_token_to_another_host(lab, monkeypatch) -> None:  # noqa:
     lab["lena"].post("/api/projects/lab/ideas", json={"title": "x"})
     flush_commits()
     monkeypatch.setattr(gitops, "run", fake_run)
+    # A11: only GitHub remotes, unless the operator allows other hosts ...
+    with pytest.raises(gitops.GitError):
+        gitops.push(lab["dir"], "https://attacker.example/r.git", "ghp_" + "a" * 36)
+    # ... and then the GitHub token still never goes to them
+    from cairn.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "vault_local_remotes", True)
     gitops.push(lab["dir"], "https://attacker.example/r.git", "ghp_" + "a" * 36)
     assert seen and not any("http.extraheader" in str(e) for e in seen)
     gitops.push(lab["dir"], "https://github.com/me/r.git", "ghp_" + "a" * 36)

@@ -5,6 +5,7 @@ Registered in cairn/app.py with prefix "/api/projects/{slug}".
 Papers
   GET    /papers                 list (?q=&tag=a,b&status=read,used&sort=new|updated|title|year)
   GET    /papers/facets          counts per status and tag, pending suggestions
+  GET    /papers/export.bib      BibTeX of the library (?status=&tag= like the list; keys = citekeys)
   GET    /papers/lookup?q=       fetch metadata for a URL / arXiv id / DOI / OpenReview URL / title
                                  (editor only: it calls outside services); never fails on a bad
                                  source: ok=false + prefilled `meta`
@@ -34,10 +35,12 @@ Duplicates raise DuplicateError.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -192,6 +195,121 @@ def _merge(data: dict[str, Any], meta: mf.PaperMeta | None) -> dict[str, Any]:
     return data
 
 
+# --------------------------------------------------------------------------- citekeys + BibTeX
+# PLAN C5: every paper gets a BibTeX key "author + year + first word" (smith2024deep), unique per
+# project; people can change it (PATCH citekey).
+
+_STOP_WORDS = frozenset(
+    "a an the on of in for to and with from by at is are towards toward via using".split()
+)
+
+
+def _ascii_word(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "", text).lower()
+
+
+def _last_name(author: str) -> str:
+    author = (author or "").strip()
+    if "," in author:
+        return author.split(",", 1)[0]
+    parts = author.split()
+    return parts[-1] if parts else ""
+
+
+def base_citekey(authors: list[str] | None, year: int | None, title: str | None) -> str:
+    """ "smith2024deep": first author's last name + year + first real word of the title."""
+    name = _ascii_word(_last_name((authors or [""])[0])) if authors else ""
+    word = ""
+    for w in re.split(r"[\s\-:/]+", title or ""):
+        clean = _ascii_word(w)
+        if clean and clean not in _STOP_WORDS:
+            word = clean
+            break
+    key = f"{name}{year or ''}{word}"[:60]
+    return key or "paper"
+
+
+def unique_citekey(base: str, taken: set[str]) -> str:
+    """base, else base + b, c, ... z, then base + 2, 3, ... (case-insensitive)."""
+    low = {t.lower() for t in taken}
+    if base.lower() not in low:
+        return base
+    for ch in "bcdefghijklmnopqrstuvwxyz":
+        if (base + ch).lower() not in low:
+            return base + ch
+    n = 2
+    while f"{base}{n}".lower() in low:
+        n += 1
+    return f"{base}{n}"
+
+
+def _taken_citekeys(db: Session, project_id: str, exclude_id: str | None = None) -> set[str]:
+    stmt = select(Paper.citekey).where(Paper.project_id == project_id, Paper.citekey.is_not(None))
+    if exclude_id:
+        stmt = stmt.where(Paper.id != exclude_id)
+    return {k for k in db.scalars(stmt) if k}
+
+
+def new_citekey(db: Session, project_id: str, p: Paper) -> str:
+    return unique_citekey(base_citekey(p.authors, p.year, p.title), _taken_citekeys(db, project_id))
+
+
+class CitekeyTaken(Exception):
+    def __init__(self, key: str, title: str):
+        super().__init__(f'The citekey "{key}" is already used by "{title}". Choose another one.')
+
+
+_CONFERENCE = re.compile(
+    r"conference|proceedings|workshop|symposium|neurips|nips|icml|iclr|cvpr|iccv|eccv|acl|"
+    r"emnlp|naacl|aaai|ijcai|kdd|aistats|uai|colt|interspeech|icassp|miccai|sigir|www",
+    re.I,
+)
+_BIB_SPECIAL = re.compile(r"([&%$#_])")
+
+
+def bib_escape(text: str) -> str:
+    """Make text safe inside a BibTeX {...} value: braces and LaTeX special characters."""
+    text = " ".join(str(text or "").split())
+    text = text.replace("\\", "\\textbackslash ")
+    text = text.replace("{", "\\{").replace("}", "\\}")
+    text = _BIB_SPECIAL.sub(r"\\\1", text)
+    return text.replace("~", "\\textasciitilde ").replace("^", "\\textasciicircum ")
+
+
+def _bib_url(text: str) -> str:
+    """URLs and DOIs: no escaping (the url package reads them as they are), but no braces or
+    spaces, so the value cannot break out of its {...}."""
+    return re.sub(r"[{}\s\\]", "", str(text or ""))
+
+
+def bibtex_entry(p: Paper, key: str) -> str:
+    venue = (p.venue or "").strip()
+    if venue and venue.lower() != "arxiv":
+        kind = "inproceedings" if _CONFERENCE.search(venue) else "article"
+    else:
+        kind = "misc"
+    fields: list[tuple[str, str]] = [("title", "{" + bib_escape(p.title) + "}")]
+    if p.authors:
+        fields.append(("author", " and ".join(bib_escape(a) for a in p.authors)))
+    if p.year:
+        fields.append(("year", str(p.year)))
+    if kind == "inproceedings":
+        fields.append(("booktitle", bib_escape(venue)))
+    elif kind == "article":
+        fields.append(("journal", bib_escape(venue)))
+    if p.arxiv_id:
+        fields += [("eprint", _bib_url(p.arxiv_id)), ("archiveprefix", "arXiv")]
+    if p.doi:
+        fields.append(("doi", _bib_url(p.doi)))
+    if p.url:
+        fields.append(("url", _bib_url(p.url)))
+    if p.tags:
+        fields.append(("keywords", bib_escape(", ".join(p.tags))))
+    body = ",\n".join(f"  {name} = {{{value}}}" for name, value in fields)
+    return f"@{kind}{{{key},\n{body}\n}}\n"
+
+
 def _normalized_ids(data: dict[str, Any]) -> dict[str, Any]:
     data["arxiv_id"] = mf.normalize_arxiv_id(data.get("arxiv_id"))[:50]
     data["doi"] = mf.normalize_doi(data.get("doi"))[:200]
@@ -218,6 +336,7 @@ def create_paper(
         existing = db.get(Paper, dup[1])
         raise DuplicateError("paper", dup[1], existing.title if existing else data["title"])
     p = Paper(project_id=project.id, **data, **actor.creator_fields())
+    p.citekey = new_citekey(db, project.id, p)
     db.add(p)
     db.flush()
     payload: dict[str, Any] = {
@@ -226,6 +345,7 @@ def create_paper(
         "doi": p.doi,
         "status": p.status,
         "tags": p.tags,
+        "citekey": p.citekey,
     }
     if from_suggestion is not None:
         payload["suggestion_id"] = from_suggestion.id
@@ -261,9 +381,23 @@ def update_paper(db: Session, project: Project, actor: Actor, p: Paper, patch: P
         if hit and hit[1] != p.id:
             other = db.get(Paper, hit[1])
             raise DuplicateError("paper", hit[1], other.title if other else "")
+    if "citekey" in changed:
+        key = changed["citekey"].strip()
+        clash = db.scalar(
+            select(Paper).where(
+                Paper.project_id == project.id,
+                func.lower(Paper.citekey) == key.lower(),
+                Paper.id != p.id,
+            )
+        )
+        if clash is not None:
+            raise CitekeyTaken(key, clash.title)
+        changed["citekey"] = key
     old_status = p.status
     for k, v in changed.items():
         setattr(p, k, v)
+    if not p.citekey:  # older papers get their key on the next edit
+        p.citekey = new_citekey(db, project.id, p)
     fields = sorted(changed)
     payload: dict[str, Any] = {"fields": fields}
     if "status" in changed:
@@ -280,6 +414,8 @@ def update_paper(db: Session, project: Project, actor: Actor, p: Paper, patch: P
         summary = f'Wrote why paper "{p.title}" matters'
     elif fields == ["tags"]:
         summary = f'Changed tags of paper "{p.title}"'
+    elif fields == ["citekey"]:
+        summary = f'Changed the citekey of paper "{p.title}" to {p.citekey}'
     else:
         summary = f'Edited paper "{p.title}"'
     record_event(db, project.id, actor, "paper.updated", "paper", p.id, summary, payload)
@@ -506,6 +642,47 @@ def paper_facets(ctx: ProjectContext = Depends(project_dep("viewer", "literature
     )
 
 
+@router.get("/papers/export.bib", response_class=Response)
+def export_bibtex(
+    tag: str | None = Query(None, description="One tag, or several separated by commas"),
+    status: str | None = Query(None, description="One status, or several separated by commas"),
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
+) -> Response:
+    """The library as a BibTeX file (papers sorted by citekey). Papers without a citekey get one
+    in the file (saved the next time someone edits the paper)."""
+    db = ctx.db
+    stmt = select(Paper).where(Paper.project_id == ctx.project.id)
+    for t in [t for t in (tag or "").split(",") if t.strip()]:
+        stmt = stmt.where(_like_json_item(Paper.tags, t.strip().lower()))
+    statuses = [s for s in (status or "").split(",") if s]
+    if statuses:
+        bad = [s for s in statuses if s not in PAPER_STATUSES]
+        if bad:
+            raise HTTPException(422, f"Unknown status: {', '.join(bad)}")
+        stmt = stmt.where(Paper.status.in_(statuses))
+    papers = list(db.scalars(stmt.order_by(Paper.created_at, Paper.id)))
+    taken = _taken_citekeys(db, ctx.project.id)
+    keyed: list[tuple[str, Paper]] = []
+    for p in papers:
+        key = p.citekey
+        if not key:
+            key = unique_citekey(base_citekey(p.authors, p.year, p.title), taken)
+            taken.add(key)
+        keyed.append((key, p))
+    keyed.sort(key=lambda kp: kp[0].lower())
+    n = len(keyed)
+    head = f"% {ctx.project.name}: {n} {'paper' if n == 1 else 'papers'}, exported from Cairn\n\n"
+    text = head + "\n".join(bibtex_entry(p, key) for key, p in keyed)
+    return Response(
+        text,
+        media_type="application/x-bibtex; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{ctx.project.slug}.bib"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/papers/lookup", response_model=LookupOut)
 def lookup_paper(
     q: str = Query(..., min_length=1, max_length=2000),
@@ -588,6 +765,8 @@ def patch_paper(
         update_paper(ctx.db, ctx.project, ctx.actor, p, body)
     except DuplicateError as e:
         return _duplicate_response(e)
+    except CitekeyTaken as e:
+        raise HTTPException(409, str(e)) from None
     ctx.db.commit()
     return paper_out(p)
 

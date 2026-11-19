@@ -1,22 +1,30 @@
 """Passwords, browser sessions, API tokens and the `current_actor` dependency.
 
 Every request has an Actor:
-- browser: session cookie `cairn_session` -> Actor(user, None, {"read", "write"})
+- browser: session cookie `cairn_session` (`__Host-cairn_session` when the server uses https)
+  -> Actor(user, None, {"read", "write"})
 - CLI/agents/MCP: `Authorization: Bearer cairn_...` -> Actor(token.user, token.agent, token.scopes)
 - nobody: Actor(None, None, {"read"}) (anonymous; may read public projects only)
+
+Token scopes (PLAN D6): "read", "write" (full) and "log" (add work: steps, runs, draft results,
+comments, ideas, issues, notes; cairn.permissions decides which writes). A token may be limited
+to some projects (`ApiToken.project_ids`) and may expire (`ApiToken.expires_at`).
+Disabled users (`User.disabled_at`) cannot log in, and their sessions and tokens stop working.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
+import random
 import secrets
 import threading
 import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
@@ -30,7 +38,13 @@ from cairn.config import get_settings
 from cairn.db import get_db, utcnow
 from cairn.models.core import Agent, ApiToken, User, UserSession, actor_dict
 
+log = logging.getLogger(__name__)
+
 SESSION_COOKIE = "cairn_session"
+# With https the cookie gets the __Host- prefix: the browser then only accepts it from this host,
+# with Secure and Path=/, so a sub-domain cannot set or overwrite it.
+SECURE_SESSION_COOKIE = "__Host-cairn_session"
+SESSION_COOKIES = (SECURE_SESSION_COOKIE, SESSION_COOKIE)
 TOKEN_PREFIX = "cairn_"
 
 _hasher = PasswordHasher()
@@ -52,6 +66,34 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 def sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+# Passwords that are refused although they have 8+ characters (the most common ones).
+COMMON_PASSWORDS = frozenset(
+    """
+    password password1 password12 password123 password1234 passw0rd p@ssword p@ssw0rd
+    12345678 123456789 1234567890 0123456789 87654321 11111111 00000000 12341234 11223344
+    qwertyui qwertyuiop qwerty123 qwerty12 1q2w3e4r 1q2w3e4r5t q1w2e3r4 asdfghjk zxcvbnm1
+    iloveyou iloveyou1 sunshine princess football baseball welcome1 welcome123 abc12345
+    abcd1234 letmein1 trustno1 dragon12 monkey12 superman batman12 starwars computer
+    changeme changeme1 secret12 secret123 administrator admin123 admin1234 cairn123
+    research research1 science1 password! aa123456 a1b2c3d4 whatever internet
+    """.split()
+)
+
+
+def password_problem(password: str, email: str | None = None) -> str | None:
+    """A simple message when a new password is too weak, else None."""
+    if len(password) < 8:
+        return "The password needs at least 8 characters."
+    low = password.strip().lower()
+    if low in COMMON_PASSWORDS or len(set(low)) <= 2:
+        return "This password is too common. Choose another one."
+    if email:
+        e = email.strip().lower()
+        if low == e or low == e.split("@", 1)[0]:
+            return "The password cannot be your email address."
+    return None
 
 
 # Password hashing is slow on purpose (argon2). At most this many hashes run at once, so a flood
@@ -119,6 +161,82 @@ class LoginThrottle:
                 q.pop()
 
 
+class LoginLimiter:
+    """Limits for the login form (PLAN A4).
+
+    - per (email, IP): at most `per_pair` failed tries in `window_s` (hard limit, 429)
+    - per IP: at most `per_address` tries in `window_s` over all emails (hard limit, 429)
+    - per email over all IPs: after `per_email` tries in `email_window_s`, every new try waits
+      1-3 s first. This never blocks a correct password, so an attacker on other IPs cannot
+      lock a person out.
+
+    `start()` counts the try and returns the delay in seconds, or None when refused. A good
+    login calls `succeeded()`: it clears the (email, IP) count and takes the IP try back.
+    A WARNING with a hash of the email and the IP is logged when a bucket fills.
+    """
+
+    def __init__(
+        self,
+        per_pair: int = 10,
+        per_address: int = 50,
+        window_s: float = 900.0,
+        per_email: int = 100,
+        email_window_s: float = 3600.0,
+        slow_s: tuple[float, float] = (1.0, 3.0),
+    ) -> None:
+        self.per_pair, self.per_address, self.window_s = per_pair, per_address, window_s
+        self.per_email, self.email_window_s, self.slow_s = per_email, email_window_s, slow_s
+        self._tries: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _count(self, key: str, now: float, window: float) -> int:
+        q = self._tries.get(key)
+        if not q:
+            return 0
+        while q and q[0] <= now - window:
+            q.popleft()
+        if not q:
+            del self._tries[key]
+            return 0
+        return len(q)
+
+    def start(self, email: str, address: str) -> float | None:
+        now = time.monotonic()
+        pair, addr, mail = f"p:{email}|{address}", f"a:{address}", f"e:{email}"
+        with self._lock:
+            if len(self._tries) > 50_000:  # keep memory bounded under a flood of new keys
+                for key in list(self._tries):
+                    window = self.email_window_s if key.startswith("e:") else self.window_s
+                    self._count(key, now, window)
+            if self._count(pair, now, self.window_s) >= self.per_pair:
+                return None
+            if self._count(addr, now, self.window_s) >= self.per_address:
+                return None
+            slow = self._count(mail, now, self.email_window_s) >= self.per_email
+            for key in (pair, addr, mail):
+                self._tries.setdefault(key, deque()).append(now)
+            for key, limit, window in (
+                (pair, self.per_pair, self.window_s),
+                (addr, self.per_address, self.window_s),
+                (mail, self.per_email, self.email_window_s),
+            ):
+                if self._count(key, now, window) == limit:
+                    log.warning(
+                        "login limit reached: %s email=%s ip=%s",
+                        key.split(":", 1)[0],
+                        sha256_hex(email)[:12],
+                        address,
+                    )
+        return random.uniform(*self.slow_s) if slow else 0.0
+
+    def succeeded(self, email: str, address: str) -> None:
+        with self._lock:
+            self._tries.pop(f"p:{email}|{address}", None)
+            q = self._tries.get(f"a:{address}")
+            if q:
+                q.pop()
+
+
 # --------------------------------------------------------------------------- actor
 
 
@@ -145,7 +263,34 @@ class Actor:
 
     @property
     def can_write(self) -> bool:
+        """Full write access ("write" scope). Log-only tokens are False here; see can_log."""
         return self.user is not None and "write" in self.scopes
+
+    @property
+    def can_log(self) -> bool:
+        """May add work (the "log" writes of PLAN D6): a "write" or a "log" token."""
+        return self.user is not None and bool({"write", "log"} & self.scopes)
+
+    @property
+    def log_only(self) -> bool:
+        """A token with the "log" scope and without "write"."""
+        return "log" in self.scopes and "write" not in self.scopes
+
+    @property
+    def project_ids(self) -> list[str] | None:
+        """The projects this token is limited to (None = every project of the user)."""
+        if self.token is None or not self.token.project_ids:
+            return None
+        return list(self.token.project_ids)
+
+    def allows_project(self, project_id: str) -> bool:
+        ids = self.project_ids
+        return ids is None or project_id in ids
+
+    @property
+    def is_paused(self) -> bool:
+        """The agent of this token was paused by its owner (PLAN A10)."""
+        return self.agent is not None and getattr(self.agent, "paused_at", None) is not None
 
     def creator_fields(self) -> dict[str, str | None]:
         """Use as Model(..., **actor.creator_fields())."""
@@ -182,21 +327,37 @@ def create_session(db: Session, user: User) -> str:
     return raw
 
 
+def session_cookie_name() -> str:
+    """`__Host-cairn_session` when cookies are Secure (https), else `cairn_session`."""
+    return SECURE_SESSION_COOKIE if get_settings().secure_cookies else SESSION_COOKIE
+
+
+def session_cookie_value(request: Request) -> str | None:
+    """The raw session token of the request (either cookie name), or None."""
+    for name in SESSION_COOKIES:
+        value = request.cookies.get(name)
+        if value:
+            return value
+    return None
+
+
 def set_session_cookie(response: Response, raw: str) -> None:
     settings = get_settings()
+    secure = settings.secure_cookies
     response.set_cookie(
-        SESSION_COOKIE,
+        SECURE_SESSION_COOKIE if secure else SESSION_COOKIE,
         raw,
         max_age=settings.session_days * 86400,
         httponly=True,
         samesite="lax",
-        secure=settings.secure_cookies,
+        secure=secure,
         path="/",
     )
 
 
 def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(SECURE_SESSION_COOKIE, path="/", secure=True, httponly=True)
 
 
 def delete_session(db: Session, raw: str) -> None:
@@ -205,14 +366,83 @@ def delete_session(db: Session, raw: str) -> None:
         db.delete(row)
 
 
-def user_for_session(db: Session, raw: str) -> User | None:
+def _aware(ts: datetime | None) -> datetime | None:
+    if ts is None:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def session_row(db: Session, raw: str) -> UserSession | None:
+    """The live session of a raw cookie value (not expired), else None."""
     row = db.scalar(select(UserSession).where(UserSession.token_hash == sha256_hex(raw)))
-    if row is None or row.expires_at < utcnow():
+    if row is None or _aware(row.expires_at) < utcnow():
+        return None
+    return row
+
+
+def user_for_session(db: Session, raw: str) -> User | None:
+    """The user of a live session. None for an expired session or a disabled user."""
+    row = session_row(db, raw)
+    if row is None or row.user.disabled_at is not None:
         return None
     return row.user
 
 
+# A session is extended (sliding expiry) at most once in this time.
+SESSION_RENEW_AFTER = timedelta(days=1)
+
+
+def session_needs_renewal(row: UserSession) -> bool:
+    days = get_settings().session_days
+    left = _aware(row.expires_at) - utcnow()
+    return left < timedelta(days=days) - SESSION_RENEW_AFTER
+
+
+def renew_session(row: UserSession, *, separate: bool) -> None:
+    """Move the expiry to now + session_days. `separate`: in its own short write transaction
+    (read requests), else on the row (saved when the caller commits)."""
+    new_exp = utcnow() + timedelta(days=get_settings().session_days)
+    if not separate:
+        row.expires_at = new_exp
+        return
+    from sqlalchemy import update
+
+    from cairn.db import SessionLocal, begin_write
+
+    try:
+        with SessionLocal() as s:
+            begin_write(s)
+            s.execute(
+                update(UserSession).where(UserSession.id == row.id).values(expires_at=new_exp)
+            )
+            s.commit()
+    except Exception:  # noqa: BLE001 - a missed renewal is harmless
+        return
+
+
+def purge_expired_sessions(db: Session) -> int:
+    """Delete expired sessions (and sessions of disabled users). Returns how many."""
+    from sqlalchemy import delete
+
+    disabled = select(User.id).where(User.disabled_at.is_not(None))
+    res = db.execute(
+        delete(UserSession).where(
+            (UserSession.expires_at < utcnow()) | UserSession.user_id.in_(disabled)
+        )
+    )
+    return int(res.rowcount or 0)
+
+
 # --------------------------------------------------------------------------- API tokens
+
+
+def normalize_token_scopes(scopes: list[str] | tuple[str, ...] | set[str]) -> list[str]:
+    """Clean scopes: always "read"; "write" includes "log", so it is not stored twice."""
+    clean = {s for s in scopes if s in ("read", "write", "log")}
+    if "write" in clean:
+        clean.discard("log")
+    clean.add("read")
+    return sorted(clean)
 
 
 def create_api_token(
@@ -221,19 +451,25 @@ def create_api_token(
     name: str,
     scopes: list[str] | tuple[str, ...] = ("read", "write"),
     agent: Agent | None = None,
+    *,
+    project_ids: list[str] | None = None,
+    expires_at: datetime | None = None,
 ) -> tuple[ApiToken, str]:
-    """Create an API token. Returns (row, raw_token). Show raw_token to the user once only."""
+    """Create an API token. Returns (row, raw_token). Show raw_token to the user once only.
+
+    project_ids: limit the token to these projects (None or [] = all projects of the user).
+    expires_at: the token stops working then (None = never).
+    """
     raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    scopes = sorted({s for s in scopes if s in ("read", "write")} or {"read"})
-    if "write" in scopes and "read" not in scopes:
-        scopes = ["read", "write"]
     row = ApiToken(
         user_id=user.id,
         agent_id=agent.id if agent else None,
         name=name,
         token_hash=sha256_hex(raw),
         prefix=raw[:12],
-        scopes=scopes,
+        scopes=normalize_token_scopes(scopes),
+        project_ids=list(project_ids) if project_ids else None,
+        expires_at=expires_at,
     )
     db.add(row)
     db.flush()
@@ -251,7 +487,7 @@ def actor_for_token(db: Session, raw: str, *, touch: str | None = "session") -> 
     if not raw.startswith(TOKEN_PREFIX):
         return None
     tok = db.scalar(select(ApiToken).where(ApiToken.token_hash == sha256_hex(raw)))
-    if tok is None or tok.revoked_at is not None:
+    if tok is None or not token_usable(tok):
         return None
     if touch == "session":
         now = utcnow()
@@ -262,6 +498,16 @@ def actor_for_token(db: Session, raw: str, *, touch: str | None = "session") -> 
     return Actor(
         user=tok.user, agent=tok.agent, scopes=frozenset(tok.scopes or ["read"]), token=tok
     )
+
+
+def token_usable(tok: ApiToken) -> bool:
+    """Not revoked, not expired, and its user is not disabled."""
+    if tok.revoked_at is not None:
+        return False
+    exp = _aware(tok.expires_at)
+    if exp is not None and exp <= utcnow():
+        return False
+    return tok.user is not None and tok.user.disabled_at is None
 
 
 def _touch_token(tok: ApiToken) -> None:
@@ -295,22 +541,34 @@ def bearer_from_header(value: str | None) -> str | None:
 # --------------------------------------------------------------------------- dependencies
 
 
+DISABLED_MESSAGE = "This account is turned off. Ask an admin."
+TOKEN_REFUSED_MESSAGE = "Invalid, expired or revoked API token"
+
+
 def current_actor(request: Request, db: Session = Depends(get_db)) -> Actor:
-    """FastAPI dependency. Never fails for anonymous visitors; fails 401 on a bad bearer token."""
+    """FastAPI dependency. Never fails for anonymous visitors; fails 401 on a bad bearer token
+    and on the session of a disabled account.
+
+    Sessions slide: a session used more than a day after its last renewal gets the full
+    `session_days` again (app.py then sends the cookie again)."""
+    read = request.method in ("GET", "HEAD", "OPTIONS")
     raw = bearer_from_header(request.headers.get("authorization"))
     if raw is not None:
         # Write requests already hold the write transaction: touch in it. Reads: separate txn.
-        actor = actor_for_token(
-            db, raw, touch="separate" if request.method in ("GET", "HEAD", "OPTIONS") else "session"
-        )
+        actor = actor_for_token(db, raw, touch="separate" if read else "session")
         if actor is None:
-            raise HTTPException(401, "Invalid or revoked API token")
+            raise HTTPException(401, TOKEN_REFUSED_MESSAGE)
         return actor
-    cookie = request.cookies.get(SESSION_COOKIE)
+    cookie = session_cookie_value(request)
     if cookie:
-        user = user_for_session(db, cookie)
-        if user is not None:
-            return Actor(user=user, agent=None, scopes=FULL_SCOPES)
+        row = session_row(db, cookie)
+        if row is not None:
+            if row.user.disabled_at is not None:
+                raise HTTPException(401, DISABLED_MESSAGE)
+            if session_needs_renewal(row):
+                renew_session(row, separate=read)
+                request.state.renew_session_cookie = cookie
+            return Actor(user=row.user, agent=None, scopes=FULL_SCOPES)
     return Actor(user=None, agent=None, scopes=ANONYMOUS_SCOPES)
 
 
@@ -324,5 +582,11 @@ def require_user(actor: Actor = Depends(current_actor)) -> Actor:
 def require_writer(actor: Actor = Depends(require_user)) -> Actor:
     """Dependency: logged-in actor whose token allows writes."""
     if "write" not in actor.scopes:
+        if "log" in actor.scopes:
+            raise HTTPException(
+                403, "This token can only log work. Ask its owner for a token with full access."
+            )
         raise HTTPException(403, "This token is read-only")
+    if actor.is_paused:
+        raise HTTPException(403, "This agent is paused by its owner.")
     return actor

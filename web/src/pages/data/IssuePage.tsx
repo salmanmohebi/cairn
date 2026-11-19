@@ -3,9 +3,9 @@ import { ArrowRight, Bug, CircleCheck, CircleDot, LifeBuoy, MoreHorizontal, Netw
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { ENTITY_LABELS, useCanWrite, useProject, useProjectSlug, type EntityType, type ImpactItem } from "@/api/core";
+import { STAGES, useCanWrite, useMembers, useProject, useProjectSlug, type ImpactItem, type Stage } from "@/api/core";
 import type { RefInput } from "@/api/data";
-import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueStatus } from "@/api/data";
+import { ISSUE_KIND_LABELS, ISSUE_KINDS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
 import {
   ActorBadge,
   Badge,
@@ -20,15 +20,16 @@ import {
   Menu,
   Modal,
   PageSpinner,
-  SideProp,
   StageBadge,
   StatusBadge,
   Tabs,
   Textarea,
   TimeAgo,
   useTabParam,
-} from "@/components";
+  typeLabel,
+ } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { IssueFormModal } from "./IssueForm";
 import { SeverityBadge } from "./IssuesPage";
 
@@ -78,7 +79,7 @@ function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue;
         <ul className="divide-y divide-line">
           {issue.affects.map((a) => (
             <li key={a.link_id} className="group flex items-center gap-2 px-4 py-2.5 text-sm">
-              <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[a.target.type] ?? a.target.type}</span>
+              <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(a.target.type)}</span>
               <Link to={a.target.url} className="min-w-0 flex-1 truncate font-medium hover:text-accent hover:underline">
                 {a.target.title}
               </Link>
@@ -171,7 +172,7 @@ function MarkFixedModal({ slug, issue, open, onClose, addOnly }: { slug: string;
             {picked.map((p) => (
               <li key={`${p.type}:${p.id}`} className="flex items-center gap-2 px-3 py-2">
                 <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
-                <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[p.type] ?? p.type}</span>
+                <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(p.type)}</span>
                 <span className="min-w-0 flex-1 truncate">{p.title}</span>
                 <button
                   type="button"
@@ -199,7 +200,7 @@ function PathChain({ path, titles }: { path: ImpactItem["path"]; titles: Map<str
         <span key={`${p.type}:${p.id}:${i}`} className="inline-flex items-center gap-1">
           {i > 0 && <ArrowRight size={11} aria-hidden />}
           <span className="max-w-40 truncate rounded bg-subtle px-1.5 py-0.5" title={titles.get(`${p.type}:${p.id}`)}>
-            <span className="uppercase">{ENTITY_LABELS[p.type as EntityType] ?? p.type}</span> {titles.get(`${p.type}:${p.id}`) ?? ""}
+            <span className="uppercase">{typeLabel(p.type)}</span> {titles.get(`${p.type}:${p.id}`) ?? ""}
           </span>
         </span>
       ))}
@@ -244,7 +245,7 @@ function ImpactTab({ slug, issue }: { slug: string; issue: Issue }) {
         <p className="mt-1 flex flex-wrap gap-1.5">
           {counts.map(([t, n]) => (
             <Badge key={t}>
-              {n} {ENTITY_LABELS[t as EntityType] ?? t}
+              {n} {typeLabel(t)}
               {n === 1 ? "" : "s"}
             </Badge>
           ))}
@@ -257,7 +258,7 @@ function ImpactTab({ slug, issue }: { slug: string; issue: Issue }) {
             {group.map((i) => (
               <li key={`${i.type}:${i.id}`} className="rounded-lg border border-line bg-surface p-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[i.type] ?? i.type}</span>
+                  <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(i.type)}</span>
                   <Link to={i.url} className="min-w-0 flex-1 truncate font-medium hover:text-accent hover:underline">
                     {i.title}
                   </Link>
@@ -290,6 +291,7 @@ export default function IssuePage() {
   const [tab, setTab] = useTabParam("details");
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<"" | "fix" | "add">("");
+  const { data: members } = useMembers(slug);
 
   if (isLoading) return <PageSpinner />;
   if (error || !issue)
@@ -301,8 +303,17 @@ export default function IssuePage() {
     );
 
   const isOwner = project?.my_role === "owner" && canWrite;
+  const assigneeOpts = (members ?? []).map((m) => ({ value: m.user.id, label: m.user.name }));
+  // keep a former member visible as the current assignee
+  if (issue.assignee && !assigneeOpts.some((o) => o.value === issue.assignee!.id)) assigneeOpts.push({ value: issue.assignee.id, label: issue.assignee.name });
   const closed = !["open", "confirmed"].includes(issue.status);
+  // one main button in the header (B5); the other status changes go into "…"
+  const steps = transitions(issue.status);
+  const main = steps.find((t) => t.variant === "primary") ?? steps[0];
   const moreItems = [
+    ...steps
+      .filter((t) => t !== main)
+      .map((t) => ({ label: t.label, icon: t.icon, onClick: () => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to })) })),
     ...(issue.status !== "wontfix" ? [{ label: "Won't fix", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "wontfix" }) }] : []),
     ...(issue.status !== "closed" ? [{ label: "Close", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "closed" }) }] : []),
     ...(isOwner
@@ -348,17 +359,16 @@ export default function IssuePage() {
       actions={
         canWrite && (
           <>
-            {transitions(issue.status).map((t) => (
+            {main && (
               <Button
-                key={t.to}
-                variant={t.variant ?? "secondary"}
-                icon={t.icon}
-                loading={update.isPending && update.variables?.status === t.to}
-                onClick={() => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to }))}
+                variant="primary"
+                icon={main.icon}
+                loading={update.isPending && update.variables?.status === main.to}
+                onClick={() => (main.to === "fixed" ? setFixing("fix") : update.mutate({ status: main.to }))}
               >
-                {t.label}
+                {main.label}
               </Button>
-            ))}
+            )}
             <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Edit
             </Button>
@@ -375,20 +385,39 @@ export default function IssuePage() {
         )
       }
       side={
-        <section>
-          <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Details</h3>
-          <SideProp label="Status">{ISSUE_STATUS_LABELS[issue.status]}</SideProp>
-          <SideProp label="Severity">
-            <SeverityBadge severity={issue.severity} />
-          </SideProp>
-          <SideProp label="Kind">{ISSUE_KIND_LABELS[issue.kind]}</SideProp>
-          <SideProp label="Stage">{issue.stage ? <StageBadge stage={issue.stage} /> : <span className="text-muted">—</span>}</SideProp>
-          <SideProp label="Assignee">{issue.assignee ? issue.assignee.name : <span className="text-muted">nobody</span>}</SideProp>
-          <SideProp label="Updated">
-            <TimeAgo date={issue.updated_at} />
-          </SideProp>
+        <>
+          <PropertiesPanel
+            title="Issue properties"
+            canEdit={canWrite}
+            saving={update.isPending}
+            rows={[
+              {
+                label: "Status",
+                value: <StatusBadge status={issue.status} />,
+                edit: {
+                  type: "select",
+                  value: issue.status,
+                  options: ISSUE_STATUSES.map((st) => ({ value: st, label: ISSUE_STATUS_LABELS[st] })),
+                  onChange: (v) => (v === "fixed" ? setFixing("fix") : update.mutate({ status: v as IssueStatus })),
+                },
+              },
+              { label: "Severity", value: <SeverityBadge severity={issue.severity} />, edit: { type: "select", value: issue.severity, options: SEVERITIES.map((sv) => ({ value: sv, label: sv })), onChange: (v) => update.mutate({ severity: v as Severity }) } },
+              { label: "Kind", edit: { type: "select", value: issue.kind, options: ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] })), onChange: (v) => update.mutate({ kind: v as IssueKind }) }, value: ISSUE_KIND_LABELS[issue.kind] },
+              {
+                label: "Stage",
+                value: issue.stage ? <StageBadge stage={issue.stage} /> : <span className="text-muted">No stage</span>,
+                edit: { type: "select", value: issue.stage ?? "", options: STAGES.map((st) => ({ value: st, label: st })), placeholder: "No stage", onChange: (v) => update.mutate({ stage: (v || null) as Stage | null }) },
+              },
+              {
+                label: "Assignee",
+                value: issue.assignee ? issue.assignee.name : <span className="text-muted">Nobody</span>,
+                edit: { type: "select", value: issue.assignee_user_id ?? "", options: assigneeOpts, placeholder: "Nobody", onChange: (v) => update.mutate({ assignee_user_id: v || null }) },
+              },
+              { label: "Updated", value: <TimeAgo date={issue.updated_at} /> },
+            ]}
+          />
           {(update.error || del.error) && <ErrorBox error={update.error ?? del.error} className="mt-2" />}
-        </section>
+        </>
       }
     >
       <Tabs
@@ -450,7 +479,7 @@ export default function IssuePage() {
                 {issue.fixed_by.map((f) => (
                   <li key={`${f.type}:${f.id}`} className="flex items-center gap-2 px-4 py-2.5 text-sm">
                     <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
-                    <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[f.type] ?? f.type}</span>
+                    <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(f.type)}</span>
                     <Link to={f.url} className="min-w-0 flex-1 truncate font-medium hover:text-accent hover:underline">
                       {f.title}
                     </Link>

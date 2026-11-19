@@ -8,19 +8,19 @@ A chapter file looks like this (front matter first, the summary is the body):
     stage: eval
     start: 2026-10-01
     end: 2026-10-20
-    created: 2026-10-01T09:30:00Z
-    created_by: lena
     number: 3
     position: 3
+    created: 2026-10-01
+    by: lena
     id: 01JC...
-    cairn_type: chapter
     ---
     We test the model on all regions. The first results look good.
 
 Items join a chapter with a `part_of` link that lives in the item's own file (module S writes
 links in the source file as `part_of: ["[[03-global-evaluation]]"]`).
 
-People are written by handle (`lena`), agents as `claude-code (for lena)`; never user ids.
+People are written by handle (`by: lena`, plus `via: claude-code` for an agent); never user ids.
+The engine (module S) writes and reads `created`, `by` / `via` and the relations.
 Registered at import time; registry.load_serializers() imports this module.
 """
 
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime
 from typing import Any, get_args
 
 from sqlalchemy.orm import Session
@@ -36,7 +36,6 @@ from sqlalchemy.orm import Session
 from cairn.enums import STAGES, ChapterStatus
 from cairn.models.story import Chapter
 from cairn.vault import context as vctx
-from cairn.vault.fmt import trunc_seconds
 from cairn.vault.registry import register_serializer
 
 CHAPTER_STATUSES: tuple[str, ...] = get_args(ChapterStatus)
@@ -107,15 +106,9 @@ def chapter_to_file(db: Session, c: Chapter) -> tuple[dict[str, Any], str]:
         fm["start"] = c.start_date
     if c.end_date:
         fm["end"] = c.end_date
-    if c.created_at is not None:
-        fm["created"] = trunc_seconds(c.created_at)  # exact (round-trip, SPEC-V2 S.3)
-    who = person_label(db, c.project_id, c.created_by_user_id, c.created_by_agent_id)
-    if who:
-        fm["created_by"] = who
     fm["number"] = int(c.number)
     fm["position"] = _number(c.position if c.position is not None else c.number)
-    fm["id"] = c.id
-    fm["cairn_type"] = "chapter"
+    fm["id"] = c.id  # the engine adds created (a date), by / via and the relations before it
     body = c.summary or ""
     return fm, body if not body or body.endswith("\n") else body + "\n"
 
@@ -168,19 +161,6 @@ def chapter_from_file(db: Session, project: Any, fm: dict[str, Any], body: str) 
             out["position"] = float(fm["position"])
         except (TypeError, ValueError):
             raise ValueError(f"position {fm['position']!r} is not a number.") from None
-    exact = fm.get("created")
-    created = None if isinstance(exact, datetime) else _as_date(exact, "created")
-    if isinstance(exact, datetime):
-        existing = db.get(Chapter, out["id"]) if out.get("id") else None
-        same = existing is not None and trunc_seconds(existing.created_at) == trunc_seconds(exact)
-        out["created_at"] = existing.created_at if same else trunc_seconds(exact)
-    elif created is not None:
-        existing = db.get(Chapter, out["id"]) if out.get("id") else None
-        if existing is not None and existing.created_at.date() == created:
-            out["created_at"] = existing.created_at  # keep the exact time from the database
-        else:
-            out["created_at"] = datetime.combine(created, time(0, 0), tzinfo=UTC)
-    out.update(parse_person(db, project.id, fm.get("created_by")))
     return out
 
 
@@ -201,12 +181,9 @@ register_serializer(
             "stage",
             "start",
             "end",
-            "created",
-            "created_by",
             "number",
             "position",
             "id",
-            "cairn_type",
         },
     },
 )

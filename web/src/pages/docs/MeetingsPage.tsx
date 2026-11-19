@@ -93,9 +93,9 @@ export default function MeetingsPage() {
               <li key={m.id}>
                 <Link to={`/p/${slug}/meetings/${m.id}`} className="group flex items-center gap-3 px-3 py-3 hover:bg-subtle/60 sm:gap-4 sm:px-4">
                   <div className="flex w-12 shrink-0 flex-col items-center rounded-md border border-line bg-bg py-1 leading-tight">
-                    <span className="text-[10px] font-medium text-muted uppercase">{p.month}</span>
+                    <span className="text-meta font-medium text-muted uppercase">{p.month}</span>
                     <span className="text-lg font-semibold text-fg">{p.day}</span>
-                    {p.year !== thisYear && <span className="text-[10px] text-muted">{p.year}</span>}
+                    {p.year !== thisYear && <span className="text-meta text-muted">{p.year}</span>}
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-fg group-hover:text-accent">{m.title || `Meeting on ${p.weekday} ${p.day} ${p.month}`}</p>

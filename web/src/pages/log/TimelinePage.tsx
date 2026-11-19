@@ -7,6 +7,7 @@ import { errorMessage } from "@/api/client";
 import { ENTITY_LABELS, STAGES, useCanWrite, useMembers, useProjectSlug, type ActorRef, type EntityType, type Stage } from "@/api/core";
 import { fetchTimeline, useLifecycle, useTimeline, type Lifecycle, type TimelineDay, type TimelineItem } from "@/api/log";
 import { ActorBadge, Avatar, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, actorName, formatDate } from "@/components";
+import { groupReactions, isReactionKind } from "./reactionGroups";
 import { FilterSelect, LogStepModal, formatDuration } from "./shared";
 
 // ---------------------------------------------------------------- filters
@@ -121,7 +122,23 @@ function mergeDays(pages: TimelineDay[][]): TimelineDay[] {
   return out;
 }
 
-function TimelineList({ slug, query }: { slug: string; query: Record<string, string> }) {
+/** Reactions hidden, or shown grouped per item ("Tom and 2 others reacted to …"). */
+function visibleItems(items: TimelineItem[], includeReactions: boolean): TimelineItem[] {
+  if (!includeReactions) return items.filter((it) => !isReactionKind(it.kind));
+  return groupReactions(
+    items,
+    (it) => ({
+      kind: it.kind,
+      actor: it.actor,
+      summary: it.summary,
+      entityKey: `${it.event?.entity_type ?? ""}:${it.event?.entity_id ?? ""}`,
+      entityTitle: it.entity?.title ?? "",
+    }),
+    (it, summary) => ({ ...it, summary }),
+  );
+}
+
+function TimelineList({ slug, query, includeReactions }: { slug: string; query: Record<string, string>; includeReactions: boolean }) {
   const { data, isLoading, error, isFetching } = useTimeline(slug, query);
   const [older, setOlder] = useState<TimelineDay[][]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -134,7 +151,13 @@ function TimelineList({ slug, query }: { slug: string; query: Record<string, str
     setMoreError(null);
   }, [key]);
   const next = older.length ? cursor : (data?.next_before ?? null);
-  const days = useMemo(() => mergeDays([data?.days ?? [], ...older]), [data, older]);
+  const days = useMemo(
+    () =>
+      mergeDays([data?.days ?? [], ...older])
+        .map((d) => ({ ...d, items: visibleItems(d.items, includeReactions) }))
+        .filter((d) => d.items.length > 0),
+    [data, older, includeReactions],
+  );
 
   const loadMore = async () => {
     if (!next) return;
@@ -314,7 +337,7 @@ function Swimlanes({ slug, onPick }: { slug: string; onPick: (stage: Stage, sinc
                           disabled={!c}
                           onClick={() => onPick(l.stage, data.buckets[i], bucketEnd(data.buckets[i], data.bucket))}
                           title={`${l.stage}, ${bucketLabel(data.buckets[i], data.bucket)}: ${c} item${c === 1 ? "" : "s"}`}
-                          className={clsx("block h-7 w-full min-w-8 rounded text-[10px] tabular-nums", c ? "cursor-pointer text-fg hover:ring-2 hover:ring-accent" : "bg-subtle/60 text-transparent")}
+                          className={clsx("block h-7 w-full min-w-8 rounded text-meta tabular-nums", c ? "cursor-pointer text-fg hover:ring-2 hover:ring-accent" : "bg-subtle/60 text-transparent")}
                           style={c ? { background: `color-mix(in oklab, var(--c-accent) ${pct}%, transparent)` } : undefined}
                         >
                           {c || ""}
@@ -348,6 +371,8 @@ export default function TimelinePage() {
   const since = get("since");
   const until = get("until");
   const q = get("q");
+  // reactions are noise in a log: off unless asked for (PLAN B1)
+  const includeReactions = get("reactions") === "1";
   // "What did not work": only failed or abandoned step cards (GET /timeline?step_status=).
   const notWorked = get("steps") === "failed";
   const query = {
@@ -425,6 +450,10 @@ export default function TimelinePage() {
               aria-label="Search the timeline"
               className="h-9 min-w-32 flex-1 rounded-md border border-line bg-surface px-3 text-sm text-fg outline-none placeholder:text-muted focus:border-accent"
             />
+            <label className="inline-flex h-9 items-center gap-1.5 text-xs text-muted">
+              <input type="checkbox" checked={includeReactions} onChange={(e) => set({ reactions: e.target.checked ? "1" : "" })} className="accent-[var(--c-accent)]" />
+              Include reactions
+            </label>
           </div>
           {anyFilter && (
             <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -452,7 +481,7 @@ export default function TimelinePage() {
               </button>
             </div>
           )}
-          <TimelineList slug={slug} query={query} />
+          <TimelineList slug={slug} query={query} includeReactions={includeReactions} />
         </>
       )}
       <LogStepModal projectSlug={slug} open={logging} onClose={() => setLogging(false)} defaults={{ stage: (stage || undefined) as Stage | undefined }} />

@@ -75,7 +75,7 @@ def test_rebuild_into_a_new_database_keeps_people_and_history(lab, settings, tmp
     )
     flush_commits()
     before = _files(lab["dir"])
-    events_before = (lab["dir"] / engine.EVENTS_FILE).read_text("utf-8").splitlines()
+    events_before = _event_lines(lab["dir"])
     assert "tom" in before[next(p for p in before if p.startswith("ideas/"))].decode()
     lab["db"].close()
     # the database is lost: a new, empty one
@@ -101,27 +101,38 @@ def test_rebuild_into_a_new_database_keeps_people_and_history(lab, settings, tmp
 
         record_event(db, p.id, None, "project.note", "project", p.id, "A new event")
         db.commit()
-    after = (lab["dir"] / engine.EVENTS_FILE).read_text("utf-8").splitlines()
+    after = _event_lines(lab["dir"])
     assert after[: len(events_before)] == events_before
     assert len(after) == len(events_before) + 1
+
+
+def _event_lines(pdir) -> list[str]:  # noqa: ANN001
+    out: list[str] = []
+    for f in engine.event_files(pdir):
+        out += f.read_text("utf-8").splitlines()
+    return out
 
 
 def test_event_log_repair_never_rewrites_old_lines(lab) -> None:  # noqa: ANN001
     db, lena = lab["db"], lab["lena"]
     lena.post("/api/projects/lab/ideas", json={"title": "One"})
     lena.post("/api/projects/lab/ideas", json={"title": "Two"})
-    path = lab["dir"] / engine.EVENTS_FILE
-    old = path.read_text("utf-8").splitlines()
+    old = _event_lines(lab["dir"])
+    path = engine.event_files(lab["dir"])[-1]
     # the database made the hash chain again (a rebuild without the people)
     for ev in db.scalars(select(Event).where(Event.project_id == lab["p"].id)):
         ev.hash = "0" * 64
         ev.actor_user_id = None
     db.commit()
-    # and a line of a rolled-back write is at the end of the file
+    # and a line of a write that rolled back is at the end of the file (the files are written
+    # just before the database commits; the commit failed)
     with path.open("a") as f:
-        f.write(json.dumps({"id": "01ROLLEDBACK00000000000000", "seq": 999, "hash": "x"}) + "\n")
+        f.write(json.dumps({"id": "01ROLLEDBACK00000000000000", "ts": "x"}) + "\n")
+    (lab["dir"] / engine.EVENTS_STATE).write_text(
+        json.dumps({"seq": 999, "id": "01ROLLEDBACK00000000000000"})
+    )
     lena.post("/api/projects/lab/ideas", json={"title": "Three"})
-    now = path.read_text("utf-8").splitlines()
+    now = _event_lines(lab["dir"])
     assert now[: len(old)] == old  # history is never written again
     assert "01ROLLEDBACK" not in "".join(now[len(old) :])
     assert "Three" in now[-1] or any("Three" in line for line in now[len(old) :])
@@ -305,7 +316,7 @@ def test_cairn_waits_30_seconds_after_a_hand_save(lab, quiet) -> None:  # noqa: 
     text = f.read_text()
     fm, body = parse_file(text)
     assert fm["id"] == idea.id and fm["number"] == row.number
-    assert "tom" in str(fm.get("votes")) and "now done" in body
+    assert fm.get("upvotes") == ["tom"] and "now done" in body
 
 
 def test_canvas_keeps_obsidian_node_ids_and_dot_votes(lab, quiet) -> None:  # noqa: ANN001

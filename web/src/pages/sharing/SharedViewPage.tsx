@@ -3,7 +3,7 @@ import { ChevronLeft, FileText, KeyRound, Link2Off, MessageSquare, Play, Send } 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { ENTITY_LABELS } from "@/api/core";
+import { typeLabel as sharedTypeLabel } from "@/components/EntityLink";
 import {
   SECTION_LABELS,
   getShareKey,
@@ -126,9 +126,8 @@ function Header({ view }: { view: ShareView }) {
 }
 
 function typeLabel(type: string): string {
-  const labels = ENTITY_LABELS as Record<string, string>;
   if (type === "project") return "Start here";
-  return labels[type] ?? type;
+  return sharedTypeLabel(type);
 }
 
 function ItemList({ token, items, current, large }: { token: string; items: ShareItemRef[]; current: { type: string; id: string } | null; large?: boolean }) {

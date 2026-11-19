@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { DATASET_ROLES, DATASET_STATUSES, useCreateDataset, useUpdateDataset, type Dataset, type DatasetRole, type DatasetStatus } from "@/api/data";
-import { Button, ErrorBox, Input, Modal, Select, Textarea } from "@/components";
+import { ErrorBox, Input, Modal, Select, Textarea } from "@/components";
+import { FormFooter, isSubmitShortcut, MoreDetails } from "./MoreDetails";
 
 export const ROLE_HINT: Record<DatasetRole, string> = {
   input: "Input: data the work starts from",
@@ -67,16 +68,7 @@ export function DatasetFormModal({ open, onClose, projectSlug, dataset }: { open
       onClose={onClose}
       size="lg"
       title={dataset ? "Edit dataset" : "Add a dataset"}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} loading={busy} disabled={!name.trim()}>
-            {dataset ? "Save" : "Add dataset"}
-          </Button>
-        </>
-      }
+      footer={<FormFooter onCancel={onClose} onSubmit={submit} submitLabel={dataset ? "Save" : "Add dataset"} loading={busy} disabled={!name.trim()} />}
     >
       <form
         className="space-y-4"
@@ -84,21 +76,25 @@ export function DatasetFormModal({ open, onClose, projectSlug, dataset }: { open
           e.preventDefault();
           submit();
         }}
+        onKeyDown={(e) => {
+          if (isSubmitShortcut(e)) {
+            e.preventDefault();
+            submit();
+          }
+        }}
       >
-        <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
-          <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Snow cover maps (daily)" />
-          <Input label="Short name" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, "-"))} placeholder="made from the name" hint="Used in links like [[dataset:short-name]]." className="font-mono" />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="Role" value={role} onChange={(e) => setRole(e.target.value as DatasetRole)} options={DATASET_ROLES.map((r) => ({ value: r, label: r }))} hint={ROLE_HINT[role]} />
-          <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as DatasetStatus)} options={[...DATASET_STATUSES]} hint={status === "deprecated" ? "People will be told not to use it." : undefined} />
-        </div>
-        <Input label="Source" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://… where the data comes from" />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input label="License" value={license} onChange={(e) => setLicense(e.target.value)} placeholder="e.g. CC-BY-4.0" />
-          <Input label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="e.g. v2.1 or 2024-03" />
-        </div>
+        <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Snow cover maps (daily)" />
+        <Select label="Role" value={role} onChange={(e) => setRole(e.target.value as DatasetRole)} options={DATASET_ROLES.map((r) => ({ value: r, label: r }))} hint={ROLE_HINT[role]} wrapperClassName="sm:max-w-xs" />
         <Textarea label="Description" rows={5} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it is and how it is used here. Markdown works." />
+        <Input label="Source" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://… where the data comes from" />
+        <MoreDetails defaultOpen={!!dataset && status !== "active"} count={[!!slug.trim() && !dataset, status !== "active", !!license.trim(), !!version.trim()].filter(Boolean).length}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input label="Short name" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, "-"))} placeholder="made from the name" hint="Used in links to this dataset." className="font-mono" />
+            <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as DatasetStatus)} options={[...DATASET_STATUSES]} hint={status === "deprecated" ? "People will be told not to use it." : undefined} />
+            <Input label="License" value={license} onChange={(e) => setLicense(e.target.value)} placeholder="e.g. CC-BY-4.0" />
+            <Input label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="e.g. v2.1 or 2024-03" />
+          </div>
+        </MoreDetails>
         {error && <ErrorBox error={error} />}
         <button type="submit" className="hidden" />
       </form>

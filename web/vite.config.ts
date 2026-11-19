@@ -8,7 +8,11 @@ const backend = "http://127.0.0.1:8810";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+    alias: [
+      { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+      // decks use KaTeX; Marp's MathJax import is replaced by an empty module (about 1.8 MB less)
+      { find: /^mathjax-full\/.*$/, replacement: fileURLToPath(new URL("./src/stubs/mathjax-stub.cjs", import.meta.url)) },
+    ],
   },
   server: {
     port: 5181,

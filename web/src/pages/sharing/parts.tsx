@@ -2,10 +2,11 @@
  * Small shared pieces of the sharing pages (module L): copy field, scope picker, status badges,
  * and the "make a share link" form used by the Share button and the Members & sharing page.
  */
+import { typeLabel } from "@/components/EntityLink";
 import clsx from "clsx";
 import { Check, Copy, KeyRound, Link2, MessageSquare, X } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ENTITY_LABELS, useEntity, type EntityType, type Role } from "@/api/core";
+import { useEntity, type Role } from "@/api/core";
 import {
   COMMENT_SCOPE,
   ROLE_INFO,
@@ -69,7 +70,7 @@ export function RefChips({ slug, refs, titles, onRemove }: { slug: string; refs:
         const id = ref.slice(i + 1);
         return (
           <li key={ref} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-subtle py-0.5 pr-1 pl-2 text-xs">
-            <span className="text-muted">{ENTITY_LABELS[type as EntityType] ?? type}:</span>
+            <span className="text-muted">{typeLabel(type)}:</span>
             <RefTitle slug={slug} type={type} id={id} known={titles?.[ref]} />
             {onRemove && (
               <button type="button" onClick={() => onRemove(ref)} className="rounded-full p-0.5 text-muted hover:bg-surface hover:text-fg" aria-label={`Remove ${titles?.[ref] ?? ref}`}>

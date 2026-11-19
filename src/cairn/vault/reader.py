@@ -5,8 +5,8 @@
   system actor; never writes the file back (ids of hand-made files are written later, when
   Cairn next writes that file). A bad file goes to Vault health (`vault_problems`).
 - `rebuild_project(db, project_dir)`: parse every file and make the project-content tables and
-  the search index match the folder. Events come from `.cairn/events.jsonl` (the hash chain is
-  checked; breaks are reported, never rewritten). Instance tables are not touched.
+  the search index match the folder. Events come from `.cairn/events/YYYY-MM.jsonl` (each event
+  once, in time order; the database makes the hash chain again). Instance tables are not touched.
 - `export_project(db, project)`: write every file from the DB (idempotent).
 - `export_missing()`: export each project that has no folder yet (app startup).
 """
@@ -29,10 +29,14 @@ from cairn.vault import context as vctx
 from cairn.vault import engine, gitops, registry
 from cairn.vault.fmt import (
     VaultParseError,
+    is_date_only,
+    local_date,
+    parse_date,
     parse_datetime,
     parse_file,
     sha256_bytes,
     split_front_matter,
+    trunc_seconds,
 )
 
 log = logging.getLogger(__name__)
@@ -48,18 +52,33 @@ _SYSTEM_FILES = {engine.README, engine.GITIGNORE, "project.md"}
 # folders; share links live only in the database now (SPEC-V2 S.5.10: permissions never come
 # from files), so an old `shares/` folder is left alone and ignored.
 RESERVED_DIRS = frozenset({"shares"})
+# Folders deeper down that Cairn no longer reads (SPEC-V2 S.5.11: radar suggestions are not
+# files). `cairn vault migrate-format` removes them.
+RESERVED_SUBDIRS = ("literature/suggestions/",)
+
+
+MAX_MD_BYTES = 5 * 1024 * 1024  # A11: a Markdown file larger than this is not read
+MAX_IMPORT_FILES = 50_000  # A11: an imported folder with more files is refused
 
 
 def walk(pdir: Path) -> list[str]:
     """All files of a project folder (POSIX paths), without ignored folders and temp files
     (the same rule as `ignored`, used by the watcher: editor lock files like `.#x.md` are not
-    items). Cairn's own `.gitignore` is kept."""
+    items). Cairn's own `.gitignore` is kept. Symbolic links are skipped (A11)."""
     out: list[str] = []
     for root, dirs, files in os.walk(pdir):
-        dirs[:] = sorted(d for d in dirs if d not in engine.IGNORED_DIRS and not d.startswith("."))
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in engine.IGNORED_DIRS
+            and not d.startswith(".")
+            and not (Path(root) / d).is_symlink()
+        )
         rel_root = Path(root).relative_to(pdir)
         for f in sorted(files):
             if f.startswith(".cairn-") or f == ".DS_Store":
+                continue
+            if (Path(root) / f).is_symlink():
                 continue
             rel = (rel_root / f).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
@@ -77,19 +96,20 @@ def ignored(path: str) -> bool:
         or parts[-1].startswith("~")
         or parts[-1].endswith(("~", ".swp", ".swx", ".tmp"))
         or (len(parts) > 1 and parts[0] in RESERVED_DIRS)
+        or path.startswith(RESERVED_SUBDIRS)
     )
 
 
 def kind_of(path: str) -> tuple[str, Any]:
     """("project" | "radar" | "comments" | "canvas" | "entity" | "attachment" | "readme" |
     "free" | "other", serializer or None)."""
-    from cairn.vault.serializers_v1 import RADAR_PATH
+    from cairn.vault.serializers_v1 import OLD_RADAR_PATH, RADAR_PATH
 
     if path == "project.md":
         return "project", None
     if path == engine.README:
         return "readme", None
-    if path == RADAR_PATH:
+    if path in (RADAR_PATH, OLD_RADAR_PATH):
         return "radar", None
     if path.startswith("comments/"):
         return ("comments", None) if path.endswith(".md") else ("other", None)
@@ -229,11 +249,13 @@ def _desired_links(
 ) -> set[tuple[str, str, str, str]]:
     """{(rel, dst_type, dst_id, note)} from {rel: [wikilinks]}."""
     from cairn.enums import RELS
+    from cairn.vault.serializers_v1 import FILE_RELS
 
     out: set[tuple[str, str, str, str]] = set()
     if not isinstance(raw, dict):
         return out
     for rel, items in raw.items():
+        rel = FILE_RELS.get(rel, rel)  # `related:` in files is the rel "relates"
         if rel not in RELS:
             continue
         if not isinstance(items, list):
@@ -329,6 +351,9 @@ def sync_reactions(
             )
 
 
+ATT_PATHS = "cairn_vault_att_paths"  # db.info: {attachment file: attachment id} (rebuild)
+
+
 def sync_attachments(
     db: Session, project: Any, owner: tuple[str, str], raw: Any, pdir: Path, problems: list
 ) -> set[str]:
@@ -345,6 +370,9 @@ def sync_attachments(
             continue
         aid = str(e["id"])
         seen.add(aid)
+        if isinstance(e.get("file"), str) and e["file"].startswith("attachments/"):
+            # the file name stays what it is (a rebuild keeps it, SPEC-V2 S.5.8)
+            db.info.setdefault(ATT_PATHS, {}).setdefault(e["file"], aid)
         target = owner
         if e.get("on"):
             t, _, i = str(e["on"]).partition(":")
@@ -369,7 +397,7 @@ def sync_attachments(
             dest.parent.mkdir(parents=True, exist_ok=True)
             if not dest.exists():
                 dest.write_bytes(data)
-            uid, agent = vctx.parse_person(db, project.id, e.get("by"))
+            uid, agent = vctx.parse_by_via(db, project.id, e.get("by"), e.get("via"))
             row = Attachment(
                 id=aid,
                 project_id=project.id,
@@ -405,6 +433,49 @@ def sync_attachments(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(src.read_bytes())
     return seen
+
+
+_BAD: Any = object()
+CREATED_HINTS = "cairn_vault_created_hints"  # db.info: {(type, id): first event time} (rebuild)
+
+
+def created_value(db: Session, etype: str, row: Any, eid: str | None, raw: Any) -> Any:
+    """The created_at for a `created:` value. Files hold a date (SPEC-V2 S.5.2): when the item
+    has that date already, its exact time stays; in a rebuild the time of the item's first
+    event is taken when it falls on that date. Returns None (keep), a datetime, or _BAD."""
+    try:
+        dt = parse_datetime(raw)
+    except ValueError:
+        return _BAD
+    if dt is None or not is_date_only(raw):
+        return dt
+    try:
+        day = parse_date(raw)
+    except ValueError:
+        return _BAD
+    if row is not None and getattr(row, "created_at", None) is not None:
+        if local_date(row.created_at) == day:
+            return None  # same day: keep the exact time from the database
+    hint = (db.info.get(CREATED_HINTS) or {}).get((etype, eid or getattr(row, "id", None)))
+    if hint is not None and local_date(hint) == day:
+        return trunc_seconds(hint)
+    return dt
+
+
+def reactions_of(fm: dict[str, Any]) -> dict[str, Any]:
+    """{kind: [people]} from `reactions_like: [lena]` lists (and the older `reactions:` map)."""
+    out: dict[str, Any] = {}
+    old = fm.get("reactions")
+    if isinstance(old, dict):
+        for kind, people in old.items():
+            out[str(kind)] = list(people) if isinstance(people, list) else [people]
+    for key, people in fm.items():
+        if key.startswith("reactions_") and len(key) > len("reactions_"):
+            kind = key[len("reactions_") :]
+            items = people if isinstance(people, list) else ([] if people is None else [people])
+            out.setdefault(kind, [])
+            out[kind] = list(dict.fromkeys([*out[kind], *items]))
+    return out
 
 
 def apply_entity(
@@ -465,16 +536,16 @@ def apply_entity(
             row.id = fid
     # standard keys
     if "created_at" not in values and "created" in fm and hasattr(row, "created_at"):
-        try:
-            dt = parse_datetime(fm.get("created"))
-        except ValueError:
+        dt = created_value(db, ser.entity_type, row if not created else None, fid, fm["created"])
+        if dt is _BAD:
             problems.append(("created", f"created '{fm.get('created')}' is not a date"))
-            dt = None
-        if dt is not None:
+        elif dt is not None:
             values["created_at"] = dt
     if hasattr(row, "created_by_user_id") and "created_by_user_id" not in values:
-        if "created_by" in fm:
-            uid, aid = vctx.parse_person(db, project.id, fm.get("created_by"))
+        if "by" in fm or "created_by" in fm:
+            uid, aid = vctx.parse_by_via(
+                db, project.id, fm.get("by", fm.get("created_by")), fm.get("via")
+            )
             values["created_by_user_id"] = uid
             values["created_by_agent_id"] = aid
         elif created:
@@ -523,12 +594,13 @@ def apply_entity(
         ser.options["apply"](db, project, row, payload)
     # links, reactions, attachments of the entity and of its children
     from cairn.enums import RELS
+    from cairn.vault.serializers_v1 import FILE_RELS
 
-    link_raw = {rel: fm[rel] for rel in RELS if rel in fm}
+    link_raw = {key: fm[key] for key in (*RELS, *FILE_RELS) if key in fm}
     sync_links(
         db, project, (ser.entity_type, row.id), _desired_links(db, project, link_raw, problems)
     )
-    sync_reactions(db, project, (ser.entity_type, row.id), fm.get("reactions"), problems)
+    sync_reactions(db, project, (ser.entity_type, row.id), reactions_of(fm), problems)
     for (ct, cid), (links, reactions) in (db.info.pop(engine.CHILD_SOCIAL_KEY, None) or {}).items():
         sync_links(db, project, (ct, cid), _desired_links(db, project, links or {}, problems))
         sync_reactions(db, project, (ct, cid), reactions or {}, problems)
@@ -631,7 +703,13 @@ def add_text_mentions(db: Session, project: Any) -> int:
                     try:
                         with db.begin_nested():
                             add_link(
-                                db, project.id, None, src, "mentions", ref, WIKILINK_NOTE,
+                                db,
+                                project.id,
+                                None,
+                                src,
+                                "mentions",
+                                ref,
+                                WIKILINK_NOTE,
                                 record=False,
                             )
                         have.add((ref.type, ref.id))
@@ -765,7 +843,8 @@ def ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
     path = path.replace("\\", "/").lstrip("/")
     if not path or ignored(path) or ".." in path.split("/"):
         return None
-    result = _ingest_path(db, project, path)
+    with engine.project_scope(project):
+        result = _ingest_path(db, project, path)
     if result is not None or kind_of(path)[0] in ("readme", "other", "attachment"):
         engine.touch(db, project.id, path)
     return result
@@ -782,10 +861,21 @@ def _ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
     )
     if kind in ("readme", "other"):
         return None
+    if full.is_symlink() or any(
+        (pdir / Path(*Path(path).parts[:i])).is_symlink() for i in range(1, len(Path(path).parts))
+    ):
+        # A11: a link could point anywhere on the server; Cairn never reads through one
+        set_problem(db, project, path, "This is a symbolic link. Cairn does not read links.")
+        return {"action": "problem", "path": path}
     if not full.exists():
         return _ingest_deleted(db, project, path, kind, ser, vf)
     if not full.is_file():
         return None
+    if kind in ("entity", "free", "comments", "project", "radar") and (
+        full.stat().st_size > MAX_MD_BYTES
+    ):
+        set_problem(db, project, path, "This file is larger than 5 MB, so Cairn does not read it.")
+        return {"action": "problem", "path": path}
     try:
         data = full.read_bytes()
     except OSError as exc:
@@ -829,9 +919,7 @@ def _rewrite_inbound(db: Session, project: Any, etype: str, eid: str) -> None:
     ).all():
         st.pending.append(("ref", project.id, src_type, src_id))
     if db.scalar(
-        select(Comment.id)
-        .where(Comment.target_type == etype, Comment.target_id == eid)
-        .limit(1)
+        select(Comment.id).where(Comment.target_type == etype, Comment.target_id == eid).limit(1)
     ):
         st.pending.append(("ref_comments", project.id, etype, eid))
 
@@ -905,7 +993,7 @@ def _ingest_text(
     try:
         with db.begin_nested(), engine.mode(db, "ingest", skip):
             result = _apply_text(db, project, path, text, kind, ser)
-            engine._record(db, project, path, sha, result.pop("_entity", (None, None)))
+            engine._record(db, project, path, sha, result.pop("_entity", (None, None)), data)
             if vf is None and result.get("action") == "edited" and result.get("type"):
                 # a renamed or moved file: other files name it by its old file name
                 _rewrite_inbound(db, project, result["type"], result["id"])
@@ -932,7 +1020,12 @@ def _apply_text(
 
     if kind == "project":
         fm, body = parse_file(text)
+        db.info.pop("cairn_vault_tz_changed", None)
         drift = apply_project(db, project, fm, body, update_only=True)
+        if db.info.pop("cairn_vault_tz_changed", None):
+            # times in files are in the project's time zone: write them again in the new one
+            # (the database keeps UTC, so nothing changes in the app)
+            rewrite_all(db, project)
         index_children(db, project, ("project", project.id))
         _event(
             db,
@@ -1242,17 +1335,33 @@ def apply_project(
     create the project because the database does not have it: a restore or an import by an
     admin) takes them from the folder, as a starting point."""
     from cairn.models import Membership, User
-    from cairn.vault.serializers_v1 import project_from_file
+    from cairn.vault.serializers_v1 import TIMEZONE_SETTING, project_from_file
 
     values = project_from_file(fm, body)
     if values["id"] != project.id:
         raise ValueError("project.md has the id of another project.")
     keys: tuple[str, ...] = ("name", "description", "start_here")
+    if hasattr(project, "agent_rules") and (project.agent_rules or "") != values["agent_rules"]:
+        project.agent_rules = values["agent_rules"]
     if restore_access:
-        keys += ("visibility", "archived_at", "vault_remote", "settings")
+        keys += ("archived_at", "vault_remote", "settings")
+        if values.get("has_visibility"):
+            keys += ("visibility",)
     for key in keys:
         if getattr(project, key) != values[key]:
             setattr(project, key, values[key])
+    # the time zone of the times in files is not a permission: it follows the file
+    tz = values.get("timezone")
+    if tz is not None and (project.settings or {}).get(TIMEZONE_SETTING, "UTC") != tz:
+        settings = dict(project.settings or {})
+        before = settings.get(TIMEZONE_SETTING, "UTC")
+        if tz == "UTC":
+            settings.pop(TIMEZONE_SETTING, None)
+        else:
+            settings[TIMEZONE_SETTING] = tz
+        project.settings = settings
+        if before != tz and not restore_access:
+            db.info["cairn_vault_tz_changed"] = True
     if not restore_access:
         # handles of past contributors (not members) only help to read authors: keep them
         people = (values.get("settings") or {}).get(vctx.PEOPLE_SETTING) or {}
@@ -1263,15 +1372,26 @@ def apply_project(
             settings[vctx.PEOPLE_SETTING] = {**have, **extra}
             project.settings = settings
     if values.get("created_at") and not update_only:
-        project.created_at = values["created_at"]
+        raw = fm.get("created")
+        same_day = (
+            is_date_only(raw)
+            and project.created_at is not None
+            and local_date(project.created_at) == parse_date(raw)
+        )
+        if not same_day:  # a date in the file: the exact time stays when it is the same day
+            project.created_at = values["created_at"]
     if values.get("created_by") and not update_only:
-        uid = next(
-            (
-                m["user_id"]
-                for m in values["members"]
-                if (m["handle"] or "").lower() == str(values["created_by"]).lower()
-            ),
-            None,
+        uid = (
+            next(
+                (
+                    m["user_id"]
+                    for m in values["members"]
+                    if m["user_id"]
+                    and (m["handle"] or "").lower() == str(values["created_by"]).lower()
+                ),
+                None,
+            )
+            or vctx.parse_person(db, project.id, values["created_by"])[0]
         )
         if uid and db.get(User, uid) is not None:
             project.created_by_user_id = uid
@@ -1288,7 +1408,7 @@ def apply_project(
     }
     wanted: set[str] = set()
     for m in members:
-        if db.get(User, m["user_id"]) is None:
+        if not m["user_id"] or db.get(User, m["user_id"]) is None:
             continue  # a person of another Cairn instance
         wanted.add(m["user_id"])
         row = existing.get(m["user_id"])
@@ -1308,13 +1428,27 @@ def apply_project(
     return []
 
 
-def _access_drift(db: Session, project: Any, values: dict[str, Any]) -> list[tuple[str | None, str]]:
+def rewrite_all(db: Session, project: Any) -> None:
+    """Write every file of the project again at the next commit (from the database)."""
+    st = engine._state(db)
+    for u in export_units(db, project):
+        if u[0] == "e":
+            st.pending.append(("e", project.id, u[1], u[2]))
+        elif u[0] == "c":
+            st.pending.append(("ref_comments", project.id, u[1], u[2]))
+        elif u[0] == "radar":
+            st.pending.append(("radar", project.id))
+
+
+def _access_drift(
+    db: Session, project: Any, values: dict[str, Any]
+) -> list[tuple[str | None, str]]:
     """Where project.md says something else than the app about who may see the project: a
     note for Vault health (the app's value counts; nothing is changed)."""
     from cairn.models import Membership
 
     out: list[tuple[str | None, str]] = []
-    if values["visibility"] != project.visibility:
+    if values.get("has_visibility") and values["visibility"] != project.visibility:
         out.append(
             (
                 "visibility",
@@ -1322,12 +1456,13 @@ def _access_drift(db: Session, project: Any, values: dict[str, Any]) -> list[tup
                 f"{project.visibility}. Change it in Settings",
             )
         )
-    roles = {
-        m.user_id: m.role
-        for m in db.scalars(select(Membership).where(Membership.project_id == project.id))
-    }
+    rows = list(db.scalars(select(Membership).where(Membership.project_id == project.id)))
+    roles = {m.user_id: m.role for m in rows}
+    by_handle = {(m.handle or "").lower(): m.role for m in rows if m.handle}
     for m in values["members"]:
-        have = roles.get(m["user_id"])
+        have = (
+            roles.get(m["user_id"]) if m["user_id"] else by_handle.get((m["handle"] or "").lower())
+        )
         if have is not None and have != m["role"]:
             who = m["handle"] or m["user_id"]
             out.append(
@@ -1596,6 +1731,12 @@ def reconcile_project(db: Session, project: Any) -> dict[str, Any]:
     }
     if not (pdir / "project.md").exists():
         return report
+    why = gitops.busy(pdir)
+    if why is not None:  # S.5.14: a merge in progress or an old version: read nothing now
+        set_problem(db, project, ".git", why)
+        report["busy"] = why
+        return report
+    clear_problem(db, project, ".git")
     report["events"] = recover_events(db, project, pdir)
     known = {
         vf.path: vf.sha256
@@ -1668,76 +1809,66 @@ def reconcile_all() -> list[dict[str, Any]]:
 
 
 def recover_events(db: Session, project: Any, pdir: Path) -> int:
-    """Events in `.cairn/events.jsonl` after the newest event of the database (a database
-    restored from a backup): add them back, so the log and the hash chain go on where the file
-    ends. Only when the file continues the database's chain. Returns how many were added."""
+    """Events in the log files that come after the newest event of the database (a database
+    restored from a backup): add them back in (time, id) order, so the log goes on where the
+    files end. Only when the files hold the database's newest event (they continue its
+    history). Returns how many were added."""
     from cairn.events import compute_hash
     from cairn.models import Agent, Event, User
 
-    path = pdir / engine.EVENTS_FILE
-    if not path.exists():
+    if not engine.event_files(pdir):
         return 0
     last = db.scalar(
         select(Event).where(Event.project_id == project.id).order_by(Event.seq.desc()).limit(1)
     )
+    rows, _bad = engine.read_event_lines(pdir)
+    if not rows:
+        return 0
+    if last is not None:
+        ids = [d.get("id") for d in rows]
+        if last.id not in ids:
+            return 0  # the files do not continue the database's history
+    good = []
+    for d in rows:
+        try:
+            d["_ts"] = _parse_iso(str(d["ts"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+        good.append(d)
+    ordered = _event_order(good)
+    pos = next((n for n, d in enumerate(ordered) if last is not None and d["id"] == last.id), -1)
+    newer = ordered[pos + 1 :]
+    if not newer:
+        return 0
     last_seq = last.seq if last is not None else 0
     prev = last.hash if last is not None else ""
-    if engine._last_line(path) is None:
-        return 0
-    try:
-        tail = json.loads(engine._last_line(path) or "{}")
-        if int(tail.get("seq") or 0) <= last_seq:
-            return 0  # nothing newer in the file (the usual case)
-    except (ValueError, TypeError):
-        return 0
-    rows = []
-    for line in path.read_text("utf-8").splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(d, dict) and int(d.get("seq") or 0) >= last_seq:
-            rows.append(d)
-    rows.sort(key=lambda d: int(d.get("seq") or 0))
-    if last is not None and (not rows or rows[0].get("hash") != last.hash):
-        return 0  # the file does not continue the database's history
     added = 0
-    for d in rows:
-        seq = int(d.get("seq") or 0)
-        if seq <= last_seq:
-            continue
-        if seq != last_seq + 1 or (d.get("prev_hash") or "") != prev:
-            break
+    for d in newer:
         if db.get(Event, d.get("id")) is not None:
-            break
+            continue
         uid, aid = d.get("actor_user_id"), d.get("actor_agent_id")
-        values = {
-            "seq": seq,
-            "ts": _parse_iso(d["ts"]),
-            "kind": d["kind"],
-            "entity_type": d["entity_type"],
-            "entity_id": d["entity_id"],
-            "stage": d.get("stage"),
-            "summary": d.get("summary") or "",
-            "payload": d.get("payload") or {},
-        }
-        probe = Event(project_id=project.id, actor_user_id=uid, actor_agent_id=aid, **values)
-        if compute_hash(prev, probe) != d.get("hash"):
-            break
+        last_seq += 1
         ev = Event(
             id=d["id"],
             project_id=project.id,
+            seq=last_seq,
+            ts=d["_ts"],
+            kind=d["kind"],
+            entity_type=d["entity_type"],
+            entity_id=d["entity_id"],
+            stage=d.get("stage"),
+            summary=d.get("summary") or "",
+            payload=d.get("payload") or {},
             actor_user_id=uid if uid and db.get(User, uid) is not None else None,
             actor_agent_id=aid if aid and db.get(Agent, aid) is not None else None,
             prev_hash=prev,
-            hash=d["hash"],
-            **values,
         )
+        ev.hash = compute_hash(prev, ev)
         if d.get("created_at"):
             ev.created_at = _parse_iso(d["created_at"])
         db.add(ev)
         db.flush()
-        prev, last_seq = d["hash"], seq
+        prev = ev.hash
         added += 1
     return added
 
@@ -1759,29 +1890,20 @@ def restore_people(db: Session, pdir: Path, fm: dict[str, Any]) -> dict[str, int
     not know them (a lost database, a folder from another server) would lose every author,
     member, vote and reaction, and the next write would erase them from the files too.
 
-    So for each person and agent the folder names by id (project.md members and people, and the
-    actors of .cairn/events.jsonl) that this database does not have, Cairn makes a placeholder
-    account with the same id and name. It cannot log in (no password; email
-    `<id>@restored.cairn.local`). An admin can give it a real email and password later
-    (`python -m cairn.manage set-email` and `set-password`). Returns {"people", "agents"}."""
+    The event log names each actor by id and name. project.md lists members and other people
+    by handle and name only (S.5.10), so a member is matched to an actor of the event log by
+    name; a member who never did anything gets a new id. For each person and agent that this
+    database does not have, Cairn makes a placeholder account (same id and name). It cannot
+    log in (no password; email `<id>@restored.cairn.local`). An admin can give it a real email
+    and password later (`python -m cairn.manage set-email` and `set-password`). The members and
+    people of `fm` get their `user_id` filled in. Returns {"people", "agents"}."""
+    from cairn.ids import new_id
     from cairn.models import Agent, User
 
     names: dict[str, str] = {}
-    for key in ("members", "people"):
-        for e in fm.get(key) or []:
-            if isinstance(e, dict) and e.get("user_id"):
-                uid = str(e["user_id"])
-                names.setdefault(uid, str(e.get("name") or e.get("handle") or "Someone"))
     agents: dict[str, tuple[str, str]] = {}
-    path = pdir / engine.EVENTS_FILE
-    if path.exists():
-        for line in path.read_text("utf-8", errors="replace").splitlines():
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(d, dict):
-                continue
+    for d in engine.read_event_lines(pdir)[0]:
+        if True:
             uid, aid, actor = d.get("actor_user_id"), d.get("actor_agent_id"), d.get("actor")
             actor = str(actor or "")
             if aid and uid:
@@ -1795,6 +1917,24 @@ def restore_people(db: Session, pdir: Path, fm: dict[str, Any]) -> dict[str, int
                     names.setdefault(str(uid), "Someone")
             elif uid:
                 names.setdefault(str(uid), actor or "Someone")
+    by_name: dict[str, str] = {}
+    for uid, name in names.items():
+        by_name.setdefault(name.strip().lower(), uid)
+    for key in ("members", "people"):
+        for e in fm.get(key) or []:
+            if not isinstance(e, dict):
+                continue
+            if e.get("user_id"):  # an older project.md
+                uid = str(e["user_id"])
+            else:
+                name = str(e.get("name") or e.get("handle") or "").strip()
+                uid = by_name.get(name.lower()) if name else None
+                if uid is None:
+                    uid = new_id()
+                    if name:
+                        by_name[name.lower()] = uid
+                e["user_id"] = uid
+            names.setdefault(uid, str(e.get("name") or e.get("handle") or "Someone"))
     made = {"people": 0, "agents": 0}
     for uid, name in sorted(names.items()):
         if not uid or db.get(User, uid) is not None:
@@ -1822,7 +1962,19 @@ def restore_people(db: Session, pdir: Path, fm: dict[str, Any]) -> dict[str, int
 
 def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, Any]:
     """Make the DB match a project folder. Creates the project when it does not exist yet
-    (import). Returns a report {project, entities, files, problems, events: {...}}."""
+    (import). Returns a report {project, entities, files, problems, events: {...}}. Times
+    without an offset are read in the time zone of project.md (`timezone:`)."""
+    from cairn.vault.fmt import tz_scope
+
+    try:
+        tz = read_project_md(Path(pdir))[0].get("timezone")
+    except (OSError, ValueError):
+        tz = None
+    with tz_scope(str(tz) if tz else None), engine.lock_owner():
+        return _rebuild_project(db, pdir, project)
+
+
+def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, Any]:
     from cairn.models import (
         Attachment,
         Comment,
@@ -1933,14 +2085,24 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         db.info["cairn_vault_pending_ids"] = pending_ids
         # 2. events
         report["events"] = load_events(db, project, pdir)
+        hint = (db.info.get(CREATED_HINTS) or {}).get(("project", project.id))
+        if (
+            hint is not None
+            and is_date_only(fm.get("created"))
+            and local_date(hint) == parse_date(fm.get("created"))
+            and local_date(project.created_at) == local_date(hint)
+        ):
+            project.created_at = trunc_seconds(hint)
         # 3. radar (suggestions point to it), then entities in registration order
-        from cairn.vault.serializers_v1 import RADAR_PATH
+        from cairn.vault.serializers_v1 import OLD_RADAR_PATH, RADAR_PATH
 
-        if (pdir / RADAR_PATH).exists():
-            try:
-                apply_radar(db, project, (pdir / RADAR_PATH).read_text("utf-8"))
-            except ValueError as exc:
-                problems[RADAR_PATH] = f"This file could not be read: {exc}"
+        for rpath in (RADAR_PATH, OLD_RADAR_PATH):
+            if (pdir / rpath).exists():
+                try:
+                    apply_radar(db, project, (pdir / rpath).read_text("utf-8"))
+                except ValueError as exc:
+                    problems[rpath] = f"This file could not be read: {exc}"
+                break
         deferred: list = []
         seen: dict[Any, set[str]] = {}
         order = {s.entity_type: n for n, s in enumerate(registry.all_serializers())}
@@ -2054,10 +2216,13 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         load_versions(db, project, pdir)
         db.flush()
         # 7. the file index and problems
+        att_paths = db.info.pop(ATT_PATHS, None) or {}
         for path in files:
             et, eid = entity_of.get(path, (None, None))
             if path == "project.md":
                 et, eid = "project", project.id
+            elif path in att_paths and db.get(Attachment, att_paths[path]) is not None:
+                et, eid = "attachment", att_paths[path]
             db.add(
                 VaultFile(
                     project_id=project.id,
@@ -2095,6 +2260,7 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
                 )
                 index_entity(db, project.id, "file", path, title, fbody)
         db.info.pop("cairn_vault_pending_ids", None)
+        db.info.pop(CREATED_HINTS, None)
         db.flush()
     vctx.drop_cache(db)
     report["files"] = len(files)
@@ -2102,59 +2268,71 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
     return report
 
 
+def _event_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The order of the events in the database. SPEC-V2 S.5.5: by (time, id). An older
+    single-file log keeps its own order (seq), so its chain stays the same."""
+    seqs = [d.get("seq") for d in rows]
+    if rows and all(isinstance(x, int) and not isinstance(x, bool) for x in seqs):
+        if len(set(seqs)) == len(seqs):
+            return sorted(rows, key=lambda d: int(d["seq"]))
+    return sorted(rows, key=lambda d: (str(d.get("ts") or ""), str(d.get("id") or "")))
+
+
 def load_events(db: Session, project: Any, pdir: Path) -> dict[str, Any]:
-    """Make the project's events match .cairn/events.jsonl. Checks the hash chain."""
+    """Make the project's events match the event log files (SPEC-V2 S.5.5): every event once
+    (by id), in (time, id) order, numbered 1..n, and the hash chain made again in the
+    database (files have no hashes; git keeps them tamper-evident). Also notes the time of each
+    item's first event (CREATED_HINTS), so a `created:` date gets its exact time back."""
     from cairn.events import compute_hash
     from cairn.models import Agent, Event, User
 
-    path = pdir / engine.EVENTS_FILE
-    lines = path.read_text("utf-8").splitlines() if path.exists() else []
+    rows, bad_lines = engine.read_event_lines(pdir)
     existing = {e.id: e for e in db.scalars(select(Event).where(Event.project_id == project.id))}
     keep: set[str] = set()
-    prev = ""
-    broken: list[int] = []
-    bad_lines = 0
-    rows = []
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            d = json.loads(line)
-            rows.append(d)
-        except ValueError:
-            bad_lines += 1
-    rows.sort(key=lambda d: int(d.get("seq") or 0))
-    by_seq: dict[int, str] = {}
     users: dict[str, bool] = {}
     agents: dict[str, bool] = {}
+    hints: dict[tuple[str, str], datetime] = {}
+    broken: list[int] = []
+    good = []
+    for d in rows:
+        try:
+            d["_ts"] = _parse_iso(str(d["ts"]))
+            str(d["kind"]), str(d["entity_type"]), str(d["entity_id"])
+        except (KeyError, ValueError, TypeError):
+            bad_lines += 1
+            continue
+        good.append(d)
+    ordered = _event_order(good)
+    # seq values must stay unique while rows are renumbered: move the old ones out of the way
     with db.no_autoflush:
-        for d in rows:
+        for ev in existing.values():
+            ev.seq = -abs(ev.seq or 0) - 1
+    db.flush()
+    prev = ""
+    with db.no_autoflush:
+        for n, d in enumerate(ordered, start=1):
             uid, aid = d.get("actor_user_id"), d.get("actor_agent_id")
             if uid and uid not in users:
                 users[uid] = db.get(User, uid) is not None
             if aid and aid not in agents:
                 agents[aid] = db.get(Agent, aid) is not None
             values = {
-                "seq": int(d["seq"]),
-                "ts": _parse_iso(d["ts"]),
+                "seq": n,
+                "ts": d["_ts"],
                 "kind": d["kind"],
                 "entity_type": d["entity_type"],
                 "entity_id": d["entity_id"],
                 "stage": d.get("stage"),
                 "summary": d.get("summary") or "",
                 "payload": d.get("payload") or {},
+                "actor_user_id": uid if uid and users.get(uid) else None,
+                "actor_agent_id": aid if aid and agents.get(aid) else None,
             }
-            # the hash covers the actor ids as written in the file
-            probe = Event(project_id=project.id, actor_user_id=uid, actor_agent_id=aid, **values)
-            if (d.get("prev_hash") or "") != prev or compute_hash(prev, probe) != d.get("hash"):
-                broken.append(values["seq"])
-            prev = d.get("hash") or ""
-            values["actor_user_id"] = uid if uid and users.get(uid) else None
-            values["actor_agent_id"] = aid if aid and agents.get(aid) else None
-            values["prev_hash"] = d.get("prev_hash") or ""
-            values["hash"] = d["hash"]
             if d.get("created_at"):
-                values["created_at"] = _parse_iso(d["created_at"])
+                try:
+                    values["created_at"] = _parse_iso(str(d["created_at"]))
+                except ValueError:
+                    pass
             ev = existing.get(d["id"])
             if ev is None:
                 ev = Event(id=d["id"], project_id=project.id, **values)
@@ -2163,10 +2341,13 @@ def load_events(db: Session, project: Any, pdir: Path) -> dict[str, Any]:
                 for k, v in values.items():
                     if getattr(ev, k) != v:
                         setattr(ev, k, v)
+            ev.prev_hash = prev
+            ev.hash = compute_hash(prev, ev)
+            prev = ev.hash
             keep.add(ev.id)
-            if ev.seq in by_seq:
-                broken.append(ev.seq)
-            by_seq[ev.seq] = ev.id
+            key = (str(d["entity_type"]), str(d["entity_id"]))
+            if key not in hints or d["_ts"] < hints[key]:
+                hints[key] = d["_ts"]
     db.flush()
     removed = 0
     for eid, ev in existing.items():
@@ -2174,31 +2355,18 @@ def load_events(db: Session, project: Any, pdir: Path) -> dict[str, Any]:
             db.delete(ev)
             removed += 1
     db.flush()
+    db.info[CREATED_HINTS] = hints
     missing_people = sorted({u for u, ok in users.items() if not ok})
     missing_agents = sorted({a for a, ok in agents.items() if not ok})
-    recomputed = False
-    if (missing_people or missing_agents) and not broken and not bad_lines:
-        # People and agents live only in the database (SPEC-V2 S.1). Without them the actor ids
-        # of their events are empty, so the hashes of the file no longer fit: the chain is made
-        # again in the database (same events, same order). The old file stays in git.
-        prev = ""
-        for ev in db.scalars(
-            select(Event).where(Event.project_id == project.id).order_by(Event.seq)
-        ):
-            ev.prev_hash = prev
-            ev.hash = compute_hash(prev, ev)
-            prev = ev.hash
-        db.flush()
-        recomputed = True
     return {
         "count": len(rows),
-        "ok": not broken and not bad_lines,
-        "broken_at": sorted(set(broken))[:20],
+        "ok": not bad_lines,
+        "broken_at": broken,
         "bad_lines": bad_lines,
         "removed": removed,
         "missing_people": len(missing_people),
         "missing_agents": len(missing_agents),
-        "recomputed": recomputed,
+        "recomputed": True,
     }
 
 
@@ -2302,6 +2470,7 @@ def import_folder(db: Session, src: Path, slug: str | None = None) -> dict[str, 
     dest = engine.project_dir(slug)
     from cairn.vault import gitops
 
+    check_import_safe(src)
     if dest.exists() and dest.resolve() == src:
         # the folder is in the vault already (for example after the database was deleted):
         # read it where it is, with its git history
@@ -2327,6 +2496,38 @@ def import_folder(db: Session, src: Path, slug: str | None = None) -> dict[str, 
     return report
 
 
+def check_import_safe(src: Path) -> None:
+    """A11: refuse a folder that could harm the server when Cairn copies and reads it: symbolic
+    links (they point anywhere), Markdown files over 5 MB, more than 50,000 files, a `.git`
+    that is a file (a worktree pointing elsewhere). Raises ValueError (simple English)."""
+    n = 0
+    git = src / ".git"
+    if git.exists() and not git.is_dir():
+        raise ValueError("The folder's .git is a file (a git worktree). Copy a normal folder.")
+    for root, dirs, files in os.walk(src):
+        rel_root = Path(root).relative_to(src)
+        if rel_root.parts[:1] == (".git",):
+            dirs[:] = []
+            continue
+        for name in list(dirs) + list(files):
+            full = Path(root) / name
+            if full.is_symlink():
+                raise ValueError(
+                    f"The folder has a symbolic link ({(rel_root / name).as_posix()}). "
+                    "Remove links before you import the folder."
+                )
+        for name in files:
+            n += 1
+            if n > MAX_IMPORT_FILES:
+                raise ValueError(f"The folder has more than {MAX_IMPORT_FILES} files.")
+            full = Path(root) / name
+            if name.endswith(".md") and full.stat().st_size > MAX_MD_BYTES:
+                raise ValueError(
+                    f"{(rel_root / name).as_posix()} is larger than 5 MB. Cairn reads Markdown "
+                    "files up to 5 MB."
+                )
+
+
 def _copy_with_history(src: Path, dest: Path) -> bool:
     """Copy a project folder. When it is a git repository and git is on, its history comes
     along (a fresh clone: no hooks or settings of the source repository), then the files as
@@ -2347,6 +2548,7 @@ def _copy_with_history(src: Path, dest: Path) -> bool:
                 "--",
                 str(src),
                 str(dest),
+                env={"GIT_ALLOW_PROTOCOL": "file"},  # this one local copy only
             )
             gitops.run(dest, "remote", "remove", "origin", check=False)
             shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=True)
@@ -2384,14 +2586,8 @@ def _check_ids_free(db: Session, src: Path) -> None:
     """A folder copied from this same server has items whose ids exist here already."""
     from cairn.models import Event
 
-    path = src / engine.EVENTS_FILE
-    if path.exists():
-        ids = []
-        for line in path.read_text("utf-8").splitlines()[:200]:
-            try:
-                ids.append(json.loads(line)["id"])
-            except (ValueError, KeyError, TypeError):
-                continue
+    if engine.event_files(src):
+        ids = [d["id"] for d in engine.read_event_lines(src)[0][:200]]
         if ids and db.scalar(select(Event.id).where(Event.id.in_(ids)).limit(1)):
             raise ValueError(
                 "The items in this folder exist on this server already (it is a copy of a "
@@ -2497,3 +2693,198 @@ def text_of(pdir: Path, path: str) -> str | None:
 
 
 _ = split_front_matter
+
+
+# --------------------------------------------------------------------------- migrate-format
+
+_OLD_STEP = re.compile(r"^steps/\d{4}-\d\d/.+-[0-9a-z]{8}(-\d+)?\.md$")
+MIGRATE_MESSAGE = "Migrate file format"
+
+
+def _has_id_suffix(path: str, step_id: str) -> bool:
+    """steps/2026-11/2026-11-18-regrid-era5-01abcdef.md: the name ends with the step's id8."""
+    m = re.search(r"-([0-9a-z]{8})(-\d+)?\.md$", path)
+    return bool(m and step_id and m.group(1) == step_id[-8:].lower())
+
+
+def _old_step_file(pdir: Path, full: Path) -> bool:
+    rel = full.relative_to(pdir).as_posix()
+    if not _OLD_STEP.match(rel):
+        return False
+    try:
+        fm, _b = parse_file(full.read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return _has_id_suffix(rel, str(fm.get("id") or ""))
+
+
+def needs_migration(pdir: Path) -> list[str]:
+    """What in a folder is still in the format before SPEC-V2 S.5 (a short list of reasons)."""
+    out = []
+    if (pdir / engine.EVENTS_FILE).exists():
+        out.append("one .cairn/events.jsonl with a hash chain")
+    if (pdir / engine.ORPHAN_LINKS).exists():
+        out.append(".cairn/links.yaml")
+    from cairn.vault.serializers_v1 import OLD_RADAR_PATH, SUGGESTIONS_DIR, old_attachment_name
+
+    if (pdir / OLD_RADAR_PATH).exists():
+        out.append("literature/radar.yaml")
+    if (pdir / SUGGESTIONS_DIR).is_dir() and any((pdir / SUGGESTIONS_DIR).iterdir()):
+        out.append("literature/suggestions/")
+    att = pdir / "attachments"
+    if att.is_dir() and any(old_attachment_name(f"attachments/{f.name}") for f in att.iterdir()):
+        out.append("attachments named <id>-<name>")
+    steps = pdir / "steps"
+    if steps.is_dir() and any(_old_step_file(pdir, p) for p in steps.rglob("*.md")):
+        out.append("step files with an id in the name")
+    try:
+        head = (pdir / "project.md").read_text("utf-8")
+    except OSError:
+        head = ""
+    if "cairn_type:" in head or "user_id:" in head:
+        out.append("project.md with cairn_type / user ids")
+    return out
+
+
+def migrate_format(db: Session, project: Any) -> dict[str, Any]:
+    """Move a project folder to the frozen file format of SPEC-V2 S.5, once. Safe to run
+    again: a folder in the new format is not changed. Steps:
+
+    1. read changes made by hand first (nothing typed in a file is lost);
+    2. step files lose the id in their name (`-2` on a clash), comment files move with them;
+       attachments get `<date>-<name>` names (one copy per content);
+    3. every file is written again from the database: no `cairn_type`, `by` / `via`, dates,
+       `upvotes` / `downvotes`, `reactions_<kind>`, relations as lists, members as a copy
+       without ids (unknown keys and YAML comments of people stay);
+    4. the event log becomes monthly files without hashes; `.cairn/links.yaml`,
+       `literature/radar.yaml` and `literature/suggestions/` go away.
+
+    Does not commit the database or git: the caller commits the session, then calls
+    `commit_migration`. Returns {project, reasons, renamed, written, removed}."""
+    from cairn.models import Attachment, Step, VaultFile
+    from cairn.vault.serializers_v1 import SUGGESTIONS_DIR, old_attachment_name, step_path
+
+    pdir = engine.project_dir(project.slug)
+    report: dict[str, Any] = {
+        "project": project.slug,
+        "reasons": [],
+        "renamed": [],
+        "written": 0,
+        "removed": [],
+    }
+    if not (pdir / "project.md").exists():
+        out = export_project(db, project)
+        report["written"] = out["written"]
+        return report
+    report["reasons"] = needs_migration(pdir)
+    from cairn.vault import gitops
+
+    gitops.flush(pdir)
+    reconcile_project(db, project)
+    db.flush()
+    vctx.drop_cache(db)
+    with engine.project_scope(project):
+        # 2a. step files: no id in the name
+        for vf in list(
+            db.scalars(
+                select(VaultFile).where(
+                    VaultFile.project_id == project.id, VaultFile.entity_type == "step"
+                )
+            )
+        ):
+            if not vf.entity_id or not _OLD_STEP.match(vf.path):
+                continue
+            if not _has_id_suffix(vf.path, vf.entity_id):
+                continue  # a name that only looks like it (a word of 8 letters at the end)
+            step = db.get(Step, vf.entity_id)
+            if step is None:
+                continue
+            old = vf.path
+            vctx.forget_path(db, project.id, old)
+            new = engine.unique_path(db, project, engine.clean_rel(step_path(step)))
+            if (pdir / old).exists():
+                (pdir / new).parent.mkdir(parents=True, exist_ok=True)
+                (pdir / old).rename(pdir / new)
+            vf.path = new
+            vctx.drop_cache(db)
+            for c_old in (f"comments/{old}",):
+                if (pdir / c_old).exists():
+                    c_new = f"comments/{new}"
+                    (pdir / c_new).parent.mkdir(parents=True, exist_ok=True)
+                    (pdir / c_old).rename(pdir / c_new)
+                    cvf = db.scalar(
+                        select(VaultFile).where(
+                            VaultFile.project_id == project.id, VaultFile.path == c_old
+                        )
+                    )
+                    if cvf is not None:
+                        db.delete(cvf)
+            report["renamed"].append([old, new])
+            db.flush()
+        # 2b. attachments: forget the old names, so the new ones are made
+        old_atts = [
+            vf
+            for vf in db.scalars(
+                select(VaultFile).where(
+                    VaultFile.project_id == project.id, VaultFile.path.like("attachments/%")
+                )
+            )
+            if old_attachment_name(vf.path)
+        ]
+        for vf in old_atts:
+            db.delete(vf)
+        db.flush()
+        vctx.drop_cache(db)
+    # 3. every file again, in the new format
+    out = export_project(db, project)
+    report["written"] = out["written"]
+    # 4. the event log and the files that are not part of the format any more
+    report["removed"] += [
+        p for p in engine.write_event_shards(db, project) if not (pdir / p).exists()
+    ]
+    keep = set()
+    for a in db.scalars(select(Attachment).where(Attachment.project_id == project.id)):
+        path = vctx.path_of(db, project.id, "attachment", a.id)
+        if path:
+            keep.add(path)
+    att_dir = pdir / "attachments"
+    for f in sorted(att_dir.iterdir()) if att_dir.is_dir() else []:
+        rel = f"attachments/{f.name}"
+        if f.is_file() and old_attachment_name(rel) and rel not in keep:
+            f.unlink()
+            report["removed"].append(rel)
+    sug = pdir / SUGGESTIONS_DIR
+    if sug.is_dir():
+        for f in sorted(sug.rglob("*")):
+            if f.is_file() and not f.is_symlink():
+                f.unlink()
+                report["removed"].append(f.relative_to(pdir).as_posix())
+        for d in sorted((p for p in sug.rglob("*") if p.is_dir()), reverse=True):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        try:
+            sug.rmdir()
+        except OSError:
+            pass
+    for rel in (engine.ORPHAN_LINKS,):
+        if (pdir / rel).exists():
+            (pdir / rel).unlink()
+            report["removed"].append(rel)
+    for vf in list(db.scalars(select(VaultFile).where(VaultFile.project_id == project.id))):
+        if not (pdir / vf.path).exists():
+            db.delete(vf)
+    db.flush()
+    report["reasons_left"] = needs_migration(pdir)
+    return report
+
+
+def commit_migration(project_slug: str) -> str | None:
+    """One git commit "Migrate file format" with every change of the folder (call after the
+    database commit). Returns the commit sha, or None when nothing changed."""
+    from cairn.vault import gitops
+
+    pdir = engine.project_dir(project_slug)
+    gitops.forget(pdir)  # the export's own pending commit: it is part of this one
+    return gitops.commit(pdir, MIGRATE_MESSAGE, gitops.SYSTEM_AUTHOR, paths=None)

@@ -33,7 +33,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, func, not_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 
 from cairn import entities
 from cairn.api.steps import fixed_issues, known_issues
@@ -354,6 +354,7 @@ def _step_groups(
                 )
                 .order_by(Step.created_at.desc(), Step.id.desc())
                 .limit(1 if n == 1 else GROUP_PREVIEW)
+                .options(lazyload("*"))
             )
         )
         if not members:
@@ -417,6 +418,14 @@ def _group_item(db: Session, slug: str, g: StepGroupRow) -> FeedItem:
 # --------------------------------------------------------------------------- route
 
 
+def _preload_people(db: Session, project_id: str) -> None:
+    from cairn.models.core import Membership
+
+    members = select(Membership.user_id).where(Membership.project_id == project_id)
+    list(db.scalars(select(User).where(User.id.in_(members))))
+    list(db.scalars(select(Agent).where(Agent.owner_user_id.in_(members))))
+
+
 @router.get("", response_model=FeedOut)
 def get_feed(
     types: str | None = Query(None, description="comma-separated: " + ",".join(FEED_TYPES)),
@@ -442,12 +451,16 @@ def get_feed(
         wanted = [t for t in wanted if vis.touches(section_for_entity(t))]
         grouping = grouping and vis.section("steps")
 
+    # Load the project's people and their agents once: the `created_by` of every row then comes
+    # from the session instead of one query per item type (query budget, PLAN A8).
+    _preload_people(db, project.id)
     picked: list[tuple[dt.datetime, str, str, Any]] = []  # (ts, id, type, row)
     for t in wanted:
         src = SOURCES[t]
         col = src.ts()
         stmt = select(src.model).where(src.model.project_id == project.id, *src.where())
-        stmt = stmt.where(*_actor_filter(src.model, actor_kind))
+        # authors come from the preloaded people (lazy many-to-one reads the session first)
+        stmt = stmt.where(*_actor_filter(src.model, actor_kind)).options(lazyload("*"))
         if t == "step" and grouping:
             stmt = stmt.where(important_step())
             picked += _step_groups(db, project.id, actor_kind, after, limit)

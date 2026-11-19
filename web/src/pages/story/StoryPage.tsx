@@ -604,7 +604,7 @@ function KeyChip({ item }: { item: StoryItem }) {
       title={`${typeLabel(item.type)}: ${item.title}${item.status ? ` (${item.status})` : ""}`}
       className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pr-2 pl-0.5 text-xs text-fg hover:border-line-strong hover:text-accent"
     >
-      <Badge tone={tone} className="px-1.5 py-0 text-[10px]">
+      <Badge tone={tone} className="px-1.5 py-0 text-meta">
         {typeLabel(item.type)}
       </Badge>
       <span className={clsx("truncate", item.type === "issue" && !item.open && "line-through decoration-muted/60")}>{item.title}</span>
@@ -693,7 +693,7 @@ function GroupItems({
       <ol className="space-y-4">
         {days.map((d) => (
           <li key={d.day}>
-            <h4 className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">{format(new Date(`${d.day}T12:00:00`), "EEE d MMM yyyy")}</h4>
+            <h4 className="mb-1 text-meta font-semibold tracking-wide text-muted uppercase">{format(new Date(`${d.day}T12:00:00`), "EEE d MMM yyyy")}</h4>
             <ul className="space-y-1">
               {d.items.map((it) => (
                 <ItemRow

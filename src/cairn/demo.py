@@ -102,6 +102,12 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
 
         add_text_mentions(db, db.get(Project, project_id))
     with session_scope(write=True) as db:
+        # module P: a Status page with pins and one deck made from it
+        from cairn.models import Project
+        from cairn.presentations import demo_status_and_deck
+
+        demo_status_and_deck(db, db.get(Project, project_id))
+    with session_scope(write=True) as db:
         _spread_history(db, project_id)
     from cairn.vault import flush_commits
 
@@ -310,7 +316,13 @@ def _seed_content(settings: Settings) -> dict[str, Any]:
             },
         )
         agent_id = created["agent"]["id"]
-        bot = _As(lena.c, {"Authorization": f"Bearer {created['token']['token']}"})
+        # New agent tokens can only log work (PLAN D6). The demo agent also edits and links
+        # items, so Lena gives it a second token with full access.
+        full = lena.post(
+            "/api/tokens",
+            {"name": "claude-code full", "agent_id": agent_id, "scopes": ["read", "write"]},
+        )
+        bot = _As(lena.c, {"Authorization": f"Bearer {full['token']}"})
         story = _Story(demo, lena, tom, bot, agent_id, sara=sara, guest=guest)
         story.run()
         return {"share_path": story.share_path}
@@ -864,6 +876,25 @@ class _Story:
                 "metrics": {"val_rmse": 0.212, "val_iou_snow": 0.81, "test_rmse": 0.219},
                 "tracker_url": "https://example.org/tracker/unet-baseline",
                 "inputs": [_ref("dataset", tiles["id"])],
+                # a complete, reproducible trail (PLAN C4): code, environment, seed, compute
+                "code": {
+                    "repo": "https://github.com/example-lab/snow-demo",
+                    "commit": "4f2c9e1a7b3d5e6f8091a2b3c4d5e6f708192a3b",
+                    "branch": "main",
+                    "dirty": False,
+                },
+                "environment": {
+                    "python": "3.12.7",
+                    "lockfile": {
+                        "name": "uv.lock",
+                        "sha256": "9b1e4c0f2a7d3e5b6c8a9f0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d0c",
+                    },
+                    "container_image": "ghcr.io/example-lab/snow-demo:2026.11",
+                    "cuda": "12.6",
+                    "gpu": "NVIDIA A100 40GB",
+                },
+                "seed": 42,
+                "compute": {"gpu_hours": 4.0, "nodes": 1, "wall_s": 14400},
             },
         )
         self.bot.post(
@@ -874,10 +905,15 @@ class _Story:
                 "why": "First reference numbers for the paper.",
                 "how": "40 epochs, early stopping on val RMSE. One GPU, about 4 hours.",
                 "command": "python -m snowdemo.train +run=unet-baseline",
+                "git_repo": "https://github.com/example-lab/snow-demo",
+                "git_commit": "4f2c9e1a7b3d5e6f8091a2b3c4d5e6f708192a3b",
+                "env": {"python": "3.12.7", "CUDA_VISIBLE_DEVICES": "0"},
                 "run_id": baseline["id"],
                 "inputs": [_ref("dataset", tiles["id"])],
                 "outputs": [_ref("run", baseline["id"])],
                 "exit_code": 0,
+                "outcome": "Val RMSE 0.212 after 31 epochs (early stop). The loss curve is flat "
+                "after epoch 25. These are the reference numbers for the paper.",
             },
         )
         self.bot.post(
@@ -1309,10 +1345,15 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
                 "title": "The coarse fields alone cannot place snow lines in narrow valleys",
                 "body": "Valleys narrower than one coarse cell get the mean height of the cell, so "
                 "the snow line is off by several hundred metres.",
-                "status": "checked",
+                "status": "draft",
                 "stage": "data",
                 "evidence": [_ref("dataset", self.ids["coarse"]["id"])],
             },
+        )
+        # A result is checked by a teammate, never by its author (PLAN D5).
+        coarse = self.lena.patch(
+            f"/findings/{coarse['id']}",
+            {"status": "checked", "check_note": "Compared 12 valley stations with the fields."},
         )
         self.ids.update(main_result=main, elev_result=elev, coarse_result=coarse)
 

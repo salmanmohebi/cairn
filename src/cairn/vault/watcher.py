@@ -29,6 +29,8 @@ def _filter(_change: object, path: str) -> bool:
     )
 
 
+BUSY_PATH = ".git"  # the Vault health entry while git is busy in the folder
+
 # A removed file is applied only after this many seconds (SPEC-V2 S.5.14 "delete delay"): a
 # rename, a git checkout or a sync tool often removes a file and writes it again at once.
 DELETE_DELAY = 2.0
@@ -90,6 +92,14 @@ def apply_changes(root: Path, paths: set[str], now: float | None = None) -> int:
                         _pending.pop(slug, None)
                     continue
                 pdir = engine.project_dir(slug)
+                from cairn.vault import gitops
+
+                why = gitops.busy(pdir)
+                if why is not None:
+                    # S.5.14: never read a folder in the middle of a merge or on an old version
+                    reader.set_problem(db, project, BUSY_PATH, why)
+                    continue
+                reader.clear_problem(db, project, BUSY_PATH)
                 for rel in sorted(rels):
                     if reader.ignored(rel):
                         continue
@@ -181,9 +191,12 @@ def _apply_deletes(db, project, pdir, now, reader, VaultFile, func, select) -> i
     if not missing:
         reader.clear_problem(db, project, reader.MASS_DELETE_PATH)
         return n
-    total = db.scalar(
-        select(func.count()).select_from(VaultFile).where(VaultFile.project_id == project.id)
-    ) or 0
+    total = (
+        db.scalar(
+            select(func.count()).select_from(VaultFile).where(VaultFile.project_id == project.id)
+        )
+        or 0
+    )
     count = len(missing) + len(recent)
     too_many = count > reader.MASS_DELETE_FILES or (
         count >= reader.MASS_DELETE_MIN and count > reader.MASS_DELETE_SHARE * max(1, total)

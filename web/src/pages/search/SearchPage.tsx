@@ -2,9 +2,9 @@ import clsx from "clsx";
 import { ChevronLeft, ChevronRight, Search as SearchIcon, SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { ENTITY_LABELS, useMe, type EntityType, type SearchHit } from "@/api/core";
+import { useMe, useProjects, type EntityType, type SearchHit } from "@/api/core";
 import { useSearch } from "@/api/overview";
-import { Badge, Button, EmptyState, ErrorBox, Input, PageHeader, Spinner } from "@/components";
+import { Badge, Button, EmptyState, ErrorBox, Input, PageHeader, Spinner, typeLabel } from "@/components";
 import { Highlight } from "./Highlight";
 
 const PAGE = 20;
@@ -57,6 +57,8 @@ export default function SearchPage() {
   const { data, isFetching, error } = useSearch(slug, { q, types, limit: PAGE, offset, includePublic });
   const hits = data?.items ?? [];
   const total = data?.total ?? 0;
+  const projects = useProjects("default");
+  const projectNames = new Map((projects.data?.items ?? []).map((p) => [p.slug, p.name]));
 
   return (
     <div className="max-w-3xl">
@@ -91,7 +93,7 @@ export default function SearchPage() {
                 on ? "border-accent bg-accent-soft font-medium text-accent" : "border-line bg-surface text-muted hover:text-fg",
               )}
             >
-              {ENTITY_LABELS[t]}
+              {typeLabel(t)}
             </button>
           );
         })}
@@ -127,7 +129,7 @@ export default function SearchPage() {
               </p>
               <ul className={clsx("divide-y divide-line rounded-lg border border-line bg-surface", isFetching && "opacity-70")}>
                 {hits.map((h) => (
-                  <HitRow key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} q={q} showProject={!slug} />
+                  <HitRow key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} q={q} project={!slug && h.project_slug ? (projectNames.get(h.project_slug) ?? h.project_slug) : ""} />
                 ))}
               </ul>
               {total > PAGE && (
@@ -151,13 +153,13 @@ export default function SearchPage() {
   );
 }
 
-function HitRow({ hit, q, showProject }: { hit: SearchHit; q: string; showProject: boolean }) {
+function HitRow({ hit, q, project }: { hit: SearchHit; q: string; project: string }) {
   return (
     <li>
       <Link to={hit.url} className="block px-4 py-3 hover:bg-subtle">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge>{ENTITY_LABELS[hit.type] ?? hit.type}</Badge>
-          {showProject && hit.project_slug && <span className="text-xs text-muted">{hit.project_slug}</span>}
+          <Badge>{typeLabel(hit.type)}</Badge>
+          {project && <span className="text-xs text-muted">{project}</span>}
         </div>
         <p className="mt-1 font-medium text-fg">
           <Highlight text={hit.title} q={q} />

@@ -370,7 +370,9 @@ any picked items) into a **presentation**.
    any editor and can be exported with Marp too.
    - "Make presentation from Status" generates a draft deck: title slide, Goal, Data now, Models
      (table), one slide per pinned result (claim + figure + evidence), Decisions, Open questions,
-     Next steps. Machine markers use hidden Markdown link-reference lines `[//]: # (cairn:ref run:…)`, NEVER
+     Next steps. Machine markers use hidden Markdown link-reference lines `[//]: # (cairn:ref run:…)`;
+     data blocks are `[//]: # (cairn:data <key> sha:<hex>[ pinned])` … `[//]: # (cairn:end)` with a
+     blank line around the body (not the `id=… hash=…` form of the research notes), NEVER
      HTML comments (Marp turns every non-directive HTML comment into a presenter note). Generated
      tables/numbers live in hashed data blocks; "Refresh from data" replaces a block only when its hash
      shows nobody edited it, otherwise offers "take new / keep mine"; text outside blocks, notes and
@@ -436,25 +438,18 @@ any picked items) into a **presentation**.
     when `.obsidian/` is missing; generated README not regenerated after a person edits it. Refuse a
     vault dir inside iCloud/Dropbox/OneDrive folders.
 
-**Implementation status of S.5 (recorded 2026-11-19, so code, docs and this spec agree).** The
-format that Cairn writes today is described in docs/VAULT.md. Points marked "later" need a
-migration of existing folders (with a round-trip test) and are planned as one format change, not
-piece by piece:
-- Done: 7 (sidecar comments, readable bodies), 9, 10 (no `shares/`; permissions never from
-  files), 12 (byte-identical round trip for Cairn's files; a bad value in a hand file keeps the
-  person's text), 13 (lost-update guard, only written paths staged, one author per commit with
-  that author's version of each file, 60 s max, `Cairn-Events` trailer, secret scan with a Vault
-  health note, secrets removed from the event log, auto-push off), 14 (except the `merge-tree`
-  merge after a pull), 15, 16 (`.gitattributes`, `.gitignore` with `.cairn/cache/`,
-  `.obsidian/app.json` + `types.json` only when `.obsidian/` is missing, refuse a vault dir in
-  iCloud Drive / Dropbox / OneDrive / Google Drive unless `CAIRN_VAULT_ALLOW_SYNCED_DIR=true`).
-- Later (the current format stays until then): 1 (`cairn_type:` is still written), 2 (`created_by:`
-  and a UTC `created:` time; `project.md` members still hold `user_id`), 3 (`.cairn/links.yaml` for
-  links of child rows without their own entry), 4 (`votes:` / `reactions:` maps), 5 (one
-  `.cairn/events.jsonl` with the hash chain; `.gitattributes` already merges it with
-  `merge=union`), 6 (step files keep the id suffix; names stay stable after creation), 8
-  (attachments named `<id>-<name>`), 11 (`literature/radar.yaml` with `last_run`/`last_result`;
-  suggestions as files).
+**Implementation status of S.5 (updated after the final round, 2026-11-19).** The format that
+Cairn writes is described in docs/VAULT.md; `cairn vault migrate-format` moves an older folder to it
+(idempotent, one git commit per project).
+- Done: 1, 2 (`by`/`via`, dates, the project `timezone:`), 3 (relation lists with quoted
+  wikilinks, `[[basename|#N]]` labels, `point_links:` in submission files instead of
+  `.cairn/links.yaml`), 4, 5, 6, 7, 8, 9, 10, 12, 13, 14 (`git merge-tree` pull; folders in a
+  merge, rebase or detached HEAD are not read), 15, 16; 11 except the board-move debounce.
+- Later: the 10 s debounce of board position changes (11), a `vault_conflicts` table and a 5-minute
+  pull poll (conflicts are files in `.cairn/conflicts/` shown on Vault health; pull is on request).
+- The files also hold the final-round fields: result `checked_by`/`checked_at`/`check_note`, step
+  `done_on` and an `## Outcome` section, run `code`/`environment`/`seed`/`compute`, paper
+  `citekey`, and `agent_rules` in project.md.
 
 ## U.3 Navigation decision (D4 from the audit)
 Sidebar (17 rows): top **Home** (tabs Feed / This week), **Status**, **Story** (tabs Path / Map = old

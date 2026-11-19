@@ -1,26 +1,25 @@
 /** Home: the project landing page, a feed of what is new (module J). */
 import clsx from "clsx";
-import { ArrowUp, ChevronDown, Newspaper } from "lucide-react";
+import { ArrowUp, Newspaper } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject, useProjectSlug } from "@/api/core";
-import { FEED_TYPES, useFeed, useFeedLive, useThreads, type FeedType } from "@/api/talk";
+import { FEED_TYPES, useFeed, useFeedLive, type FeedType } from "@/api/talk";
 import { ButtonLink, Button } from "@/components/Button";
-import { Card } from "@/components/Card";
 import { COLLAPSE_KEYS } from "@/components/collapse";
 import { SideColumnLayout } from "@/components/SideColumn";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { FollowButton } from "@/components/FollowButton";
-import { Markdown } from "@/components/Markdown";
 import { PageHeader } from "@/components/PageHeader";
 import { Select } from "@/components/Select";
-import { PageSpinner, Spinner } from "@/components/Spinner";
-import { TimeAgo } from "@/components/TimeAgo";
-import { ThreadStatusBadge, useTalkPerms } from "@/pages/talk/shared";
+import { PageSpinner } from "@/components/Spinner";
+import { useTalkPerms } from "@/pages/talk/shared";
 import { Composer } from "./Composer";
 import { FEED_META, FeedCard } from "./FeedCard";
+import { markHomeSeen, useHomeSummary } from "./homeSummary";
+import { ActiveDiscussions, ChecklistCard, EmptyHomeActions, NeedsYouCard, NewMemberBanner, SinceCard, StartHereCard } from "./HomeSide";
 
 export default function HomeFeedPage() {
   const slug = useProjectSlug();
@@ -33,6 +32,18 @@ export default function HomeFeedPage() {
   const feed = useFeed(slug, feedParams);
   const { newCount, showNew } = useFeedLive(slug, feedParams);
   const sentinel = useRef<HTMLDivElement>(null);
+  const summary = useHomeSummary(slug);
+  // remember this visit once the summary is shown ("Since your last visit" next time)
+  const summaryLoaded = summary.data !== undefined;
+  const isMember = !!summary.data?.member;
+  useEffect(() => {
+    if (summaryLoaded && isMember) void markHomeSeen(slug);
+  }, [slug, summaryLoaded, isMember]);
+  // the "New here?" banner stays for this page view, even after the summary reloads
+  const [newMember, setNewMember] = useState(false);
+  useEffect(() => {
+    if (summary.data?.new_member) setNewMember(true);
+  }, [summary.data?.new_member]);
 
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -71,14 +82,25 @@ export default function HomeFeedPage() {
           <FollowButton projectSlug={slug} />
         }
       />
+      {newMember && (
+        <div className="mb-4">
+          <NewMemberBanner hasStartHere={!!project?.start_here} />
+        </div>
+      )}
       <SideColumnLayout
         storageKey={COLLAPSE_KEYS.homeSide}
-        label="side column"
+        label="summary"
         gap="gap-6"
         mainSpace="space-y-4"
         sideSpace="space-y-4"
         main={
         <>
+          {summary.data && (summary.data.checklist.show || summary.data.needs_you.total > 0) && (
+            <div className="space-y-4 lg:hidden">
+              <ChecklistCard slug={slug} checklist={summary.data.checklist} />
+              <NeedsYouCard slug={slug} needs={summary.data.needs_you} />
+            </div>
+          )}
           {(perms.canTalk || perms.isEditor) && <Composer slug={slug} canEdit={perms.isEditor} canTalk={perms.canTalk} />}
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -112,6 +134,8 @@ export default function HomeFeedPage() {
             <PageSpinner />
           ) : feed.error ? (
             <ErrorBox error={feed.error} />
+          ) : items.length === 0 && !filtered && (perms.canTalk || perms.isEditor) ? (
+            <EmptyHomeActions slug={slug} canEdit={perms.isEditor} canTalk={perms.canTalk} />
           ) : items.length === 0 ? (
             <EmptyState
               icon={<Newspaper />}
@@ -124,11 +148,7 @@ export default function HomeFeedPage() {
                 )
               }
             >
-              {filtered
-                ? "Try other filters."
-                : perms.canTalk
-                  ? "Share a first result, write down an idea or ask the team a question. It will show up here."
-                  : "When the team shares results, ideas and discussions, they show up here."}
+              {filtered ? "Try other filters." : "When the team shares results, ideas and discussions, they show up here."}
             </EmptyState>
           ) : (
             <div className="space-y-3">
@@ -163,7 +183,24 @@ export default function HomeFeedPage() {
         }
         side={
           <>
-            {project?.start_here && <StartHere slug={slug} text={project.start_here} />}
+            {/* on phones these two are at the top of the feed instead (the feed is long) */}
+            {summary.data && (
+              <div className="hidden space-y-4 lg:block">
+                <ChecklistCard slug={slug} checklist={summary.data.checklist} />
+                <NeedsYouCard slug={slug} needs={summary.data.needs_you} />
+              </div>
+            )}
+            {summary.data?.since && <SinceCard slug={slug} since={summary.data.since} />}
+            {project?.start_here && (
+              <StartHereCard
+                key={summaryLoaded ? "ready" : "loading"}
+                slug={slug}
+                text={project.start_here}
+                // open on the first visit (and when the summary is not known); folded later
+                defaultOpen={!summary.data || summary.data.last_seen_at === null}
+                canEdit={!!project.can_write}
+              />
+            )}
             <ActiveDiscussions slug={slug} />
           </>
         }
@@ -185,66 +222,5 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
     >
       {children}
     </button>
-  );
-}
-
-function StartHere({ slug, text }: { slug: string; text: string }) {
-  const [open, setOpen] = useState(text.length < 600);
-  return (
-    <Card
-      title="Start here"
-      actions={
-        text.length >= 600 && (
-          <button type="button" onClick={() => setOpen((o) => !o)} className="text-muted hover:text-fg" aria-expanded={open} aria-label={open ? "Show less" : "Show more"}>
-            <ChevronDown size={16} className={clsx("transition-transform", open && "rotate-180")} />
-          </button>
-        )
-      }
-    >
-      <div className={clsx(!open && "max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_60%,transparent)]")}>
-        <Markdown projectSlug={slug} compact>
-          {text}
-        </Markdown>
-      </div>
-    </Card>
-  );
-}
-
-function ActiveDiscussions({ slug }: { slug: string }) {
-  const { data, isLoading } = useThreads(slug, { status: "open,answered", limit: 6 });
-  return (
-    <Card
-      title="Active discussions"
-      actions={
-        <Link to={`/p/${slug}/discussions`} className="text-xs text-accent hover:underline">
-          All
-        </Link>
-      }
-      flush
-    >
-      {isLoading ? (
-        <div className="p-4">
-          <Spinner size={14} />
-        </div>
-      ) : !data || data.items.length === 0 ? (
-        <p className="p-4 text-sm text-muted">No open discussions.</p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {data.items.map((t) => (
-            <li key={t.id}>
-              <Link to={`/p/${slug}/discussions/${t.number}`} className="block px-4 py-2.5 hover:bg-subtle">
-                <span className="line-clamp-2 text-sm font-medium text-fg">{t.title}</span>
-                <span className="mt-1 flex items-center gap-1.5 text-xs text-muted">
-                  <ThreadStatusBadge status={t.status} />
-                  <span>{t.reply_count} replies</span>
-                  <span>·</span>
-                  <TimeAgo date={t.last_activity_at} />
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
   );
 }

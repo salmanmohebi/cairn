@@ -2,18 +2,11 @@ import { Check, Copy, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { ENTITY_LABELS, useCanWrite, useProjectSlug } from "@/api/core";
-import {
-  duplicateOf,
-  parseTags,
-  useDeletePaper,
-  usePaper,
-  useUpdatePaper,
-  type Backlink,
-  type PaperDetail,
-} from "@/api/lit";
-import { ActorBadge, Button, ButtonLink, Card, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Menu, Modal, PageSpinner, SideProp, StatusBadge, Textarea, TimeAgo } from "@/components";
-import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, StatusPicker, TagChip, type PaperFormValues } from "./shared";
+import { useCanWrite, useProjectSlug } from "@/api/core";
+import { duplicateOf, PAPER_STATUS_LABELS, PAPER_STATUSES, parseTags, useDeletePaper, usePaper, useUpdatePaper, type Backlink, type PaperDetail, type PaperStatus } from "@/api/lit";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { ActorBadge, Button, ButtonLink, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Menu, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, TagChip, type PaperFormValues } from "./shared";
 
 /** One paper: abstract, why it matters, notes, status, tags, comments and where it is used. */
 export default function PaperPage() {
@@ -61,14 +54,14 @@ export default function PaperPage() {
           <OutsideLink fields={p} label="Open paper" className="text-sm" />
           {canWrite && (
             <>
-              <Button size="sm" icon={<Pencil size={13} />} onClick={() => setEditOpen(true)}>
+              <Button icon={<Pencil size={15} />} onClick={() => setEditOpen(true)}>
                 Edit
               </Button>
               <Menu
                 label="More actions"
                 trigger={
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-fg">
-                    <MoreHorizontal size={16} />
+                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-control border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
+                    <MoreHorizontal size={16} aria-hidden />
                   </span>
                 }
                 items={[{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: remove, danger: true }]}
@@ -85,8 +78,16 @@ export default function PaperPage() {
           <p className="text-sm leading-relaxed whitespace-pre-line text-fg/90">{p.abstract}</p>
         </Section>
       ) : null}
-      <MarkdownField slug={slug} p={p} field="why" title="Why it matters" canWrite={canWrite} empty="Nobody wrote yet why this paper matters for the project." placeholder="Why should the team read this? What do we use from it?" />
-      <MarkdownField slug={slug} p={p} field="notes" title="Notes" canWrite={canWrite} empty="No notes yet." placeholder="Reading notes. Markdown works; link with [[run:…]], [[doc title]] and so on." rows={10} />
+      <MarkdownField
+        slug={slug}
+        p={p}
+        field="why"
+        title="Why it matters"
+        canWrite={canWrite}
+        empty="Nobody wrote yet why this paper matters for the project."
+        placeholder="Why should the team read this? What do we use from it?"
+      />
+      <MarkdownField slug={slug} p={p} field="notes" title="Notes" canWrite={canWrite} empty="No notes yet." placeholder="Reading notes. Markdown works." rows={10} />
       <MentionedIn p={p} />
       <EditModal slug={slug} p={p} open={editOpen} onClose={() => setEditOpen(false)} />
     </EntityPageShell>
@@ -180,49 +181,75 @@ function MarkdownField({
 }
 
 function SideFacts({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWrite: boolean }) {
+  const m = useUpdatePaper(slug, p.id);
   return (
-    <Card title="Details">
-      <div className="divide-y divide-line">
-        <SideProp label="Status">{canWrite ? <StatusPicker slug={slug} paper={p} /> : <StatusBadge status={p.status} />}</SideProp>
-        <div className="py-2">
-          <p className="mb-1.5 text-sm text-muted">Tags</p>
-          <TagsEditor slug={slug} p={p} canWrite={canWrite} />
-        </div>
-        {p.year && <SideProp label="Year">{p.year}</SideProp>}
-        {p.venue && <SideProp label="Venue">{p.venue}</SideProp>}
-        {p.arxiv_id && (
-          <SideProp label="arXiv">
-            <a className="text-accent hover:underline" href={`https://arxiv.org/abs/${p.arxiv_id}`} target="_blank" rel="noopener noreferrer nofollow">
-              {p.arxiv_id}
-            </a>
-          </SideProp>
-        )}
-        {p.doi && (
-          <SideProp label="DOI">
-            <a className="break-all text-accent hover:underline" href={`https://doi.org/${p.doi}`} target="_blank" rel="noopener noreferrer nofollow">
-              {p.doi}
-            </a>
-          </SideProp>
-        )}
-        <SideProp label="Added">
-          <span className="inline-flex flex-wrap items-center justify-end gap-1">
-            <ActorBadge actor={p.created_by} size="sm" /> <TimeAgo date={p.created_at} />
-          </span>
-        </SideProp>
-        {p.from_suggestion && (
-          <div className="py-2 text-sm">
-            <p className="text-muted">
-              Came from a{" "}
-              <Link className="text-accent hover:underline" to={litPath(slug, "/suggestions?status=accepted")}>
-                {p.from_suggestion.source === "radar" ? "radar" : p.from_suggestion.source === "agent" ? "agent" : ""} suggestion
-              </Link>
-            </p>
-            {p.from_suggestion.reason && <p className="mt-1 text-xs text-fg/80">{p.from_suggestion.reason}</p>}
-          </div>
-        )}
+    <>
+      <PropertiesPanel
+        title="Paper properties"
+        canEdit={canWrite}
+        saving={m.isPending}
+        rows={[
+          {
+            label: "Status",
+            value: <StatusBadge status={p.status} />,
+            edit: { type: "select", value: p.status, options: PAPER_STATUSES.map((st) => ({ value: st, label: PAPER_STATUS_LABELS[st] })), onChange: (v) => m.mutate({ status: v as PaperStatus }) },
+          },
+          { label: "Year", hidden: !p.year, value: p.year ? String(p.year) : undefined },
+          { label: "Venue", hidden: !p.venue, value: p.venue },
+          {
+            label: "arXiv",
+            hidden: !p.arxiv_id,
+            value: (
+              <a className="text-accent hover:underline" href={`https://arxiv.org/abs/${p.arxiv_id}`} target="_blank" rel="noopener noreferrer nofollow">
+                {p.arxiv_id}
+              </a>
+            ),
+          },
+          {
+            label: "DOI",
+            hidden: !p.doi,
+            value: (
+              <a className="text-accent hover:underline" href={`https://doi.org/${p.doi}`} target="_blank" rel="noopener noreferrer nofollow" title={p.doi}>
+                {p.doi}
+              </a>
+            ),
+          },
+          {
+            label: "Cite key",
+            hidden: !p.citekey && !canWrite,
+            value: p.citekey ? <code className="font-mono text-meta">{p.citekey}</code> : undefined,
+            edit: { type: "text", value: p.citekey ?? "", placeholder: "smith2024deep", onChange: (v) => v.trim() && v.trim() !== p.citekey && m.mutate({ citekey: v.trim() }) },
+          },
+          {
+            label: "Added",
+            value: (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <ActorBadge actor={p.created_by} size="sm" /> <TimeAgo date={p.created_at} />
+              </span>
+            ),
+          },
+        ]}
+        footer={
+          p.from_suggestion && (
+            <>
+              <p>
+                Came from a{" "}
+                <Link className="text-accent hover:underline" to={litPath(slug, "/suggestions?status=accepted")}>
+                  {p.from_suggestion.source === "radar" ? "radar" : p.from_suggestion.source === "agent" ? "agent" : ""} suggestion
+                </Link>
+              </p>
+              {p.from_suggestion.reason && <p className="text-fg/80">{p.from_suggestion.reason}</p>}
+            </>
+          )
+        }
+      />
+      {m.error && <ErrorBox error={m.error} />}
+      <section aria-label="Tags" className="space-y-2">
+        <h2 className="text-meta font-semibold tracking-wide text-muted uppercase">Tags</h2>
+        <TagsEditor slug={slug} p={p} canWrite={canWrite} />
         <CopyRef id={p.id} />
-      </div>
-    </Card>
+      </section>
+    </>
   );
 }
 
@@ -241,7 +268,12 @@ function CopyRef({ id }: { id: string }) {
   return (
     <div className="py-2 text-sm">
       <p className="mb-1 text-muted">Link it from docs, runs or meetings</p>
-      <button type="button" onClick={copy} className="flex w-full items-center gap-2 rounded-md border border-line bg-subtle px-2 py-1 text-left font-mono text-xs text-fg hover:border-accent/50" title="Copy">
+      <button
+        type="button"
+        onClick={copy}
+        className="flex w-full items-center gap-2 rounded-md border border-line bg-subtle px-2 py-1 text-left font-mono text-xs text-fg hover:border-accent/50"
+        title="Copy"
+      >
         <span className="min-w-0 flex-1 truncate">{ref}</span>
         {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} className="text-muted" />}
       </button>
@@ -265,7 +297,13 @@ function TagsEditor({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWr
           <span key={t} className="inline-flex items-center gap-0.5">
             <TagChip tag={t} to={litPath(slug, `?tag=${encodeURIComponent(t)}`)} />
             {canWrite && (
-              <button type="button" aria-label={`Remove tag ${t}`} className="rounded p-0.5 text-muted hover:text-danger" disabled={m.isPending} onClick={() => m.mutate({ tags: p.tags.filter((x) => x !== t) })}>
+              <button
+                type="button"
+                aria-label={`Remove tag ${t}`}
+                className="rounded p-0.5 text-muted hover:text-danger"
+                disabled={m.isPending}
+                onClick={() => m.mutate({ tags: p.tags.filter((x) => x !== t) })}
+              >
                 <X size={12} />
               </button>
             )}
@@ -312,16 +350,14 @@ function MentionedIn({ p }: { p: PaperDetail }) {
         <div className="space-y-3">
           {types.map((t) => (
             <div key={t}>
-              <p className="mb-1 text-xs font-medium text-muted">{(ENTITY_LABELS as Record<string, string>)[t] ?? t}</p>
+              <p className="mb-1 text-xs font-medium text-muted">{typeLabel(t)}</p>
               <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
                 {groups.get(t)!.map((b) => (
                   <li key={b.link_id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
                     <Link to={b.entity.url} className="min-w-0 truncate text-fg hover:text-accent">
                       {b.entity.title}
                     </Link>
-                    <span className="shrink-0 text-xs text-muted">
-                      {b.direction === "incoming" ? relLabel(b.rel) : `this paper ${b.rel.replace("_", " ")}`}
-                    </span>
+                    <span className="shrink-0 text-xs text-muted">{b.direction === "incoming" ? relLabel(b.rel) : `this paper ${b.rel.replace("_", " ")}`}</span>
                   </li>
                 ))}
               </ul>

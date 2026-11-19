@@ -4,6 +4,10 @@ Bytes are stored on disk under CAIRN_ATTACHMENTS_DIR as <project_id>/<sha[:2]>/<
 keeps a relative `storage_path`. Allowed types: png, jpg, gif, webp, svg, pdf. The type is checked by
 file extension AND by the first bytes of the file. Size limit: CAIRN_MAX_ATTACHMENT_MB (default 10).
 
+Storage quotas (PLAN A6): CAIRN_MAX_PROJECT_STORAGE_MB (attachments + the project folder) and
+CAIRN_MAX_USER_STORAGE_MB (attachments a person uploaded in all projects); 0 = no limit. An
+upload over a quota is refused with 413. Other upload paths (the vault) call `check_quota`.
+
 Downloads: images (not SVG) and PDF are served inline; SVG is always served as a download
 (`Content-Disposition: attachment`) so scripts inside it never run on our origin. Every response
 has `X-Content-Type-Options: nosniff` and a strict CSP sandbox.
@@ -18,12 +22,13 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import quote
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor
 from cairn.config import get_settings
 from cairn.ids import new_id
-from cairn.models.core import Attachment
+from cairn.models.core import Attachment, Project
 
 # extension -> content type
 ALLOWED: dict[str, str] = {
@@ -92,6 +97,79 @@ def detect_type(filename: str, data: bytes) -> str:
     return content_type
 
 
+# --------------------------------------------------------------------------- quotas
+
+MB = 1024 * 1024
+
+
+def folder_bytes(path: Path) -> int:
+    """Size of the files in a folder (no symlinks; .git and .cairn/cache are not counted)."""
+    total = 0
+    if not path.is_dir():
+        return 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        dirnames[:] = [
+            d for d in dirnames if d != ".git" and not (d == "cache" and dirpath.endswith(".cairn"))
+        ]
+        for name in filenames:
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if not os.path.islink(os.path.join(dirpath, name)):
+                total += st.st_size
+    return total
+
+
+def project_usage(db: Session, project: Project) -> tuple[int, int]:
+    """(attachment bytes, project folder bytes) of a project."""
+    att = db.scalar(
+        select(func.coalesce(func.sum(Attachment.size_bytes), 0)).where(
+            Attachment.project_id == project.id
+        )
+    )
+    vault = Path(get_settings().vault_dir) / project.slug
+    return int(att or 0), folder_bytes(vault)
+
+
+def user_usage(db: Session, user_id: str | None) -> int:
+    """Bytes of the attachments a person uploaded (also through their agents), all projects."""
+    if not user_id:
+        return 0
+    used = db.scalar(
+        select(func.coalesce(func.sum(Attachment.size_bytes), 0)).where(
+            Attachment.created_by_user_id == user_id
+        )
+    )
+    return int(used or 0)
+
+
+def check_quota(db: Session, project_id: str, user_id: str | None, new_bytes: int) -> None:
+    """Raise AttachmentError (413) when `new_bytes` more would pass a storage quota."""
+    settings = get_settings()
+    project = db.get(Project, project_id)
+    if project is not None and settings.max_project_storage_mb > 0:
+        att, files = project_usage(db, project)
+        limit = settings.max_project_storage_mb * MB
+        if att + files + new_bytes > limit:
+            raise AttachmentError(
+                f"This project is full: it uses {(att + files) / MB:.0f} MB of "
+                f"{settings.max_project_storage_mb:g} MB. Delete old files or ask the server "
+                "admin for more space.",
+                413,
+            )
+    if user_id and settings.max_user_storage_mb > 0:
+        used = user_usage(db, user_id)
+        limit = settings.max_user_storage_mb * MB
+        if used + new_bytes > limit:
+            raise AttachmentError(
+                f"You have used your space: {used / MB:.0f} MB of "
+                f"{settings.max_user_storage_mb:g} MB. Delete old attachments or ask the server "
+                "admin for more space.",
+                413,
+            )
+
+
 def save_attachment(
     db: Session,
     project_id: str,
@@ -114,6 +192,7 @@ def save_attachment(
         )
     filename = safe_filename(filename)
     content_type = detect_type(filename, data)
+    check_quota(db, project_id, actor.user_id, len(data))
     sha = hashlib.sha256(data).hexdigest()
     att_id = new_id()
     rel = Path(project_id) / sha[:2] / f"{att_id}{Path(filename).suffix.lower()}"

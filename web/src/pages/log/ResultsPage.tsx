@@ -1,12 +1,12 @@
 import clsx from "clsx";
-import { FileText, Images, LayoutGrid, Link2, List, Plus, Search, Sparkles, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { FileText, Images, LayoutGrid, Link2, List, Plus, Search, Sparkles } from "lucide-react";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
+import { useCanWrite, useProjectSlug } from "@/api/core";
 import { RESULT_STATUSES, useResults, type Result } from "@/api/log";
-import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, typeLabel, type Column } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { ResultFormModal } from "./ResultForm";
-import { FilterSelect } from "./shared";
 
 const PAGE = 24;
 
@@ -52,7 +52,7 @@ function ResultCard({ slug, result }: { slug: string; result: Result }) {
           <IssueBadge hits={result.open_issues} />
           <FixedIssueBadge hits={result.fixed_issues} />
           {result.evidence.length > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs text-muted" title={result.evidence.map((e) => `${ENTITY_LABELS[e.type] ?? e.type}: ${e.title}`).join("\n")}>
+            <span className="inline-flex items-center gap-1 text-xs text-muted" title={result.evidence.map((e) => `${typeLabel(e.type)}: ${e.title}`).join("\n")}>
               <Link2 size={11} /> {result.evidence.length} evidence
             </span>
           )}
@@ -79,7 +79,6 @@ export default function ResultsPage() {
   const q = params.get("q") ?? "";
   const [limit, setLimit] = useState(PAGE);
   const [sharing, setSharing] = useState(false);
-  const qTimer = useRef<number | undefined>(undefined);
 
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -150,62 +149,42 @@ export default function ResultsPage() {
         }
       />
 
-      <div className="mb-3 flex flex-wrap items-end gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
-          <input
-            defaultValue={q}
-            onChange={(e) => {
-              const v = e.target.value;
-              window.clearTimeout(qTimer.current);
-              qTimer.current = window.setTimeout(() => set("q", v.trim()), 300);
-            }}
-            placeholder="Search results"
-            aria-label="Search results"
-            className="h-9 w-full rounded-md border border-line bg-surface pr-3 pl-8 text-sm text-fg outline-none placeholder:text-muted focus:border-accent"
-          />
-        </div>
-        <FilterSelect width="sm:w-36" aria-label="Status" value={status} onChange={(e) => set("status", e.target.value)} options={[{ value: "", label: "Any status" }, ...RESULT_STATUSES.map((s) => ({ value: s, label: s }))]} />
-        <FilterSelect
-          width="sm:w-36"
-          aria-label="Figures"
-          value={figures}
-          onChange={(e) => set("figures", e.target.value)}
-          options={[
-            { value: "", label: "All" },
-            { value: "yes", label: "With figures" },
-            { value: "no", label: "Without figures" },
-          ]}
-        />
-        <FilterSelect
-          width="sm:w-36"
-          aria-label="Sort"
-          value={sort}
-          onChange={(e) => set("sort", e.target.value)}
-          options={[
+      <FilterBar
+        search={{ value: q, onChange: (v) => set("q", v.trim()), placeholder: "Search results", debounce: 300 }}
+        filters={[
+          { id: "status", label: "Status", value: status, onChange: (v) => set("status", v), options: RESULT_STATUSES.map((st) => ({ value: st, label: st })) },
+          {
+            id: "figures",
+            label: "Figures",
+            value: figures,
+            onChange: (v) => set("figures", v),
+            anyLabel: "All",
+            options: [
+              { value: "yes", label: "With figures" },
+              { value: "no", label: "Without figures" },
+            ],
+          },
+          { id: "evidence", label: "Evidence", value: evidence, onChange: (v) => set("evidence", v), hidden: !evidence, options: [{ value: evidence, label: `${typeLabel(evType ?? "")} ${evId ?? ""}`.trim() }] },
+        ]}
+        sort={{
+          value: sort,
+          onChange: (v) => set("sort", v === "new" ? "" : v),
+          options: [
             { value: "new", label: "Newest first" },
             { value: "old", label: "Oldest first" },
             { value: "title", label: "Claim A–Z" },
-          ]}
-        />
-        <div className="flex rounded-md border border-line bg-surface p-0.5" role="group" aria-label="View">
-          <button type="button" onClick={() => set("view", "")} aria-pressed={view === "gallery"} title="Gallery" className={clsx("rounded p-1.5", view === "gallery" ? "bg-subtle text-fg" : "text-muted hover:text-fg")}>
-            <LayoutGrid size={15} />
-          </button>
-          <button type="button" onClick={() => set("view", "list")} aria-pressed={view === "list"} title="List" className={clsx("rounded p-1.5", view === "list" ? "bg-subtle text-fg" : "text-muted hover:text-fg")}>
-            <List size={15} />
-          </button>
-        </div>
-      </div>
-
-      {evidence && (
-        <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-accent-soft px-3 py-1 text-sm text-accent">
-          Results with evidence: {ENTITY_LABELS[evType as EntityType] ?? evType} {evId}
-          <button type="button" onClick={() => set("evidence", "")} aria-label="Clear evidence filter">
-            <X size={13} />
-          </button>
-        </div>
-      )}
+          ],
+        }}
+        view={{
+          value: view,
+          onChange: (v) => set("view", v === "gallery" ? "" : v),
+          options: [
+            { value: "gallery", label: "Gallery", icon: <LayoutGrid size={15} aria-hidden /> },
+            { value: "list", label: "List", icon: <List size={15} aria-hidden /> },
+          ],
+        }}
+        onClear={() => setParams(view === "list" ? { view: "list" } : {}, { replace: true })}
+      />
 
       <ErrorBox error={error} />
       {isLoading ? (

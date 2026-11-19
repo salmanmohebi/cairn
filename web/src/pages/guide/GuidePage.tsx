@@ -259,7 +259,7 @@ export default function GuidePage() {
         <p className="mb-4 text-sm text-muted">
           The left sidebar of every project has these four parts: the rows at the top (Share), then Think, Work and Trace. Some
           rows have tabs, for example Story → Path, Map and Numbers. Press{" "}
-          <kbd className="rounded border border-line px-1 text-[11px]">[</kbd> to make the sidebar small, and again to open it.
+          <kbd className="rounded border border-line px-1 text-meta">[</kbd> to make the sidebar small, and again to open it.
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
           {PARTS.map((p) => (

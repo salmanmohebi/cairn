@@ -431,6 +431,16 @@ def put_raw(
     warnings = validate_text(db, project, rel, text)
     engine.ensure_folder(project)
     data = text.encode("utf-8")
+    grow = len(data) - (full.stat().st_size if exists else 0)
+    if grow > 0:  # PLAN A6: the project folder counts toward the storage quota
+        from cairn import attachments as atts
+
+        check = getattr(atts, "check_quota", None)
+        try:
+            if check is not None:
+                check(db, project.id, None, grow)
+        except atts.AttachmentError as exc:
+            raise HTTPException(getattr(exc, "status", 413), str(exc)) from exc
     atomic_write(full, data)
     db.info["cairn_vault_actor"] = actor
     try:

@@ -1,11 +1,12 @@
 /** One idea: the idea, motivation, hypothesis, expected outcome; votes, status workflow, owner,
  *  tags, sub-ideas, "Test this idea", linked evidence and discussion (module I). */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import { ArrowRight, Ellipsis, FlaskConical, GitBranch, Link2, Pencil, Plus, Search, StickyNote, Trash, Unlink } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError, errorMessage } from "@/api/client";
-import { ENTITY_LABELS, STAGES, useCanContribute, useCanWrite, useMe, useProjectSlug, useRemoveLink, type EntityType, type Page, type SearchHit } from "@/api/core";
+import { STAGES, useCanContribute, useCanWrite, useMe, useProjectSlug, useRemoveLink, type EntityType, type Page, type SearchHit } from "@/api/core";
 import {
   EFFORT_LABELS,
   IDEA_NEXT,
@@ -40,11 +41,12 @@ import {
   Modal,
   PageSpinner,
   Select,
-  SideProp,
   Spinner,
   StatusBadge,
   TimeAgo,
-} from "@/components";
+  typeLabel,
+ } from "@/components";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { effortOptions, NewIdeaModal, parseTags, riskOptions, statusOptions, TagChips, useOwnerOptions, VoteControl } from "./shared";
 
 export default function IdeaPage() {
@@ -240,7 +242,7 @@ function EditIdea({ slug, idea, onDone }: { slug: string; idea: IdeaDetail; onDo
       }}
     >
       <Input label="Idea in one line" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus maxLength={500} />
-      <MentionTextarea projectSlug={slug} label="The idea" hint="Markdown. Link things with [[run:name]] or [[Doc title]]. Ctrl/⌘ + Enter saves." rows={6} value={body} onChange={(e) => setBody(e.target.value)} />
+      <MentionTextarea projectSlug={slug} label="The idea" hint={<>Markdown works. Ctrl/⌘ + Enter saves. <FormattingHelp /></>} rows={6} value={body} onChange={(e) => setBody(e.target.value)} />
       <MentionTextarea projectSlug={slug} label="Motivation" rows={3} value={motivation} onChange={(e) => setMotivation(e.target.value)} />
       <MentionTextarea projectSlug={slug} label="Hypothesis" rows={3} value={hypothesis} onChange={(e) => setHypothesis(e.target.value)} />
       <MentionTextarea projectSlug={slug} label="Expected outcome" rows={3} value={expected} onChange={(e) => setExpected(e.target.value)} />
@@ -261,86 +263,63 @@ function EditIdea({ slug, idea, onDone }: { slug: string; idea: IdeaDetail; onDo
 
 function IdeaProps({ slug, idea, canWrite, onSave, saving }: { slug: string; idea: IdeaDetail; canWrite: boolean; onSave: (p: IdeaPatch) => void; saving: boolean }) {
   const owners = useOwnerOptions(slug);
-  const [tagText, setTagText] = useState(idea.tags.join(", "));
-  const [editTags, setEditTags] = useState(false);
-  useEffect(() => setTagText(idea.tags.join(", ")), [idea.tags]);
-
-  const small = "h-8 py-0 text-sm";
   return (
-    <div className="space-y-1">
-      <h3 className="mb-1 flex items-center gap-2 text-xs font-semibold tracking-wide text-muted uppercase">
-        Properties {saving && <Spinner size={12} />}
-      </h3>
-      <SideProp label="Status">
-        {canWrite ? (
-          <Select aria-label="Status" className={small} options={statusOptions} value={idea.status} onChange={(e) => onSave({ status: e.target.value as IdeaStatus })} />
-        ) : (
-          <StatusBadge status={idea.status} />
-        )}
-      </SideProp>
-      <p className="pb-1 text-right text-xs text-muted">{IDEA_STATUS_HELP[idea.status]}</p>
-      <SideProp label="Votes">
-        <span className="text-sm tabular-nums">
-          <span className="font-semibold">{idea.score}</span> <span className="text-muted">({idea.up} up, {idea.down} down)</span>
-        </span>
-      </SideProp>
-      <SideProp label="Owner">
-        {canWrite ? (
-          <Select aria-label="Owner" className={small} options={owners} placeholder="Nobody" value={idea.owner_user_id ?? ""} onChange={(e) => onSave({ owner_user_id: e.target.value || null })} />
-        ) : idea.owner ? (
-          <ActorBadge actor={{ user: idea.owner, agent: null }} size="sm" />
-        ) : (
-          <span className="text-muted">Nobody</span>
-        )}
-      </SideProp>
-      <SideProp label="Effort">
-        {canWrite ? (
-          <Select aria-label="Effort" className={small} options={effortOptions} placeholder="Not set" value={idea.effort ?? ""} onChange={(e) => onSave({ effort: (e.target.value || null) as Effort | null })} />
-        ) : (
-          <span>{idea.effort ? EFFORT_LABELS[idea.effort] : "—"}</span>
-        )}
-      </SideProp>
-      <SideProp label="Risk">
-        {canWrite ? (
-          <Select aria-label="Risk" className={small} options={riskOptions} placeholder="Not set" value={idea.risk ?? ""} onChange={(e) => onSave({ risk: (e.target.value || null) as Risk | null })} />
-        ) : (
-          <span>{idea.risk ? RISK_LABELS[idea.risk] : "—"}</span>
-        )}
-      </SideProp>
-      <SideProp label="Tags">
-        {editTags ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              onSave({ tags: parseTags(tagText) });
-              setEditTags(false);
-            }}
-          >
-            <Input aria-label="Tags" className={small} value={tagText} onChange={(e) => setTagText(e.target.value)} onBlur={() => { onSave({ tags: parseTags(tagText) }); setEditTags(false); }} autoFocus placeholder="data, model" />
-          </form>
-        ) : (
-          <span className="inline-flex flex-wrap items-center justify-end gap-1">
-            {idea.tags.length ? <TagChips tags={idea.tags} /> : <span className="text-muted">None</span>}
-            {canWrite && (
-              <button type="button" className="text-muted hover:text-fg" onClick={() => setEditTags(true)} aria-label="Edit tags">
-                <Pencil size={12} />
-              </button>
-            )}
-          </span>
-        )}
-      </SideProp>
-      {idea.parent && (
-        <SideProp label="Part of">
-          <Link to={`/p/${slug}/ideas/${idea.parent.number}`} className="text-accent hover:underline">
-            #{idea.parent.number} {idea.parent.title}
-          </Link>
-        </SideProp>
-      )}
-      <SideProp label="Source">{SOURCE_LABELS[idea.source] ?? idea.source}</SideProp>
-      <SideProp label="Updated">
-        <TimeAgo date={idea.updated_at} />
-      </SideProp>
-    </div>
+    <PropertiesPanel
+      title="Idea properties"
+      canEdit={canWrite}
+      saving={saving}
+      rows={[
+        { label: "Status", value: <StatusBadge status={idea.status} />, edit: { type: "select", value: idea.status, options: statusOptions, onChange: (v) => onSave({ status: v as IdeaStatus }) } },
+        {
+          label: "Votes",
+          value: (
+            <span className="tabular-nums">
+              <span className="font-semibold">{idea.score}</span> <span className="text-muted">({idea.up} up, {idea.down} down)</span>
+            </span>
+          ),
+        },
+        {
+          label: "Owner",
+          value: idea.owner ? <ActorBadge actor={{ user: idea.owner, agent: null }} size="sm" /> : <span className="text-muted">Nobody</span>,
+          edit: { type: "select", value: idea.owner_user_id ?? "", options: owners, placeholder: "Nobody", onChange: (v) => onSave({ owner_user_id: v || null }) },
+        },
+        {
+          label: "Effort",
+          value: idea.effort ? EFFORT_LABELS[idea.effort] : <span className="text-muted">Not set</span>,
+          edit: { type: "select", value: idea.effort ?? "", options: effortOptions, placeholder: "Not set", onChange: (v) => onSave({ effort: (v || null) as Effort | null }) },
+        },
+        {
+          label: "Risk",
+          value: idea.risk ? RISK_LABELS[idea.risk] : <span className="text-muted">Not set</span>,
+          edit: { type: "select", value: idea.risk ?? "", options: riskOptions, placeholder: "Not set", onChange: (v) => onSave({ risk: (v || null) as Risk | null }) },
+        },
+        {
+          label: "Tags",
+          value: idea.tags.length ? <TagChips tags={idea.tags} /> : undefined,
+          edit: {
+            type: "text",
+            value: idea.tags.join(", "),
+            placeholder: "data, model",
+            onChange: (v) => {
+              const next = parseTags(v);
+              if (next.join(",") !== idea.tags.join(",")) onSave({ tags: next });
+            },
+          },
+        },
+        {
+          label: "Part of",
+          hidden: !idea.parent,
+          value: idea.parent && (
+            <Link to={`/p/${slug}/ideas/${idea.parent.number}`} className="text-accent hover:underline">
+              #{idea.parent.number} {idea.parent.title}
+            </Link>
+          ),
+        },
+        { label: "Source", value: SOURCE_LABELS[idea.source] ?? idea.source },
+        { label: "Updated", value: <TimeAgo date={idea.updated_at} /> },
+      ]}
+      footer={<p>{IDEA_STATUS_HELP[idea.status]}</p>}
+    />
   );
 }
 
@@ -380,7 +359,7 @@ function EvidenceSection({ slug, idea, canWrite, onTest }: { slug: string; idea:
         <div className="space-y-3">
           {[...groups.entries()].map(([type, items]) => (
             <div key={type}>
-              <h3 className="mb-1 text-xs font-medium text-muted">{ENTITY_LABELS[type as EntityType] ?? type}s</h3>
+              <h3 className="mb-1 text-xs font-medium text-muted">{typeLabel(type)}s</h3>
               <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
                 {items.map((e) => (
                   <li key={e.link_id} className="flex items-center gap-2 px-3 py-2 text-sm">
@@ -475,7 +454,7 @@ function LinkEvidenceModal({ slug, idea, open, onClose }: { slug: string; idea: 
             <Search size={15} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
             <Input aria-label="Search" placeholder="Search by title…" value={q} onChange={(e) => setQ(e.target.value)} className="pl-8" autoFocus />
           </div>
-          <Select aria-label="Type" className="sm:w-40" placeholder="Any type" options={EVIDENCE_TYPES.map((t) => ({ value: t, label: ENTITY_LABELS[t] }))} value={type} onChange={(e) => setType(e.target.value)} />
+          <Select aria-label="Type" className="sm:w-40" placeholder="Any type" options={EVIDENCE_TYPES.map((t) => ({ value: t, label: typeLabel(t) }))} value={type} onChange={(e) => setType(e.target.value)} />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Select label="Link as" options={[{ value: "evidence", label: "Evidence (supports or contradicts)" }, { value: "relates", label: "Related (a test, a follow-up…)" }]} value={rel} onChange={(e) => setRel(e.target.value as "evidence" | "relates")} />
@@ -494,7 +473,7 @@ function LinkEvidenceModal({ slug, idea, open, onClose }: { slug: string; idea: 
                 const done = linked.has(`${h.type}:${h.id}`);
                 return (
                   <li key={`${h.type}:${h.id}`} className="flex items-center gap-2 px-3 py-2 text-sm">
-                    <Badge>{ENTITY_LABELS[h.type] ?? h.type}</Badge>
+                    <Badge>{typeLabel(h.type)}</Badge>
                     <span className="min-w-0 flex-1 truncate">{h.title}</span>
                     <Button
                       size="sm"
@@ -667,7 +646,7 @@ function SourceNotes({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       <ul className="grid gap-2 sm:grid-cols-2">
         {idea.source_notes.map((n) => (
           <li key={n.note_id}>
-            <Link to={`/p/${slug}/boards/${n.board_id}?note=${n.note_id}`} className="block rounded-md border border-amber-300 bg-amber-100 p-2.5 text-sm text-amber-950 hover:shadow-sm dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-50">
+            <Link to={`/p/${slug}/boards/${n.board_id}?note=${n.note_id}`} className="note-card note-yellow block rounded-md p-2.5 text-sm hover:shadow-sm">
               <span className="line-clamp-3 whitespace-pre-wrap">{n.text}</span>
               <span className="mt-1 flex justify-between text-xs opacity-70">
                 <span className="truncate">{n.board_title}</span>

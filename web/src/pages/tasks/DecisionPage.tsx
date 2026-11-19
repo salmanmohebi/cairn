@@ -20,14 +20,14 @@ import {
   Menu,
   Modal,
   PageSpinner,
-  Select,
   StatusBadge,
   TimeAgo,
   formatDate,
   type MenuItem,
 } from "@/components";
 import { DECISION_STATUS_HELP, decisionStatusOptions, NewDecisionModal } from "./decisionShared";
-import { EntityHistory, PropRow } from "./shared";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { EntityHistory } from "./shared";
 
 export default function DecisionPage() {
   const slug = useProjectSlug();
@@ -227,36 +227,31 @@ function DecisionSide({ slug, d, canWrite, onSave }: { slug: string; d: Decision
   const statusOpts = d.status === "superseded" ? [...decisionStatusOptions, { value: "superseded", label: "Superseded" }] : decisionStatusOptions;
   return (
     <>
-      <section aria-label="Decision properties" className="rounded-lg border border-line bg-surface p-3">
-        <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Properties</h3>
-        <div className="divide-y divide-line/60">
-          <PropRow label="Status">
-            {canWrite ? (
-              <Select aria-label="Status" className="h-8 text-sm" value={d.status} onChange={(e) => onSave({ status: e.target.value as DecisionStatus })} options={statusOpts} />
-            ) : (
-              <StatusBadge status={d.status} />
+      <PropertiesPanel
+        title="Decision properties"
+        canEdit={canWrite}
+        rows={[
+          { label: "Status", value: <StatusBadge status={d.status} />, edit: { type: "select", value: d.status, options: statusOpts, onChange: (v) => onSave({ status: v as DecisionStatus }) } },
+          {
+            label: "Decided on",
+            value: d.decided_on ? formatDate(d.decided_on + "T00:00:00") : undefined,
+            edit: { type: "date", value: d.decided_on ?? "", onChange: (v) => onSave({ decided_on: v || null }) },
+          },
+        ]}
+        footer={
+          <>
+            <p>{DECISION_STATUS_HELP[d.status]}</p>
+            {d.source_meeting && (
+              <p className="flex items-center gap-1">
+                <CalendarDays size={12} aria-hidden /> From meeting{" "}
+                <Link to={`/p/${slug}/meetings/${d.source_meeting.id}`} className="font-medium text-accent hover:underline">
+                  {d.source_meeting.title}
+                </Link>
+              </p>
             )}
-          </PropRow>
-          <PropRow label="Decided on">
-            {canWrite ? (
-              <Input aria-label="Decided on" type="date" className="h-8 text-sm" value={d.decided_on ?? ""} onChange={(e) => onSave({ decided_on: e.target.value || null })} />
-            ) : d.decided_on ? (
-              formatDate(d.decided_on + "T00:00:00")
-            ) : (
-              <span className="text-muted">—</span>
-            )}
-          </PropRow>
-        </div>
-        <p className="mt-2 border-t border-line pt-2 text-xs text-muted">{DECISION_STATUS_HELP[d.status]}</p>
-        {d.source_meeting && (
-          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted">
-            <CalendarDays size={12} aria-hidden /> From meeting{" "}
-            <Link to={`/p/${slug}/meetings/${d.source_meeting.id}`} className="font-medium text-accent hover:underline">
-              {d.source_meeting.title}
-            </Link>
-          </p>
-        )}
-      </section>
+          </>
+        }
+      />
       {d.chain.length > 1 && (
         <section aria-label="Decision history chain">
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Supersede chain</h3>

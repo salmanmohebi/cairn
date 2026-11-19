@@ -1,4 +1,5 @@
-"""Module S: `cairn vault ...` commands (SPEC-V2 S.3): export, rebuild, import, status, lint.
+"""Module S: `cairn vault ...` commands (SPEC-V2 S.3): export, rebuild, import, status, lint,
+migrate-format (SPEC-V2 S.5: the one-time move to the frozen file format).
 
 Registered in cairn/cli.py as the `vault` sub-app. These commands run on the server machine
 against the database and CAIRN_VAULT_DIR (like `python -m cairn.manage`), not over the API.
@@ -46,26 +47,48 @@ def _projects(db, slug: str | None):  # noqa: ANN001, ANN202
 def export(project: str | None = PROJECT_OPT) -> None:
     """Write every project file from the database (safe to run again)."""
     from cairn.db import session_scope
-    from cairn.vault import flush_commits, reader
+    from cairn.vault import engine, flush_commits, reader
 
     _setup()
-    with session_scope() as db:
-        slugs = [p.slug for p in _projects(db, project)]
-    for slug in slugs:
-        with session_scope(write=True) as db:
-            p = _projects(db, slug)[0]
-            out = reader.export_project(db, p)
-        typer.echo(f"{slug}: {out['written']} files written -> {out['dir']}")
-    flush_commits()
+    try:
+        engine.acquire_owner(wait=5.0)
+    except engine.VaultBusy as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        with session_scope() as db:
+            slugs = [p.slug for p in _projects(db, project)]
+        for slug in slugs:
+            with session_scope(write=True) as db:
+                p = _projects(db, slug)[0]
+                out = reader.export_project(db, p)
+            typer.echo(f"{slug}: {out['written']} files written -> {out['dir']}")
+        flush_commits()
+    finally:
+        engine.release_owner()
 
 
 @vault_app.command("rebuild")
 def rebuild(project: str | None = PROJECT_OPT) -> None:
     """Rebuild the database index from the project folders (the files win)."""
+    from cairn.vault import engine
+
+    _setup()
+    try:
+        engine.acquire_owner(wait=5.0)
+    except engine.VaultBusy as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        _rebuild_all(project)
+    finally:
+        engine.release_owner()
+
+
+def _rebuild_all(project: str | None) -> None:
     from cairn.db import session_scope
     from cairn.vault import engine, reader
 
-    _setup()
     with session_scope() as db:
         from cairn.models import Project
 
@@ -108,10 +131,10 @@ def rebuild(project: str | None = PROJECT_OPT) -> None:
 def _report(slug: str, report: dict) -> bool:
     """Print a rebuild report. True when the event log has a problem."""
     ev = report.get("events") or {}
-    chain = "ok" if ev.get("ok") else f"BROKEN at {ev.get('broken_at')}"
+    chain = "ok" if ev.get("ok") else f"{ev.get('bad_lines', 0)} lines could not be read"
     typer.echo(
         f"{slug}: {report['entities']} items from {report['files']} files; "
-        f"{ev.get('count', 0)} events (hash chain {chain}); {len(report['problems'])} problems"
+        f"{ev.get('count', 0)} events (event log {chain}); {len(report['problems'])} problems"
     )
     made = report.get("placeholders") or {}
     if made.get("people") or made.get("agents"):
@@ -224,3 +247,45 @@ def lint(project: str | None = PROJECT_OPT) -> None:
     typer.echo("No problems found." if n == 0 else f"{n} file(s) with problems.")
     if n:
         raise typer.Exit(1)
+
+
+@vault_app.command("migrate-format")
+def migrate_format(project: str | None = PROJECT_OPT) -> None:
+    """Move project folders to the file format of SPEC-V2 S.5 (once; safe to run again).
+
+    Steps lose the id in their file name, attachments get date names, every file is written
+    again (no cairn_type, by/via, dates, upvotes/downvotes, ...), the event log becomes monthly
+    files. One git commit "Migrate file format" per project. Stop the server first (or, while
+    it runs, call POST /api/projects/<slug>/vault/migrate-format as an owner).
+    """
+    from cairn.db import session_scope
+    from cairn.vault import engine, reader
+
+    _setup()
+    try:
+        engine.acquire_owner(wait=5.0)
+    except engine.VaultBusy as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        with session_scope() as db:
+            slugs = [p.slug for p in _projects(db, project)]
+        for slug in slugs:
+            with session_scope(write=True) as db:
+                p = _projects(db, slug)[0]
+                report = reader.migrate_format(db, p)
+            sha = reader.commit_migration(slug)
+            if not report["reasons"] and sha is None:
+                typer.echo(f"{slug}: already in the new format, nothing to do.")
+                continue
+            typer.echo(
+                f"{slug}: {report['written']} files written, {len(report['renamed'])} renamed, "
+                f"{len(report['removed'])} removed"
+                + (f"; git commit {sha[:7]} '{reader.MIGRATE_MESSAGE}'" if sha else "")
+            )
+            for why in report["reasons"]:
+                typer.echo(f"  was: {why}")
+            for left in report.get("reasons_left") or []:
+                typer.echo(f"  ! still: {left}", err=True)
+    finally:
+        engine.release_owner()

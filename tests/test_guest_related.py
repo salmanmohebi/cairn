@@ -192,7 +192,10 @@ def test_mcp_global_search_hides_guest_hidden_items(db, lab, make_agent_token) -
 
 def test_decks_and_status_md_need_an_exact_file_share(db, lab, new_client) -> None:
     c = lab["owner"]
-    f = _ok(c.post("/api/projects/lab/findings", json={"title": "Secret result PLUGH", "body": "b"}), 201)
+    f = _ok(
+        c.post("/api/projects/lab/findings", json={"title": "Secret result PLUGH", "body": "b"}),
+        201,
+    )
     _ok(
         c.post(
             "/api/projects/lab/presentations",
@@ -211,7 +214,9 @@ def test_decks_and_status_md_need_an_exact_file_share(db, lab, new_client) -> No
     assert "PLUGH" in deck.text
     # share link of the Files section: free notes yes, decks and status.md no
     share = _ok(
-        c.post("/api/projects/lab/shares", json={"target": {"kind": "section", "section": "files"}}),
+        c.post(
+            "/api/projects/lab/shares", json={"target": {"kind": "section", "section": "files"}}
+        ),
         201,
     )
     anon = new_client()
@@ -270,7 +275,9 @@ def test_guest_does_not_see_commit_messages(db, lab, vault_git) -> None:
 # --------------------------------------------------------------- guests in a public project
 
 
-def test_public_project_says_guest_scopes_do_not_limit(db, lab, make_user, make_project, login, new_client) -> None:
+def test_public_project_says_guest_scopes_do_not_limit(
+    db, lab, make_user, make_project, login, new_client
+) -> None:
     ana = lab["ana"]
     pub = make_project(ana, "public", slug="open-lab", name="Open lab")
     c = lab["owner"]

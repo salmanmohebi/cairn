@@ -22,10 +22,11 @@ export function ProjectSwitcher() {
   return (
     <Menu
       align="left"
+      className="min-w-0"
       label="Switch project"
       items={items}
       trigger={
-        <span className="flex max-w-[7.5rem] min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-fg hover:bg-subtle sm:max-w-xs">
+        <span className="flex max-w-[40vw] min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-fg hover:bg-subtle sm:max-w-xs">
           <span className="truncate">{current?.name ?? "Projects"}</span>
           <ChevronsUpDown size={14} className="shrink-0 text-muted" />
         </span>

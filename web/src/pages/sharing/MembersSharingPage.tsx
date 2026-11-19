@@ -21,6 +21,7 @@ import {
   useUpdateShare,
   useUpdateSharingSettings,
   type InviteCreated,
+  type MemberInvite,
   type MemberV2,
   type Section,
   type Share,
@@ -47,13 +48,20 @@ export default function MembersSharingPage() {
         breadcrumbs={[{ label: "Settings", to: `/p/${slug}/settings` }, { label: "Members and sharing" }]}
         description="Who is in this project and what they can do. Invite people, or share parts of the project with a link."
       />
-      {project.archived_at && <p className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">This project is archived. You cannot invite people or make new links until an owner unarchives it.</p>}
+      {project.archived_at && (
+        <p className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">This project is archived. You cannot invite people or make new links until an owner unarchives it.</p>
+      )}
       <MembersCard project={project} publicProject={!!settings?.project_public || project.visibility === "public"} />
-      {settings?.can_invite && <InvitesCard project={project} roles={settings.roles_i_can_invite} smtp={settings.smtp_enabled} publicProject={!!settings.project_public || project.visibility === "public"} />}
+      {settings?.can_invite && (
+        <InvitesCard project={project} roles={settings.roles_i_can_invite} smtp={settings.smtp_enabled} publicProject={!!settings.project_public || project.visibility === "public"} />
+      )}
       {(settings?.can_share || isOwner) && <SharesCard project={project} canShare={!!settings?.can_share} />}
       {isOwner && settings && <RulesCard slug={slug} editorsCanInvite={settings.editors_can_invite} editorsCanShare={settings.editors_can_share} />}
       {!settings?.can_invite && !settings?.can_share && !isOwner && (
-        <p className="text-sm text-muted">Only owners{project.my_role === "editor" ? " (and editors, when an owner allows it)" : ""} can invite people and make share links.</p>
+        <p className="text-sm text-muted">
+          Only owners
+          {project.my_role === "editor" ? " (and editors, when an owner allows it)" : ""} can invite people and make share links.
+        </p>
       )}
     </div>
   );
@@ -241,14 +249,39 @@ function AddMemberModal({ slug, publicProject, onClose }: { slug: string; public
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("editor");
   const [scopes, setScopes] = useState<string[]>([]);
+  const [made, setMade] = useState<MemberInvite | null>(null);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    add.mutate({ email: email.trim(), role, scopes: role === "guest" ? scopes : [] }, { onSuccess: onClose });
+    add.mutate({ email: email.trim(), role, scopes: role === "guest" ? scopes : [] }, { onSuccess: setMade });
   };
+  if (made)
+    return (
+      <Modal open onClose={onClose} title="Invite created" size="md">
+        <div className="space-y-4">
+          <p className="text-sm">{made.message}</p>
+          {made.emailed && <p className="rounded-md bg-ok-soft px-3 py-2 text-sm text-fg">We sent the invite to {made.email}.</p>}
+          {made.email_error && <p className="rounded-md bg-warn-soft px-3 py-2 text-sm text-fg">{made.email_error}</p>}
+          <CopyField value={made.url} label="Invite link" hint="Copy it now: for safety it is shown only once. Only this email can use it." />
+          <div className="flex justify-end">
+            <Button variant="primary" onClick={onClose}>
+              Done
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    );
   return (
     <Modal open onClose={onClose} title="Add a member" size="md">
       <form onSubmit={submit} className="space-y-4">
-        <Input label="Email" type="email" required placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint="They need a Cairn account. No account yet? Use an invite link instead." />
+        <Input
+          label="Email"
+          type="email"
+          required
+          placeholder="name@example.org"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          hint="Cairn makes an invite link for this email. They join with it, with or without an account."
+        />
         <RoleSelect label="Role" value={role} onChange={setRole} roles={ALL_ROLES} />
         {role === "guest" && publicProject && <PublicGuestNote />}
         {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
@@ -266,7 +299,23 @@ function AddMemberModal({ slug, publicProject, onClose }: { slug: string; public
   );
 }
 
-function ScopesModal({ slug, member, publicProject, onClose, onSave, busy, error }: { slug: string; member: MemberV2; publicProject: boolean; onClose: () => void; onSave: (scopes: string[]) => void; busy: boolean; error: unknown }) {
+function ScopesModal({
+  slug,
+  member,
+  publicProject,
+  onClose,
+  onSave,
+  busy,
+  error,
+}: {
+  slug: string;
+  member: MemberV2;
+  publicProject: boolean;
+  onClose: () => void;
+  onSave: (scopes: string[]) => void;
+  busy: boolean;
+  error: unknown;
+}) {
   const [scopes, setScopes] = useState<string[]>(member.scopes ?? []);
   return (
     <Modal
@@ -313,7 +362,10 @@ function InvitesCard({ project, roles, smtp, publicProject }: { project: Project
       }
       flush
     >
-      <p className="border-b border-line px-4 py-2.5 text-sm text-muted">An invite link lets people join, also when they have no account yet{smtp ? "" : ". This server sends no emails: copy the link and send it yourself"}.</p>
+      <p className="border-b border-line px-4 py-2.5 text-sm text-muted">
+        An invite link lets people join, also when they have no account yet
+        {smtp ? "" : ". This server sends no emails: copy the link and send it yourself"}.
+      </p>
       <div className="px-4">
         <ErrorBox error={error ?? revoke.error} className="mt-3" />
       </div>
@@ -367,16 +419,7 @@ function InviteModal({ slug, roles, smtp, publicProject, onClose }: { slug: stri
   const [created, setCreated] = useState<InviteCreated | null>(null);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    create.mutate(
-      {
-        role,
-        email: email.trim() || null,
-        scopes: role === "guest" ? scopes : [],
-        expires_in_days: Number(days),
-        max_uses: uses ? Number(uses) : null,
-      },
-      { onSuccess: setCreated },
-    );
+    create.mutate({ role, email: email.trim() || null, scopes: role === "guest" ? scopes : [], expires_in_days: Number(days), max_uses: uses ? Number(uses) : null }, { onSuccess: setCreated });
   };
   return (
     <Modal open onClose={onClose} title={created ? "Invite link ready" : "Invite people"} size="md">
@@ -397,7 +440,14 @@ function InviteModal({ slug, roles, smtp, publicProject, onClose }: { slug: stri
           <RoleSelect label="Role" value={role} onChange={setRole} roles={roles} />
           {role === "guest" && publicProject && <PublicGuestNote />}
           {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
-          <Input label="Email (optional)" type="email" placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint={email ? `Only this email can use the link.${smtp ? " We also send it by email." : ""}` : "Leave empty to make a link for anyone you give it to."} />
+          <Input
+            label="Email (optional)"
+            type="email"
+            placeholder="name@example.org"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            hint={email ? `Only this email can use the link.${smtp ? " We also send it by email." : ""}` : "Leave empty to make a link for anyone you give it to."}
+          />
           <div className="grid gap-3 sm:grid-cols-2">
             <Select
               label="Link stops working"
@@ -464,7 +514,8 @@ function SharesCard({ project, canShare }: { project: Project; canShare: boolean
       flush
     >
       <p className="border-b border-line px-4 py-2.5 text-sm text-muted">
-        People without an account can open a share link. They see only what you share: one part of the project, or items you pick by hand. To share one item, you can also use the <span className="font-medium text-fg">Share</span> button on its page.
+        People without an account can open a share link. They see only what you share: one part of the project, or items you pick by hand. To share one item, you can also use the{" "}
+        <span className="font-medium text-fg">Share</span> button on its page.
       </p>
       <div className="px-4">
         <ErrorBox error={error} className="mt-3" />
@@ -640,8 +691,7 @@ function NewShareModal({ slug, onClose }: { slug: string; onClose: () => void })
   const [refs, setRefs] = useState<string[]>([]);
   const [created, setCreated] = useState<ShareCreated | null>(null);
   // one picked item is a normal one-item link; more items make a collection
-  const target: ShareTarget | null =
-    kind === "section" ? { kind: "section", section } : refs.length === 0 ? null : refs.length === 1 ? { kind: "entity", refs } : { kind: "collection", refs };
+  const target: ShareTarget | null = kind === "section" ? { kind: "section", section } : refs.length === 0 ? null : refs.length === 1 ? { kind: "entity", refs } : { kind: "collection", refs };
   return (
     <Modal open onClose={onClose} title={created ? "Share link ready" : "New share link"} size="md">
       {created ? (
@@ -679,7 +729,11 @@ function NewShareModal({ slug, onClose }: { slug: string; onClose: () => void })
                   value={refs}
                   onChange={setRefs}
                   label="Items to share"
-                  hint={refs.length === 0 ? "Search and add one or more items." : `People see ${refs.length === 1 ? "this item" : `these ${refs.length} items`} and nothing else. Links to other items show as "private item".`}
+                  hint={
+                    refs.length === 0
+                      ? "Search and add one or more items."
+                      : `People see ${refs.length === 1 ? "this item" : `these ${refs.length} items`} and nothing else. Links to other items show as "private item".`
+                  }
                 />
               )}
             </>

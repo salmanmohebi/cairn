@@ -5,9 +5,15 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
-  Design tokens. Use these utilities in every module instead of raw colors, so light and dark both
-  work: bg-bg, bg-surface, bg-subtle, text-fg, text-muted, border-line, bg-accent, text-accent,
-  bg-accent-soft, text-accent-fg, text-danger, bg-danger-soft, text-warn, bg-warn-soft, text-ok, bg-ok-soft.
+  Design tokens (docs/DESIGN.md is the guide). Use these utilities in every module instead of raw
+  colors, so light and dark both work: bg-bg, bg-surface, bg-subtle, text-fg, text-muted,
+  border-line, bg-accent, text-accent, bg-accent-soft, text-accent-fg, text-danger, bg-danger-soft,
+  text-warn, bg-warn-soft, text-ok, bg-ok-soft, text-info, bg-info-soft.
+  Type: text-title (24/32), text-section (16/24), text-body (14/22), text-meta (12/16, the smallest
+  size; nothing below 12 px), text-prose (16/28, documents only).
+  Radius: rounded-control (6 px: inputs, buttons, chips), rounded-card (10 px: cards, popovers,
+  modals), rounded-full only for avatars and dots.
+  `make check` fails on arbitrary font sizes below 12 px and on raw amber-/sky-/pink-/emerald- classes.
 */
 :root {
   --c-bg: #f7f7f5;
@@ -31,16 +37,39 @@
   --c-info-soft: #e8effc;
   --c-violet: #6b3fb8;
   --c-violet-soft: #f1ebfb;
+  /* Brainstorm sticky notes: background, border, text (the only place with these hues) */
+  --c-note-yellow-bg: #fef3c7;
+  --c-note-yellow-line: #fcd34d;
+  --c-note-yellow-fg: #451a03;
+  --c-note-blue-bg: #e0f2fe;
+  --c-note-blue-line: #7dd3fc;
+  --c-note-blue-fg: #082f49;
+  --c-note-green-bg: #d1fae5;
+  --c-note-green-line: #6ee7b7;
+  --c-note-green-fg: #022c22;
+  --c-note-pink-bg: #fce7f3;
+  --c-note-pink-line: #f9a8d4;
+  --c-note-pink-fg: #500724;
+  --c-note-purple-bg: #ede9fe;
+  --c-note-purple-line: #c4b5fd;
+  --c-note-purple-fg: #2e1065;
+  --c-note-orange-bg: #ffedd5;
+  --c-note-orange-line: #fdba74;
+  --c-note-orange-fg: #431407;
+  --c-note-gray-bg: #f5f5f4;
+  --c-note-gray-line: #d6d3d1;
+  --c-note-gray-fg: #1c1917;
 }
 
 .dark {
   --c-bg: #121211;
-  --c-surface: #1a1a18;
-  --c-subtle: #23221f;
+  --c-surface: #1c1c1a;
+  --c-subtle: #262522;
   --c-fg: #ebe9e5;
-  --c-muted: #a09b94;
-  --c-line: #2d2c29;
-  --c-line-strong: #403e3a;
+  /* 7.3:1 on --c-bg, 6.6:1 on --c-surface (WCAG AA for small text) */
+  --c-muted: #aaa59e;
+  --c-line: #34322e;
+  --c-line-strong: #4a4843;
   --c-accent: #2dbfae;
   --c-accent-hover: #5fd4c6;
   --c-accent-fg: #06201d;
@@ -55,6 +84,28 @@
   --c-info-soft: #172640;
   --c-violet: #c0a3f0;
   --c-violet-soft: #281d3d;
+  /* dark notes: a soft tinted background and a 3 px colored left border (see .note-card) */
+  --c-note-yellow-bg: #2a2416;
+  --c-note-yellow-line: #d9a93a;
+  --c-note-yellow-fg: #f5ecd6;
+  --c-note-blue-bg: #17242e;
+  --c-note-blue-line: #4fa6d8;
+  --c-note-blue-fg: #dcebf5;
+  --c-note-green-bg: #172a22;
+  --c-note-green-line: #45b583;
+  --c-note-green-fg: #d8f0e4;
+  --c-note-pink-bg: #2c1b25;
+  --c-note-pink-line: #d6729f;
+  --c-note-pink-fg: #f5dde9;
+  --c-note-purple-bg: #241d33;
+  --c-note-purple-line: #9b7fe0;
+  --c-note-purple-fg: #ebe3fa;
+  --c-note-orange-bg: #2d2015;
+  --c-note-orange-line: #e08a43;
+  --c-note-orange-fg: #f7e6d6;
+  --c-note-gray-bg: #252422;
+  --c-note-gray-line: #8a857d;
+  --c-note-gray-fg: #ebe9e5;
   color-scheme: dark;
 }
 
@@ -82,6 +133,24 @@
   --color-violet-soft: var(--c-violet-soft);
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* type scale (docs/DESIGN.md): text-title, text-section, text-body, text-meta, text-prose */
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-title--font-weight: 600;
+  --text-section: 1rem;
+  --text-section--line-height: 1.5rem;
+  --text-section--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.375rem;
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1rem;
+  --text-prose: 1rem;
+  --text-prose--line-height: 1.75rem;
+
+  /* radius: controls 6 px, cards 10 px */
+  --radius-control: 6px;
+  --radius-card: 10px;
 }
 
 html,
@@ -128,4 +197,92 @@ body {
   padding: 0.1em 0.35em;
   border-radius: 0.3em;
   font-weight: 500;
+}
+
+/* Inline links inside running text are underlined, so they do not rely on color alone (A13). */
+.prose-cairn a:not(.no-underline) {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+:where(p, dd, blockquote, figcaption) > a.text-accent:not(.no-underline) {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* Brainstorm sticky notes (B2). Light: a colored card. Dark: soft background + 3 px left border. */
+.note-card {
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
+  color: var(--note-fg);
+}
+.dark .note-card {
+  border-color: var(--c-line);
+  border-left: 3px solid var(--note-line);
+}
+/* the small color dot of a note (color picker, lists) */
+.note-swatch {
+  background: var(--note-line);
+}
+.note-yellow {
+  --note-bg: var(--c-note-yellow-bg);
+  --note-line: var(--c-note-yellow-line);
+  --note-fg: var(--c-note-yellow-fg);
+}
+.note-blue {
+  --note-bg: var(--c-note-blue-bg);
+  --note-line: var(--c-note-blue-line);
+  --note-fg: var(--c-note-blue-fg);
+}
+.note-green {
+  --note-bg: var(--c-note-green-bg);
+  --note-line: var(--c-note-green-line);
+  --note-fg: var(--c-note-green-fg);
+}
+.note-pink {
+  --note-bg: var(--c-note-pink-bg);
+  --note-line: var(--c-note-pink-line);
+  --note-fg: var(--c-note-pink-fg);
+}
+.note-purple {
+  --note-bg: var(--c-note-purple-bg);
+  --note-line: var(--c-note-purple-line);
+  --note-fg: var(--c-note-purple-fg);
+}
+.note-orange {
+  --note-bg: var(--c-note-orange-bg);
+  --note-line: var(--c-note-orange-line);
+  --note-fg: var(--c-note-orange-fg);
+}
+.note-gray {
+  --note-bg: var(--c-note-gray-bg);
+  --note-line: var(--c-note-gray-line);
+  --note-fg: var(--c-note-gray-fg);
+}
+
+/*
+  Reduced motion (A13): people who ask their system for less motion get no animations, no smooth
+  scrolling and no animated graph edges. Code that animates with JavaScript (scrollTo, React Flow
+  setCenter) checks prefersReducedMotion() from components/motion.ts.
+*/
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .react-flow__edge.animated path,
+  .react-flow__edge-path.animated {
+    animation: none !important;
+    stroke-dasharray: none !important;
+  }
+  /* the loading spinner keeps turning slowly: it is the only sign that something is loading */
+  .animate-spin {
+    animation-duration: 1.5s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

@@ -1,8 +1,8 @@
 import { Check, CircleCheck, Copy, Download, FolderGit2, RefreshCw, TriangleAlert, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { errorMessage } from "@/api/client";
-import { exportZipUrl, fileUrl, usePushVault, useRebuildVault, useSetRemote, useVaultStatus, type VaultStatus } from "@/api/files";
+import { ApiError, errorMessage } from "@/api/client";
+import { exportZipUrl, fileUrl, useMigrateFormat, usePullVault, usePushVault, useRebuildVault, useSetRemote, useVaultStatus, type VaultStatus } from "@/api/files";
 import { Badge, Button, buttonClass, Card, ErrorBox, Input, Modal, Spinner, TimeAgo } from "@/components";
 
 /**
@@ -33,9 +33,7 @@ export function VaultCard({ projectSlug }: { projectSlug: string }) {
 function VaultBody({ slug, s }: { slug: string; s: VaultStatus }) {
   return (
     <div className="space-y-5 text-sm">
-      <p className="text-muted">
-        Every item of this project is saved as a Markdown file in this folder. The files are the truth: the database is only an index, and git keeps every version.
-      </p>
+      <p className="text-muted">Every item of this project is saved as a Markdown file in this folder. The files are the truth: the database is only an index, and git keeps every version.</p>
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[9rem_minmax(0,1fr)]">
         {s.folder && (
           <Row label="Folder">
@@ -126,7 +124,19 @@ function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
   const [remote, setRemote] = useState(s.remote ?? "");
   const setR = useSetRemote(slug);
   const push = usePushVault(slug);
+  const pull = usePullVault(slug);
+  const [askPublic, setAskPublic] = useState(false);
   useEffect(() => setRemote(s.remote ?? ""), [s.remote]);
+  const pushNow = (confirm_public = false) =>
+    push.mutate(
+      { confirm_public },
+      {
+        onSuccess: () => setAskPublic(false),
+        onError: (e) => {
+          if (e instanceof ApiError && e.status === 409 && /public/i.test(e.message)) setAskPublic(true);
+        },
+      },
+    );
   const changed = remote.trim() !== (s.remote ?? "");
   return (
     <div className="space-y-2 rounded-md border border-line p-3">
@@ -144,14 +154,38 @@ function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
           <Button type="submit" disabled={!changed} loading={setR.isPending}>
             {s.remote && !remote.trim() ? "Remove" : "Save"}
           </Button>
-          <Button icon={<Upload size={14} />} disabled={!s.remote || changed || !s.git.enabled} loading={push.isPending} onClick={() => push.mutate()}>
+          <Button icon={<Download size={14} />} disabled={!s.remote || changed || !s.git.enabled} loading={pull.isPending} onClick={() => pull.mutate()}>
+            Pull now
+          </Button>
+          <Button icon={<Upload size={14} />} disabled={!s.remote || changed || !s.git.enabled} loading={push.isPending} onClick={() => pushNow()}>
             Push now
           </Button>
         </div>
       </form>
       {setR.error && <p className="text-sm text-danger">{errorMessage(setR.error)}</p>}
-      {push.error && <p className="text-sm text-danger">{errorMessage(push.error)}</p>}
+      {push.error && !askPublic && <p className="text-sm text-danger">{errorMessage(push.error)}</p>}
       {push.data && <p className="text-sm text-ok">{push.data.message}</p>}
+      {pull.error && <p className="text-sm text-danger">{errorMessage(pull.error)}</p>}
+      {pull.data && <p className={pull.data.conflicts.length ? "text-sm text-warn" : "text-sm text-ok"}>{pull.data.message}</p>}
+      <Modal
+        open={askPublic}
+        onClose={() => setAskPublic(false)}
+        title="This GitHub repo is public"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setAskPublic(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" loading={push.isPending} onClick={() => pushNow(true)}>
+              Push to the public repo
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-fg">
+          Everyone can read a public repo. The push sends every file of this project folder: discussions, comments and notes too. Push only if this project is meant to be public.
+        </p>
+      </Modal>
     </div>
   );
 }
@@ -183,39 +217,58 @@ function Health({ slug, s }: { slug: string; s: VaultStatus }) {
   );
 }
 
+function MigrateFormat({ slug }: { slug: string }) {
+  const migrate = useMigrateFormat(slug);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button icon={<RefreshCw size={14} />} loading={migrate.isPending} onClick={() => migrate.mutate()}>
+        Update the file format
+      </Button>
+      <span className="text-xs text-muted">Write an older folder again in the current file format (one git commit). Safe to run twice.</span>
+      {migrate.data && <span className="text-xs text-ok">{migrate.data.message}</span>}
+      {migrate.error && <span className="text-xs text-danger">{errorMessage(migrate.error)}</span>}
+    </div>
+  );
+}
+
 function Rebuild({ slug }: { slug: string }) {
   const [open, setOpen] = useState(false);
   const rebuild = useRebuildVault(slug);
   return (
-    <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
-      <Button icon={<RefreshCw size={14} />} onClick={() => setOpen(true)}>
-        Rebuild index
-      </Button>
-      <span className="text-xs text-muted">Read every file again and make the database match the folder.</span>
-      {rebuild.data && (
-        <span className="text-xs text-ok">
-          Done: {rebuild.data.entities} items from {rebuild.data.files} files
-          {rebuild.data.problems.length ? `, ${rebuild.data.problems.length} with problems` : ""}.
-        </span>
-      )}
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        title="Rebuild the index?"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" loading={rebuild.isPending} onClick={() => rebuild.mutate(undefined, { onSuccess: () => setOpen(false) })}>
-              Rebuild
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-fg">Cairn reads every file of the folder and updates the database to match it. Items whose file was removed are removed. This can take a moment for big projects.</p>
-        {rebuild.error && <p className="mt-2 text-sm text-danger">{errorMessage(rebuild.error)}</p>}
-      </Modal>
+    <div className="space-y-3 border-t border-line pt-4">
+      <MigrateFormat slug={slug} />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button icon={<RefreshCw size={14} />} onClick={() => setOpen(true)}>
+          Rebuild index
+        </Button>
+        <span className="text-xs text-muted">Read every file again and make the database match the folder.</span>
+        {rebuild.data && (
+          <span className="text-xs text-ok">
+            Done: {rebuild.data.entities} items from {rebuild.data.files} files
+            {rebuild.data.problems.length ? `, ${rebuild.data.problems.length} with problems` : ""}.
+          </span>
+        )}
+        <Modal
+          open={open}
+          onClose={() => setOpen(false)}
+          title="Rebuild the index?"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" loading={rebuild.isPending} onClick={() => rebuild.mutate(undefined, { onSuccess: () => setOpen(false) })}>
+                Rebuild
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-fg">
+            Cairn reads every file of the folder and updates the database to match it. Items whose file was removed are removed. This can take a moment for big projects.
+          </p>
+          {rebuild.error && <p className="mt-2 text-sm text-danger">{errorMessage(rebuild.error)}</p>}
+        </Modal>
+      </div>
     </div>
   );
 }

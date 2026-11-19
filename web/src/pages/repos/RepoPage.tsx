@@ -2,7 +2,7 @@ import clsx from "clsx";
 import { Archive, BookOpen, ChevronDown, CircleDot, ExternalLink, FolderGit2, GitCommitHorizontal, GitPullRequest, Lock, MessageSquare, Search, Settings2, Tag } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ENTITY_LABELS, useCanWrite, useMe, useProjectSlug, type EntityType } from "@/api/core";
+import { useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import {
   useDisconnectRepo,
   useGhCommits,
@@ -18,7 +18,7 @@ import {
   type Repo,
 } from "@/api/github";
 import { ApiError } from "@/api/client";
-import { Badge, Button, Card, EmptyState, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Spinner, Tabs, Textarea, TimeAgo, formatDate, useTabParam, type TabItem } from "@/components";
+import { Badge, Button, Card, EmptyState, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Spinner, Tabs, Textarea, TimeAgo, formatDate, useTabParam, type TabItem, typeLabel } from "@/components";
 import { GhStateBadge, ghStateInfo } from "@/components/slots/GitHubChips";
 import { SyncButton, SyncError, SyncedAt } from "./shared";
 
@@ -131,7 +131,7 @@ function TrackedChips({ items }: { items: LinkedEntity[] }) {
     <span className="inline-flex flex-wrap gap-1">
       {items.map((e) => (
         <Link key={`${e.type}:${e.id}`} to={e.url} onClick={(ev) => ev.stopPropagation()} className="inline-flex max-w-56 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent hover:underline" title={`Tracked in Cairn: ${e.title}`}>
-          <span className="shrink-0">{ENTITY_LABELS[e.type as EntityType] ?? e.type}</span>
+          <span className="shrink-0">{typeLabel(e.type)}</span>
           <span className="truncate">{e.title}</span>
         </Link>
       ))}
@@ -227,7 +227,7 @@ function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: 
                             e.stopPropagation();
                             setLabel(l);
                           }}
-                          className="relative z-10 rounded-full border border-line px-1.5 text-[11px] text-muted hover:border-line-strong hover:text-fg"
+                          className="relative z-10 rounded-full border border-line px-1.5 text-meta text-muted hover:border-line-strong hover:text-fg"
                         >
                           {l}
                         </button>

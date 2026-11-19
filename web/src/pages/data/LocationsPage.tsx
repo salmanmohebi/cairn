@@ -2,6 +2,7 @@ import { Check, Copy, KeyRound, MapPin, MoreHorizontal, Pencil, Plus, Trash, Var
 import { useEffect, useState } from "react";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { LOCATION_KIND_LABELS, LOCATION_KINDS, useDeleteLocation, useLocations, useSaveLocation, type Location, type LocationKind } from "@/api/data";
+import { DataTabs } from "./DataTabs";
 import { ActorBadge, Badge, Button, EmptyState, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Textarea, TimeAgo } from "@/components";
 
 function CopyText({ text, label }: { text: string; label: string }) {
@@ -172,6 +173,7 @@ export default function LocationsPage() {
 
   return (
     <div>
+      <DataTabs slug={slug} active="locations" />
       <PageHeader
         title="Locations"
         description="Named places where data lives: clusters, buckets, shares, Hugging Face. Pointers use a location root plus a short path, so a move means one change here."

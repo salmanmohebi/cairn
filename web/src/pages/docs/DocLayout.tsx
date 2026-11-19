@@ -13,6 +13,7 @@ import { ChapterChip } from "@/components/slots/ChapterChip";
 import { GitHubChips } from "@/components/slots/GitHubChips";
 import { GitHubIssueButton } from "@/components/slots/GitHubIssueButton";
 import { ShareButton } from "@/components/slots/ShareButton";
+import { OpenFileLink } from "@/pages/files/OpenFileLink";
 import { DiscussionsAbout } from "@/pages/talk/DiscussionsAbout";
 
 export type DocShellProps = {
@@ -50,7 +51,11 @@ export function DocShell({ projectSlug, targetType, targetId, title, subtitle, b
           </>
         }
       />
-      <div className="space-y-4">{children}</div>
+      <div className="space-y-4">
+        {children}
+        {/* reactions sit right under the main body, like on every entity page (B5) */}
+        <Reactions {...target} />
+      </div>
       <SideColumnLayout
         storageKey={COLLAPSE_KEYS.entitySide}
         label="details"
@@ -59,13 +64,13 @@ export function DocShell({ projectSlug, targetType, targetId, title, subtitle, b
         main={
           <>
             {below}
-            <Reactions {...target} />
             <CommentsPanel {...target} title="Comments on the whole page" anchored={false} />
           </>
         }
         side={
           <>
             {side}
+            <OpenFileLink {...target} />
             <ChapterChip {...target} />
             <GitHubChips {...target} />
             <AttachmentUploader {...target} />

@@ -55,7 +55,7 @@ export type PaperInput = Partial<PaperFields> & {
   notes?: string;
 };
 
-export type PaperPatch = Partial<Omit<PaperInput, "identifier">>;
+export type PaperPatch = Partial<Omit<PaperInput, "identifier">> & { citekey?: string };
 
 export type LookupResult = {
   ok: boolean;

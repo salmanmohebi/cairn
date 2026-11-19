@@ -1,11 +1,12 @@
 /** Decisions log: what the team decided and why (module D). */
 import clsx from "clsx";
 import { ArrowRight, CalendarDays, MessageSquare, Plus, Scale, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DECISION_STATUSES, useDecisions, type Decision, type DecisionFilters } from "@/api/tasks";
-import { ActorBadge, Button, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StatusBadge, Tabs, formatDate } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StatusBadge, formatDate } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { NewDecisionModal } from "./decisionShared";
 
 const SORTS = [
@@ -23,7 +24,6 @@ export default function DecisionsPage() {
   const status = params.get("status") ?? "";
   const sort = (params.get("sort") ?? "-number") as NonNullable<DecisionFilters["sort"]>;
   const q = params.get("q") ?? "";
-  const [qText, setQText] = useState(q);
 
   const setParam = (k: string, v: string) => {
     const next = new URLSearchParams(params);
@@ -31,16 +31,10 @@ export default function DecisionsPage() {
     else next.delete(k);
     setParams(next, { replace: true });
   };
-  useEffect(() => {
-    const id = setTimeout(() => qText.trim() !== q && setParam("q", qText.trim()), 250);
-    return () => clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qText]);
 
   const { data, isLoading, error } = useDecisions(slug, { status: status || undefined, q: q || undefined, sort, limit: 200 });
   const { data: all } = useDecisions(slug, { limit: 1 }); // total for the "All" tab and the first-run empty state
 
-  const tabs = [{ id: "", label: "All", count: all?.total }, ...DECISION_STATUSES.map((s) => ({ id: s, label: s[0].toUpperCase() + s.slice(1) }))];
 
   return (
     <div>
@@ -55,16 +49,17 @@ export default function DecisionsPage() {
           )
         }
       />
-      <Tabs tabs={tabs} value={status} onChange={(v) => setParam("status", v)} className="mb-4" />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-64">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
-          <Input value={qText} onChange={(e) => setQText(e.target.value)} placeholder="Search decisions…" aria-label="Search decisions" className="pl-8" />
-        </div>
-        <div className="w-44">
-          <Select aria-label="Sort" value={sort} onChange={(e) => setParam("sort", e.target.value === "-number" ? "" : e.target.value)} options={SORTS} />
-        </div>
-      </div>
+      <FilterBar
+        search={{ value: q, onChange: (v) => setParam("q", v.trim()), placeholder: "Search decisions…", label: "Search decisions" }}
+        filters={[{ id: "status", label: "Status", value: status, onChange: (v) => setParam("status", v), anyLabel: "All", options: DECISION_STATUSES.map((st) => ({ value: st, label: st[0].toUpperCase() + st.slice(1) })) }]}
+        sort={{ value: sort, onChange: (v) => setParam("sort", v === "-number" ? "" : v), options: SORTS }}
+        onClear={() => {
+          const next = new URLSearchParams(params);
+          next.delete("q");
+          next.delete("status");
+          setParams(next, { replace: true });
+        }}
+      />
 
       {isLoading && <PageSpinner label="Loading decisions…" />}
       {error && <ErrorBox error={error} />}

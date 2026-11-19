@@ -5,6 +5,8 @@ import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DOC_KINDS, useCreateDoc, useDocs, type DocKind } from "@/api/docs";
 import { actorName, Button, EmptyState, ErrorBox, Input, Modal, PageHeader, Select, Spinner, TimeAgo } from "@/components";
 import { TemplatePicker, type DocTemplatePick } from "@/components/slots/TemplatePicker";
+import { FilterBar } from "@/components/FilterBar";
+import { FormattingHelp } from "./FormattingHelp";
 import { KIND_LABELS, KindBadge } from "./shared";
 
 const SORTS = [
@@ -38,8 +40,7 @@ export default function DocsPage() {
         title="Docs"
         description={
           <>
-            Notes, reports and paper drafts. Link any doc with <code className="rounded bg-subtle px-1 text-xs">[[Title]]</code>, or other things with{" "}
-            <code className="rounded bg-subtle px-1 text-xs">[[issue:12]]</code>.
+            Notes, reports and paper drafts. <FormattingHelp />
           </>
         }
         actions={
@@ -55,22 +56,12 @@ export default function DocsPage() {
       />
       {createDoc.error ? <ErrorBox error={createDoc.error} className="mb-4" /> : null}
 
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative flex-1">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search docs" aria-label="Search docs" className="h-9 pl-9" />
-        </div>
-        <div className="flex gap-2">
-          <Select
-            aria-label="Kind"
-            value={kind}
-            onChange={(e) => setKind(e.target.value)}
-            options={[{ value: "", label: "All kinds" }, ...DOC_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))]}
-            wrapperClassName="flex-1 sm:w-36"
-          />
-          <Select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)} options={SORTS} wrapperClassName="flex-1 sm:w-44" />
-        </div>
-      </div>
+      <FilterBar
+        search={{ value: q, onChange: setQ, placeholder: "Search docs", debounce: 0 }}
+        filters={[{ id: "kind", label: "Kind", value: kind, onChange: setKind, anyLabel: "All kinds", options: DOC_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] })) }]}
+        sort={{ value: sort, onChange: setSort, options: SORTS }}
+        onClear={() => (setQ(""), setKind(""))}
+      />
 
       {error ? (
         <ErrorBox error={error} />
@@ -115,7 +106,7 @@ export default function DocsPage() {
                         </span>
                       )}
                     </div>
-                    {d.excerpt && <p className="mt-0.5 line-clamp-2 text-sm text-muted">{d.excerpt}</p>}
+                    {d.excerpt && <p className="mt-0.5 line-clamp-2 text-sm text-muted">{plainLinks(d.excerpt)}</p>}
                     <p className="mt-1 text-xs text-muted">
                       v{d.version} · edited <TimeAgo date={d.updated_at} />
                       {d.last_edited_by && <> by {actorName(d.last_edited_by)}</>} · {d.words.toLocaleString()} words
@@ -132,6 +123,11 @@ export default function DocsPage() {
       <NewDocModal open={creating} onClose={() => setCreating(false)} slug={slug} />
     </div>
   );
+}
+
+/** Link syntax as plain words in a preview: [[a|label]] -> label, [[dataset:era5]] -> era5 (B4). */
+export function plainLinks(text: string): string {
+  return text.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[(?:[a-z_]+:)?([^\]]+)\]\]/g, "$1");
 }
 
 export function NewDocModal({ open, onClose, slug, initialTitle = "" }: { open: boolean; onClose: () => void; slug: string; initialTitle?: string }) {
@@ -175,7 +171,7 @@ export function NewDocModal({ open, onClose, slug, initialTitle = "" }: { open: 
           submit();
         }}
       >
-        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Method notes" hint="Other docs can link here with [[Title]]." autoFocus />
+        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Method notes" hint="Other pages can link to it by its title." autoFocus />
         <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)} options={DOC_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))} />
         {create.error ? <ErrorBox error={create.error} /> : null}
       </form>

@@ -60,14 +60,19 @@ def test_members(client, make_user, make_project, login, new_client):
     bo = make_user("bo@example.org", "Bo")
     p = make_project(ana, slug="p1")
     login(client, ana)
-    assert (
-        client.post(
-            "/api/projects/p1/members", json={"email": "nobody@example.org", "role": "viewer"}
-        ).status_code
-        == 404
+    # adding by email always makes an invite, with the same answer for unknown emails
+    # (final round, PLAN A5: no account enumeration)
+    unknown = client.post(
+        "/api/projects/p1/members", json={"email": "nobody@example.org", "role": "viewer"}
     )
     r = client.post("/api/projects/p1/members", json={"email": "BO@example.org", "role": "viewer"})
-    assert r.status_code == 201 and r.json()["user"]["name"] == "Bo"
+    assert unknown.status_code == r.status_code == 201
+    assert unknown.json()["message"].startswith("Invite created. Send this link: ")
+    assert r.json()["email"] == "bo@example.org" and "user" not in r.json()
+    assert set(unknown.json()) == set(r.json())
+    assert (
+        login(new_client(), bo).post(f"/api/invites/{r.json()['token']}/accept").status_code == 200
+    )
     assert (
         client.post("/api/projects/p1/members", json={"email": "bo@example.org"}).status_code == 409
     )
@@ -92,4 +97,6 @@ def test_members(client, make_user, make_project, login, new_client):
     assert bo_client.delete(f"/api/projects/p1/members/{bo.id}").status_code == 204
     assert bo_client.get("/api/projects/p1").status_code == 404
     kinds = [e["kind"] for e in client.get(f"/api/projects/{p.slug}/events").json()["items"]]
-    assert {"member.added", "member.role_changed", "member.removed"} <= set(kinds)
+    assert {"invite.created", "member.joined", "member.role_changed", "member.removed"} <= set(
+        kinds
+    )

@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
-import { ENTITY_LABELS, ENTITY_TYPES, type EntityType, type Page, type SearchHit } from "@/api/core";
-import { Button, Input, Select, Spinner } from "@/components";
+import { ENTITY_TYPES, type EntityType, type Page, type SearchHit } from "@/api/core";
+import { Button, Input, Select, Spinner, typeLabel } from "@/components";
 
 export type PickedEntity = { type: EntityType; id: string; title: string };
 
@@ -57,12 +57,12 @@ export function EntityPicker({
     return (
       <div className="space-y-2">
         <div className="grid gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
-          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={(manualTypes ?? ENTITY_TYPES.filter((t) => t !== "project")).map((t) => ({ value: t, label: ENTITY_LABELS[t] }))} />
+          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={(manualTypes ?? ENTITY_TYPES.filter((t) => t !== "project")).map((t) => ({ value: t, label: typeLabel(t) }))} />
           <Input aria-label="Id, number or slug" placeholder="Id, number or slug" value={manualId} onChange={(e) => setManualId(e.target.value)} />
           <Button
             disabled={!manualId.trim()}
             onClick={() => {
-              onPick({ type: manualType, id: manualId.trim(), title: `${ENTITY_LABELS[manualType]} ${manualId.trim()}` });
+              onPick({ type: manualType, id: manualId.trim(), title: `${typeLabel(manualType)} ${manualId.trim()}` });
               setManualId("");
             }}
           >
@@ -83,7 +83,7 @@ export function EntityPicker({
           <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
           <Input aria-label="Search" className="pl-8" placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <Select aria-label="Only this type" value={type} onChange={(e) => setType(e.target.value)} placeholder="Any type" options={types.map((t) => ({ value: t, label: ENTITY_LABELS[t] }))} />
+        <Select aria-label="Only this type" value={type} onChange={(e) => setType(e.target.value)} placeholder="Any type" options={types.map((t) => ({ value: t, label: typeLabel(t) }))} />
       </div>
       {dq && (
         <div className="max-h-56 overflow-y-auto rounded-md border border-line">
@@ -107,7 +107,7 @@ export function EntityPicker({
                     }}
                     className="flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left text-sm last:border-0 hover:bg-subtle"
                   >
-                    <span className="shrink-0 rounded bg-subtle px-1.5 text-[10px] uppercase text-muted">{ENTITY_LABELS[h.type] ?? h.type}</span>
+                    <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(h.type)}</span>
                     <span className="min-w-0 flex-1 truncate">{h.title}</span>
                   </button>
                 </li>

@@ -4,11 +4,11 @@ import clsx from "clsx";
 import { Workflow } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { ENTITY_LABELS, type Graph, type GraphNode } from "@/api/core";
+import { type Graph, type GraphNode } from "@/api/core";
 import { usePipeline } from "@/api/data";
 import { AutoFit } from "@/pages/graph/AutoFit";
 import { layoutGraph, type GraphLayout } from "@/pages/graph/layout";
-import { EmptyState, ErrorBox, PageSpinner, StatusBadge } from "@/components";
+import { EmptyState, ErrorBox, PageSpinner, StatusBadge, typeLabel } from "@/components";
 
 /** True while <html> has the "dark" class (the app theme). */
 function useIsDark(): boolean {
@@ -45,8 +45,8 @@ function EntityNode({ data }: NodeProps<EntityNodeType>) {
     >
       <Handle type="target" position={Position.Left} className="h-2! w-2! border-0! bg-muted!" />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
-        {info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-[10px]!" />}
+        <span className="text-meta font-semibold uppercase tracking-wide text-muted">{typeLabel(info.type)}</span>
+        {info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-meta!" />}
       </div>
       <p className="mt-0.5 line-clamp-2 text-sm font-medium text-fg">{info.title}</p>
       <Handle type="source" position={Position.Right} className="h-2! w-2! border-0! bg-muted!" />

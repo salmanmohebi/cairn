@@ -1,13 +1,15 @@
 import clsx from "clsx";
 import { Columns3, ExternalLink, Play, Plus, Search } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { RUN_STATUSES, useRunGroups, useRuns, type Run } from "@/api/log";
 import { ActorBadge, Button, EmptyState, ErrorBox, FixedIssueBadge, IssueBadge, PageHeader, PageSpinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { ComparePanel } from "./Compare";
 import { RunFormModal } from "./RunForm";
-import { FilterSelect, formatDuration, formatValue } from "./shared";
+import { FilterBar } from "@/components/FilterBar";
+import { NewItemsBanner } from "@/layout/NewItemsBanner";
+import { formatDuration, formatValue } from "./shared";
 
 const PAGE = 50;
 
@@ -31,7 +33,6 @@ export default function RunsPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [limit, setLimit] = useState(PAGE);
-  const qTimer = useRef<number | undefined>(undefined);
 
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -147,10 +148,7 @@ export default function RunsPage() {
     },
   ];
 
-  const groupOptions = [
-    { value: "", label: "All groups" },
-    ...(groups.data ?? []).map((g) => ({ value: g.group || "-", label: `${g.group || "(no group)"} · ${g.count}` })),
-  ];
+  const groupOptions = (groups.data ?? []).map((g) => ({ value: g.group || "-", label: g.group || "(no group)", count: g.count }));
   const sortOptions = [
     { value: "new", label: "Newest first" },
     { value: "old", label: "Oldest first" },
@@ -174,25 +172,17 @@ export default function RunsPage() {
 
       {compareIds.length >= 2 && <ComparePanel projectSlug={slug} ids={compareIds} onClose={() => set("compare", "")} />}
 
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        <div className="relative min-w-48 flex-1">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
-          <input
-            defaultValue={q}
-            onChange={(e) => {
-              const v = e.target.value;
-              window.clearTimeout(qTimer.current);
-              qTimer.current = window.setTimeout(() => set("q", v.trim()), 300);
-            }}
-            placeholder="Search runs by name, group or intent"
-            aria-label="Search runs"
-            className="h-9 w-full rounded-md border border-line bg-surface pr-3 pl-8 text-sm text-fg outline-none placeholder:text-muted focus:border-accent"
-          />
-        </div>
-        <FilterSelect width="sm:w-44" aria-label="Group" value={group} onChange={(e) => set("group", e.target.value)} options={groupOptions} />
-        <FilterSelect width="sm:w-36" aria-label="Status" value={status} onChange={(e) => set("status", e.target.value)} options={[{ value: "", label: "Any status" }, ...RUN_STATUSES.map((s) => ({ value: s, label: s }))]} />
-        <FilterSelect width="sm:w-40" aria-label="Sort" value={sort} onChange={(e) => set("sort", e.target.value)} options={sortOptions} />
-      </div>
+      <FilterBar
+        search={{ value: q, onChange: (v) => set("q", v.trim()), placeholder: "Search runs by name, group or intent", label: "Search runs", debounce: 300 }}
+        filters={[
+          { id: "group", label: "Group", value: group, onChange: (v) => set("group", v), anyLabel: "All groups", options: groupOptions },
+          { id: "status", label: "Status", value: status, onChange: (v) => set("status", v), options: RUN_STATUSES.map((st) => ({ value: st, label: st })) },
+        ]}
+        sort={{ value: sort, onChange: (v) => set("sort", v === "new" ? "" : v), options: sortOptions }}
+        onClear={() => setParams(compareIds.length ? { compare: compareIds.join(",") } : {}, { replace: true })}
+      />
+
+      <NewItemsBanner slug={slug} list="runs" />
 
       {selected.length > 0 && (
         <div className="sticky top-14 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent-soft px-3 py-2 text-sm">

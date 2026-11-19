@@ -17,9 +17,21 @@ function apply(choice: ThemeChoice) {
   document.documentElement.classList.toggle("dark", dark);
 }
 
-/** [choice, setChoice]. The choice is kept in localStorage (if allowed) and applied to <html>. */
+const EVENT = "cairn-theme";
+
+/** [choice, setChoice]. The choice is kept in localStorage (if allowed) and applied to <html>.
+ * Every component that uses it stays in sync (the top bar button and the account menu item). */
 export function useTheme(): [ThemeChoice, (c: ThemeChoice) => void] {
-  const [choice, setChoice] = useState<ThemeChoice>(read);
+  const [choice, setLocal] = useState<ThemeChoice>(read);
+  useEffect(() => {
+    const on = (e: Event) => setLocal((e as CustomEvent<ThemeChoice>).detail);
+    window.addEventListener(EVENT, on);
+    return () => window.removeEventListener(EVENT, on);
+  }, []);
+  const setChoice = (c: ThemeChoice) => {
+    setLocal(c);
+    window.dispatchEvent(new CustomEvent(EVENT, { detail: c }));
+  };
   useEffect(() => {
     apply(choice);
     try {

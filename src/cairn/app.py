@@ -13,12 +13,23 @@ Database schema on startup (CAIRN_DB_INIT):
   migration. Used by the Docker image. A database made by create_all (no alembic_version) is
   stamped first: as 0001 when it has the v1 schema, else as head.
 - none: do nothing.
+
+Safety (PLAN A1, A3, A4, A6):
+- With CAIRN_ENV=production the app refuses to start on an unsafe config (`config_problems`).
+- Every response gets security headers (`SecurityHeaders`), a strict CSP for the app pages, and
+  `no-referrer` + `no-store` on share and invite pages. Tokens in share/invite URLs are masked
+  in the access log.
+- Rate limits for sign-up, uploads, comments, search and more (`cairn.ratelimit`).
+- Browser sessions slide: the cookie is sent again when a session was renewed.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
+import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -32,7 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import URL
 
 from cairn import __version__
-from cairn.auth import LoginThrottle
+from cairn.auth import LoginLimiter
 from cairn.body_limit import BodyLimitMiddleware
 from cairn.config import (
     Settings,
@@ -103,6 +114,10 @@ ROUTERS: list[tuple[str, str]] = [
     # the final-round deck routes in cairn.api.presentations)
     ("cairn.api.status", "/api/projects/{slug}"),
     ("cairn.api.presentations", "/api/projects/{slug}"),
+    # Final round: Home summary (C1), account self-service (C6), calendar feeds (C5)
+    ("cairn.api.home", "/api/projects/{slug}"),
+    ("cairn.api.account", "/api"),
+    ("cairn.api.calendar", "/api"),
 ]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -172,6 +187,297 @@ def run_migrations(database_url: str) -> None:
     command.upgrade(cfg, "head")
 
 
+# --------------------------------------------------------------------------- config checks
+
+# Secret keys from examples and old defaults: never valid in production.
+KNOWN_DEFAULT_KEYS = frozenset(
+    {"dev-secret-change-me", "change-me", "changeme", "change-me-please", "secret", "test", ""}
+)
+MIN_SECRET_KEY_LENGTH = 32
+
+
+class ConfigError(SystemExit):
+    """The settings are not safe for production. The message lists every problem.
+
+    A SystemExit: the server stops with exit code 1 and prints only the message (no Python
+    traceback in `docker compose logs`)."""
+
+
+def config_problems(settings: Settings) -> list[str]:
+    """Problems that stop a production server from starting (one line each)."""
+    problems: list[str] = []
+    key = settings.secret_key or ""
+    if key.strip() in KNOWN_DEFAULT_KEYS:
+        problems.append(
+            "CAIRN_SECRET_KEY is a known default. Make one with: openssl rand -base64 48"
+        )
+    elif len(key) < MIN_SECRET_KEY_LENGTH:
+        problems.append(
+            f"CAIRN_SECRET_KEY is too short ({len(key)} characters, need "
+            f"{MIN_SECRET_KEY_LENGTH} or more). Make one with: openssl rand -base64 48"
+        )
+    base = settings.base_url.strip()
+    if not base:
+        problems.append("CAIRN_BASE_URL is empty. Set the public https:// address of this server.")
+    elif not base.startswith("https://"):
+        problems.append(f"CAIRN_BASE_URL must start with https:// (it is {base!r}).")
+    if settings.db_init != "migrate":
+        problems.append(
+            f"CAIRN_DB_INIT is {settings.db_init!r}. Use CAIRN_DB_INIT=migrate in production."
+        )
+    if "*" in settings.cors_origins:
+        problems.append("CAIRN_CORS contains '*'. List the allowed origins instead.")
+    return problems
+
+
+def check_config(settings: Settings) -> None:
+    """Raise ConfigError in production when the config is unsafe; warn in dev."""
+    if settings.is_production:
+        problems = config_problems(settings)
+        if problems:
+            text = "Cairn will not start: the production settings are not safe.\n" + "\n".join(
+                f"  - {p}" for p in problems
+            )
+            for p in problems:
+                log.error("config: %s", p)
+            raise ConfigError(text)
+        return
+    if settings.db_init != "migrate":
+        log.warning(
+            "CAIRN_DB_INIT=%s: fine for development; use CAIRN_DB_INIT=migrate on a server.",
+            settings.db_init,
+        )
+
+
+def cors_origins(settings: Settings) -> list[str]:
+    """The CORS origins without '*' (credentials are on, so '*' is never allowed)."""
+    origins = [o for o in settings.cors_origins if o != "*"]
+    if len(origins) != len(settings.cors_origins):
+        log.warning("CAIRN_CORS: '*' is ignored (cookies are sent, so list the origins).")
+    return origins
+
+
+# --------------------------------------------------------------------------- headers
+
+# Content-Security-Policy for the app pages (the built frontend and API answers). The theme
+# script is a file (/theme.js), so no inline script is needed. KaTeX and Mermaid set inline
+# styles (style-src 'unsafe-inline'); fonts and images may be data: URLs.
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+BASE_HEADERS: tuple[tuple[str, str], ...] = (
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "strict-origin-when-cross-origin"),
+    ("x-frame-options", "DENY"),
+    ("permissions-policy", "camera=(), microphone=(), geolocation=()"),
+    ("cross-origin-opener-policy", "same-origin"),
+    ("x-robots-tag", "noindex, nofollow"),
+)
+HSTS = "max-age=31536000; includeSubDomains"
+
+# Share links and invite links carry a secret in the URL: never send it on as a Referer, never
+# cache the page. (SPA routes and their API routes.)
+SECRET_URL_PREFIXES = ("/s/", "/invite/", "/api/share/", "/api/invites/", "/api/calendar/")
+
+# Path segments that are secrets, masked in the access log.
+_SECRET_PATH = re.compile(
+    r"(/(?:s|invite|api/share|api/invites|api/calendar)/)([^/?#\s]+)", re.IGNORECASE
+)
+_SECRET_QUERY = re.compile(r"([?&](?:k|key|token|invite)=)[^&#\s]+", re.IGNORECASE)
+
+
+def mask_secrets(text: str) -> str:
+    """URL text with share/invite tokens replaced by "***" (for logs)."""
+    return _SECRET_QUERY.sub(r"\1***", _SECRET_PATH.sub(r"\1***", text))
+
+
+class SecretMaskFilter(logging.Filter):
+    """Masks share/invite tokens in uvicorn access log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and record.args:
+            record.args = tuple(mask_secrets(a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = mask_secrets(record.msg)
+        return True
+
+
+def install_log_filter() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, SecretMaskFilter) for f in access.filters):
+        access.addFilter(SecretMaskFilter())
+
+
+class SecurityHeaders:
+    """ASGI middleware: security headers on every HTTP response (existing headers win, so an
+    attachment keeps its stricter CSP), the session cookie alias and the renewed cookie."""
+
+    def __init__(self, app: Any, settings: Settings):
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        scope = _alias_session_cookie(scope)
+        state = scope.setdefault("state", {})
+        path: str = scope.get("path", "")
+        secret_url = path.startswith(SECRET_URL_PREFIXES)
+        mcp = path == "/mcp" or path.startswith("/mcp/")
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                have = {k.decode("latin-1").lower() for k, _ in headers}
+
+                def add(name: str, value: str, force: bool = False) -> None:
+                    if force:
+                        headers[:] = [(k, v) for k, v in headers if k.decode().lower() != name]
+                    elif name in have:
+                        return
+                    headers.append((name.encode("latin-1"), value.encode("latin-1")))
+                    have.add(name)
+
+                for name, value in BASE_HEADERS:
+                    add(name, value)
+                if not mcp:
+                    add("content-security-policy", CSP)
+                if self.settings.secure_cookies:
+                    add("strict-transport-security", HSTS)
+                if secret_url:
+                    add("referrer-policy", "no-referrer", force=True)
+                    add("cache-control", "no-store", force=True)
+                renewed = state.get("renew_session_cookie") if isinstance(state, dict) else None
+                if renewed:
+                    headers.append((b"set-cookie", _session_cookie_header(renewed)))
+                message = dict(message, headers=headers)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+def _alias_session_cookie(scope: dict[str, Any]) -> dict[str, Any]:
+    """When only `__Host-cairn_session` is sent, also offer it as `cairn_session`, so code that
+    reads the plain name (presence, imports) sees the session too."""
+    from cairn.auth import SECURE_SESSION_COOKIE, SESSION_COOKIE
+
+    headers = scope.get("headers") or []
+    cookie = b"; ".join(v for k, v in headers if k == b"cookie")
+    if not cookie or SECURE_SESSION_COOKIE.encode() not in cookie:
+        return scope
+    text = cookie.decode("latin-1")
+    pairs = [p.strip() for p in text.split(";") if "=" in p]
+    names = {p.split("=", 1)[0].strip() for p in pairs}
+    if SESSION_COOKIE in names:
+        return scope
+    value = next(
+        (p.split("=", 1)[1] for p in pairs if p.split("=", 1)[0].strip() == SECURE_SESSION_COOKIE),
+        "",
+    )
+    if not value:
+        return scope
+    new_cookie = f"{text}; {SESSION_COOKIE}={value}".encode("latin-1")
+    new_headers = [(k, v) for k, v in headers if k != b"cookie"] + [(b"cookie", new_cookie)]
+    return dict(scope, headers=new_headers)
+
+
+def _session_cookie_header(raw: str) -> bytes:
+    """A Set-Cookie value that sends the (renewed) session cookie again."""
+    from starlette.responses import Response
+
+    from cairn.auth import set_session_cookie
+
+    r = Response()
+    set_session_cookie(r, raw)
+    for k, v in r.raw_headers:
+        if k == b"set-cookie":
+            return v
+    return b""
+
+
+class ImmutableStaticFiles(StaticFiles):
+    """/assets/*: file names carry a content hash, so browsers may keep them for a year."""
+
+    async def get_response(self, path: str, scope: dict[str, Any]) -> Any:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+def _writable(path: str) -> bool:
+    """The folder (or, if it does not exist yet, its nearest parent) is writable."""
+    p = Path(path).expanduser()
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p.is_dir() and os.access(p, os.W_OK)
+
+
+def health_check(settings: Settings) -> tuple[bool, dict[str, Any]]:
+    """(ok, details): the database answers, the attachments and project folders are writable."""
+    from sqlalchemy import text
+
+    from cairn.db import SessionLocal
+
+    checks: dict[str, bool] = {}
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+        checks["database"] = True
+    except Exception:  # noqa: BLE001
+        checks["database"] = False
+    checks["attachments"] = _writable(settings.attachments_dir)
+    checks["files"] = _writable(settings.vault_dir)
+    ok = all(checks.values())
+    return ok, {"status": "ok" if ok else "error", "version": __version__, "checks": checks}
+
+
+# --------------------------------------------------------------------------- sessions
+
+SESSION_PURGE_SECONDS = 24 * 3600.0
+
+
+def purge_sessions() -> int:
+    """Delete expired sessions now. Never fails."""
+    from cairn.auth import purge_expired_sessions
+    from cairn.db import SessionLocal, begin_write
+
+    try:
+        with SessionLocal() as db:
+            begin_write(db)
+            n = purge_expired_sessions(db)
+            db.commit()
+            return n
+    except Exception:  # noqa: BLE001 - a failed purge is retried tomorrow
+        log.warning("could not delete expired sessions", exc_info=True)
+        return 0
+
+
+@asynccontextmanager
+async def session_purger(settings: Settings):  # noqa: ANN201
+    """Delete expired sessions at startup, then once a day (when background jobs run)."""
+    from starlette.concurrency import run_in_threadpool
+
+    await run_in_threadpool(purge_sessions)
+    task: asyncio.Task[None] | None = None
+    if settings.background_jobs:
+
+        async def loop() -> None:
+            while True:
+                await asyncio.sleep(SESSION_PURGE_SECONDS)
+                await run_in_threadpool(purge_sessions)
+
+        task = asyncio.create_task(loop())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+
+
 class _RequestBaseUrl:
     """Remember scheme://host of each request, for links when CAIRN_BASE_URL is empty."""
 
@@ -204,8 +510,10 @@ class _MCPPathFix:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    check_config(settings)
     set_settings(settings)
     init_database(settings)
+    install_log_filter()
 
     from cairn.mcp_server import build_mcp
 
@@ -222,6 +530,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # v2: project folder watcher + git committer (S), GitHub sync (K), weekly digest (O).
         async with (
             mcp.session_manager.run(),
+            session_purger(settings),
             radar.scheduler(settings),
             vault_engine.lifespan(settings),
             github.scheduler(settings),
@@ -229,21 +538,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             yield
 
+    production = settings.is_production
     app = FastAPI(
         title="Cairn",
         version=__version__,
         lifespan=lifespan,
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        # no API docs on a production server (less to scan); dev keeps them
+        docs_url=None if production else "/api/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/api/openapi.json",
     )
     app.state.settings = settings
     app.state.mcp = mcp
-    app.state.login_throttle = LoginThrottle()
+    app.state.login_throttle = LoginLimiter()
+    from cairn.ratelimit import RateLimiter
 
-    if settings.cors_origins:
+    app.state.rate_limiter = RateLimiter()
+
+    origins = cors_origins(settings)
+    if origins:
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=settings.cors_origins,
+            allow_origins=origins,
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
@@ -257,12 +573,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pages, cross-site redirects), and Sec-Fetch-Site "cross-site" when there is no Origin.
         Requests with a Bearer token do not use the cookie and are not checked here.
         """
+        from cairn.auth import SESSION_COOKIES
+
         bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
         if (
             request.method not in SAFE_METHODS
             and request.url.path.startswith("/api/")
             and not bearer
-            and "cairn_session" in request.cookies
+            and any(name in request.cookies for name in SESSION_COOKIES)
         ):
             origin = request.headers.get("origin")
             refused = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
@@ -272,7 +590,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return refused
             if origin:
                 host = request.headers.get("host", "")
-                allowed = {urlsplit(o).netloc for o in settings.cors_origins} | {
+                allowed = {urlsplit(o).netloc for o in origins} | {
                     host,
                     urlsplit(settings.base_url).netloc,
                 }
@@ -282,17 +600,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await call_next(request)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
+        if request.url.path.startswith(("/api/auth/", "/api/me")):
+            # never echo what was typed on account routes (passwords)
+            errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in errors]
         first = errors[0] if errors else {}
         where = ".".join(str(p) for p in first.get("loc", []) if p not in ("body", "query", "path"))
         message = first.get("msg", "Invalid input")
         detail = f"{where}: {message}" if where else message
         return JSONResponse({"detail": detail, "errors": _jsonable(errors)}, status_code=422)
 
-    @app.get("/api/health", tags=["core"])
-    def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["core"])
+    def health() -> JSONResponse:
+        """The database answers and the data folders are writable (503 when not)."""
+        ok, body = health_check(settings)
+        return JSONResponse(body, status_code=200 if ok else 503)
 
     for module_name, prefix in ROUTERS:
         module = importlib.import_module(module_name)
@@ -300,7 +623,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.api_route(
         "/api/{rest:path}",
-        methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
         include_in_schema=False,
     )
     def api_not_found(rest: str) -> None:
@@ -317,13 +640,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _wrap(app: FastAPI, settings: Settings) -> FastAPI:
-    """Install the /mcp path fix, the request base URL and the body size limit as the outermost
-    ASGI layers while still returning the FastAPI app. The body limit is outside every other
-    layer, so no code (auth, the CSRF check, the routers, /mcp) can read more than the limit."""
+    """Install the /mcp path fix, the request base URL, the security headers, the rate limits
+    and the body size limit as the outermost ASGI layers while still returning the FastAPI app.
+    The body limit is outside every other layer that reads the body, so no code (auth, the CSRF
+    check, the routers, /mcp) can read more than the limit. The headers layer is outside the
+    limits, so 413 and 429 answers get the headers too."""
+    from cairn.ratelimit import RateLimitMiddleware
+
     original = app.build_middleware_stack
 
     def build() -> Any:
-        return _MCPPathFix(_RequestBaseUrl(BodyLimitMiddleware(original(), settings)))
+        inner = RateLimitMiddleware(BodyLimitMiddleware(original(), settings), app)
+        return _MCPPathFix(_RequestBaseUrl(SecurityHeaders(inner, settings)))
 
     app.build_middleware_stack = build  # type: ignore[method-assign]
     return app
@@ -335,9 +663,9 @@ def _mount_spa(app: FastAPI, dist: Path) -> None:
         return
     dist = dist.resolve()
     if (dist / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+        app.mount("/assets", ImmutableStaticFiles(directory=dist / "assets"), name="assets")
 
-    @app.get("/{path:path}", include_in_schema=False)
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def spa(path: str) -> FileResponse:
         candidate = (dist / path).resolve()
         if path and dist in candidate.parents and candidate.is_file():

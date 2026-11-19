@@ -268,7 +268,10 @@ def parse_action(text: str, known_names: set[str] | None = None) -> Action | Non
             if len(name.split()) >= 2 and after.startswith(name):
                 nxt = after[len(name) : len(name) + 1]
                 if not nxt or not (nxt.isalnum() or nxt == "_"):
-                    owner, end = title[m.start() + 1 : m.start() + 1 + len(name)], m.start() + 1 + len(name)
+                    owner, end = (
+                        title[m.start() + 1 : m.start() + 1 + len(name)],
+                        m.start() + 1 + len(name),
+                    )
                     break
         title = f"{title[: m.start()].rstrip()} {title[end:].lstrip(' :,')}".strip()
     # "Task - Owner" / "Task – Owner"
@@ -609,7 +612,8 @@ def _import_action(
     result: ImportResult,
 ) -> None:
     existing = db.scalar(
-        select(Task).where(
+        select(Task)
+        .where(
             Task.project_id == project.id,
             Task.source_meeting_id == m.id,
             or_(

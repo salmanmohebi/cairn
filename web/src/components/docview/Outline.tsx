@@ -5,6 +5,7 @@ import clsx from "clsx";
 import { ListTree } from "lucide-react";
 import { useEffect, useState } from "react";
 import { headingText } from "./anchors";
+import { scrollBehavior } from "../motion";
 
 export type OutlineItem = { id: string; text: string; level: number };
 
@@ -53,7 +54,7 @@ export function Outline({ items, className }: { items: OutlineItem[]; className?
               onClick={(e) => {
                 e.preventDefault();
                 const el = document.getElementById(it.id);
-                el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                el?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
                 history.replaceState(history.state, "", `#${it.id}`);
                 setCurrent(it.id);
               }}

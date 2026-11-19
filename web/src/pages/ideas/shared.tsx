@@ -1,4 +1,5 @@
 /** Shared pieces for the ideas and brainstorm pages (module I). */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import { ChevronDown, ChevronUp, Gauge, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -215,7 +216,7 @@ export function NewIdeaModal({ slug, open, onClose, onCreated, parent, initialTi
       >
         {parent && <p className="text-sm text-muted">Part of: #{parent.number} {parent.title}</p>}
         <Input label="Idea in one line" placeholder="e.g. Add terrain slope as an input" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus maxLength={500} />
-        <MentionTextarea projectSlug={slug} label="The idea" hint="Markdown. Link things with [[run:name]] or [[Doc title]]." rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
+        <MentionTextarea projectSlug={slug} label="The idea" hint={<>Markdown works. <FormattingHelp /></>} rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
         {more ? (
           <>
             <MentionTextarea projectSlug={slug} label="Motivation" hint="Why is this worth trying?" rows={3} value={motivation} onChange={(e) => setMotivation(e.target.value)} />
@@ -242,15 +243,19 @@ export function NewIdeaModal({ slug, open, onClose, onCreated, parent, initialTi
 
 // ---------------------------------------------------------------- sticky note colors
 
-/** Sticky note colors: soft paper in light mode, deep tints in dark mode. */
+/**
+ * Sticky note colors (B2): the `.note-card` / `.note-swatch` classes and the per-color tokens live in
+ * index.css (light: a colored card; dark: a soft background with a 3 px colored left border).
+ */
+const note = (color: NoteColor, label: string) => ({ card: `note-card note-${color}`, dot: `note-swatch note-${color}`, label });
 export const NOTE_STYLES: Record<NoteColor, { card: string; dot: string; label: string }> = {
-  yellow: { card: "bg-amber-100 border-amber-300 text-amber-950 dark:bg-amber-950/70 dark:border-amber-800 dark:text-amber-50", dot: "bg-yellow-300 dark:bg-yellow-400", label: "Yellow" },
-  blue: { card: "bg-sky-100 border-sky-300 text-sky-950 dark:bg-sky-950/70 dark:border-sky-800 dark:text-sky-50", dot: "bg-sky-300 dark:bg-sky-600", label: "Blue" },
-  green: { card: "bg-emerald-100 border-emerald-300 text-emerald-950 dark:bg-emerald-950/70 dark:border-emerald-800 dark:text-emerald-50", dot: "bg-emerald-300 dark:bg-emerald-600", label: "Green" },
-  pink: { card: "bg-pink-100 border-pink-300 text-pink-950 dark:bg-pink-950/70 dark:border-pink-800 dark:text-pink-50", dot: "bg-pink-300 dark:bg-pink-600", label: "Pink" },
-  purple: { card: "bg-violet-100 border-violet-300 text-violet-950 dark:bg-violet-950/70 dark:border-violet-800 dark:text-violet-50", dot: "bg-violet-300 dark:bg-violet-600", label: "Purple" },
-  orange: { card: "bg-orange-100 border-orange-300 text-orange-950 dark:bg-orange-950/70 dark:border-orange-800 dark:text-orange-50", dot: "bg-orange-300 dark:bg-orange-600", label: "Orange" },
-  gray: { card: "bg-stone-100 border-stone-300 text-stone-900 dark:bg-stone-800 dark:border-stone-600 dark:text-stone-100", dot: "bg-stone-300 dark:bg-stone-500", label: "Gray" },
+  yellow: note("yellow", "Yellow"),
+  blue: note("blue", "Blue"),
+  green: note("green", "Green"),
+  pink: note("pink", "Pink"),
+  purple: note("purple", "Purple"),
+  orange: note("orange", "Orange"),
+  gray: note("gray", "Gray"),
 };
 
 export function isIdeaStatus(s: string): s is IdeaStatus {

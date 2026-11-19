@@ -101,8 +101,11 @@ def test_restored_database_gets_newer_events_and_items_back(lab, settings) -> No
     con.close()
     for n in range(3):
         c.post("/api/projects/lab/tasks", json={"title": f"after backup {n}"})
-    events_file = lab["dir"] / engine.EVENTS_FILE
-    n_lines = len(events_file.read_text().splitlines())
+
+    def event_lines() -> list[str]:
+        return [x for f in engine.event_files(lab["dir"]) for x in f.read_text().splitlines()]
+
+    n_lines = len(event_lines())
     # restore the backup (the server is stopped)
     from cairn.db import get_engine
 
@@ -114,13 +117,13 @@ def test_restored_database_gets_newer_events_and_items_back(lab, settings) -> No
     assert titles == ["after backup 0", "after backup 1", "after backup 2", "before backup"]
     r = c.post("/api/projects/lab/tasks", json={"title": "after restore"})
     assert r.status_code == 201 and r.json()["number"] == 5
-    lines = events_file.read_text().splitlines()
+    lines = event_lines()
     assert len(lines) > n_lines and sum("after backup" in x for x in lines) >= 3
     from cairn.events import verify_chain
 
     db.expire_all()
     assert verify_chain(db, lab["p"].id)["ok"] is True
-    assert len({json.loads(x)["seq"] for x in lines}) == len(lines)
+    assert len({json.loads(x)["id"] for x in lines}) == len(lines)
     assert db.scalar(select(Event).where(Event.summary.like("%after backup 2%"))) is not None
 
 
@@ -263,7 +266,7 @@ def test_rebuild_into_an_empty_database_reads_the_folders(lab, settings, tmp_pat
     r = runner.invoke(app, ["vault", "rebuild"])
     assert r.exit_code == 0, r.output
     assert "lab: not in the database; read from the folder." in r.output
-    assert "hash chain ok" in r.output and "not on this server" in r.output
+    assert "event log ok" in r.output and "not on this server" in r.output
     with SessionLocal() as db:
         p = db.scalar(select(Project).where(Project.slug == "lab"))
         assert p is not None

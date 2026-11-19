@@ -22,7 +22,8 @@ export function NotificationRow({ n, onOpen, compact }: { n: Notification; onOpe
       onClick={() => onOpen(n)}
       className={clsx("flex w-full items-start gap-2.5 rounded-md text-left hover:bg-subtle", compact ? "px-2 py-2" : "px-3 py-2.5")}
     >
-      <span className={clsx("mt-1.5 h-2 w-2 shrink-0 rounded-full", unread ? "bg-accent" : "bg-transparent")} aria-label={unread ? "Unread" : undefined} />
+      <span className={clsx("mt-1.5 h-2 w-2 shrink-0 rounded-full", unread ? "bg-accent" : "bg-transparent")} aria-hidden />
+      {unread && <span className="sr-only">Unread: </span>}
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
           <ActorBadge actor={n.event.actor} size="sm" />
@@ -83,7 +84,7 @@ export function NotificationsBell() {
       >
         <Bell size={18} />
         {count > 0 && (
-          <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg tabular-nums">
+          <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-meta font-semibold text-accent-fg tabular-nums">
             {count > 99 ? "99+" : count}
           </span>
         )}

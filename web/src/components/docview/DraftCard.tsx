@@ -135,7 +135,7 @@ export const DraftCard = forwardRef<HTMLDivElement, DraftCardProps>(function Dra
       )}
       {add.error && <p className="mt-1.5 text-xs text-danger">{errorMessage(add.error)}</p>}
       <div className="mt-2 flex items-center justify-end gap-1.5">
-        <span className="mr-auto hidden text-[11px] text-muted sm:inline">Ctrl/⌘ + Enter</span>
+        <span className="mr-auto hidden text-meta text-muted sm:inline">Ctrl/⌘ + Enter</span>
         <Button size="sm" variant="ghost" onClick={() => onDone()}>
           Cancel
         </Button>

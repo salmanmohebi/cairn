@@ -3,11 +3,13 @@ tools get_status, make_presentation and add_slide."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from sqlalchemy import select
 
 from cairn.mcp_server import run_tool
-from cairn.models import Membership
+from cairn.models import Finding, Membership
 from cairn.vault import engine
 from cairn.vault.fmt import parse_file
 
@@ -45,8 +47,13 @@ def lab(db, new_client, make_user, make_project, add_member, login, make_agent_t
     c.post(f"{P}/runs", json={"name": "crashed", "group": "unet", "status": "failed"})
     f = c.post(
         f"{P}/findings",
-        json={"title": "Masks help", "body": "RMSE drops by 17%.", "status": "checked"},
+        json={"title": "Masks help", "body": "RMSE drops by 17%.", "status": "draft"},
     ).json()
+    # final round (decision D5): the author cannot check their own result, so mark it here
+    row = db.get(Finding, f["id"])
+    row.status, row.check_note, row.checked_by_user_id = "checked", "reran it", vic.id
+    db.commit()
+    f["status"] = "checked"
     c.post(f"{P}/findings", json={"title": "Draft idea", "status": "draft"})
     c.post(
         f"{P}/attachments",
@@ -120,8 +127,14 @@ def test_pins_live_in_status_md(lab) -> None:  # noqa: ANN001
     assert r.json()["models"]["pinned"] == []
     assert "We use ERA5 only." in full.read_text()  # the person's text stays
     assert lab["vic"].post(f"{P}/status/pins", json={"ref": f"run:{bad['id']}"}).status_code == 403
+    # final round: tasks (next steps), discussions and issues (open questions) can be pinned too
     r = c.post(f"{P}/status/pins", json={"ref": "task:1"})
-    assert r.status_code == 422
+    assert r.status_code == 200, r.text
+    assert r.json()["next_steps"]["pinned"] is True
+    doc = c.post(f"{P}/docs", json={"title": "Notes"})
+    assert doc.status_code == 201, doc.text
+    r = c.post(f"{P}/status/pins", json={"ref": f"doc:{doc.json()['id']}"})
+    assert r.status_code == 422  # a doc is not on the Status page
 
 
 def test_presentation_from_status_and_add_slide(lab) -> None:  # noqa: ANN001
@@ -136,7 +149,9 @@ def test_presentation_from_status_and_add_slide(lab) -> None:  # noqa: ANN001
     assert fm["marp"] is True and fm["paginate"] is True and fm["title"] == "Group meeting"
     assert "## Models" in body and "| unet | unet-big | 0.3 | baseline-a | 0.5 |" in body
     assert f"[//]: # (cairn:ref finding:{lab['finding']['id']})" in body
-    assert "<!--" not in body  # markers are never HTML comments (Marp speaker notes)
+    # markers are never HTML comments (Marp speaker notes); the only comments are directives
+    comments = re.findall(r"<!--(.*?)-->", body, flags=re.S)
+    assert comments and all(re.match(r"^\s*_?(class|paginate):", x) for x in comments), comments
     assert "/attachments/" in body  # the result's figure
     r = c.post(
         f"{P}/presentations/slides",
@@ -177,7 +192,9 @@ def test_empty_presentation_has_only_the_title_slide(lab) -> None:  # noqa: ANN0
     assert r.status_code == 201, r.text
     deck = r.json()
     assert deck["slides"] == 1 and deck["url"] == "/p/lab/presentations/lab-talk"
-    r = c.post(f"{P}/presentations/slides", json={"deck": "lab-talk", "ref": f"run:{lab['runs'][1]['id']}"})
+    r = c.post(
+        f"{P}/presentations/slides", json={"deck": "lab-talk", "ref": f"run:{lab['runs'][1]['id']}"}
+    )
     assert r.status_code == 200, r.text
     assert r.json()["slides"] == 2
     text = (engine.project_dir("lab") / "presentations/lab-talk.md").read_text()
@@ -249,7 +266,8 @@ def test_refresh_presentation_from_data(lab) -> None:  # noqa: ANN001
     assert "unet-best" in after and "## Models we tried" in after
     assert "(agreed on Monday)" in after and "Use daily data" not in after  # kept mine
     taken = c.post(
-        f"{P}/presentations/refresh", json={"deck": "weekly", "dry_run": False, "take": ["decisions"]}
+        f"{P}/presentations/refresh",
+        json={"deck": "weekly", "dry_run": False, "take": ["decisions"]},
     ).json()
     assert taken["written"] and "Use daily data" in full.read_text()
     assert lab["vic"].post(f"{P}/presentations/refresh", json={"deck": "weekly"}).status_code == 403

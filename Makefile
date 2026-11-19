@@ -1,5 +1,6 @@
 # Cairn developer commands. Python: uv. Frontend: npm --prefix web.
-.PHONY: install dev backend web test check lint build demo migrate docker clean
+.PHONY: install dev backend web test check lint audit build demo migrate backup docker docker-up \
+	docker-smoke clean
 
 BACKEND_PORT ?= 8810
 WEB_PORT ?= 5181
@@ -27,9 +28,18 @@ test:
 lint:
 	uv run ruff check src tests
 
-check: lint
+check: lint audit
+	uv run ruff format --check src tests
 	npm --prefix web run typecheck
 	npm --prefix web run build
+	node web/scripts/check-design.mjs
+	node web/scripts/check-bundle.mjs web/dist
+
+# Known vulnerabilities in the runtime dependencies (needs network). npm: low-severity reports
+# are printed but do not fail the check.
+audit:
+	uv export --no-dev --frozen --no-emit-project --quiet | uvx pip-audit --disable-pip --progress-spinner off -r /dev/stdin
+	npm audit --prefix web --omit=dev --audit-level=moderate
 
 build:
 	npm --prefix web run build
@@ -41,8 +51,20 @@ demo:
 migrate:
 	uv run alembic upgrade head
 
+# A backup of the local dev data (./data) into ./backups (see src/cairn/backup.py).
+backup:
+	uv run python -m cairn.backup run ./backups
+
 docker:
 	docker compose build
+
+docker-up:
+	docker compose up -d --build
+
+# Build the image and check it end to end: runs as uid 10001, healthy, serves the demo, a backup
+# restored into a fresh volume works. Uses its own names and removes only what it made.
+docker-smoke:
+	deploy/smoke-test.sh
 
 clean:
 	rm -rf web/dist .pytest_cache .ruff_cache

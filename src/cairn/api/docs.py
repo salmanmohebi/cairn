@@ -97,29 +97,18 @@ def words(text: str | None) -> int:
     return len((text or "").split())
 
 
-_MD_NOISE = re.compile(
-    r"(```[\s\S]*?```|`|^#{1,6}\s+|^\s*[-*+>]\s+|\*\*|__|\[\[|\]\]|!\[[^\]]*\]\([^)]*\))", re.M
-)
+def excerpt(
+    text: str | None,
+    n: int = 220,
+    db: Session | None = None,
+    project_id: str | None = None,
+    cache: dict | None = None,
+) -> str:
+    """Plain-text start of a doc for lists and cards (PLAN B4): wikilinks become their label or
+    the title of the item they point to (when `db` is given), Markdown marks are removed."""
+    from cairn.wikilinks import to_plain_text
 
-
-_WIKILINK = re.compile(r"\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
-_NUMBERED_REF = re.compile(r"^(issue|task|idea|thread|decision|chapter):(\d+)$")
-
-
-def _wikilink_label(m: re.Match[str]) -> str:
-    """[[run:x|baseline]] -> "baseline", [[issue:3]] -> "#3", [[run:x]] -> "x"."""
-    target, label = m.group(1).strip(), m.group(2)
-    if label:
-        return label.strip()
-    num = _NUMBERED_REF.match(target)
-    if num:
-        return f"#{num.group(2)}"
-    return target.split(":", 1)[1] if ":" in target else target.rsplit("/", 1)[-1]
-
-
-def excerpt(text: str | None, n: int = 220) -> str:
-    plain = " ".join(_MD_NOISE.sub(" ", _WIKILINK.sub(_wikilink_label, text or "")).split())
-    return plain if len(plain) <= n else plain[: n - 1].rstrip() + "…"
+    return to_plain_text(text, db, project_id, limit=n, cache=cache)
 
 
 def actors_by_ids(
@@ -166,6 +155,7 @@ def _editors(db: Session, docs: list[Doc]) -> dict[str, dict[str, Any]]:
 def doc_items(db: Session, project: Project, docs: list[Doc], full: bool = False) -> list[Any]:
     counts = _open_comment_counts(db, "doc", [d.id for d in docs])
     editors = _editors(db, docs)
+    titles: dict = {}  # wikilink titles, looked up once per request
     out: list[Any] = []
     for d in docs:
         data = {
@@ -178,7 +168,7 @@ def doc_items(db: Session, project: Project, docs: list[Doc], full: bool = False
             "slug": d.slug,
             "kind": d.kind,
             "version": d.version,
-            "excerpt": excerpt(d.body),
+            "excerpt": excerpt(d.body, db=db, project_id=project.id, cache=titles),
             "words": words(d.body),
             "open_comments": counts.get(d.id, 0),
             "last_edited_by": editors.get(d.id),

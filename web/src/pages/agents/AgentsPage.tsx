@@ -1,14 +1,17 @@
-import { Activity, Bot, ChevronDown, ChevronRight, EllipsisVertical, KeyRound, LogIn, Pencil, Plug, Plus, Trash2 } from "lucide-react";
+import { Activity, Bot, ChevronDown, ChevronRight, CirclePause, CirclePlay, EllipsisVertical, KeyRound, LogIn, Pencil, Plug, Plus, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router";
 import {
+  ACCESS_SCOPES,
   AGENT_KIND_LABELS,
   AGENT_KINDS,
+  expiryDate,
   useAgent,
   useAgents,
   useCreateAgent,
   useCreateToken,
   useDeleteAgent,
+  usePauseAgent,
   useProjectAgents,
   useRevokeToken,
   useTokens,
@@ -18,7 +21,6 @@ import {
   type ApiToken,
   type ApiTokenCreated,
   type ProjectAgent,
-  type Scope,
 } from "@/api/agents";
 import { errorMessage } from "@/api/client";
 import { useEvents, useMe } from "@/api/core";
@@ -41,7 +43,7 @@ import {
   TimeAgo,
   type Column,
 } from "@/components";
-import { AgentIcon, KindBadge, rememberToken, ScopeBadges, TokenRevealModal } from "./shared";
+import { AgentIcon, AgentRulesCard, KindBadge, rememberToken, ScopeBadges, TokenLimits, TokenOptions, TokenRevealModal, type TokenChoice } from "./shared";
 
 /** /agents (my agents and tokens) and /p/:slug/agents (agents working in this project). */
 export default function AgentsPage() {
@@ -143,6 +145,8 @@ function MyAgentsView() {
 
 function AgentCard({ agent, onNewToken, onEdit, onDelete }: { agent: Agent; onNewToken: () => void; onEdit: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
+  const pause = usePauseAgent();
+  const paused = !!agent.paused_at;
   return (
     <Card className="min-w-0">
       <div className="flex items-start gap-3">
@@ -151,6 +155,11 @@ function AgentCard({ agent, onNewToken, onEdit, onDelete }: { agent: Agent; onNe
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="truncate font-semibold text-fg">{agent.name}</h3>
             <KindBadge kind={agent.kind} />
+            {paused && (
+              <Badge tone="warn" title="Its tokens can read but not write until you resume it.">
+                Paused
+              </Badge>
+            )}
             {agent.token_count === 0 && <Badge tone="warn">No active token</Badge>}
           </div>
           {agent.description && <p className="mt-1 line-clamp-2 text-sm text-muted">{agent.description}</p>}
@@ -183,12 +192,16 @@ function AgentCard({ agent, onNewToken, onEdit, onDelete }: { agent: Agent; onNe
           items={[
             { label: "New token", icon: <KeyRound size={15} />, onClick: onNewToken },
             { label: "Connect", icon: <Plug size={15} />, to: `/agents/connect?agent=${agent.id}` },
+            paused
+              ? { label: "Resume", icon: <CirclePlay size={15} />, onClick: () => pause.mutate({ id: agent.id, paused: false }) }
+              : { label: "Pause (stop writing)", icon: <CirclePause size={15} />, onClick: () => pause.mutate({ id: agent.id, paused: true }) },
             { label: "Edit", icon: <Pencil size={15} />, onClick: onEdit },
             { divider: true },
             { label: "Delete", icon: <Trash2 size={15} />, onClick: onDelete, danger: true },
           ]}
         />
       </div>
+      {pause.error ? <ErrorBox error={pause.error} className="mt-2" /> : null}
       {agent.event_count > 0 && (
         <div className="mt-3 border-t border-line pt-2">
           <button type="button" onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-1 text-xs font-medium text-muted hover:text-fg" aria-expanded={open}>
@@ -254,6 +267,7 @@ function TokensSection({ onNewToken }: { onNewToken: () => void }) {
     { key: "agent", header: "Used by", hideOnMobile: true, render: (t) => (t.agent ? <span className="inline-flex items-center gap-1.5"><Bot size={14} className="text-violet" aria-hidden />{t.agent.name}</span> : <span className="text-muted">Personal (CLI, scripts)</span>) },
     { key: "prefix", header: "Token", hideOnMobile: true, render: (t) => <code className="font-mono text-xs text-muted">{t.prefix}…</code> },
     { key: "scopes", header: "Access", render: (t) => <ScopeBadges scopes={t.scopes} /> },
+    { key: "limits", header: "Where and until", hideOnMobile: true, render: (t) => <TokenLimits token={t} /> },
     {
       key: "last_used_at",
       header: "Last used",
@@ -293,7 +307,7 @@ function TokensSection({ onNewToken }: { onNewToken: () => void }) {
         }
       >
         <p className="border-b border-line px-4 py-2.5 text-xs text-muted">
-          Tokens let agents, the <code className="font-mono">cairn</code> CLI and scripts use Cairn as you. A read-only token can look but never change anything.
+          Tokens let agents, the <code className="font-mono">cairn</code> CLI and scripts use Cairn as you. “Log work” adds steps, runs, draft results and comments but never closes or overwrites; “Read only” can look but never change anything. Agents on the MCP server need an agent token.
         </p>
         {tokens.isLoading && <PageSpinner />}
         <ErrorBox error={tokens.error} className="m-4" />
@@ -361,7 +375,7 @@ function NewAgentModal({ open, onClose, onCreated }: { open: boolean; onClose: (
         <Textarea label="Description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional: where it runs, what it does" rows={2} />
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={withToken} onChange={(e) => setWithToken(e.target.checked)} className="accent-accent" />
-          Create a read and write token now
+          Create a token now (access: log work, all my projects)
         </label>
         <ErrorBox error={create.error} />
       </form>
@@ -376,13 +390,18 @@ function NewTokenModal({ open, agent, agents, onClose, onCreated }: { open: bool
 function NewTokenForm({ agent, agents, onClose, onCreated }: { agent: Agent | null; agents: Agent[]; onClose: () => void; onCreated: (t: ApiTokenCreated) => void }) {
   const [agentId, setAgentId] = useState(agent?.id ?? "");
   const [name, setName] = useState(agent ? `${agent.name} token` : "CLI token");
-  const [access, setAccess] = useState<"rw" | "r">("rw");
+  const [choice, setChoice] = useState<TokenChoice>({ project: "", access: agent ? "log" : "write", expiry: agent ? "90" : "365" });
   const create = useCreateToken();
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const scopes: Scope[] = access === "rw" ? ["read", "write"] : ["read"];
     create.mutate(
-      { name: name.trim(), agent_id: agentId || null, scopes },
+      {
+        name: name.trim(),
+        agent_id: agentId || null,
+        scopes: ACCESS_SCOPES[choice.access],
+        projects: choice.project ? [choice.project] : null,
+        expires_at: expiryDate(choice.expiry),
+      },
       {
         onSuccess: (t) => {
           onClose();
@@ -413,16 +432,8 @@ function NewTokenForm({ agent, agents, onClose, onCreated }: { agent: Agent | nu
           options={[{ value: "", label: "Me (personal token for the CLI or scripts)" }, ...agents.map((a) => ({ value: a.id, label: `${a.name} (${AGENT_KIND_LABELS[a.kind] ?? a.kind})` }))]}
         />
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} hint="To recognise it later, e.g. “laptop” or “cluster”." required maxLength={200} />
-        <Select
-          label="Access"
-          value={access}
-          onChange={(e) => setAccess(e.target.value as "rw" | "r")}
-          options={[
-            { value: "rw", label: "Read and write (log steps, report issues, …)" },
-            { value: "r", label: "Read only (can look, never changes anything)" },
-          ]}
-          hint="The token can never do more than you can in a project."
-        />
+        <TokenOptions value={choice} onChange={setChoice} />
+        <p className="text-xs text-muted">The token can never do more than you can in a project.</p>
         <ErrorBox error={create.error} />
       </form>
     </Modal>
@@ -585,6 +596,11 @@ function ProjectAgentsView({ slug }: { slug: string }) {
             <ProjectAgentCard key={a.agent.id} slug={slug} row={a} />
           ))}
         </div>
+      )}
+      {loggedIn && (
+        <section className="mt-8" aria-label="Rules for agents">
+          <AgentRulesCard slug={slug} />
+        </section>
       )}
       {idle.length > 0 && (
         <section className="mt-8">

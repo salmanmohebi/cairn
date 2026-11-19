@@ -1,0 +1,12 @@
+{
+  "types": {
+    "status": "text",
+    "stage": "text",
+    "owner": "text",
+    "assignee": "text",
+    "tags": "tags",
+    "created": "datetime",
+    "due": "date",
+    "date": "date"
+  }
+}

@@ -17,7 +17,7 @@ import {
   SquareKanban,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useProject, useProjectSlug, type Project } from "@/api/core";
 import { useOverview, useUpdateProject, type ActiveActor, type Overview, type StageProgress } from "@/api/overview";
 import { useStory } from "@/api/story";
@@ -42,10 +42,12 @@ import {
 import { openLogStep } from "@/layout/logStep";
 import { StoryStrip } from "@/pages/story/StoryPath";
 import { SegmentBar, type Segment } from "./SegmentBar";
+import { TrailHealthCard } from "./TrailHealthCard";
 
 /**
- * Project Overview: a dashboard next to the Home feed (both are in the sidebar, so no tabs here).
- * v2: a compact story strip at the top (module M), and "Start here" is read in the DocumentView.
+ * Story › Numbers (the old Overview, SPEC-V2 U.3): counts, progress by stage, issues, active work,
+ * trail health (PLAN C4) and the Start here editor (`?edit=start-here` opens it).
+ * The tabs Path / Map / Numbers above it come from the layout.
  */
 export default function OverviewPage() {
   const slug = useProjectSlug();
@@ -56,8 +58,8 @@ export default function OverviewPage() {
   return (
     <div>
       <PageHeader
-        title={project?.name ?? "Overview"}
-        description={project?.description || "Where the project stands: progress by stage, open issues, active work and who is here now."}
+        title="Numbers"
+        description="Where the project stands: progress by stage, open issues, active work, how well the work can be redone, and who is here now."
         badges={project && <ProjectBadges project={project} />}
       />
       <ErrorBox error={error} className="mb-4" />
@@ -71,7 +73,7 @@ export default function OverviewPage() {
 function OverviewStory({ slug, base }: { slug: string; base: string }) {
   const { data } = useStory(slug);
   if (!data) return null;
-  return <StoryStrip story={data} base={base} />;
+  return <StoryStrip story={data} base={base} openLink={false} />;
 }
 
 function ProjectBadges({ project }: { project: Project }) {
@@ -104,6 +106,7 @@ function Dashboard({ data, project, base }: { data: Overview; project: Project; 
           <LatestSteps data={data} base={base} canWrite={project.can_write} />
         </div>
         <div className="min-w-0 space-y-6">
+          <TrailHealthCard slug={project.slug} />
           <ActiveNow items={data.active_now} minutes={data.active_minutes} lastEventAt={data.last_event_at} base={base} />
           <IssuesCard data={data} base={base} />
           <TasksCard data={data} base={base} />
@@ -153,7 +156,17 @@ function CountTiles({ data, base }: { data: Overview; base: string }) {
 
 function StartHere({ project, text }: { project: Project; text: string }) {
   const update = useUpdateProject(project.slug);
-  const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  // ?edit=start-here (from the Home checklist and the Start here card) opens the editor
+  const [editing, setEditing] = useState(() => params.get("edit") === "start-here" && project.can_write);
+  useEffect(() => {
+    if (params.get("edit") !== "start-here") return;
+    document.getElementById("start-here-card")?.scrollIntoView({ block: "start" });
+    const next = new URLSearchParams(params);
+    next.delete("edit");
+    setParams(next, { replace: true });
+    // run once, on arrival
+  }, []);
   const [draft, setDraft] = useState(text);
   const [tab, setTab] = useState("write");
   useEffect(() => {
@@ -177,6 +190,8 @@ function StartHere({ project, text }: { project: Project; text: string }) {
 
   return (
     <Card
+      id="start-here-card"
+      className="scroll-mt-20"
       title="Start here"
       actions={
         project.can_write &&
@@ -204,7 +219,7 @@ function StartHere({ project, text }: { project: Project; text: string }) {
               onChange={(e) => setDraft(e.target.value)}
               aria-label="Start here text"
               placeholder={"What is this project about? Where should a new member start?\n\nLink things with [[dataset:era5]], [[issue:12]] or [[Doc title]]."}
-              className="font-mono text-[13px]"
+              className="font-mono text-meta"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
                 if (e.key === "Escape") cancel();
@@ -378,7 +393,7 @@ function ActiveNow({ items, minutes, lastEventAt, base }: { items: ActiveActor[]
           ))}
         </ul>
       )}
-      <p className="mt-3 flex items-center gap-1 text-[11px] text-muted">
+      <p className="mt-3 flex items-center gap-1 text-meta text-muted">
         <Bot size={11} aria-hidden /> People and agents with activity in the last {minutes} min.
       </p>
     </Card>

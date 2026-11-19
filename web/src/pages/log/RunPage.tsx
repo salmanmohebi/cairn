@@ -41,6 +41,7 @@ import {
 import { AnnotationsPanel } from "@/pages/data/AnnotationsPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
+import { ReproduceCard } from "./Reproduce";
 import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, Section, formatDuration, formatValue, parseJsonObject } from "./shared";
 import { WandbRunPanel } from "@/components/slots/WandbRunPanel";
@@ -297,6 +298,7 @@ export default function RunPage() {
           <Section title="Metrics">
             <MetricsTable metrics={run.metrics} />
           </Section>
+          <ReproduceCard run={run} />
           {run.model_summary && (
             <Section title="Model">
               <p className="text-sm whitespace-pre-wrap text-fg">{run.model_summary}</p>

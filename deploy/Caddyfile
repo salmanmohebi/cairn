@@ -1,0 +1,37 @@
+# Caddy in front of Cairn: HTTPS with automatic certificates, compression, long caching for the
+# built web assets, and access logs that hide share, invite and other secret link tokens.
+# Used by deploy/docker-compose.caddy.yml. Set CAIRN_DOMAIN in .env (e.g. cairn.example.org).
+#
+# No trusted_proxies on purpose: Caddy is the edge, so it ignores X-Forwarded-* headers sent by
+# clients and passes the real client IP to Cairn (which trusts only the cairn_net network).
+
+{$CAIRN_DOMAIN} {
+	encode zstd gzip
+
+	# Imports and attachments are limited inside Cairn too; this is an outer limit.
+	request_body {
+		max_size 20MB
+	}
+
+	header -Server
+	# Files in /assets/ have a content hash in their name, so they never change.
+	header /assets/* Cache-Control "public, max-age=31536000, immutable"
+
+	reverse_proxy cairn:8000 {
+		# the live activity feed uses server-sent events: do not buffer
+		flush_interval -1
+	}
+
+	log {
+		output stdout
+		format filter {
+			# /s/<token>, /invite/<token>, /api/share/<token>, /api/invites/<token>,
+			# password reset and calendar links, and ?token= / ?invite= / ?key= / ?secret=
+			request>uri multi_regexp {
+				regexp "^/((?:api/)?(?:s|share|invite|invites|reset|reset-password|calendar))/[^/?#]+" "/${1}/REDACTED"
+				regexp "([?&](?:token|invite|key|secret)=)[^&#]*" "${1}REDACTED"
+			}
+			request>headers>Referer delete
+		}
+	}
+}

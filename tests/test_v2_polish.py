@@ -54,7 +54,9 @@ def test_hand_changed_number_in_use_keeps_the_number(
     path = next((pdir / "ideas").glob("0001-*.md"))
     text = path.read_text()
     assert "number: 1" in text and "status: raw" in text
-    path.write_text(text.replace("number: 1", "number: 2").replace("status: raw", "status: planned"))
+    path.write_text(
+        text.replace("number: 1", "number: 2").replace("status: raw", "status: planned")
+    )
     db.rollback()
     project = db.get(Project, p.id)
     reader.ingest_path(db, project, path.relative_to(pdir).as_posix())

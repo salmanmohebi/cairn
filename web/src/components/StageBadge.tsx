@@ -1,4 +1,4 @@
-import { Badge, type BadgeTone } from "./Badge";
+import { DotBadge, type BadgeTone } from "./Badge";
 
 const stageTone: Record<string, BadgeTone> = {
   data: "info",
@@ -13,12 +13,13 @@ const stageTone: Record<string, BadgeTone> = {
   other: "neutral",
 };
 
-/** Lifecycle stage: data, design, code, train, eval, write, submit, review, release, other. */
+/** Lifecycle stage: data, design, code, train, eval, write, submit, review, release, other.
+ *  Stages are neutral (B2): a neutral chip with a small colored dot, so a list of steps stays calm. */
 export function StageBadge({ stage, className }: { stage: string | null | undefined; className?: string }) {
   if (!stage) return null;
   return (
-    <Badge tone={stageTone[stage] ?? "neutral"} className={className}>
+    <DotBadge tone={stageTone[stage] ?? "neutral"} className={className}>
       {stage}
-    </Badge>
+    </DotBadge>
   );
 }

@@ -130,7 +130,7 @@ export function ChapterFormModal({
           onChange={(e) => set("summary", e.target.value)}
           hint="Markdown. The first sentence is shown on the story path, so make it a clear one-line abstract."
           placeholder="What happened in this chapter, and what did we learn?"
-          className="font-mono text-[13px]"
+          className="font-mono text-meta"
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
           }}
@@ -323,7 +323,7 @@ export function SuggestChaptersModal({ projectSlug, open, onClose, stage }: { pr
                     {s.key_items.length > 0 && (
                       <span className="mt-1.5 flex flex-wrap gap-1">
                         {s.key_items.slice(0, 3).map((k) => (
-                          <span key={k.ref} className="max-w-full truncate rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-muted">
+                          <span key={k.ref} className="max-w-full truncate rounded border border-line bg-surface px-1.5 py-0.5 text-meta text-muted">
                             {k.title}
                           </span>
                         ))}

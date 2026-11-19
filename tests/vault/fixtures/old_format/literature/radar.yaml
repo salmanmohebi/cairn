@@ -1,0 +1,10 @@
+# Literature radar: saved searches Cairn runs on a schedule.
+queries:
+  - query: snow downscaling
+    sources:
+      - arxiv
+    active: true
+    interval_days: 7
+    created: 2026-11-19T04:54:19Z
+    by: ana
+    id: "01M7S2FNDTDX4HXPG1S98Z8173"

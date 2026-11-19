@@ -28,7 +28,7 @@ import {
   useTabParam,
 } from "@/components";
 import { DocShell } from "./DocLayout";
-import { MarkdownEditor } from "./MarkdownEditor";
+import { LazyMarkdownEditor as MarkdownEditor } from "@/components/LazyMarkdownEditor";
 import { ConfirmDialog } from "./shared";
 
 /** "2026-11-03" as a local date (new Date("2026-11-03") would be UTC midnight). */

@@ -73,6 +73,48 @@ def _target_or_404(db: Session, project: Project, target_type: str, target_id: s
     return row
 
 
+# --------------------------------------------------------------------------- words (PLAN B4)
+
+# The names people see in the UI for entity types (the same as typeLabel() in EntityLink.tsx).
+TYPE_LABELS: dict[str, str] = {
+    "finding": "Result",
+    "thread": "Discussion",
+    "post": "Feed post",
+    "note": "Sticky note",
+    "pointer": "Data file",
+    "location": "Data location",
+    "github_issue": "GitHub issue",
+    "review_point": "Review point",
+}
+
+# "Lena liked Result “…”": one verb per reaction kind.
+REACTION_VERBS: dict[str, str] = {
+    "like": "liked",
+    "agree": "agreed with",
+    "disagree": "disagreed with",
+    "celebrate": "celebrated",
+    "question": "has a question about",
+    "idea": "got an idea from",
+}
+
+
+def type_label(entity_type: str | None) -> str:
+    """The UI name of an entity type: finding -> "Result", thread -> "Discussion"."""
+    if not entity_type:
+        return ""
+    return TYPE_LABELS.get(entity_type, entity_type.replace("_", " ").capitalize())
+
+
+def reaction_summary(kind: str, entity_type: str, title: str, *, removed: bool = False) -> str:
+    """Event summary for a reaction, e.g. 'Liked Result "Loss drops with masks"' or
+    'Has a question about Discussion "#4 Which loss?"'. Used by the API and the MCP tools."""
+    what = f'{type_label(entity_type)} "{title}"' if title else type_label(entity_type)
+    verb = REACTION_VERBS.get(kind, f"reacted {kind} to")
+    if removed:
+        return f"Removed the {kind} reaction from {what}"
+    return f"{verb[:1].upper()}{verb[1:]} {what}"
+
+
 # --------------------------------------------------------------------------- reactions
 
 
@@ -175,7 +217,7 @@ def toggle_reaction(
             "reaction.removed",
             body.target_type,
             row.id,
-            f"Removed {body.kind} reaction from {title}",
+            reaction_summary(body.kind, body.target_type, title, removed=True),
             {"kind": body.kind},
         )
     else:
@@ -197,7 +239,7 @@ def toggle_reaction(
             "reaction.added",
             body.target_type,
             row.id,
-            f"Reacted {body.kind} to {title}",
+            reaction_summary(body.kind, body.target_type, title),
             {"kind": body.kind},
         )
     db.commit()

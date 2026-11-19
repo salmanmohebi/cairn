@@ -4,8 +4,11 @@ Routes (prefix /api/projects):
   GET  /{slug}/vault/status      folder, git status, last commit, remote, files with problems
   PUT  /{slug}/vault/remote      set or clear the git remote (owners)
   POST /{slug}/vault/push        push the folder to its remote now (owners)
+  POST /{slug}/vault/pull        get changes from the remote and merge them (owners; no conflict
+                                 markers: front matter per key, body conflicts on Vault health)
   POST /{slug}/vault/rebuild     rebuild the index of this project from its folder (owners)
   POST /{slug}/vault/export      write every file from the database again (owners)
+  POST /{slug}/vault/migrate-format  move the folder to the frozen file format (owners; once)
   GET  /{slug}/export.zip        the project folder as a .zip, without .git (members only)
   POST /import-folder            copy a folder on the server into the vault as a project (admins)
 """
@@ -138,6 +141,9 @@ def set_remote(
             )
         if not _REMOTE.match(remote):
             raise HTTPException(400, "Use a git URL such as https://github.com/me/my-project.git.")
+        why = gitops.remote_ok(remote)
+        if why is not None:
+            raise HTTPException(400, why)
         if not remote_allowed(remote):
             raise HTTPException(
                 400,
@@ -168,9 +174,44 @@ class PushOut(BaseModel):
     message: str
 
 
+class PushIn(BaseModel):
+    # the remote is a public GitHub repo: push anyway (the person said yes in the app)
+    confirm_public: bool = False
+
+
+PUBLIC_OK_KEY = "vault_push_public_ok"  # Project.settings: the remote that was confirmed public
+PUSH_CHECKED_KEY = "vault_push_checked"  # Project.settings: the remote a person pushed to (A11)
+
+
+def _github_visibility(remote: str, token: str | None) -> str | None:
+    """ "private", "public" or None (unknown: not GitHub, or GitHub did not answer) of a GitHub
+    remote, through the GitHub API (PLAN A11: check before the first push)."""
+    import re as _re
+    from urllib.parse import urlparse
+
+    from cairn.github import GitHubClient, GitHubError
+
+    path = urlparse(remote).path.strip("/")
+    m = _re.match(r"^([\w.-]+)/([\w.-]+?)(?:\.git)?$", path)
+    if m is None:
+        return None
+    try:
+        with GitHubClient(token) as gh:
+            r = gh.get_repo(m.group(1), m.group(2))
+    except (GitHubError, OSError, ValueError):
+        return None
+    data = r.data if isinstance(r.data, dict) else {}
+    if "private" not in data:
+        return None
+    return "private" if data.get("private") else "public"
+
+
 @router.post("/{slug}/vault/push", response_model=PushOut)
 def push(
-    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+    slug: str,
+    body: PushIn | None = None,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
 ) -> PushOut:
     project = require_project_role(db, slug, actor, "owner", section="project")
     if not project.vault_remote:
@@ -189,13 +230,110 @@ def push(
             token = token_for_user(db, actor.user_id)
         except Exception:  # noqa: BLE001 - no token: try without one
             token = None
+    if gitops.token_host_ok(remote):
+        # A11: discussions and notes are internal; a public repo would publish them
+        settings = dict(project.settings or {})
+        if settings.get(PUBLIC_OK_KEY) != remote:
+            seen = _github_visibility(remote, token)
+            if seen == "public" and not (body and body.confirm_public):
+                raise HTTPException(
+                    409,
+                    "This GitHub repo is public: everybody could read the project folder "
+                    "(discussions, notes, comments). Make the repo private, or confirm that you "
+                    "want to push to a public repo.",
+                )
+            if seen == "public":
+                settings[PUBLIC_OK_KEY] = remote
+                project.settings = settings
+                db.commit()
     gitops.flush(pdir)
     try:
         with _released(db):
             branch = gitops.push(pdir, remote, token)
     except gitops.GitError as exc:
         raise HTTPException(502, f"Push failed: {exc}") from exc
+    # auto-push (CAIRN_VAULT_AUTO_PUSH) is used only for a remote that a person pushed to once
+    project = require_project_role(db, slug, actor, "owner", section="project")
+    settings = dict(project.settings or {})
+    if settings.get(PUSH_CHECKED_KEY) != remote:
+        settings[PUSH_CHECKED_KEY] = remote
+        project.settings = settings
+        db.commit()
     return PushOut(ok=True, branch=branch, message=f"Pushed to {remote}.")
+
+
+class PullOut(BaseModel):
+    ok: bool
+    status: str
+    changed: int = 0
+    conflicts: list[str] = []
+    message: str
+
+
+@router.post("/{slug}/vault/pull", response_model=PullOut)
+def pull(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> PullOut:
+    project = require_project_role(db, slug, actor, "owner", section="project")
+    if not project.vault_remote:
+        raise HTTPException(400, "Set a git remote first.")
+    if not gitops.enabled():
+        raise HTTPException(409, "git is not available on this server.")
+    remote = project.vault_remote
+    if not remote_allowed(remote):
+        raise HTTPException(400, "This remote is not allowed on this server. Use an https URL.")
+    token = None
+    if gitops.token_host_ok(remote):
+        try:
+            from cairn.github import token_for_user
+
+            token = token_for_user(db, actor.user_id)
+        except Exception:  # noqa: BLE001 - no token: try without one
+            token = None
+    pdir = engine.project_dir(project.slug)
+    gitops.flush(pdir)
+    try:
+        with _released(db):
+            res = gitops.pull(pdir, remote, token)
+    except gitops.GitError as exc:
+        raise HTTPException(502, f"Pull failed: {exc}") from exc
+    report = reader.reconcile_project(db, project) if res.changed else {"changed": 0}
+    for path in res.conflicts:
+        reader.set_problem(
+            db,
+            project,
+            path,
+            "This file was changed here and on the remote. Cairn kept the text of this server; "
+            f"the other text is in {engine.CONFLICTS_DIR}/ (same name). Copy what you need, "
+            "then delete that copy.",
+        )
+    if res.changed:
+        record_event(
+            db,
+            project.id,
+            actor,
+            "project.vault_pulled",
+            "project",
+            project.id,
+            f"Got {len(res.changed)} changed files from the git remote",
+            {"status": res.status, "conflicts": res.conflicts},
+        )
+    db.commit()
+    text = {
+        "up_to_date": "Nothing new on the remote.",
+        "ahead": "Nothing new on the remote (this server has newer commits; push them).",
+        "fast_forward": f"Got {len(res.changed)} changed files.",
+        "merged": f"Merged {len(res.changed)} changed files.",
+    }[res.status]
+    if res.conflicts:
+        text += f" {len(res.conflicts)} files changed on both sides: see Vault health."
+    return PullOut(
+        ok=True,
+        status=res.status,
+        changed=int(report.get("changed") or 0) if res.changed else 0,
+        conflicts=res.conflicts,
+        message=text,
+    )
 
 
 def _released(db: Session):
@@ -248,6 +386,53 @@ def export(
     return {"written": out["written"]}
 
 
+class MigrateOut(BaseModel):
+    project: str
+    changed: bool
+    written: int
+    renamed: int
+    removed: int
+    commit: str | None = None
+    was: list[str] = []
+    message: str
+
+
+@router.post("/{slug}/vault/migrate-format", response_model=MigrateOut)
+def migrate_format(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> MigrateOut:
+    """Move the project folder to the frozen file format (SPEC-V2 S.5). Safe to run again.
+    The same as `cairn vault migrate-format --project <slug>`."""
+    project = require_project_role(db, slug, actor, "owner", section="project")
+    report = reader.migrate_format(db, project)
+    record_event(
+        db,
+        project.id,
+        actor,
+        "project.vault_migrated",
+        "project",
+        project.id,
+        "Moved the project folder to the new file format",
+        {"written": report["written"], "renamed": len(report["renamed"])},
+    )
+    db.commit()
+    with _released(db):
+        sha = reader.commit_migration(project.slug)
+    changed = bool(report["reasons"]) or sha is not None
+    return MigrateOut(
+        project=project.slug,
+        changed=changed,
+        written=report["written"],
+        renamed=len(report["renamed"]),
+        removed=len(report["removed"]),
+        commit=sha,
+        was=report["reasons"],
+        message="The project folder now uses the new file format."
+        if changed
+        else "The project folder already uses the new file format.",
+    )
+
+
 @router.get("/{slug}/export.zip")
 def export_zip(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
@@ -280,7 +465,9 @@ def _zip_files(pdir: Path) -> list[str]:
         dirs[:] = sorted(
             d
             for d in dirs
-            if d != ".git" and not (Path(base) == pdir and d in reader.RESERVED_DIRS)
+            if d != ".git"
+            and not (Path(base) == pdir and d in reader.RESERVED_DIRS)
+            and not (Path(base) == pdir / ".cairn" and d == "cache")  # local notes of Cairn
         )
         for f in sorted(files):
             full = Path(base) / f

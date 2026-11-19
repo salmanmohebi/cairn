@@ -480,6 +480,7 @@ def open_invite(
     status = invite_status(inv)
     m = membership_of(db, project, actor) if actor.user else None
     first_user = db.scalar(select(User.id).limit(1)) is None
+    settings = get_settings()
     return InvitePublicOut(
         project_name=project.name,
         project_slug=project.slug,
@@ -493,7 +494,7 @@ def open_invite(
         logged_in=actor.user is not None,
         already_member=m is not None,
         my_role=m.role if m is not None else None,
-        signup_open=get_settings().allow_signup or first_user,
+        signup_open=settings.signup_open or (first_user and _first_user_allowed()),
         project_public=project.visibility == "public",
     )
 
@@ -513,6 +514,12 @@ def accept(
     db.commit()
     assert project is not None
     return AcceptOut(project_slug=project.slug, role=m.role, already_member=already)
+
+
+def _first_user_allowed() -> bool:
+    from cairn.api.auth import first_user_allowed
+
+    return first_user_allowed(get_settings())
 
 
 def invite_for_register(db: Session, token: str, email: str) -> Invite:

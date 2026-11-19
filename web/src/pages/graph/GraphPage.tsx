@@ -16,9 +16,9 @@ import clsx from "clsx";
 import { Crosshair, ExternalLink, Network, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ENTITY_LABELS, RELS, useProjectSlug, type Graph, type GraphNode, type Rel } from "@/api/core";
+import { RELS, useProjectSlug, type Graph, type GraphNode, type Rel } from "@/api/core";
 import { useGraph, useImpact } from "@/api/overview";
-import { Badge, ButtonLink, Card, EmptyState, ErrorBox, PageHeader, PageSpinner, Select, Spinner, StageBadge, StatusBadge } from "@/components";
+import { Badge, ButtonLink, Card, EmptyState, ErrorBox, PageHeader, PageSpinner, Select, Spinner, StageBadge, StatusBadge, typeLabel } from "@/components";
 import { AutoFit } from "./AutoFit";
 import { EDGE_LABEL, layoutGraph, MINIMAP_COLOR, REL_LABEL, TYPE_STYLE } from "./layout";
 
@@ -49,15 +49,15 @@ function EntityBox({ data }: NodeProps<EntityNode>) {
         mark === "impact" && "ring-2 ring-danger ring-offset-1 ring-offset-bg",
         mark === "dim" && "opacity-30",
       )}
-      title={`${ENTITY_LABELS[info.type] ?? info.type}: ${info.title}`}
+      title={`${typeLabel(info.type)}: ${info.title}`}
     >
       <Handle type="target" position={Position.Left} className="h-2! w-2! border-0! bg-muted!" />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{ENTITY_LABELS[info.type] ?? info.type}</span>
+        <span className="text-meta font-semibold uppercase tracking-wide text-muted">{typeLabel(info.type)}</span>
         {mark === "impact" ? (
-          <span className="text-[11px] font-semibold text-danger">impacted{depth ? ` · ${depth}` : ""}</span>
+          <span className="text-meta font-semibold text-danger">impacted{depth ? ` · ${depth}` : ""}</span>
         ) : (
-          info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-[10px]!" />
+          info.status && <StatusBadge status={info.status} className="px-1.5! py-0! text-meta!" />
         )}
       </div>
       <p className="mt-0.5 line-clamp-2 text-sm font-medium text-fg">{info.title}</p>
@@ -196,7 +196,7 @@ export default function GraphPage() {
           action={focus ? <ButtonLink to={`/p/${slug}/graph`}>Show the whole graph</ButtonLink> : undefined}
         >
           The graph is built from links: a run made from a dataset, a step that produced data, an issue that affects a run, a result and its evidence.
-          Links are added by steps, by agents, by [[wikilinks]] in text, or by hand in the Links panel of any page.
+          Links are added by steps, by agents, by links written in text, or by hand in the Links panel of any page.
         </EmptyState>
       ) : (
         data &&
@@ -208,7 +208,7 @@ export default function GraphPage() {
                   .sort((a, b) => b[1] - a[1])
                   .map(([t, n]) => (
                     <Chip key={t} on={!hiddenTypes.has(t)} onClick={() => toggle(hiddenTypes, setHiddenTypes, t)} swatch={TYPE_STYLE[t] ?? "border-line bg-surface"}>
-                      {ENTITY_LABELS[t as keyof typeof ENTITY_LABELS] ?? t} <span className="text-muted">{n}</span>
+                      {typeLabel(t)} <span className="text-muted">{n}</span>
                     </Chip>
                   ))}
               </ChipRow>
@@ -364,7 +364,7 @@ function SidePanel({
   const items = impact.data?.items ?? [];
   return (
     <Card
-      title={ENTITY_LABELS[node.type] ?? node.type}
+      title={typeLabel(node.type)}
       className="self-start"
       actions={
         <button type="button" onClick={onClose} className="rounded p-1 text-muted hover:bg-subtle hover:text-fg" aria-label="Clear selection">
@@ -403,7 +403,7 @@ function SidePanel({
                 <li key={`${i.type}:${i.id}`} className="text-sm">
                   <Link to={i.url || `/p/${slug}`} className="group flex items-start gap-2">
                     <Badge tone="danger" className="mt-0.5 shrink-0">
-                      {ENTITY_LABELS[i.type] ?? i.type}
+                      {typeLabel(i.type)}
                     </Badge>
                     <span className="min-w-0 flex-1 text-fg group-hover:text-accent">
                       {i.title}

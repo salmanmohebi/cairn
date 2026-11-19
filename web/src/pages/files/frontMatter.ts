@@ -57,4 +57,4 @@ function unquote(v: string): string {
 }
 
 /** Keys Cairn adds for itself: shown smaller, at the end. */
-export const MACHINE_KEYS = new Set(["id", "cairn_type", "created", "created_by", "number", "position", "user_id"]);
+export const MACHINE_KEYS = new Set(["id", "cairn_type", "created", "created_by", "by", "via", "point_links", "number", "position", "user_id"]);

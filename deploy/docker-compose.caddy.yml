@@ -1,0 +1,38 @@
+# HTTPS for Cairn with Caddy (automatic Let's Encrypt certificates). Use it together with the main
+# file; paths are relative to the main file's folder:
+#
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.caddy.yml up -d --build
+#
+# or set once in .env:  COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.caddy.yml
+#
+# Needs CAIRN_DOMAIN in .env (a DNS A/AAAA record that points to this server) and ports 80 and
+# 443 open. Create the first admin BEFORE you start Caddy (docs/DEPLOY.md).
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CAIRN_DOMAIN: ${CAIRN_DOMAIN:?Set CAIRN_DOMAIN in .env, for example cairn.example.org}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - cairn_net
+    depends_on:
+      cairn:
+        condition: service_healthy
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  caddy-data:
+  caddy-config:

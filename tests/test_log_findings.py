@@ -68,14 +68,22 @@ def test_share_result_composer_contract(client, login, setup, db):
     assert info["url"].endswith(f"/results/{f['id']}")
 
 
-def test_figures_and_filters(client, login, setup):
+def test_figures_and_filters(client, new_client, login, setup, make_user, add_member):
     login(client, setup["ana"])
     a = client.post(
         "/api/projects/priv/findings", json={"title": "A", "evidence": ["dataset:snow"]}
     ).json()
-    client.post(
-        "/api/projects/priv/findings", json={"title": "B", "status": "checked", "stage": "eval"}
+    b = client.post(
+        "/api/projects/priv/findings", json={"title": "B", "status": "draft", "stage": "eval"}
+    ).json()
+    # final round (decision D5): a person other than the author checks it, with a note
+    ed = make_user("ed@example.org", "Ed")
+    add_member(setup["p"], ed, "editor")
+    other = login(new_client(), ed)
+    r = other.patch(
+        f"/api/projects/priv/findings/{b['id']}", json={"status": "checked", "check_note": "ok"}
     )
+    assert r.status_code == 200, r.text
     r = client.post(
         "/api/projects/priv/attachments",
         data={"target_type": "finding", "target_id": a["id"], "caption": "Map"},

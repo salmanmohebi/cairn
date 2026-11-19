@@ -145,7 +145,7 @@ export function FileStager({ files, onChange, disabled, compact }: { files: Stag
                   onChange={(e) => onChange(files.map((x) => (x.key === f.key ? { ...x, caption: e.target.value } : x)))}
                   placeholder="Caption (optional)"
                   aria-label={`Caption for ${f.file.name}`}
-                  className="mt-0.5 w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-sm text-fg placeholder:text-muted/70 focus:border-line focus:outline-none"
+                  className="mt-0.5 w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-sm text-fg placeholder:text-muted focus:border-line focus:outline-none"
                 />
               </div>
               <button
@@ -176,7 +176,7 @@ export function AttachmentThumb({ att, className, onClick }: { att: Pick<Attachm
   ) : (
     <span className="flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-muted">
       <FileText size={20} aria-hidden />
-      <span className="max-w-full truncate text-[11px]">{att.filename}</span>
+      <span className="max-w-full truncate text-meta">{att.filename}</span>
     </span>
   );
   const cls = clsx("block overflow-hidden rounded-md border border-line bg-subtle", className);
@@ -247,7 +247,7 @@ export function AttachmentUploader({ projectSlug, targetType, targetId, classNam
           {items.map((a) => (
             <figure key={a.id} className="min-w-0">
               <AttachmentThumb att={a} className="aspect-square w-full" onClick={() => setViewing(a)} />
-              {a.caption && <figcaption className="mt-0.5 truncate text-[11px] text-muted">{a.caption}</figcaption>}
+              {a.caption && <figcaption className="mt-0.5 truncate text-meta text-muted">{a.caption}</figcaption>}
             </figure>
           ))}
         </div>

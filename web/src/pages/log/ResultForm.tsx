@@ -7,6 +7,7 @@ import { STAGES, type Attachment, type Stage } from "@/api/core";
 import { RESULT_STATUSES, RESULT_STATUS_HELP, useCreateResult, useUpdateResult, type Result, type ResultStatus } from "@/api/log";
 import { Button, ErrorBox, Input, Modal, Select, Textarea } from "@/components";
 import { RefPicker, pickedFromInfo, toRefs, type PickedRef } from "./shared";
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 
 const FIGURE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,application/pdf";
 
@@ -29,19 +30,7 @@ export async function uploadFigures(slug: string, resultId: string, files: { fil
 }
 
 /** Share a new result (claim, Markdown, figures, evidence), or edit one (pass `result`). */
-export function ResultFormModal({
-  projectSlug,
-  open,
-  onClose,
-  result,
-  defaults,
-}: {
-  projectSlug: string;
-  open: boolean;
-  onClose: () => void;
-  result?: Result;
-  defaults?: { evidence?: PickedRef[] };
-}) {
+export function ResultFormModal({ projectSlug, open, onClose, result, defaults }: { projectSlug: string; open: boolean; onClose: () => void; result?: Result; defaults?: { evidence?: PickedRef[] } }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const create = useCreateResult(projectSlug);
@@ -126,8 +115,26 @@ export function ResultFormModal({
       }
     >
       <form onSubmit={submit} className="space-y-4">
-        <Input label="Claim" hint="One sentence: what did you find?" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Adding elevation lowers the RMSE by 12% in the Alps" required autoFocus />
-        <Textarea label="Details" hint="Markdown. How you got it, numbers, caveats. Link things with [[run:name]] or [[Doc title]]." value={body} onChange={(e) => setBody(e.target.value)} rows={6} />
+        <Input
+          label="Claim"
+          hint="One sentence: what did you find?"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Adding elevation lowers the RMSE by 12% in the Alps"
+          required
+          autoFocus
+        />
+        <Textarea
+          label="Details"
+          hint={
+            <>
+              How you got it, numbers, caveats. Markdown works. <FormattingHelp />
+            </>
+          }
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={6}
+        />
         {!result && (
           <div>
             <div className="mb-1.5 text-sm font-medium text-fg">Figures</div>
@@ -159,7 +166,14 @@ export function ResultFormModal({
         )}
         <RefPicker projectSlug={projectSlug} label="Evidence" hint="Runs, datasets, ideas or papers that support the claim." value={evidence} onChange={setEvidence} />
         <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as ResultStatus)} options={RESULT_STATUSES.map((s) => ({ value: s, label: `${s} — ${RESULT_STATUS_HELP[s]}` }))} />
+          <Select
+            label="Status"
+            hint={result?.status === "checked" ? undefined : "A teammate marks it checked on the result page."}
+            value={status}
+            onChange={(e) => setStatus(e.target.value as ResultStatus)}
+            // "checked" is set by a teammate with a note on the result page (decision D5)
+            options={RESULT_STATUSES.filter((s) => s !== "checked" || result?.status === "checked").map((s) => ({ value: s, label: `${s} — ${RESULT_STATUS_HELP[s]}` }))}
+          />
           <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value)} options={[{ value: "", label: "No stage" }, ...STAGES.map((s) => ({ value: s, label: s }))]} />
         </div>
         {m.error && <ErrorBox error={errorMessage(m.error)} />}

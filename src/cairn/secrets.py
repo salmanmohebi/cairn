@@ -1,8 +1,12 @@
 """Encrypt small per-user secrets (GitHub and W&B tokens) before they are stored.
 
 Fernet (AES-128-CBC + HMAC-SHA256) with a key derived from CAIRN_SECRET_KEY by HKDF-SHA256.
-If CAIRN_SECRET_KEY changes, old secrets cannot be read any more: decrypt() raises SecretError
-and the user has to enter the token again.
+
+Changing the key: set the new CAIRN_SECRET_KEY and put the old one in CAIRN_SECRET_KEY_PREVIOUS.
+decrypt() then reads secrets made with either key (MultiFernet); encrypt() always uses the new
+one. Run `python -m cairn.manage rotate-secrets` to re-encrypt every stored secret with the new
+key, then remove CAIRN_SECRET_KEY_PREVIOUS. Without the old key, old secrets cannot be read any
+more: decrypt() raises SecretError and the user has to enter the token again.
 
     from cairn.secrets import encrypt, decrypt, last4
     row.ciphertext = encrypt(token)
@@ -18,7 +22,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -52,6 +56,7 @@ def scrub(value: Any) -> Any:
         return [scrub(v) for v in value]
     return value
 
+
 _SALT = b"cairn-user-secrets-v1"
 _INFO = b"cairn fernet key for user secrets"
 
@@ -76,13 +81,49 @@ def encrypt(plaintext: str, *, secret_key: str | None = None) -> str:
     return _fernet(key).encrypt(plaintext.encode("utf-8")).decode("ascii")
 
 
+def _reader(secret_key: str | None) -> Fernet | MultiFernet:
+    """The key(s) decrypt() tries: the given key, or the current key then the previous one."""
+    if secret_key is not None:
+        return _fernet(secret_key)
+    settings = get_settings()
+    previous = (settings.secret_key_previous or "").strip()
+    if previous and previous != settings.secret_key:
+        return MultiFernet([_fernet(settings.secret_key), _fernet(previous)])
+    return _fernet(settings.secret_key)
+
+
 def decrypt(ciphertext: str, *, secret_key: str | None = None) -> str:
-    """Decrypt what encrypt() returned. Raises SecretError when it cannot."""
-    key = secret_key if secret_key is not None else get_settings().secret_key
+    """Decrypt what encrypt() returned (also with CAIRN_SECRET_KEY_PREVIOUS). Raises SecretError
+    when it cannot."""
     try:
-        return _fernet(key).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+        return _reader(secret_key).decrypt(ciphertext.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeError) as e:
         raise SecretError("This secret cannot be read. Please enter it again.") from e
+
+
+def rotate(ciphertext: str) -> str:
+    """The same secret encrypted with the current key (reads it with the current or the previous
+    key). Raises SecretError when neither key can read it."""
+    return encrypt(decrypt(ciphertext))
+
+
+def rotate_all(db: Any) -> tuple[int, int]:
+    """Re-encrypt every stored user secret with the current key. Returns (rotated, unreadable).
+    Unreadable secrets are left as they are (the user enters them again). No commit."""
+    from sqlalchemy import select
+
+    from cairn.models.github import UserSecret
+
+    done = bad = 0
+    for row in db.scalars(select(UserSecret)):
+        if not row.ciphertext:
+            continue
+        try:
+            row.ciphertext = rotate(row.ciphertext)
+            done += 1
+        except SecretError:
+            bad += 1
+    return done, bad
 
 
 def last4(secret: str) -> str:

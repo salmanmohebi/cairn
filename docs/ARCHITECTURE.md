@@ -383,16 +383,82 @@ block from the data, replaces it only when its sha shows nobody edited it (or th
 through `files.put_raw` (editor, event, git). MCP: `get_status`, `make_presentation`,
 `add_slide` (`mcp_tools/status.py`).
 
-Web: `pages/status/StatusPage.tsx` (route `status`) shows the sections with pin buttons; pinned
-items come first and the automatic picks fold away. `PresentationsPage.tsx` (Docs › Presentations,
-route `presentations`) lists the decks, `DeckPage.tsx` (route `presentations/:name`) shows the
-slides with Present mode (full screen, keys, notes = HTML comments), Print / PDF (print CSS, one
-16:9 slide per page) and Download .md. Editors get "Refresh from data" there: a dry run lists
-each block's status and the diff, edited blocks can be ticked "take new", then one real refresh.
-The slide parts (`toSlide`, `SlideFrame`, `PresentMode`) are in `pages/status/deck.tsx`; a share
-link to a deck file (`file:presentations/<name>.md`) opens it in Present mode
-(`SharedViewPage.tsx`). The slot `components/slots/PresentationButton.tsx` adds
-"Add to presentation" (and "Pin to Status") to the header of result, run, dataset, decision and
-chapter pages. Slides are rendered with Cairn's safe Markdown component, not Marp: Marp-only
-syntax such as `![w:700](...)` image sizes is kept in the file but not applied in the browser.
+Since the final round the logic lives in service modules: `cairn/status.py` (sections, pins,
+hide lists, `auto: fill`, models per group with best vs baseline, summary age, dated copies) and
+`cairn/presentations.py` (deck front matter, markers, the "From Status" template, refresh states
+same/update/edited/take/keep/pinned/gone, add slide, lint, talk history, `sync_index`). The API
+modules `api/status.py` and `api/presentations.py` are thin routes; MCP tools find the services
+by name. Web: `pages/status/StatusPage.tsx` (one source of truth: `GET /status`) and
+`pages/presentations/*`: decks are rendered with Marp core (loaded lazily, `html: false`, KaTeX,
+remote images and `url()` filtered) inside a Shadow DOM per slide (`MarpSlide.tsx`); Present mode
+is its own full-screen route `/p/:slug/presentations/:name/present` (audience view, `?view=
+presenter` synced by BroadcastChannel, `?print=slides|handout`). `.pptx` export uses pptxgenjs.
+The slot `components/slots/AddToDeckButton.tsx` adds "Add to presentation" next to Share on
+entity pages. Vite replaces Marp's MathJax import with an empty module (`src/stubs/`).
 
+## Final round: hardening and new parts (2026-11)
+
+Platform and ops
+- `app.py`: production start checks (`ConfigError`: secret key, https base URL, `db_init`,
+  CORS), the `SecurityHeaders` middleware (strict CSP, nosniff, frame DENY, HSTS with secure
+  cookies; `no-referrer` + `no-store` on share, invite and calendar routes), token masking in the
+  access log, `/api/health` (GET/HEAD, DB + writable folders). `GET /api/instance` tells the web
+  app the sign-up mode.
+- `ratelimit.py`: in-memory token buckets per route rule (429 with Retry-After) and a
+  `rate_limit(kind)` dependency; `auth.LoginLimiter` for logins. One worker only (D3).
+- `attachments.check_quota`: per project and per user storage limits (413);
+  `GET /api/projects/{slug}/storage`.
+- `secrets.py`: MultiFernet with `CAIRN_SECRET_KEY_PREVIOUS`; `manage rotate-secrets`.
+- `backup.py`: `VACUUM INTO` + integrity check, tar of attachments and project folders (with
+  `.git`), manifest with sha256, keep N, `restore` that never overwrites without `--force`.
+  `deploy/` has the Caddy overlay, the Caddyfile (log filter that masks tokens) and
+  `smoke-test.sh` (`make docker-smoke`).
+
+Accounts and people
+- Sign-up is `open` or `closed` (`CAIRN_SIGNUP_MODE`); in closed mode only invites, or
+  `CAIRN_ADMIN_EMAIL` while there are no users. "Add member" always makes a one-use invite, with
+  the same answer for known and unknown e-mails.
+- `api/account.py`: sessions (list, end one, end all), data export, account deletion ("Former
+  member"; events are kept), password reset by e-mail (signed 30-minute token, only with SMTP),
+  `/api/legal/{privacy|terms}`. `api/calendar.py`: private `.ics` feeds (secret stored as
+  sha256, revocable).
+- `api/home.py`: `GET /home-summary` (Needs you, Since your last visit, first-run checklist).
+
+Agents (see docs/AGENTS.md)
+- Tokens have scopes `read`, `log`, `write`, an optional project list and an expiry.
+  `permissions.LOG_ROUTES` (REST) and `mcp_server.LOG_TOOLS` (MCP) list what a `log` token may
+  do. Agents can be paused. `/mcp` accepts only agent tokens.
+- `agent_safety.py`: secret masking in every write tool, prompt-injection warnings on read text,
+  per-token rate limits. `client_key` makes retries safe. `briefing` starts a session.
+- `notify.py`: agent events give a person at most 5 follow/reply notifications per hour;
+  mentions, assignments and check requests always come through.
+
+Data and results
+- `redact.py`: people outside the team (share links, anonymous readers, guests, non-members) never
+  see location roots, access notes, absolute pointer paths, step `cwd`/`env`, or run host and
+  Slurm job id. Location roots are not in events or the search index.
+- `links.issue_impact(refs=...)`: one recursive CTE that walks up from the asked items only
+  (A8). `tests/query_counter.py` and `tests/test_perf_budgets.py` keep query budgets.
+- Results: only a person other than the author can mark a result checked, with a note
+  (`checked_by`, `checked_at`, `check_note`); `POST /findings/{id}/request-check`;
+  `needs_recheck` when an issue on the evidence was opened or fixed after the check.
+- Steps have `outcome` and `done_on`; runs have `code`, `environment`, `seed` and `compute`
+  (`cairn run --run <id>` fills them). `GET /trail-health` lists what is missing.
+- Papers have a `citekey`; `GET /papers/export.bib`.
+
+Project folders
+- The frozen file format of SPEC-V2 S.5 (docs/VAULT.md): `by`/`via`, dates, the project time zone,
+  `[[basename|#N]]` links, event shards `.cairn/events/YYYY-MM.jsonl` (+ `.cairn/cache/
+  events.json`, gitignored), step files without id, attachments `<date>-<name>`.
+  `cairn vault migrate-format` moves older folders. `POST /vault/pull` merges with `git
+  merge-tree` (no conflict markers). `<vault>/.cairn-owner.lock` lets only one Cairn process use
+  a vault folder. `vault/secretscan.py` blocks pushes while a file holds a secret.
+
+Web
+- Design tokens and rules: docs/DESIGN.md (`web/scripts/check-design.mjs` in `make check`).
+  Route bundles are checked by `web/scripts/check-bundle.mjs` (doc read view under 450 KB on
+  top of the shell).
+- Shared parts: `FilterBar`, `PropertiesPanel`, `useFocusTrap`, `motion.ts`
+  (reduced motion), `typeLabel()` (one name per type), `NewItemsBanner` ("N new — show").
+- Browser tests (Playwright, opt-in with `CAIRN_UI_TESTS=1` and a built frontend):
+  `tests/test_ui_shell.py`, `tests/test_ui_components.py`, `tests/test_ui_pages.py`.

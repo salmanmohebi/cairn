@@ -138,7 +138,7 @@ export function CreateGitHubIssueModal({ projectSlug, targetType, targetId, onCl
             rows={10}
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            className="font-mono text-[13px]"
+            className="font-mono text-meta"
             hint={token.data?.login ? `Created as @${token.data.login} on GitHub. The text ends with a link back to this page.` : "The text ends with a link back to this page."}
           />
           <ErrorBox error={create.error} />

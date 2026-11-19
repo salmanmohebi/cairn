@@ -10,10 +10,10 @@ import { PageHeader, type Crumb } from "./PageHeader";
 import { Reactions } from "./Reactions";
 import { COLLAPSE_KEYS } from "./collapse";
 import { SideColumnLayout } from "./SideColumn";
+import { AddToDeckButton } from "./slots/AddToDeckButton";
 import { ChapterChip } from "./slots/ChapterChip";
 import { GitHubChips } from "./slots/GitHubChips";
 import { GitHubIssueButton } from "./slots/GitHubIssueButton";
-import { PresentationButton } from "./slots/PresentationButton";
 import { ShareButton } from "./slots/ShareButton";
 
 export type EntityPageShellProps = {
@@ -44,7 +44,8 @@ export type EntityPageShellProps = {
 
 /**
  * Standard layout for every entity page:
- *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Create GitHub issue (K))
+ *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Add to presentation (P),
+ *           Create GitHub issue (K))
  *   main column | side column (collapsible, SPEC-V2 U.1): your `side`, v2 slots ("Open file" (S), story chapter (M),
  *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
  *   comments below the main column.
@@ -82,8 +83,8 @@ export function EntityPageShell({
           <>
             {showFollow && <FollowButton {...target} />}
             <ShareButton {...target} />
+            <AddToDeckButton {...target} />
             <GitHubIssueButton {...target} />
-            <PresentationButton {...target} />
             {actions}
           </>
         }

@@ -1,0 +1,6 @@
+# Cairn project folder
+.DS_Store
+.trash/
+.obsidian/workspace*.json
+.cairn-*.tmp
+.cairn/cache/

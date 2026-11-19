@@ -1,9 +1,11 @@
-import { Bug, Database, MapPin, Plus, Search, StickyNote } from "lucide-react";
+import { Bug, Database, Plus, StickyNote } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DATASET_ROLES, DATASET_STATUSES, useDatasets, type Dataset } from "@/api/data";
-import { Badge, Button, ButtonLink, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
+import { Badge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
+import { DataTabs } from "./DataTabs";
 import { DatasetFormModal } from "./DatasetForm";
 import { PointerStatusSummary } from "./PointersPanel";
 
@@ -68,46 +70,35 @@ export default function DatasetsPage() {
 
   return (
     <div>
+      <DataTabs slug={slug} active="datasets" />
       <PageHeader
         title="Data"
         description="Datasets: what they contain, where they live and how they were made. Cairn keeps only metadata and pointers; the data stays where it is."
         actions={
-          <>
-            <ButtonLink to={`/p/${slug}/locations`} icon={<MapPin size={15} />}>
-              Locations
-            </ButtonLink>
-            {canWrite && (
-              <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
-                Add dataset
-              </Button>
-            )}
-          </>
+          canWrite && (
+            <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
+              Add dataset
+            </Button>
+          )
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1 sm:max-w-sm">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
-          <Input aria-label="Search datasets" placeholder="Search datasets…" value={q} onChange={(e) => setQ(e.target.value)} className="pl-8" />
-        </div>
-        <div className="w-[calc(50%-0.25rem)] sm:w-40">
-          <Select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)} placeholder="Any role" options={[...DATASET_ROLES]} />
-        </div>
-        <div className="w-[calc(50%-0.25rem)] sm:w-40">
-          <Select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} placeholder="Any status" options={[...DATASET_STATUSES]} />
-        </div>
-        <div className="w-[calc(50%-0.25rem)] sm:w-44">
-          <Select
-            aria-label="Sort"
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-            options={[
-              { value: "name", label: "By name" },
-              { value: "updated", label: "Recently updated" },
-              { value: "new", label: "Newest" },
-            ]}
-          />
-        </div>
-      </div>
+      <FilterBar
+        search={{ value: q, onChange: setQ, placeholder: "Search datasets…", label: "Search datasets" }}
+        filters={[
+          { id: "role", label: "Role", value: role, onChange: setRole, options: DATASET_ROLES.map((r) => ({ value: r, label: r })) },
+          { id: "status", label: "Status", value: status, onChange: setStatus, options: DATASET_STATUSES.map((st) => ({ value: st, label: st })) },
+        ]}
+        sort={{
+          value: sort,
+          onChange: setSort,
+          options: [
+            { value: "name", label: "By name" },
+            { value: "updated", label: "Recently updated" },
+            { value: "new", label: "Newest" },
+          ],
+        }}
+        onClear={() => (setQ(""), setRole(""), setStatus(""))}
+      />
       {error ? (
         <ErrorBox error={error} />
       ) : isLoading ? (

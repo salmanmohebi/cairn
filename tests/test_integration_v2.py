@@ -180,9 +180,10 @@ def test_project_md_edits_never_change_permissions(
     # an edit on disk (Obsidian) that makes the guest an owner and the project public is ignored
     path = engine.project_dir("lab") / "project.md"
     text = path.read_text()
-    assert "visibility: private" in text and "role: guest" in text
+    # S.5.10: visibility is not written; a person who adds it changes nothing
+    assert "visibility:" not in text and "role: guest" in text
     path.write_text(
-        text.replace("visibility: private", "visibility: public")
+        text.replace("timezone: UTC", "timezone: UTC\nvisibility: public")
         .replace("role: guest", "role: owner")
         .replace("Snow lab", "Snow lab 2")
     )

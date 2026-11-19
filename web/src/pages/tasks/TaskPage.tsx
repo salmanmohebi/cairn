@@ -1,4 +1,5 @@
 /** One task: description, properties, claim, links, comments and history (module D). */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import { Bot, CalendarDays, Check, ChevronDown, Ellipsis, Hand, Pencil, Trash, UserRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
@@ -18,14 +19,14 @@ import {
   Menu,
   Modal,
   PageSpinner,
-  Select,
   StageBadge,
   StatusBadge,
   TimeAgo,
   formatDate,
   type MenuItem,
 } from "@/components";
-import { assigneeFields, assigneeOptions, assigneeValue, DueDate, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, PropRow, stageOptions, statusOptions } from "./shared";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { assigneeFields, assigneeOptions, assigneeValue, DueDate, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
 export default function TaskPage() {
   const slug = useProjectSlug();
@@ -163,7 +164,7 @@ function EditTask({ slug, task, onDone }: { slug: string; task: Task; onDone: ()
       }}
     >
       <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
-      <MentionTextarea projectSlug={slug} label="Details" hint="Markdown. Link items with [[run:name]] or [[Doc title]]. Ctrl/⌘ + Enter saves." rows={10} value={body} onChange={(e) => setBody(e.target.value)} />
+      <MentionTextarea projectSlug={slug} label="Details" hint={<>Markdown works. Ctrl/⌘ + Enter saves. <FormattingHelp /></>} rows={10} value={body} onChange={(e) => setBody(e.target.value)} />
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onDone}>
@@ -219,83 +220,59 @@ function ClaimButton({ slug, task }: { slug: string; task: Task }) {
 
 function TaskProps({ slug, task, canWrite, onSave, saving }: { slug: string; task: Task; canWrite: boolean; onSave: (p: TaskPatch) => void; saving: boolean }) {
   const { data: assignees } = useAssignees(slug);
-  const [labels, setLabels] = useState<string | null>(null);
-  const commitLabels = () => {
-    if (labels === null) return;
-    const next = parseLabels(labels);
-    if (next.join(",") !== task.labels.join(",")) onSave({ labels: next });
-    setLabels(null);
-  };
-  const small = "h-8 text-sm";
   return (
-    <section aria-label="Task properties" className="rounded-lg border border-line bg-surface p-3">
-      <h3 className="mb-1 flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted">
-        Properties {saving && <span className="font-normal normal-case">Saving…</span>}
-      </h3>
-      {canWrite ? (
-        <div className="divide-y divide-line/60">
-          <PropRow label="Status">
-            <Select aria-label="Status" className={small} value={task.status} onChange={(e) => onSave({ status: e.target.value as TaskStatus })} options={statusOptions} />
-          </PropRow>
-          <PropRow label="Assignee">
-            <Select aria-label="Assignee" className={small} value={assigneeValue(task)} onChange={(e) => onSave(assigneeFields(e.target.value))} options={assigneeOptions(assignees, task)} placeholder="Nobody" />
-          </PropRow>
-          <PropRow label="Priority">
-            <Select aria-label="Priority" className={small} value={task.priority} onChange={(e) => onSave({ priority: e.target.value as Priority })} options={priorityOptions} />
-          </PropRow>
-          <PropRow label="Stage">
-            <Select aria-label="Stage" className={small} value={task.stage ?? ""} onChange={(e) => onSave({ stage: (e.target.value || null) as Stage | null })} options={stageOptions} placeholder="No stage" />
-          </PropRow>
-          <PropRow label="Due date">
-            <Input aria-label="Due date" type="date" className={small} value={task.due_date ?? ""} onChange={(e) => onSave({ due_date: e.target.value || null })} />
-          </PropRow>
-          <PropRow label="Labels">
-            <Input
-              aria-label="Labels"
-              className={small}
-              value={labels ?? task.labels.join(", ")}
-              placeholder="e.g. paper, gpu"
-              onChange={(e) => setLabels(e.target.value)}
-              onBlur={commitLabels}
-              onKeyDown={(e) => e.key === "Enter" && commitLabels()}
-            />
-          </PropRow>
-        </div>
-      ) : (
-        <div className="divide-y divide-line/60">
-          <PropRow label="Status">
-            <StatusBadge status={task.status} />
-          </PropRow>
-          <PropRow label="Assignee">{task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>}</PropRow>
-          <PropRow label="Priority">
-            <PriorityBadge priority={task.priority} showNormal />
-          </PropRow>
-          <PropRow label="Stage">{task.stage ? <StageBadge stage={task.stage} /> : <span className="text-muted">—</span>}</PropRow>
-          <PropRow label="Due date">
-            {task.due_date ? <span className={isOverdue(task) ? "text-danger" : undefined}>{formatDate(task.due_date + "T00:00:00")}</span> : <span className="text-muted">—</span>}
-          </PropRow>
-          <PropRow label="Labels">{task.labels.length ? <LabelChips labels={task.labels} /> : <span className="text-muted">—</span>}</PropRow>
-        </div>
-      )}
-      <div className="mt-2 space-y-1.5 border-t border-line pt-2 text-xs text-muted">
-        {task.assignee && canWrite && (
-          <p className="flex items-center gap-1">
-            Assigned to <ActorBadge actor={task.assignee} size="sm" />
+    <PropertiesPanel
+      title="Task properties"
+      canEdit={canWrite}
+      saving={saving}
+      rows={[
+        { label: "Status", value: <StatusBadge status={task.status} />, edit: { type: "select", value: task.status, options: statusOptions, onChange: (v) => onSave({ status: v as TaskStatus }) } },
+        {
+          label: "Assignee",
+          value: task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>,
+          edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
+        },
+        { label: "Priority", value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
+        {
+          label: "Stage",
+          value: task.stage ? <StageBadge stage={task.stage} /> : <span className="text-muted">No stage</span>,
+          edit: { type: "select", value: task.stage ?? "", options: stageOptions, placeholder: "No stage", onChange: (v) => onSave({ stage: (v || null) as Stage | null }) },
+        },
+        {
+          label: "Due date",
+          value: task.due_date ? <span className={isOverdue(task) ? "text-danger" : undefined}>{formatDate(task.due_date + "T00:00:00")}</span> : undefined,
+          edit: { type: "date", value: task.due_date ?? "", onChange: (v) => onSave({ due_date: v || null }) },
+        },
+        {
+          label: "Labels",
+          value: task.labels.length ? <LabelChips labels={task.labels} /> : undefined,
+          edit: {
+            type: "text",
+            value: task.labels.join(", "),
+            placeholder: "e.g. paper, gpu",
+            onChange: (v) => {
+              const next = parseLabels(v);
+              if (next.join(",") !== task.labels.join(",")) onSave({ labels: next });
+            },
+          },
+        },
+      ]}
+      footer={
+        <>
+          {task.source_meeting && (
+            <p className="flex items-center gap-1">
+              <CalendarDays size={12} aria-hidden /> From meeting{" "}
+              <Link to={`/p/${slug}/meetings/${task.source_meeting.id}`} className="font-medium text-accent hover:underline">
+                {task.source_meeting.title}
+              </Link>
+            </p>
+          )}
+          <p>
+            Updated <TimeAgo date={task.updated_at} /> · in {TASK_STATUS_LABELS[task.status].toLowerCase()}
           </p>
-        )}
-        {task.source_meeting && (
-          <p className="flex items-center gap-1">
-            <CalendarDays size={12} aria-hidden /> From meeting{" "}
-            <Link to={`/p/${slug}/meetings/${task.source_meeting.id}`} className="font-medium text-accent hover:underline">
-              {task.source_meeting.title}
-            </Link>
-          </p>
-        )}
-        <p>
-          Updated <TimeAgo date={task.updated_at} /> · in {TASK_STATUS_LABELS[task.status].toLowerCase()}
-        </p>
-      </div>
-    </section>
+        </>
+      }
+    />
   );
 }
 

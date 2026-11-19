@@ -91,7 +91,9 @@ def agent_events(db, project_id: str, agent_id: str) -> list[Event]:
 # --------------------------------------------------------------------------- auth & discovery
 
 
-def test_missing_bad_and_revoked_tokens_get_401(client, make_user, make_user_token, db):
+def test_missing_bad_and_revoked_tokens_get_401(
+    client, make_user, make_user_token, make_agent_token, db
+):
     r = client.post(
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=MCP_HEADERS
     )
@@ -105,11 +107,18 @@ def test_missing_bad_and_revoked_tokens_get_401(client, make_user, make_user_tok
     )
     assert r.status_code == 401
     user = make_user("u@example.org")
-    tok = make_user_token(user)
+    personal = make_user_token(user)  # final round (A9): only agent tokens work on /mcp
+    r = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        headers={**MCP_HEADERS, **personal},
+    )
+    assert r.status_code == 401 and "agent token" in r.json()["detail"]
+    tok = make_agent_token(user)
     assert call(client, tok, "ping")["ok"] is True
     from cairn.models import ApiToken
 
-    row = db.scalar(select(ApiToken).where(ApiToken.user_id == user.id))
+    row = db.scalar(select(ApiToken).where(ApiToken.agent_id == tok.agent_id))
     from cairn.db import utcnow
 
     row.revoked_at = utcnow()
@@ -568,10 +577,9 @@ def test_literature_tools(env, db):
     )
     assert noted["status"] == "read"
     full = env.call("get_entity", project="lab", ref=f"paper:{paper['id']}")
-    assert (
-        "Uses a U-Net." in full["fields"]["notes"]
-        and "claude-code (for Ann)" in full["fields"]["notes"]
-    )
+    notes = full["text"]["notes"]  # final round (A10): texts come wrapped with their author
+    assert "Uses a U-Net." in notes["text"] and "claude-code (for Ann)" in notes["text"]
+    assert notes["author_kind"] in ("user", "agent")
     with pytest.raises(ToolFailed, match="No paper"):
         env.call("add_paper_note", project="lab", paper="missing", note="x")
     kinds = {e.kind for e in agent_events(db, env.project.id, env.tok.agent_id)}
@@ -781,12 +789,22 @@ def test_public_project_readable_by_outsider_agent_not_writable(
 
 
 def test_personal_token_acts_as_user_without_agent(env, make_user_token, db):
+    """A personal token is refused on /mcp (final round, A9); in-process tool calls (tests,
+    scripts) still act as the person without an agent."""
+    from cairn.mcp_server import run_tool
+
     tok = make_user_token(env.ann)
-    out = call(env.client, tok, "report_issue", project="lab", title="Seen by hand")
+    out = run_tool("report_issue", tok.token, project="lab", title="Seen by hand")
     db.rollback()
     row = db.get(Issue, out["id"])
     assert row.created_by_user_id == env.ann.id and row.created_by_agent_id is None
-    assert call(env.client, tok, "whoami")["agent"] is None
+    assert run_tool("whoami", tok.token)["agent"] is None
+    r = env.client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        headers={**MCP_HEADERS, **tok},
+    )
+    assert r.status_code == 401
 
 
 def test_mcp_writes_notify_mentions_and_replies(env, db, make_user, add_member):

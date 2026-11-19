@@ -1,7 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { ENTITY_LABELS, STAGES, useMembers, type Stage } from "@/api/core";
+import { STAGES, useMembers, type Stage } from "@/api/core";
 import {
   ISSUE_KIND_LABELS,
   ISSUE_KINDS,
@@ -16,8 +16,9 @@ import {
   type IssueStatus,
   type Severity,
 } from "@/api/data";
-import { Badge, Button, ErrorBox, Input, MentionTextarea, Modal, Select, StatusBadge, Textarea } from "@/components";
+import { Badge, ErrorBox, Input, MentionTextarea, Modal, Select, StatusBadge, Textarea, typeLabel } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
+import { FormFooter, isSubmitShortcut, MoreDetails } from "./MoreDetails";
 
 export const SEVERITY_HINT: Record<Severity, string> = {
   low: "Low: small, has an easy workaround",
@@ -118,22 +119,19 @@ export function IssueFormModal({
       onClose={onClose}
       size="lg"
       title={issue ? `Edit issue #${issue.number}` : "Report an issue"}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} loading={busy} disabled={!title.trim()}>
-            {issue ? "Save" : "Report issue"}
-          </Button>
-        </>
-      }
+      footer={<FormFooter onCancel={onClose} onSubmit={submit} submitLabel={issue ? "Save" : "Report issue"} loading={busy} disabled={!title.trim()} />}
     >
       <form
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
+        }}
+        onKeyDown={(e) => {
+          if (isSubmitShortcut(e)) {
+            e.preventDefault();
+            submit();
+          }
         }}
       >
         <Input label="Title" required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Precipitation is in m, not mm" />
@@ -164,23 +162,7 @@ export function IssueFormModal({
             </ul>
           </div>
         )}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as IssueKind)} options={ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }))} />
-          <Select label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} options={SEVERITIES.map((s) => ({ value: s, label: s }))} hint={SEVERITY_HINT[severity]} />
-          <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value)} placeholder="No stage" options={[...STAGES]} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Select
-            label="Assignee"
-            value={assignee}
-            onChange={(e) => setAssignee(e.target.value)}
-            placeholder="Nobody"
-            options={(members ?? []).map((m) => ({ value: m.user.id, label: m.user.name }))}
-          />
-          {issue && <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as IssueStatus)} options={ISSUE_STATUSES.map((s) => ({ value: s, label: ISSUE_STATUS_LABELS[s] }))} />}
-        </div>
         <MentionTextarea projectSlug={projectSlug} label="What is wrong?" rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What did you see, how did you find it, how to check it. Markdown works." />
-        <Textarea label="Workaround" rows={3} value={workaround} onChange={(e) => setWorkaround(e.target.value)} hint="Optional. What should people do until it is fixed?" />
         {!issue && (
           <div className="space-y-2">
             <p className="text-sm font-medium">What does it affect?</p>
@@ -188,7 +170,7 @@ export function IssueFormModal({
               <ul className="flex flex-wrap gap-1.5">
                 {targets.map((t) => (
                   <li key={`${t.type}:${t.id}`} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-subtle py-0.5 pr-1 pl-2 text-xs">
-                    <span className="text-muted">{ENTITY_LABELS[t.type]}:</span>
+                    <span className="text-muted">{typeLabel(t.type)}:</span>
                     <span className="truncate">{t.title}</span>
                     <button type="button" aria-label="Remove" className="rounded-full p-0.5 text-muted hover:bg-surface hover:text-danger" onClick={() => setTargets((ts) => ts.filter((x) => x !== t))}>
                       <X size={12} />
@@ -205,6 +187,22 @@ export function IssueFormModal({
             <p className="text-xs text-muted">You can add more later. Cairn then shows everything made from these (the impact).</p>
           </div>
         )}
+        <Select label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} options={SEVERITIES.map((s) => ({ value: s, label: s }))} hint={SEVERITY_HINT[severity]} wrapperClassName="sm:max-w-xs" />
+        <MoreDetails defaultOpen={!!issue} count={[kind !== "data_bug", !!stage && stage !== "data", !!assignee, !!workaround.trim()].filter(Boolean).length}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as IssueKind)} options={ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }))} />
+            <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value)} placeholder="No stage" options={[...STAGES]} />
+            <Select
+              label="Assignee"
+              value={assignee}
+              onChange={(e) => setAssignee(e.target.value)}
+              placeholder="Nobody"
+              options={(members ?? []).map((m) => ({ value: m.user.id, label: m.user.name }))}
+            />
+            {issue && <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as IssueStatus)} options={ISSUE_STATUSES.map((s) => ({ value: s, label: ISSUE_STATUS_LABELS[s] }))} />}
+          </div>
+          <Textarea label="Workaround" rows={3} value={workaround} onChange={(e) => setWorkaround(e.target.value)} hint="Optional. What should people do until it is fixed?" />
+        </MoreDetails>
         {error && <ErrorBox error={error} />}
         <button type="submit" className="hidden" />
       </form>

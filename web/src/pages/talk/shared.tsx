@@ -1,10 +1,12 @@
 /** Shared pieces of the discussion pages (module J). */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
+import { typeLabel } from "@/components/EntityLink";
 import clsx from "clsx";
 import { CircleCheckBig, CircleQuestionMark, FlaskConical, Lock, Megaphone, MessageSquare, MessagesSquare, Pin, Scale, Search, Vote, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { errorMessage } from "@/api/client";
-import { ENTITY_LABELS, useMe, useProject, type EntityType } from "@/api/core";
+import { useMe, useProject } from "@/api/core";
 import { CATEGORY_LABELS, THREAD_CATEGORIES, useCreateThread, type Thread, type ThreadCategory } from "@/api/talk";
 import { ActorBadge, Avatar } from "@/components/ActorBadge";
 import { Badge } from "@/components/Badge";
@@ -66,7 +68,7 @@ export function Participants({ actors, max = 4 }: { actors: Thread["participants
           <Avatar name={a.agent?.name ?? a.user?.name ?? "?"} size={20} />
         </span>
       ))}
-      {actors.length > max && <span className="flex h-5 items-center rounded-full bg-subtle px-1.5 text-[10px] text-muted ring-2 ring-surface">+{actors.length - max}</span>}
+      {actors.length > max && <span className="flex h-5 items-center rounded-full bg-subtle px-1.5 text-meta text-muted ring-2 ring-surface">+{actors.length - max}</span>}
     </span>
   );
 }
@@ -158,7 +160,7 @@ export function NewThreadForm({
         <p className="text-sm text-muted">
           About{" "}
           <EntityLink projectSlug={slug} type={target.type} id={target.id} label={target.title} showType />
-          <span className="sr-only"> ({ENTITY_LABELS[target.type as EntityType] ?? target.type})</span>
+          <span className="sr-only"> ({typeLabel(target.type)})</span>
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
@@ -173,7 +175,7 @@ export function NewThreadForm({
       <MentionTextarea
         projectSlug={slug}
         label="Message"
-        hint={`${CATEGORY_META[category].hint}. Markdown works. Type @ to mention someone, [[type:id]] to link things.`}
+        hint={<>{CATEGORY_META[category].hint}. Markdown works. <FormattingHelp /></>}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         rows={5}

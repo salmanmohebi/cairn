@@ -24,7 +24,8 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, func, or_, select
+from pydantic import BaseModel
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
@@ -43,6 +44,7 @@ from cairn.links import (
 from cairn.models.core import Event, Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_dep
+from cairn.redact import redact_for
 from cairn.schemas.core import EntityInfoOut, IssueHit, Page
 from cairn.schemas.log import (
     RefIn,
@@ -146,6 +148,25 @@ def guess_source(actor: Actor) -> str:
     return "web"
 
 
+def existing_by_client_key(
+    db: Session, model: Any, project: Project, actor: Actor, key: str | None
+) -> Any | None:
+    """The row this actor already made with this `client_key` (a retry), or None.
+
+    Keys are per project and per agent (an agent token), or per person (no agent). The DB has
+    a unique index for agents; the REST create routes return the old row instead of failing."""
+    if not key:
+        return None
+    stmt = select(model).where(model.project_id == project.id, model.client_key == key)
+    if actor.agent_id is not None:
+        stmt = stmt.where(model.created_by_agent_id == actor.agent_id)
+    else:
+        stmt = stmt.where(
+            model.created_by_agent_id.is_(None), model.created_by_user_id == actor.user_id
+        )
+    return db.scalar(stmt.limit(1))
+
+
 def get_run(db: Session, project: Project, key: str | None) -> Run | None:
     if not key:
         return None
@@ -178,7 +199,59 @@ def _step_links(db: Session, step_ids: list[str]) -> tuple[list[Link], list[Link
     return ins, outs
 
 
+# Plain columns of a link: reading them does not load the creator (no extra users query).
+LINK_COLUMNS = (
+    Link.id,
+    Link.src_type,
+    Link.src_id,
+    Link.rel,
+    Link.dst_type,
+    Link.dst_id,
+    Link.note,
+)
+
+
+def _step_link_rows(db: Session, step_ids: list[str]) -> tuple[list[Any], list[Any]]:
+    """Like _step_links, as rows with the link columns (for read-only output, one query)."""
+    if not step_ids:
+        return [], []
+    rows = list(
+        db.execute(
+            select(*LINK_COLUMNS)
+            .where(
+                or_(
+                    and_(
+                        Link.src_type == "step",
+                        Link.src_id.in_(step_ids),
+                        Link.rel == "derived_from",
+                    ),
+                    and_(
+                        Link.dst_type == "step",
+                        Link.dst_id.in_(step_ids),
+                        Link.rel == "produced_by",
+                    ),
+                )
+            )
+            .order_by(Link.created_at, Link.id)
+        )
+    )
+    ins = [r for r in rows if r.rel == "derived_from" and r.src_type == "step"]
+    outs = [r for r in rows if r.rel == "produced_by" and r.dst_type == "step"]
+    return ins, outs
+
+
 IssueImpact = dict[Ref, list[tuple[str, int, Ref]]]
+
+
+def issue_keys(impact_map: IssueImpact, refs: Iterable[Ref]) -> list[tuple[str, str]]:
+    """The (type, id) keys known_issues needs to resolve for these refs: the issues and the
+    items they affect directly. Add them to a bigger infos() call and pass the result as
+    `info=` to save queries."""
+    keys: list[tuple[str, str]] = []
+    for r in refs:
+        for issue_id, _depth, via in impact_map.get(r, []):
+            keys += [("issue", issue_id), (via.type, via.id)]
+    return keys
 
 
 def known_issues(
@@ -186,25 +259,30 @@ def known_issues(
     project: Project,
     refs: Iterable[Ref | tuple[str, str]],
     impact_map: IssueImpact | None = None,
+    info: dict[tuple[str, str], EntityInfoOut] | None = None,
 ) -> dict[Ref, list[IssueHit]]:
     """Unresolved issues (open/confirmed) that may affect each entity: directly, through its
-    inputs and upstream data, or (for a result) through its evidence. Nearest first."""
+    inputs and upstream data, or (for a result) through its evidence. Nearest first.
+
+    Only the given refs are looked at (one walk query per 200 refs, PLAN A8). `info` may hold
+    already resolved entities (see issue_keys); only the missing ones are looked up."""
+    ref_list = [Ref(*r) for r in refs]
     if impact_map is None:
-        impact_map = open_issue_impact(db, project.id)
-    wanted = {Ref(*r): impact_map[Ref(*r)] for r in refs if Ref(*r) in impact_map}
+        impact_map = open_issue_impact(db, project.id, ref_list) if ref_list else {}
+    wanted = {r: impact_map[r] for r in ref_list if r in impact_map}
     if not wanted:
         return {}
-    keys: list[tuple[str, str]] = []
-    for hits in wanted.values():
-        for issue_id, _depth, via in hits:
-            keys += [("issue", issue_id), (via.type, via.id)]
-    info = infos(db, project, keys)
+    keys = issue_keys(wanted, wanted)
+    have = info or {}
+    missing = [k for k in keys if k not in have]
+    if missing:
+        have = {**have, **infos(db, project, missing)}
     out: dict[Ref, list[IssueHit]] = {}
     for ref, hits in wanted.items():
         seen: set[str] = set()
         found: list[IssueHit] = []
         for issue_id, depth, via in sorted(hits, key=lambda h: h[1]):
-            issue, via_info = info.get(("issue", issue_id)), info.get((via.type, via.id))
+            issue, via_info = have.get(("issue", issue_id)), have.get((via.type, via.id))
             if issue is None or via_info is None or issue_id in seen:
                 continue
             seen.add(issue_id)
@@ -295,19 +373,21 @@ def fixed_issues(
     wanted_refs = [Ref(*r) for r in refs if r[0] in MADE_AT_TYPES]
     if not wanted_refs:
         return {}
-    made = _made_at(db, wanted_refs)
-    if not made:
-        return {}
     fixed_ids = list(
         db.scalars(select(Issue.id).where(Issue.project_id == project.id, Issue.status == "fixed"))
     )
+    if not fixed_ids:
+        return {}
+    made = _made_at(db, wanted_refs)
+    if not made:
+        return {}
     fixed_at = issue_fixed_times(db, project.id, fixed_ids)
     # only issues fixed after the oldest of these entities can matter
     oldest = min(_aware(t) for t in made.values())
     relevant = [i for i, t in fixed_at.items() if _aware(t) > oldest]
     if not relevant:
         return {}
-    impact_map = issue_impact(db, project.id, ("fixed",), relevant)
+    impact_map = issue_impact(db, project.id, ("fixed",), relevant, refs=list(made))
     fixers: dict[str, set[Ref]] = defaultdict(set)
     for link in db.scalars(
         select(Link).where(
@@ -342,13 +422,16 @@ def fixed_issues(
 
 def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
     """StepOut for many steps, with inputs/outputs/run resolved in a few queries."""
-    ins, outs = _step_links(db, [r.id for r in rows])
+    ins, outs = _step_link_rows(db, [r.id for r in rows])
+    me = [Ref("step", r.id) for r in rows]
+    impact_map = open_issue_impact(db, project.id, me) if me else {}
     refs: list[tuple[str, str]] = [(link.dst_type, link.dst_id) for link in ins]
     refs += [(link.src_type, link.src_id) for link in outs]
     refs += [("run", r.run_id) for r in rows if r.run_id]
+    refs += issue_keys(impact_map, me)
     info = infos(db, project, refs)
-    issues = known_issues(db, project, [Ref("step", r.id) for r in rows])
-    old_issues = fixed_issues(db, project, [Ref("step", r.id) for r in rows])
+    issues = known_issues(db, project, me, impact_map, info)
+    old_issues = fixed_issues(db, project, me)
     by_in: dict[str, list[EntityInfoOut]] = defaultdict(list)
     by_out: dict[str, list[EntityInfoOut]] = defaultdict(list)
     for link in ins:
@@ -375,7 +458,9 @@ def step_out(db: Session, project: Project, row: Step) -> StepOut:
 
 
 def _index(db: Session, step: Step) -> None:
-    body = "\n".join(x for x in (step.why, step.how, step.command, step.git_repo) if x)
+    body = "\n".join(
+        x for x in (step.why, step.how, step.outcome, step.command, step.git_repo) if x
+    )
     search.index_entity(db, step.project_id, "step", step.id, step.title, body)
 
 
@@ -414,7 +499,8 @@ def list_steps(
     ctx: ProjectContext = Depends(project_dep("viewer", "steps")),
 ) -> Page[StepOut]:
     db, project = ctx.db, ctx.project
-    when = func.coalesce(Step.started_at, Step.created_at)
+    # the day the work was done (done_on) wins over the time it was logged (PLAN C4)
+    when = func.coalesce(Step.done_on, Step.started_at, Step.created_at)
     stmt = select(Step).where(Step.project_id == project.id)
     if stages := split_csv(stage):
         stmt = stmt.where(Step.stage.in_(stages))
@@ -447,19 +533,23 @@ def list_steps(
                 Step.title.ilike(like),
                 Step.why.ilike(like),
                 Step.how.ilike(like),
+                Step.outcome.ilike(like),
                 Step.command.ilike(like),
             )
         )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     stmt = stmt.order_by(when.desc() if order == "desc" else when.asc(), Step.id)
     rows = list(db.scalars(stmt.limit(page.limit).offset(page.offset)))
-    return Page(items=steps_out(db, project, rows), total=total)
+    items = steps_out(db, project, rows)
+    return Page(items=redact_for(ctx.actor, items, "step", role=ctx.role), total=total)
 
 
 def _create_step(
     ctx: ProjectContext, body: StepIn | StepStartIn, *, status: str, kind: str, verb: str
 ) -> StepOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
+    if (old := existing_by_client_key(db, Step, project, actor, body.client_key)) is not None:
+        return step_out(db, project, old)
     inputs = resolve_refs(db, project, body.inputs, "Input")
     outputs = resolve_refs(db, project, body.outputs, "Output")
     _check_io(inputs, outputs)
@@ -480,7 +570,9 @@ def _create_step(
     db.add(step)
     db.flush()
     set_links(db, project, actor, _io_links(step, inputs, outputs))
-    mentions = sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
+    mentions = sync_mentions_safe(
+        db, project.id, actor, ("step", step.id), step.why, step.how, step.outcome
+    )
     record_event(
         db,
         project.id,
@@ -499,6 +591,8 @@ def _create_step(
             "git_commit": step.git_commit,
             "run_id": step.run_id,
             "source": step.source,
+            "outcome": step.outcome,
+            "done_on": step.done_on.isoformat() if step.done_on else None,
             "inputs": ref_strings(inputs),
             "outputs": ref_strings(outputs),
             **mentions,
@@ -527,7 +621,8 @@ def start_step(
 def get_step(
     step_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "steps"))
 ) -> StepOut:
-    return step_out(ctx.db, ctx.project, _get_step(ctx.db, ctx.project, step_id))
+    out = step_out(ctx.db, ctx.project, _get_step(ctx.db, ctx.project, step_id))
+    return redact_for(ctx.actor, out, "step", role=ctx.role)
 
 
 def _current_io(db: Session, step: Step) -> tuple[list[Link], list[Link]]:
@@ -586,10 +681,16 @@ def update_step(
         return step_out(db, project, step)
     if "status" in changed:
         payload["status"] = step.status
-    if "why" in changed or "how" in changed:
+    if "outcome" in changed:
+        payload["outcome"] = step.outcome
+    if "done_on" in changed:
+        payload["done_on"] = step.done_on.isoformat() if step.done_on else None
+    if "why" in changed or "how" in changed or "outcome" in changed:
         payload.update({k: getattr(step, k) for k in ("why", "how") if k in changed})
         payload.update(
-            sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
+            sync_mentions_safe(
+                db, project.id, actor, ("step", step.id), step.why, step.how, step.outcome
+            )
         )
     step.updated_at = utcnow()
     record_event(
@@ -626,9 +727,15 @@ def finish_step(
     mentions: dict[str, Any] = {}
     if body.how is not None and body.how != step.how:
         step.how = body.how
-        mentions = {"how": step.how}
+        mentions["how"] = step.how
+    if body.outcome is not None and body.outcome != step.outcome:
+        step.outcome = body.outcome
+        mentions["outcome"] = step.outcome
+    if mentions:
         mentions.update(
-            sync_mentions_safe(db, project.id, actor, ("step", step.id), step.why, step.how)
+            sync_mentions_safe(
+                db, project.id, actor, ("step", step.id), step.why, step.how, step.outcome
+            )
         )
     me = Ref("step", step.id)
     for r in outputs:
@@ -680,3 +787,161 @@ def delete_step(
     search.remove_entity(db, "step", step.id)
     db.delete(step)
     db.commit()
+
+
+# --------------------------------------------------------------------------- trail health
+
+# Steps that change code or results should name the commit they ran (PLAN C4).
+COMMIT_STAGES = ("code", "train", "eval")
+STALE_RUNNING_HOURS = 24
+TRAIL_FIX_LIMIT = 50
+
+TRAIL_PROBLEMS: dict[str, str] = {
+    "no_commit": "No git commit",
+    "no_why": "No why",
+    "no_outcome": "No outcome",
+    "stale_running": "Running for more than 24 h: finish it or mark it abandoned",
+    "no_code": "No code (commit) recorded",
+    "no_environment": "No environment recorded",
+}
+
+
+class TrailCounts(BaseModel):
+    steps: int = 0
+    runs: int = 0
+    steps_without_commit: int = 0  # code / train / eval steps
+    steps_without_why: int = 0
+    steps_without_outcome: int = 0  # finished steps (done or failed)
+    stale_running_steps: int = 0
+    runs_without_code: int = 0
+    runs_without_environment: int = 0
+
+
+class TrailFix(BaseModel):
+    type: str  # step | run
+    id: str
+    title: str
+    url: str
+    stage: str | None = None
+    status: str = ""
+    problems: list[str]  # keys of TRAIL_PROBLEMS
+    labels: list[str]  # the same in words
+
+
+class TrailHealthOut(BaseModel):
+    counts: TrailCounts
+    problems: dict[str, str] = TRAIL_PROBLEMS
+    fixes: list[TrailFix]  # newest first, at most TRAIL_FIX_LIMIT
+    ok: bool  # nothing to fix
+
+
+def _step_problem_columns(stale_before: datetime) -> dict[str, Any]:
+    blank = ""
+    return {
+        "no_commit": and_(Step.stage.in_(COMMIT_STAGES), Step.git_commit == blank),
+        "no_why": and_(Step.why == blank, Step.status != "abandoned"),
+        "no_outcome": and_(Step.outcome == blank, Step.status.in_(("done", "failed"))),
+        "stale_running": and_(
+            Step.status == "running",
+            func.coalesce(Step.started_at, Step.created_at) < stale_before,
+        ),
+    }
+
+
+def _run_problem_columns() -> dict[str, Any]:
+    from sqlalchemy import String, cast
+
+    def missing(col: Any) -> Any:
+        # SQL NULL, JSON null and {} all mean "not recorded"
+        return or_(col.is_(None), cast(col, String).in_(("null", "{}")))
+
+    code_missing = or_(missing(Run.code), ~cast(Run.code, String).contains('"commit"'))
+    return {"no_code": code_missing, "no_environment": missing(Run.environment)}
+
+
+def trail_health(db: Session, project: Project) -> TrailHealthOut:
+    """How complete the reproducible trail is: counts, and the newest items to fix."""
+    from datetime import UTC, timedelta
+
+    stale_before = datetime.now(UTC) - timedelta(hours=STALE_RUNNING_HOURS)
+    sp = _step_problem_columns(stale_before)
+    rp = _run_problem_columns()
+
+    def total(cond: Any) -> Any:
+        return func.coalesce(func.sum(case((cond, 1), else_=0)), 0)
+
+    srow = db.execute(
+        select(func.count(), *[total(c) for c in sp.values()]).where(Step.project_id == project.id)
+    ).one()
+    rrow = db.execute(
+        select(func.count(), *[total(c) for c in rp.values()]).where(Run.project_id == project.id)
+    ).one()
+    counts = TrailCounts(
+        steps=srow[0],
+        runs=rrow[0],
+        steps_without_commit=srow[1],
+        steps_without_why=srow[2],
+        steps_without_outcome=srow[3],
+        stale_running_steps=srow[4],
+        runs_without_code=rrow[1],
+        runs_without_environment=rrow[2],
+    )
+    fixes: list[tuple[datetime, TrailFix]] = []
+    when = func.coalesce(Step.started_at, Step.created_at)
+    step_rows = db.execute(
+        select(Step.id, Step.title, Step.stage, Step.status, when, *[c for c in sp.values()])
+        .where(Step.project_id == project.id, or_(*sp.values()))
+        .order_by(when.desc(), Step.id)
+        .limit(TRAIL_FIX_LIMIT)
+    )
+    keys = list(sp)
+    for sid, title, stage, status, ts, *flags in step_rows:
+        problems = [k for k, f in zip(keys, flags, strict=True) if f]
+        fixes.append((_aware_ts(ts), _fix("step", sid, title, project, problems, stage, status)))
+    run_keys = list(rp)
+    run_rows = db.execute(
+        select(Run.id, Run.name, Run.status, Run.created_at, *[c for c in rp.values()])
+        .where(Run.project_id == project.id, or_(*rp.values()))
+        .order_by(Run.created_at.desc(), Run.id)
+        .limit(TRAIL_FIX_LIMIT)
+    )
+    for rid, name, status, ts, *flags in run_rows:
+        problems = [k for k, f in zip(run_keys, flags, strict=True) if f]
+        fixes.append((_aware_ts(ts), _fix("run", rid, name, project, problems, None, status)))
+    # running steps that are stale come first: they block the trail the most
+    fixes.sort(key=lambda x: ("stale_running" not in x[1].problems, -x[0].timestamp()))
+    items = [f for _, f in fixes[:TRAIL_FIX_LIMIT]]
+    vis = (db.info.get("cairn_visibility") or {}).get(project.id)
+    if vis is not None and not vis.full:
+        items = [f for f in items if vis.allows(f.type, f.id)]
+    return TrailHealthOut(counts=counts, fixes=items, ok=not fixes)
+
+
+def _aware_ts(ts: datetime | None) -> datetime:
+    from datetime import UTC
+
+    if ts is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _fix(
+    kind: str,
+    key: str,
+    title: str,
+    project: Project,
+    problems: list[str],
+    stage: str | None,
+    status: str,
+) -> TrailFix:
+    path = "steps" if kind == "step" else "runs"
+    return TrailFix(
+        type=kind,
+        id=key,
+        title=title,
+        url=f"/p/{project.slug}/{path}/{key}",
+        stage=stage,
+        status=status,
+        problems=problems,
+        labels=[TRAIL_PROBLEMS[p] for p in problems],
+    )

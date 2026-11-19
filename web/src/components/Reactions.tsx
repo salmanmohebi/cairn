@@ -103,7 +103,7 @@ export function Reactions({ projectSlug, targetType, targetId, className, initia
 
   const chip = compact ? "h-6 px-1.5 text-xs gap-1" : "h-7 px-2 text-xs gap-1.5";
   return (
-    <div className={clsx("flex flex-wrap items-center gap-1.5", className)} aria-label="Reactions">
+    <div className={clsx("flex flex-wrap items-center gap-1.5", className)} role="group" aria-label="Reactions">
       {counts.map((c) => {
         const meta = REACTION_META[c.kind];
         const Icon = meta?.icon ?? ThumbsUp;

@@ -6,7 +6,8 @@ import { Link, useNavigate } from "react-router";
 import { errorMessage } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useBoards, useCreateBoard, type Board, type BoardStatus } from "@/api/ideas";
-import { ActorBadge, Button, EmptyState, ErrorBox, Input, Modal, PageHeader, Spinner, StatusBadge, Tabs, TimeAgo, useTabParam } from "@/components";
+import { ActorBadge, Button, EmptyState, ErrorBox, Modal, PageHeader, Spinner, StatusBadge, TimeAgo, useTabParam } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { BoardForm, type BoardFormValues, boardFormToInput } from "./BoardForm";
 
 export default function BoardsPage() {
@@ -37,20 +38,20 @@ export default function BoardsPage() {
         }
       />
       {all.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-          <Tabs
-            className="min-w-0 flex-1"
-            tabs={[
-              { id: "all", label: "All", count: all.length },
-              { id: "open", label: "Open", count: counts.open },
-              { id: "voting", label: "Voting", count: counts.voting },
-              { id: "closed", label: "Closed", count: counts.closed },
-            ]}
-            value={tab}
-            onChange={setTab}
-          />
-          <Input aria-label="Filter boards" placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} wrapperClassName="w-full sm:w-56" className="w-full sm:w-56" />
-        </div>
+        <FilterBar
+          search={{ value: q, onChange: setQ, placeholder: "Filter boards…", label: "Filter boards", debounce: 0 }}
+          filters={[
+            {
+              id: "status",
+              label: "Status",
+              value: tab === "all" ? "" : tab,
+              onChange: (v) => setTab(v || "all"),
+              anyLabel: `All (${all.length})`,
+              options: (["open", "voting", "closed"] as const).map((st) => ({ value: st, label: st[0].toUpperCase() + st.slice(1), count: counts[st] })),
+            },
+          ]}
+          onClear={() => (setQ(""), setTab("all"))}
+        />
       )}
       {error ? (
         <ErrorBox error={error} />
@@ -101,7 +102,7 @@ function BoardCard({ slug, board }: { slug: string; board: Board }) {
       {/* a little stack of fake notes as a preview of how full the board is */}
       <div className="mt-3 flex h-6 items-end gap-1" aria-hidden>
         {Array.from({ length: Math.min(board.note_count, 12) }).map((_, i) => (
-          <span key={i} className={clsx("h-4 w-4 rounded-sm border", ["border-amber-300 bg-amber-100 dark:border-amber-800 dark:bg-amber-950", "border-sky-300 bg-sky-100 dark:border-sky-800 dark:bg-sky-950", "border-emerald-300 bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950", "border-pink-300 bg-pink-100 dark:border-pink-800 dark:bg-pink-950"][i % 4])} style={{ transform: `rotate(${((i * 37) % 9) - 4}deg)` }} />
+          <span key={i} className={clsx("note-card h-4 w-4 rounded-sm", ["note-yellow", "note-blue", "note-green", "note-pink"][i % 4])} style={{ transform: `rotate(${((i * 37) % 9) - 4}deg)` }} />
         ))}
         {board.note_count > 12 && <span className="text-xs text-muted">+{board.note_count - 12}</span>}
       </div>

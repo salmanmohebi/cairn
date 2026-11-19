@@ -8,13 +8,14 @@ export type ButtonSize = "sm" | "md";
 
 export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "md", className?: string) {
   return clsx(
-    "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors",
-    "disabled:pointer-events-none disabled:opacity-50",
-    size === "sm" ? "h-7 px-2.5 text-xs" : "h-9 px-3.5 text-sm",
-    variant === "primary" && "bg-accent text-accent-fg hover:bg-accent-hover shadow-sm",
-    variant === "secondary" && "border border-line bg-surface text-fg hover:bg-subtle shadow-xs",
-    variant === "ghost" && "text-muted hover:bg-subtle hover:text-fg",
-    variant === "danger" && "bg-danger text-white hover:opacity-90 dark:text-bg",
+    "inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors",
+    // disabled (B2): normal colors, faded, a "not allowed" cursor, and no hover change
+    "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+    size === "sm" ? "h-7 px-2.5 text-meta" : "h-9 px-3.5 text-sm",
+    variant === "primary" && "bg-accent text-accent-fg not-disabled:hover:bg-accent-hover shadow-sm",
+    variant === "secondary" && "border border-line bg-surface text-fg not-disabled:hover:bg-subtle shadow-xs",
+    variant === "ghost" && "text-muted not-disabled:hover:bg-subtle not-disabled:hover:text-fg",
+    variant === "danger" && "bg-danger text-white not-disabled:hover:opacity-90 dark:text-bg",
     className,
   );
 }

@@ -1,8 +1,9 @@
 import clsx from "clsx";
-import { Bot, Check, Copy, KeyRound, TriangleAlert } from "lucide-react";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
-import { AGENT_KIND_LABELS, type ApiTokenCreated } from "@/api/agents";
-import { Badge, Button, ButtonLink, Modal } from "@/components";
+import { Bot, Check, Copy, KeyRound, PencilLine, ScrollText, TriangleAlert } from "lucide-react";
+import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { ACCESS_HINTS, ACCESS_LABELS, AGENT_KIND_LABELS, EXPIRY_CHOICES, accessOf, useAgentRules, useSaveAgentRules, type Access, type ApiToken, type ApiTokenCreated } from "@/api/agents";
+import { useProjects } from "@/api/core";
+import { Badge, Button, ButtonLink, Card, ErrorBox, formatDate, Markdown, Modal, PageSpinner, Select, Textarea } from "@/components";
 
 // ---------------------------------------------------------------- copy
 
@@ -59,7 +60,7 @@ export function CodeBlock({ code, title, className }: { code: string; title?: Re
         <span className="truncate text-xs font-medium text-muted">{title}</span>
         <CopyButton text={code} />
       </div>
-      <pre className="overflow-x-auto px-3 py-2.5 text-[12.5px] leading-relaxed text-fg">
+      <pre className="overflow-x-auto px-3 py-2.5 text-meta leading-relaxed text-fg">
         <code className="font-mono whitespace-pre">{code}</code>
       </pre>
     </div>
@@ -81,8 +82,70 @@ export function KindBadge({ kind }: { kind: string }) {
 }
 
 export function ScopeBadges({ scopes }: { scopes: string[] }) {
-  const write = scopes.includes("write");
-  return write ? <Badge tone="accent">Read and write</Badge> : <Badge tone="neutral">Read only</Badge>;
+  const access = accessOf(scopes);
+  if (access === "write") return <Badge tone="accent" title={ACCESS_HINTS.write}>Full access</Badge>;
+  if (access === "log") return <Badge tone="info" title={ACCESS_HINTS.log}>Log work</Badge>;
+  return <Badge tone="neutral" title={ACCESS_HINTS.read}>Read only</Badge>;
+}
+
+/** Where a token works and until when: "All projects" or the slugs, and the expiry. */
+export function TokenLimits({ token }: { token: Pick<ApiToken, "projects" | "expires_at"> }) {
+  const projects = token.projects;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+      <span title={projects && projects.length ? projects.join(", ") : undefined}>
+        {projects && projects.length ? (projects.length === 1 ? projects[0] : `${projects.length} projects`) : "All projects"}
+      </span>
+      <span aria-hidden>·</span>
+      {token.expires_at ? (
+        new Date(token.expires_at).getTime() < Date.now() ? (
+          <span className="text-danger">expired</span>
+        ) : (
+          <span>expires {formatDate(token.expires_at)}</span>
+        )
+      ) : (
+        <span>never expires</span>
+      )}
+    </span>
+  );
+}
+
+export type TokenChoice = { project: string; access: Access; expiry: string };
+
+/** The three choices for a new token: projects, access, expiry. `project` "" = all projects. */
+export function TokenOptions({ value, onChange, fixedProject }: { value: TokenChoice; onChange: (v: TokenChoice) => void; fixedProject?: string | null }) {
+  const projects = useProjects("mine");
+  const items = projects.data?.items ?? [];
+  const projectOptions = [
+    ...(fixedProject && !items.some((p) => p.slug === fixedProject) ? [{ value: fixedProject, label: fixedProject }] : []),
+    ...items.map((p) => ({ value: p.slug, label: `Only ${p.name}` })),
+    { value: "", label: "All my projects" },
+  ];
+  return (
+    <div className="grid gap-3 sm:grid-cols-3">
+      <Select
+        label="Projects"
+        value={value.project}
+        onChange={(e) => onChange({ ...value, project: e.target.value })}
+        options={projectOptions}
+        hint="A token for one project cannot see the others."
+      />
+      <Select
+        label="Access"
+        value={value.access}
+        onChange={(e) => onChange({ ...value, access: e.target.value as Access })}
+        options={(Object.keys(ACCESS_LABELS) as Access[]).map((a) => ({ value: a, label: ACCESS_LABELS[a] }))}
+        hint={ACCESS_HINTS[value.access]}
+      />
+      <Select
+        label="Expires"
+        value={value.expiry}
+        onChange={(e) => onChange({ ...value, expiry: e.target.value })}
+        options={EXPIRY_CHOICES.map((c) => ({ value: c.value, label: c.label }))}
+        hint="You can revoke it at any time."
+      />
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------- the token we just created
@@ -168,5 +231,69 @@ export function StepSection({ n, title, description, children }: { n: number; ti
         {children}
       </div>
     </section>
+  );
+}
+
+/** The project's "Rules for agents": every agent reads them first (briefing). */
+export function AgentRulesCard({ slug }: { slug: string }) {
+  const rules = useAgentRules(slug);
+  const save = useSaveAgentRules(slug);
+  const [draft, setDraft] = useState<string | null>(null);
+  if (rules.isLoading) return <PageSpinner />;
+  if (rules.error) return <ErrorBox error={rules.error} />;
+  const data = rules.data;
+  if (!data) return null;
+  const editing = draft !== null;
+  return (
+    <Card
+      className="min-w-0"
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <ScrollText size={15} aria-hidden /> Rules for agents in {data.name}
+        </span>
+      }
+      actions={
+        data.can_edit && !editing ? (
+          <Button size="sm" variant="ghost" icon={<PencilLine size={14} />} onClick={() => setDraft(data.agent_rules)}>
+            Edit
+          </Button>
+        ) : undefined
+      }
+    >
+      <p className="mb-3 text-sm text-muted">Every agent gets these rules first, when it starts a session (the briefing tool). Keep them short: what agents may do, what they must ask first, how to name things.</p>
+      {editing ? (
+        <form
+          className="space-y-3"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            save.mutate(draft ?? "", { onSuccess: () => setDraft(null) });
+          }}
+        >
+          <Textarea
+            label="Rules (Markdown)"
+            value={draft ?? ""}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={8}
+            maxLength={20000}
+            placeholder={"- Log every training run with register_run.\n- Never change the data in /store/raw.\n- Ask in a discussion before you close an issue."}
+          />
+          <ErrorBox error={save.error} />
+          <div className="flex gap-2">
+            <Button type="button" variant="ghost" onClick={() => setDraft(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={save.isPending}>
+              Save rules
+            </Button>
+          </div>
+        </form>
+      ) : data.agent_rules ? (
+        <Markdown projectSlug={slug} compact>
+          {data.agent_rules}
+        </Markdown>
+      ) : (
+        <p className="text-sm text-muted">{data.can_edit ? "No rules yet. Add a few lines so agents know how this team works." : "No rules yet."}</p>
+      )}
+    </Card>
   );
 }

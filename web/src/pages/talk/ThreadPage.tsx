@@ -11,7 +11,8 @@ import { Badge } from "@/components/Badge";
 import { Button, ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { EntityLink } from "@/components/EntityLink";
-import { EntityPageShell, SideProp } from "@/components/EntityPageShell";
+import { EntityPageShell } from "@/components/EntityPageShell";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { Markdown } from "@/components/Markdown";
@@ -78,6 +79,7 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       icon: thread.pinned ? <PinOff size={14} /> : <Pin size={14} />,
       onClick: () => actions.update.mutate({ pinned: !thread.pinned }),
     });
+  if (perms.canTalk && perms.isEditor && !thread.resolved_decision) menu.push({ label: "Turn into decision", icon: <Scale size={14} />, onClick: () => setModal("decision") });
   if (canManage && thread.status !== "closed")
     menu.push({ label: "Close without summary", icon: <Lock size={14} />, onClick: () => actions.resolve.mutate({ resolution: "", status: "closed" }) });
   if (perms.canTalk && (isAuthor || perms.isOwner)) {
@@ -98,25 +100,20 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
     <>
       {canManage &&
         (resolved ? (
-          <Button size="sm" icon={<LockOpen size={14} />} onClick={() => actions.reopen.mutate()} loading={actions.reopen.isPending}>
+          <Button icon={<LockOpen size={15} />} onClick={() => actions.reopen.mutate()} loading={actions.reopen.isPending}>
             Reopen
           </Button>
         ) : (
-          <Button size="sm" variant="primary" icon={<CircleCheckBig size={14} />} onClick={() => setModal("resolve")}>
+          <Button variant="primary" icon={<CircleCheckBig size={15} />} onClick={() => setModal("resolve")}>
             Resolve
           </Button>
         ))}
-      {perms.canTalk && perms.isEditor && !thread.resolved_decision && (
-        <Button size="sm" icon={<Scale size={14} />} onClick={() => setModal("decision")}>
-          Turn into decision
-        </Button>
-      )}
       {menu.length > 0 && (
         <Menu
           label="More actions"
           trigger={
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-              <Ellipsis size={16} />
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-control border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
+              <Ellipsis size={16} aria-hidden />
             </span>
           }
           items={menu}
@@ -155,21 +152,23 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       showDiscussions={false}
       showReactions={false}
       side={
-        <div className="space-y-1">
-          <SideProp label="Started by">
-            <ActorBadge actor={thread.created_by} size="sm" />
-          </SideProp>
-          <SideProp label="Started">
-            <TimeAgo date={thread.created_at} />
-          </SideProp>
-          <SideProp label="Last activity">
-            <TimeAgo date={thread.last_activity_at} />
-          </SideProp>
-          <SideProp label="Replies">{thread.reply_count}</SideProp>
-          <SideProp label="People">
-            <Participants actors={thread.participants} max={6} />
-          </SideProp>
-        </div>
+        <PropertiesPanel
+          title="About this discussion"
+          canEdit={canManage}
+          saving={actions.update.isPending}
+          rows={[
+            {
+              label: "Kind",
+              value: CATEGORY_LABELS[thread.category],
+              edit: { type: "select", value: thread.category, options: THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })), onChange: (v) => actions.update.mutate({ category: v as ThreadCategory }) },
+            },
+            { label: "Started by", value: <ActorBadge actor={thread.created_by} size="sm" /> },
+            { label: "Started", value: <TimeAgo date={thread.created_at} /> },
+            { label: "Last activity", value: <TimeAgo date={thread.last_activity_at} /> },
+            { label: "Replies", value: String(thread.reply_count) },
+            { label: "People", value: <Participants actors={thread.participants} max={6} /> },
+          ]}
+        />
       }
     >
       <ErrorBox error={actionError} />
@@ -417,7 +416,7 @@ function ReplyBox({ slug, thread, replyTo, onClearReply }: { slug: string; threa
         value={body}
         onChange={(e) => setBody(e.target.value)}
         rows={4}
-        placeholder="Write a reply. Markdown works; @ mentions a member; [[type:id]] links things."
+        placeholder="Write a reply. Markdown works; type @ to mention a member."
         aria-label="Reply"
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {

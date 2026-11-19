@@ -56,7 +56,7 @@ export function FollowButton({ projectSlug, targetType, targetId, className, siz
       }
     >
       {label}
-      {data.followers > 0 && <span className="rounded-full bg-subtle px-1.5 text-[11px] tabular-nums text-muted">{data.followers}</span>}
+      {data.followers > 0 && <span className="rounded-full bg-subtle px-1.5 text-meta tabular-nums text-muted">{data.followers}</span>}
     </Button>
   );
 }

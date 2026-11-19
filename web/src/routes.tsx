@@ -1,11 +1,17 @@
 /**
  * All routes (shared registry: every module's pages are already listed; modules do not edit this).
  * Project pages live under /p/:slug. URLs here must match cairn/entities.py on the backend.
+ *
+ * Navigation (SPEC-V2 U.3): the sidebar rows with tabs (Home, Story, Ideas, Docs, Runs, Log) open
+ * pages that keep their v1 URLs, so old links land on the right tab: /overview = Story › Numbers,
+ * /graph = Story › Map, /digest = Home › This week, /boards = Ideas › Boards, /files = Docs ›
+ * All files, /steps = Runs › Steps, /timeline and /activity = Log › By day and Live, /repos = Code.
  */
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 import { createBrowserRouter, type RouteObject } from "react-router";
 import App from "./App";
 import { AppLayout, AuthLayout } from "./layout/AppLayout";
+import { PageSpinner } from "./components/Spinner";
 import NotFoundPage from "./layout/NotFoundPage";
 import { ProjectLayout } from "./layout/ProjectLayout";
 import { SharedLayout } from "./layout/SharedLayout";
@@ -18,15 +24,19 @@ const page = (load: () => Promise<{ default: React.ComponentType }>) => {
 // auth (core)
 const login = () => page(() => import("./pages/auth/LoginPage"));
 const register = () => page(() => import("./pages/auth/RegisterPage"));
+// password reset by e-mail (PLAN C6; the pages say "ask an admin" when the server has no e-mail)
+const forgot = () => page(() => import("./pages/auth/ForgotPage"));
+const reset = () => page(() => import("./pages/auth/ResetPage"));
 
 export const projectRoutes: RouteObject[] = [
   // home (J) + overview (G)
   { index: true, element: page(() => import("./pages/home/HomeFeedPage")) },
   { path: "overview", element: page(() => import("./pages/overview/OverviewPage")) },
-  // v2 STATUS (P): the current situation, without the history
+  // v2 STATUS (P): the current situation, without the history (top sidebar row "Status")
   { path: "status", element: page(() => import("./pages/status/StatusPage")) },
-  { path: "presentations", element: page(() => import("./pages/status/PresentationsPage")) },
-  { path: "presentations/:name", element: page(() => import("./pages/status/DeckPage")) },
+  // presentations: the Docs tab "Presentations" and one deck (Present mode: see the full-screen route below)
+  { path: "presentations", element: page(() => import("./pages/presentations/PresentationsPage")) },
+  { path: "presentations/:name", element: page(() => import("./pages/presentations/DeckPage")) },
   // v2 STORY (M)
   { path: "story", element: page(() => import("./pages/story/StoryPage")) },
   // THINK — ideas & brainstorm (I)
@@ -97,6 +107,12 @@ export const routes: RouteObject[] = [
         children: [
           { path: "login", element: login() },
           { path: "register", element: register() },
+          { path: "forgot", element: forgot() },
+          { path: "reset", element: reset() },
+          { path: "reset/:token", element: reset() },
+          // privacy and terms (PLAN C6): readable without an account
+          { path: "privacy", element: page(() => import("./pages/legal/PrivacyPage")) },
+          { path: "terms", element: page(() => import("./pages/legal/TermsPage")) },
           // v2: open an invite link: log in or register, then join (L)
           { path: "invite/:token", element: page(() => import("./pages/sharing/InvitePage")) },
         ],
@@ -117,13 +133,18 @@ export const routes: RouteObject[] = [
         ],
       },
       { path: "p/:slug", element: <ProjectLayout />, children: projectRoutes },
+      // Present mode of a deck as its own full-screen page (no sidebar; also the presenter window)
+      { path: "p/:slug/presentations/:name/present", element: <Suspense fallback={<PageSpinner />}>{page(() => import("./pages/presentations/PresentPage"))}</Suspense> },
     ],
   },
   // v2: share links (L). Outside App: no command palette, no login redirect, minimal layout.
   {
     path: "s/:token",
     element: <SharedLayout />,
-    children: [{ index: true, element: page(() => import("./pages/sharing/SharedViewPage")) }, { path: "*", element: page(() => import("./pages/sharing/SharedViewPage")) }],
+    children: [
+      { index: true, element: page(() => import("./pages/sharing/SharedViewPage")) },
+      { path: "*", element: page(() => import("./pages/sharing/SharedViewPage")) },
+    ],
   },
 ];
 

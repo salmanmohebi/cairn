@@ -1,6 +1,8 @@
-"""Module S round-trip guarantee (SPEC-V2 S.3): export(demo) -> delete the project from the DB
--> rebuild from the folder -> export again gives byte-identical files, and every content row
-is equal (ids, numbers, links, votes, comments, events and hashes)."""
+"""Module S round-trip guarantee (SPEC-V2 S.3, S.5.12): export(demo) -> delete the project from
+the DB -> rebuild from the folder -> export again gives byte-identical files, and every content
+row is equal (ids, numbers, links, votes, comments, events and hashes). Instance state that is
+not in files (S.5.10, S.5.11) is left out: member scopes and preferences, pointer check status,
+radar run results."""
 
 from __future__ import annotations
 
@@ -37,7 +39,9 @@ def _files(root: Path) -> dict[str, bytes]:
     return {
         p.relative_to(root).as_posix(): p.read_bytes()
         for p in sorted(root.rglob("*"))
-        if p.is_file() and ".git" not in p.relative_to(root).parts
+        if p.is_file()
+        and ".git" not in p.relative_to(root).parts
+        and not p.relative_to(root).as_posix().startswith(".cairn/cache/")
     }
 
 
@@ -57,13 +61,17 @@ def _row(row: Any, skip: tuple[str, ...] = ()) -> dict[str, Any]:
 INSTANCE_COLUMNS: dict[str, tuple[str, ...]] = {
     "repo": ("last_synced_at", "etag", "last_error", "cache"),
     "share": ("token_hash", "password_hash", "views", "last_viewed_at"),
+    # churn fields, never in files (S.5.11)
+    "pointers": ("status", "last_checked_at"),
+    "radar_queries": ("last_run_at", "last_result"),
 }
 
 
 def snapshot(db, project_id: str) -> dict[str, Any]:  # noqa: ANN001
     snap: dict[str, Any] = {}
     p = db.get(Project, project_id)
-    snap["project"] = _row(p, ("settings",)) | {
+    # visibility is a permission: never in files (S.5.10); a restore starts private
+    snap["project"] = _row(p, ("settings", "visibility")) | {
         "settings": {k: v for k, v in (p.settings or {}).items()}
     }
     for ser in registry.all_serializers():
@@ -74,7 +82,8 @@ def snapshot(db, project_id: str) -> dict[str, Any]:  # noqa: ANN001
         snap[ser.entity_type] = sorted((_row(r, skip) for r in rows), key=lambda d: d["id"])
     for model in (Pointer, Post, Comment, RadarQuery, Attachment):
         rows = db.scalars(select(model).where(model.project_id == project_id))
-        snap[model.__tablename__] = sorted((_row(r) for r in rows), key=lambda d: d["id"])
+        skip = INSTANCE_COLUMNS.get(model.__tablename__, ())
+        snap[model.__tablename__] = sorted((_row(r, skip) for r in rows), key=lambda d: d["id"])
     from cairn.models import BoardNote
 
     snap["notes"] = sorted(
@@ -95,15 +104,9 @@ def snapshot(db, project_id: str) -> dict[str, Any]:  # noqa: ANN001
             select(IdeaVote).where(IdeaVote.idea_id.in_([i["id"] for i in snap["idea"]]))
         )
     )
+    # project.md holds a read-only copy of the members (handle, name, role; S.5.10)
     snap["members"] = sorted(
-        (
-            m.user_id,
-            m.role,
-            m.handle,
-            tuple(m.scopes or ()),
-            str(m.prefs or {}),
-            trunc_seconds(m.created_at),
-        )
+        (m.user_id, m.role, m.handle)
         for m in db.scalars(select(Membership).where(Membership.project_id == project_id))
     )
     # events are exact: every column (the hash chain must still verify)
@@ -145,7 +148,9 @@ def test_demo_round_trip(settings: Settings, client, db, tmp_path) -> None:  # n
     pdir = engine.project_dir(project.slug)
     # the folder was written while the demo was created; a full export changes nothing
     first = _files(pdir)
-    assert "project.md" in first and ".cairn/events.jsonl" in first
+    assert "project.md" in first
+    assert any(p.startswith(".cairn/events/") and p.endswith(".jsonl") for p in first)
+    assert ".cairn/events.jsonl" not in first and ".cairn/links.yaml" not in first
     reader.export_project(db, project)
     db.commit()
     assert _files(pdir) == first, "export after incremental writes must be a no-op"

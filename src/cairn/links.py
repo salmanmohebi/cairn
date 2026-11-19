@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, String, and_, cast, literal, or_, select, union_all
+from sqlalchemy.orm import Session, aliased
 
 from cairn.auth import Actor
 from cairn.enums import ENTITY_TYPES, RELS
@@ -282,11 +283,22 @@ def impact(
 
 OPEN_ISSUE_STATUSES = ("open", "confirmed")
 
+# How far up the lineage the issue walk goes (PLAN A8). Real chains are 3-6 links long.
+MAX_IMPACT_DEPTH = 20
+# Refs per walk query. SQLite allows at most 500 terms in a compound SELECT (the seed rows).
+_WALK_CHUNK = 200
+# Links that mean "made from": followed from the newer item to the older one.
+LINEAGE_RELS = ("derived_from", "produced_by")
 
-def open_issue_impact(db: Session, project_id: str) -> dict[Ref, list[tuple[str, int, Ref]]]:
+IssueImpactMap = dict[Ref, list[tuple[str, int, Ref]]]
+
+
+def open_issue_impact(
+    db: Session, project_id: str, refs: Iterable[Ref | tuple[str, str]] | None = None
+) -> IssueImpactMap:
     """What the unresolved issues of a project may break, for warnings on pages and in writes.
-    See issue_impact."""
-    return issue_impact(db, project_id)
+    Pass `refs` to look only at those items (fast). See issue_impact."""
+    return issue_impact(db, project_id, refs=refs)
 
 
 def issue_impact(
@@ -294,7 +306,8 @@ def issue_impact(
     project_id: str,
     statuses: tuple[str, ...] = OPEN_ISSUE_STATUSES,
     issue_ids: list[str] | None = None,
-) -> dict[Ref, list[tuple[str, int, Ref]]]:
+    refs: Iterable[Ref | tuple[str, str]] | None = None,
+) -> IssueImpactMap:
     """What the issues with these statuses (default: unresolved) may break. `issue_ids` limits
     it to some issues.
 
@@ -302,10 +315,133 @@ def issue_impact(
     itself; `via` is the entity the issue affects directly. Lineage (derived_from, produced_by)
     and result evidence count, plain wikilink mentions do not. An issue on a pointer also counts
     for the dataset or run that owns the pointer.
+
+    With `refs` (PLAN A8, the normal case) only those entities are looked at: one recursive
+    query walks up from them (to their inputs, the data their inputs were made from, a result's
+    evidence ...) and joins the `affects` links of matching issues. Each issue appears once per
+    entity, with the nearest `via`. Without `refs` the whole project is walked down from every
+    issue (slow on big projects; kept for callers that need the full map).
     """
+    if refs is None:
+        return _project_issue_impact(db, project_id, statuses, issue_ids)
+    if issue_ids is not None and not issue_ids:
+        return {}
+    wanted = list(dict.fromkeys(Ref(*r) for r in refs))
+    best: dict[tuple[Ref, str], tuple[int, Ref]] = {}
+    for i in range(0, len(wanted), _WALK_CHUNK):
+        rows = db.execute(_walk_query(project_id, wanted[i : i + _WALK_CHUNK], statuses, issue_ids))
+        for start_type, start_id, issue_id, depth, via_type, via_id in rows:
+            key = (Ref(start_type, start_id), issue_id)
+            hit = (int(depth), Ref(via_type, via_id))
+            if key not in best or hit < best[key]:
+                best[key] = hit
+    out: IssueImpactMap = {}
+    for (start, issue_id), (depth, via) in sorted(best.items(), key=lambda kv: kv[1]):
+        out.setdefault(start, []).append((issue_id, depth, via))
+    return out
+
+
+def _walk_query(
+    project_id: str,
+    starts: list[Ref],
+    statuses: tuple[str, ...],
+    issue_ids: list[str] | None,
+) -> Any:
+    """One SQL statement (SQLite and Postgres): walk up from `starts` and return
+    (start_type, start_id, issue_id, depth, via_type, via_id) for every matching issue that
+    affects a node on the way. Text columns are cast to plain VARCHAR so the recursive and the
+    first part of the CTE have the same types on Postgres."""
     from cairn.models.data import Issue, Pointer
 
-    out: dict[Ref, list[tuple[str, int, Ref]]] = {}
+    def txt(value: Any) -> Any:
+        return cast(value, String)
+
+    seed = union_all(
+        *[
+            select(
+                txt(literal(r.type)).label("start_type"),
+                txt(literal(r.id)).label("start_id"),
+                txt(literal(r.type)).label("node_type"),
+                txt(literal(r.id)).label("node_id"),
+            )
+            for r in starts
+        ]
+    ).cte("impact_seed")
+    # an issue on a pointer also counts for the dataset or run that owns it
+    owned = select(
+        seed.c.start_type,
+        seed.c.start_id,
+        txt(literal("pointer")),
+        txt(Pointer.id),
+    ).join(
+        Pointer,
+        and_(Pointer.owner_type == seed.c.node_type, Pointer.owner_id == seed.c.node_id),
+    )
+    anchor = union_all(
+        select(seed.c.start_type, seed.c.start_id, seed.c.node_type, seed.c.node_id), owned
+    ).subquery("impact_anchor")
+    up = select(
+        anchor.c.start_type,
+        anchor.c.start_id,
+        anchor.c.node_type,
+        anchor.c.node_id,
+        literal(0, Integer).label("depth"),
+    ).cte("impact_up", recursive=True)
+    step = aliased(Link, name="lineage")
+    up = up.union(
+        select(
+            up.c.start_type,
+            up.c.start_id,
+            txt(step.dst_type),
+            txt(step.dst_id),
+            up.c.depth + 1,
+        )
+        .join(step, and_(step.src_type == up.c.node_type, step.src_id == up.c.node_id))
+        .where(
+            up.c.depth < MAX_IMPACT_DEPTH,
+            or_(
+                step.rel.in_(LINEAGE_RELS),
+                and_(step.rel == "evidence", step.src_type == "finding"),
+            ),
+        )
+    )
+    hit = aliased(Link, name="affects")
+    stmt = (
+        select(
+            up.c.start_type,
+            up.c.start_id,
+            hit.src_id,
+            up.c.depth,
+            up.c.node_type,
+            up.c.node_id,
+        )
+        .join(
+            hit,
+            and_(
+                hit.dst_type == up.c.node_type,
+                hit.dst_id == up.c.node_id,
+                hit.rel == "affects",
+                hit.src_type == "issue",
+            ),
+        )
+        .join(Issue, Issue.id == hit.src_id)
+        .where(Issue.project_id == project_id, Issue.status.in_(statuses))
+    )
+    if issue_ids is not None:
+        stmt = stmt.where(Issue.id.in_(issue_ids))
+    return stmt
+
+
+def _project_issue_impact(
+    db: Session,
+    project_id: str,
+    statuses: tuple[str, ...],
+    issue_ids: list[str] | None,
+) -> IssueImpactMap:
+    """The full map for a project: walk down from every matching issue (see issue_impact)."""
+    from cairn.models.data import Issue, Pointer
+
+    out: IssueImpactMap = {}
     stmt = select(Issue.id).where(Issue.project_id == project_id, Issue.status.in_(statuses))
     if issue_ids is not None:
         if not issue_ids:

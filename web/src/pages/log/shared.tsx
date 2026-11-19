@@ -8,9 +8,9 @@ import { ChevronDown, ChevronRight, Copy, Plus, Search, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { api, errorMessage } from "@/api/client";
-import { ENTITY_LABELS, ENTITY_TYPES, STAGES, type EntityInfo, type EntityType, type Page, type SearchHit, type Stage } from "@/api/core";
+import { ENTITY_TYPES, STAGES, type EntityInfo, type EntityType, type Page, type SearchHit, type Stage } from "@/api/core";
 import { STEP_STATUSES, useLogStep, type RefInput, type StepStatus } from "@/api/log";
-import { Button, ErrorBox, Field, Input, Modal, Select, Textarea } from "@/components";
+import { Button, ErrorBox, Field, Input, Modal, Select, Textarea, typeLabel } from "@/components";
 import type { SelectProps } from "@/components/Select";
 
 // ---------------------------------------------------------------- formatting
@@ -249,7 +249,7 @@ export function RefPicker({
           <div className="flex flex-wrap gap-1.5 border-b border-line p-2">
             {value.map((r) => (
               <span key={`${r.type}:${r.id}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-xs text-fg">
-                <span className="text-muted">{ENTITY_LABELS[r.type] ?? r.type}:</span>
+                <span className="text-muted">{typeLabel(r.type)}:</span>
                 <span className="truncate">{r.title ?? r.id}</span>
                 <button type="button" onClick={() => onChange(value.filter((v) => v !== r))} className="text-muted hover:text-danger" aria-label="Remove">
                   <X size={12} />
@@ -293,7 +293,7 @@ export function RefPicker({
                     onClick={() => add({ type: h.type, id: h.id, title: h.title })}
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-subtle"
                   >
-                    <span className="w-16 shrink-0 text-xs text-muted">{ENTITY_LABELS[h.type] ?? h.type}</span>
+                    <span className="w-16 shrink-0 text-xs text-muted">{typeLabel(h.type)}</span>
                     <span className="truncate">{h.title}</span>
                   </button>
                 ))

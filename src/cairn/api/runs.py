@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from cairn import entities, search
 from cairn.api.steps import (
     duration_s,
+    existing_by_client_key,
     fixed_issues,
     infos,
     known_issues,
@@ -43,6 +44,7 @@ from cairn.links import Ref, remove_links_of
 from cairn.models.core import Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_dep
+from cairn.redact import redact_for
 from cairn.schemas.core import Page
 from cairn.schemas.log import (
     CompareOut,
@@ -185,7 +187,8 @@ def list_runs(
 
         rows.sort(key=sort_key)
         sliced = rows[page.offset : page.offset + page.limit]
-        return Page(items=runs_out(db, project, sliced), total=len(rows))
+        items = runs_out(db, project, sliced)
+        return Page(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=len(rows))
     order = {
         "new": (Run.created_at.desc(), Run.id.desc()),
         "old": (Run.created_at.asc(), Run.id.asc()),
@@ -195,7 +198,8 @@ def list_runs(
         raise HTTPException(422, "sort must be new, old, name or metric:<name>")
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(*order).limit(page.limit).offset(page.offset)))
-    return Page(items=runs_out(db, project, rows), total=total)
+    items = runs_out(db, project, rows)
+    return Page(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=total)
 
 
 @router.get("/groups", response_model=list[GroupCount])
@@ -291,7 +295,8 @@ def compare_runs(
                 lower_is_better=low,
             )
         )
-    return CompareOut(runs=[run_out(r) for r in runs], config=config_rows, metrics=metric_rows)
+    outs = redact_for(ctx.actor, [run_out(r) for r in runs], "run", role=ctx.role)
+    return CompareOut(runs=outs, config=config_rows, metrics=metric_rows)
 
 
 # --------------------------------------------------------------------------- detail
@@ -406,7 +411,8 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
 def get_run(
     run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
 ) -> RunDetailOut:
-    return run_detail(ctx.db, ctx.project, _get_run(ctx.db, ctx.project, run_id))
+    out = run_detail(ctx.db, ctx.project, _get_run(ctx.db, ctx.project, run_id))
+    return redact_for(ctx.actor, out, "run", role=ctx.role)
 
 
 # --------------------------------------------------------------------------- writes
@@ -417,6 +423,8 @@ def create_run(
     body: RunIn, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
+    if (old := existing_by_client_key(db, Run, project, actor, body.client_key)) is not None:
+        return run_detail(db, project, old)
     inputs = resolve_refs(db, project, body.inputs, "Input")
     run = Run(
         project_id=project.id,

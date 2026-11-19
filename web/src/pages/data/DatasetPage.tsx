@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { useDataset, useDeleteDataset, useIssues, type Dataset } from "@/api/data";
+import { DATASET_ROLES, DATASET_STATUSES, useDataset, useDeleteDataset, useIssues, useUpdateDataset, type Dataset, type DatasetRole, type DatasetStatus } from "@/api/data";
 import {
   ActorBadge,
   Badge,
@@ -16,7 +16,6 @@ import {
   ErrorBox,
   Menu,
   PageSpinner,
-  SideProp,
   StatusBadge,
   Tabs,
   TimeAgo,
@@ -24,6 +23,7 @@ import {
   uniqueIssues,
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
 import { DatasetFormModal } from "./DatasetForm";
@@ -75,6 +75,7 @@ export default function DatasetPage() {
   const canWrite = useCanWrite(slug);
   const { data: ds, isLoading, error } = useDataset(slug, datasetId);
   const del = useDeleteDataset(slug);
+  const update = useUpdateDataset(slug, ds?.id ?? datasetId ?? "");
   const [tab, setTab] = useTabParam("card");
   const [editing, setEditing] = useState(false);
   const [editingCard, setEditingCard] = useState(false);
@@ -160,39 +161,42 @@ export default function DatasetPage() {
       }
       showComments={false}
       side={
-        <section>
-          <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">About</h3>
-          <SideProp label="Short name">
-            <code className="font-mono text-xs">{ds.slug}</code>
-          </SideProp>
-          <SideProp label="Role">{ds.role}</SideProp>
-          <SideProp label="Status">
-            <StatusBadge status={ds.status} />
-          </SideProp>
-          {ds.license && <SideProp label="License">{ds.license}</SideProp>}
-          {ds.version && <SideProp label="Version">{ds.version}</SideProp>}
-          {ds.source_url && (
-            <SideProp label="Source">
-              {/^https?:\/\//.test(ds.source_url) ? (
-                <a href={ds.source_url} target="_blank" rel="noreferrer noopener" className="inline-flex max-w-44 items-center gap-1 text-accent hover:underline">
-                  <span className="truncate">{ds.source_url.replace(/^https?:\/\//, "")}</span>
-                  <ExternalLink size={12} className="shrink-0" />
-                </a>
-              ) : (
-                <span className="break-all">{ds.source_url}</span>
-              )}
-            </SideProp>
-          )}
-          <SideProp label="Pointers">
-            <button type="button" onClick={() => setTab("pointers")} className="text-right">
-              <PointerStatusSummary counts={ds.pointer_status} />
-            </button>
-          </SideProp>
-          <SideProp label="Updated">
-            <TimeAgo date={ds.updated_at} />
-          </SideProp>
-          {del.error && <ErrorBox error={del.error} className="mt-2" />}
-        </section>
+        <>
+          <PropertiesPanel
+            title="Dataset properties"
+            canEdit={canWrite}
+            saving={update.isPending}
+            rows={[
+              { label: "Short name", value: <code className="font-mono text-meta">{ds.slug}</code> },
+              { label: "Role", value: ds.role, edit: { type: "select", value: ds.role, options: DATASET_ROLES.map((r) => ({ value: r, label: r })), onChange: (v) => update.mutate({ role: v as DatasetRole }) } },
+              { label: "Status", value: <StatusBadge status={ds.status} />, edit: { type: "select", value: ds.status, options: DATASET_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as DatasetStatus }) } },
+              { label: "License", hidden: !ds.license && !canWrite, edit: { type: "text", value: ds.license, placeholder: "e.g. CC-BY-4.0", onChange: (v) => update.mutate({ license: v.trim() }) } },
+              { label: "Version", hidden: !ds.version && !canWrite, edit: { type: "text", value: ds.version, placeholder: "e.g. v2.1", onChange: (v) => update.mutate({ version: v.trim() }) } },
+              {
+                label: "Source",
+                hidden: !ds.source_url,
+                value: /^https?:\/\//.test(ds.source_url) ? (
+                  <a href={ds.source_url} target="_blank" rel="noreferrer noopener" className="inline-flex max-w-full items-center gap-1 text-accent hover:underline">
+                    <span className="truncate">{ds.source_url.replace(/^https?:\/\//, "")}</span>
+                    <ExternalLink size={12} className="shrink-0" aria-hidden />
+                  </a>
+                ) : (
+                  <span className="break-all">{ds.source_url}</span>
+                ),
+              },
+              {
+                label: "Pointers",
+                value: (
+                  <button type="button" onClick={() => setTab("pointers")} className="text-left">
+                    <PointerStatusSummary counts={ds.pointer_status} />
+                  </button>
+                ),
+              },
+              { label: "Updated", value: <TimeAgo date={ds.updated_at} /> },
+            ]}
+          />
+          {(del.error || update.error) && <ErrorBox error={del.error ?? update.error} className="mt-2" />}
+        </>
       }
     >
       {ds.status === "deprecated" && (

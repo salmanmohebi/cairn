@@ -96,14 +96,7 @@ export type Invite = {
 
 export type InviteCreated = Invite & { token: string; url: string; emailed: boolean; email_error: string | null; warning?: string | null };
 
-export type InviteIn = {
-  role: Role;
-  email?: string | null;
-  scopes?: string[];
-  expires_in_days?: number | null;
-  max_uses?: number | null;
-  send_email?: boolean;
-};
+export type InviteIn = { role: Role; email?: string | null; scopes?: string[]; expires_in_days?: number | null; max_uses?: number | null; send_email?: boolean };
 
 export type InvitePublic = {
   project_name: string;
@@ -134,10 +127,7 @@ export type SharingSettings = {
   project_public?: boolean;
 };
 
-export type ShareTarget =
-  | { kind: "entity"; refs: string[] }
-  | { kind: "collection"; refs: string[] }
-  | { kind: "section"; section: Section };
+export type ShareTarget = { kind: "entity"; refs: string[] } | { kind: "collection"; refs: string[] } | { kind: "section"; section: Section };
 
 export type EntityInfo = { type: string; id: string; title: string; url: string; status?: string | null; number?: number | null; stage?: string | null };
 
@@ -161,13 +151,7 @@ export type Share = {
 
 export type ShareCreated = Share & { token: string; url: string };
 
-export type ShareIn = {
-  title?: string;
-  target: ShareTarget;
-  allow_comments?: boolean;
-  expires_in_days?: number | null;
-  password?: string | null;
-};
+export type ShareIn = { title?: string; target: ShareTarget; allow_comments?: boolean; expires_in_days?: number | null; password?: string | null };
 
 export type SharePatch = { title?: string; allow_comments?: boolean; expires_in_days?: number; password?: string };
 
@@ -220,11 +204,7 @@ export const sk = {
 // ---------------------------------------------------------------- members
 
 export function useMembersV2(slug: string | undefined) {
-  return useQuery({
-    queryKey: qk.members(slug ?? ""),
-    queryFn: () => api.get<MemberV2[]>(`/projects/${slug}/members`),
-    enabled: !!slug,
-  });
+  return useQuery({ queryKey: qk.members(slug ?? ""), queryFn: () => api.get<MemberV2[]>(`/projects/${slug}/members`), enabled: !!slug });
 }
 
 function useInvalidateMembers(slug: string) {
@@ -235,20 +215,25 @@ function useInvalidateMembers(slug: string) {
   };
 }
 
+/** POST /members always makes a one-use invite for that email (the same answer for known and
+ * unknown emails), so nobody can find out who has an account. */
+export type MemberInvite = InviteCreated & { message: string };
+
 export function useAddMemberV2(slug: string) {
   const done = useInvalidateMembers(slug);
+  const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { email: string; role: Role; scopes?: string[] }) => api.post<MemberV2>(`/projects/${slug}/members`, body),
-    onSuccess: done,
+    mutationFn: (body: { email: string; role: Role; scopes?: string[] }) => api.post<MemberInvite>(`/projects/${slug}/members`, body),
+    onSuccess: () => {
+      done();
+      qc.invalidateQueries({ queryKey: sk.invites(slug) });
+    },
   });
 }
 
 export function useUpdateMemberV2(slug: string) {
   const done = useInvalidateMembers(slug);
-  return useMutation({
-    mutationFn: ({ userId, ...body }: { userId: string; role?: Role; scopes?: string[] }) => api.patch<MemberV2>(`/projects/${slug}/members/${userId}`, body),
-    onSuccess: done,
-  });
+  return useMutation({ mutationFn: ({ userId, ...body }: { userId: string; role?: Role; scopes?: string[] }) => api.patch<MemberV2>(`/projects/${slug}/members/${userId}`, body), onSuccess: done });
 }
 
 export function useRemoveMemberV2(slug: string) {
@@ -266,11 +251,7 @@ export function useRemoveMemberV2(slug: string) {
 // ---------------------------------------------------------------- invites and settings
 
 export function useSharingSettings(slug: string | undefined) {
-  return useQuery({
-    queryKey: sk.sharing(slug ?? ""),
-    queryFn: () => api.get<SharingSettings>(`/projects/${slug}/sharing`),
-    enabled: !!slug,
-  });
+  return useQuery({ queryKey: sk.sharing(slug ?? ""), queryFn: () => api.get<SharingSettings>(`/projects/${slug}/sharing`), enabled: !!slug });
 }
 
 export function useUpdateSharingSettings(slug: string) {
@@ -282,36 +263,22 @@ export function useUpdateSharingSettings(slug: string) {
 }
 
 export function useInvites(slug: string | undefined, enabled = true) {
-  return useQuery({
-    queryKey: sk.invites(slug ?? ""),
-    queryFn: () => api.get<Invite[]>(`/projects/${slug}/invites`),
-    enabled: !!slug && enabled,
-  });
+  return useQuery({ queryKey: sk.invites(slug ?? ""), queryFn: () => api.get<Invite[]>(`/projects/${slug}/invites`), enabled: !!slug && enabled });
 }
 
 export function useCreateInvite(slug: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: InviteIn) => api.post<InviteCreated>(`/projects/${slug}/invites`, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: sk.invites(slug) }),
-  });
+  return useMutation({ mutationFn: (body: InviteIn) => api.post<InviteCreated>(`/projects/${slug}/invites`, body), onSuccess: () => qc.invalidateQueries({ queryKey: sk.invites(slug) }) });
 }
 
 export function useRevokeInvite(slug: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.del(`/projects/${slug}/invites/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: sk.invites(slug) }),
-  });
+  return useMutation({ mutationFn: (id: string) => api.del(`/projects/${slug}/invites/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: sk.invites(slug) }) });
 }
 
 /** What an invite link is for (works without login). */
 export function useInviteInfo(token: string) {
-  return useQuery({
-    queryKey: sk.invite(token),
-    queryFn: () => api.get<InvitePublic>(`/invites/${encodeURIComponent(token)}`),
-    retry: false,
-  });
+  return useQuery({ queryKey: sk.invite(token), queryFn: () => api.get<InvitePublic>(`/invites/${encodeURIComponent(token)}`), retry: false });
 }
 
 export function useAcceptInvite(token: string) {
@@ -483,11 +450,7 @@ export function useAddShareComment(token: string, key: string, type: string, id:
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: { body: string; guest_name: string; parent_id?: string | null }) =>
-      shareFetch<ShareComment>(token, key, "/comments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_type: type, target_id: id, ...body }),
-      }),
+      shareFetch<ShareComment>(token, key, "/comments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target_type: type, target_id: id, ...body }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: sk.shareComments(token, key, type, id) });
       qc.invalidateQueries({ queryKey: ["share", token, "item"] });
@@ -501,12 +464,7 @@ export function useAddShareComment(token: string, key: string, type: string, id:
 export type ShareStoryGroup = { group: StoryGroup; items: StoryItem[]; hidden: number };
 
 export function useShareStory(token: string, key: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ["share", token, "story", key] as const,
-    queryFn: () => shareFetch<Story>(token, key, "/story"),
-    enabled,
-    retry: false,
-  });
+  return useQuery({ queryKey: ["share", token, "story", key] as const, queryFn: () => shareFetch<Story>(token, key, "/story"), enabled, retry: false });
 }
 
 export function useShareStoryStage(token: string, key: string, stage: string | null) {
@@ -529,11 +487,7 @@ export function useShareStoryGroup(token: string, key: string, group: string | n
 }
 
 export function unlockShare(token: string, password: string) {
-  return shareFetch<{ key: string; expires_at: string }>(token, "", "/unlock", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password }),
-  });
+  return shareFetch<{ key: string; expires_at: string }>(token, "", "/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }) });
 }
 
 // ---------------------------------------------------------------- small helpers

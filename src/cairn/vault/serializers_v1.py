@@ -3,17 +3,19 @@
 Each type is described by a `Spec`: its folder, file name, front matter fields (in human order:
 title, status, stage, people, tags, dates, then the rest), the main Markdown field (the file
 body) and extra Markdown fields written as "## <Field>" sections. The engine adds the keys every
-entity file has (created, created_by, relations, reactions, attachments, id, cairn_type).
+entity file has (created, by/via, relations, reactions_<kind>, attachments, id). The file format
+is the frozen one of SPEC-V2 S.5 (docs/VAULT.md has an example of every file).
 
 Child rows that live inside another file:
-- pointers  -> `pointers:` list in the dataset / run file
-- idea votes -> `votes: {lena: 1, tom: -1}` in the idea file
+- pointers  -> `pointers:` list in the dataset / run file (no churn fields: status and
+               last_checked stay in the database, S.5.11)
+- idea votes -> `upvotes: [lena]` and `downvotes: [tom]` in the idea file (S.5.4)
 - board notes -> `boards/<slug>.canvas` (JSON Canvas: text, position, color, groups = clusters)
                  + `notes:` (who, when, cluster) and `votes:` maps in `boards/<slug>.md`
 - posts     -> the discussion body (first post, then "### lena · date" sections with a hidden
                `<!-- post:ID -->` line) + `posts:` list (who, when, parent, answer) in front matter
 Special files (not entity serializers; the engine calls them): `project.md`,
-`literature/radar.yaml`, `comments/<owner path>` (all comments on one file's things).
+`literature/radar.md`, `comments/<owner path>` (all comments on one file's things).
 """
 
 from __future__ import annotations
@@ -33,13 +35,12 @@ from cairn.models.core import Attachment, Link, Membership, Project, Reaction, U
 from cairn.models.data import Annotation, Dataset, Issue, Location, Pointer
 from cairn.models.docs import Comment, Doc, Meeting
 from cairn.models.ideas import Board, BoardNote, Idea, IdeaVote
-from cairn.models.lit import Paper, RadarQuery, Suggestion
+from cairn.models.lit import Paper, RadarQuery
 from cairn.models.log import Finding, Run, Step
 from cairn.models.talk import Post, Thread
 from cairn.models.tasks import Decision, Task
 from cairn.vault import context as vctx
 from cairn.vault.fmt import (
-    dump_yaml,
     find_markers,
     join_sections,
     marker,
@@ -140,6 +141,10 @@ def encode(db: Session, obj: Any, f: F) -> Any:
     if f.kind == "dt":
         return trunc_seconds(v)
     if f.kind == "json":
+        if f.key == "env" and isinstance(obj, Step):
+            from cairn.vault.secretscan import safe_env
+
+            return safe_env(v)  # A11: never a secret-looking variable in a file
         return v if v is not None else None
     if f.kind == "float" and v is not None:
         return float(v)
@@ -414,12 +419,17 @@ def _id8(obj: Any) -> str:
 
 
 def step_path(s: Step) -> str:
+    """steps/2026-11/2026-11-18-regrid-era5.md (SPEC-V2 S.5.6: no id in the name; the engine
+    adds -2, -3 ... when the name is taken). The date is the project's local date."""
+    from cairn.vault.fmt import local
+
     when = s.started_at or s.created_at
     if when is None:
         from cairn.db import utcnow
 
         when = utcnow()
-    return f"steps/{when:%Y-%m}/{when:%Y-%m-%d}-{slugify(s.title, 40)}-{_id8(s)}.md"
+    when = local(when)
+    return f"steps/{when:%Y-%m}/{when:%Y-%m-%d}-{slugify(s.title, 50)}.md"
 
 
 def meeting_path(m: Meeting) -> str:
@@ -442,13 +452,16 @@ def child_social(db: Session, project_id: str, etype: str, eid: str) -> dict[str
     return out
 
 
+# The key of a link rel in files (SPEC-V2 S.5.3 names the rel "relates" `related:`), and back.
+REL_KEYS = {"relates": "related"}
+FILE_RELS = {v: k for k, v in REL_KEYS.items()}
 REL_ORDER = (
     "derived_from",
     "produced_by",
     "affects",
     "fixes",
     "evidence",
-    "relates",
+    "related",
     "part_of",
     "tracks",
     "mentions",
@@ -456,7 +469,8 @@ REL_ORDER = (
 
 
 def links_fm(db: Session, project_id: str, etype: str, eid: str) -> dict[str, list[str]]:
-    """{rel: ["[[target]]" or "[[target]] note"]} of the links from one ref."""
+    """{file key: ["[[target]]" or "[[target]] note"]} of the links from one ref (the key is
+    the rel, except `related` for "relates")."""
     by_rel: dict[str, list[str]] = {}
     pre = vctx.prefetched(db, project_id, "links")
     rows = (
@@ -470,7 +484,7 @@ def links_fm(db: Session, project_id: str, etype: str, eid: str) -> dict[str, li
             pass  # the usual case: a [[wikilink]] in the text (no note written)
         elif link.note or link.rel == "mentions":
             text = f"{text} {link.note}"
-        by_rel.setdefault(link.rel, []).append(text)
+        by_rel.setdefault(REL_KEYS.get(link.rel, link.rel), []).append(text)
     out: dict[str, list[str]] = {}
     for rel in sorted(by_rel, key=lambda r: (REL_ORDER.index(r) if r in REL_ORDER else 99, r)):
         out[rel] = sorted(by_rel[rel])
@@ -502,6 +516,17 @@ def _by(db: Session, obj: Any) -> Any:
     return vctx.person(db, obj.project_id, obj.created_by_user_id, obj.created_by_agent_id)
 
 
+def _put_by(d: dict[str, Any], db: Session, obj: Any) -> None:
+    """`by: lena` (+ `via: claude-code` for an agent) in a child entry (SPEC-V2 S.5.2)."""
+    by, via = vctx.by_via(
+        db, obj.project_id, obj.created_by_user_id, getattr(obj, "created_by_agent_id", None)
+    )
+    if by:
+        d["by"] = by
+        if via:
+            d["via"] = via
+
+
 def _put(d: dict[str, Any], key: str, value: Any) -> None:
     if value not in (None, "", [], {}):
         d[key] = value
@@ -518,7 +543,7 @@ def _entry_common(db: Session, project: Any, raw: dict[str, Any], values: dict[s
     if created is not None:
         values["created_at"] = created
     if "by" in raw:
-        uid, aid = vctx.parse_person(db, project.id, raw.get("by"))
+        uid, aid = vctx.parse_by_via(db, project.id, raw.get("by"), raw.get("via"))
         values["created_by_user_id"] = uid
         values["created_by_agent_id"] = aid
     if isinstance(raw.get("links"), dict):
@@ -590,6 +615,9 @@ POINTER_FIELDS = [
     F("meta", "meta", "json"),
     F("note", "note"),
 ]
+# Fields that change on every check (`cairn check`): kept in the database only, never written
+# (SPEC-V2 S.5.11, no churn in files). An older file that has them is still read.
+POINTER_CHURN = frozenset({"status", "last_checked"})
 
 
 def _pointers_of(db: Session, owner_type: str, owner_id: str) -> list[Pointer]:
@@ -607,11 +635,13 @@ def _pointer_entries(db: Session, owner_type: str, obj: Any) -> list[dict[str, A
     for p in _pointers_of(db, owner_type, obj.id):
         e: dict[str, Any] = {}
         for f in POINTER_FIELDS:
+            if f.key in POINTER_CHURN:
+                continue
             v = encode(db, p, f)
             if f.always or not _is_empty_like(v, missing_value(Pointer, f)):
                 e[f.key] = v
         e["created"] = _created(p)
-        _put(e, "by", _by(db, p))
+        _put_by(e, db, p)
         e.update(child_social(db, p.project_id, "pointer", p.id))
         e["id"] = p.id
         out.append(e)
@@ -630,6 +660,8 @@ def _read_pointers(db: Session, project: Any, raw: Any, problems: list) -> list[
             item = {"path": str(item)}
         values: dict[str, Any] = {}
         for f in POINTER_FIELDS:
+            if f.key in POINTER_CHURN and f.key not in item:
+                continue  # not in the file: the database keeps its value
             ok, v = decode(db, project.id, Pointer, f, item.get(f.key), problems)
             values[f.col] = v if ok and (f.key in item) else missing_value(Pointer, f)
             if f.key == "path" and not values[f.col]:
@@ -844,9 +876,10 @@ register(
             F("env", "env", "json"),
             F("run", "run_id", "ref", to=("run",)),
             F("source", "source", "choice", choices=("web", "cli", "mcp", "import")),
+            F("done_on", "done_on", "date"),
         ],
         body="why",
-        sections=[("How", "how")],
+        sections=[("How", "how"), ("Outcome", "outcome")],
         search=lambda o: (o.title, "\n\n".join(x for x in (o.why, o.how, o.command) if x)),
     )
 )
@@ -875,6 +908,10 @@ register(
             F("compare_to", "compare_to", "refs", to=("run",)),
             F("config", "config", "json"),
             F("metrics", "metrics", "json"),
+            F("code", "code", "json"),
+            F("environment", "environment", "json"),
+            F("seed", "seed", "json"),
+            F("compute", "compute", "json"),
         ],
         body="intent",
         title_col="name",
@@ -902,6 +939,9 @@ register(
                 always=True,
             ),
             F("stage", "stage", "choice", choices=STAGES),
+            F("checked_by", "checked_by_user_id", "person"),
+            F("checked_at", "checked_at", "dt"),
+            F("check_note", "check_note"),
         ],
         body="body",
     )
@@ -1033,66 +1073,47 @@ register(
             F("url", "url"),
             F("arxiv_id", "arxiv_id"),
             F("doi", "doi"),
+            F("citekey", "citekey"),
         ],
         body="why",
         sections=[("Notes", "notes"), ("Abstract", "abstract")],
     )
 )
 
-register(
-    Spec(
-        "suggestion",
-        Suggestion,
-        "literature/suggestions",
-        lambda o: f"literature/suggestions/{o.id}.md",
-        [
-            F("title", "title"),
-            F(
-                "status",
-                "status",
-                "choice",
-                choices=("pending", "accepted", "rejected"),
-                always=True,
-            ),
-            F("source", "source", "choice", choices=("radar", "user", "agent"), always=True),
-            F("authors", "authors", "list"),
-            F("year", "year", "int"),
-            F("venue", "venue"),
-            F("url", "url"),
-            F("arxiv_id", "arxiv_id"),
-            F("doi", "doi"),
-            F("score", "score", "float"),
-            F("reason", "reason"),
-            F("radar_query", "radar_query_id"),
-            F("decided_by", "decided_by_user_id", "person"),
-            F("decided_at", "decided_at", "dt"),
-            F("decision_note", "decision_note"),
-            F("paper", "paper_id", "ref", to=("paper",)),
-        ],
-        body="abstract",
-    )
-)
+# Literature suggestions (radar results) are not files (SPEC-V2 S.5.11): they live only in the
+# database; an accepted suggestion becomes a paper file. Older folders may still have
+# literature/suggestions/; Cairn ignores it and `cairn vault migrate-format` removes it.
+SUGGESTIONS_DIR = "literature/suggestions"
 
 
 # ideas + votes ---------------------------------------------------------------------------
 
 
 def _idea_write(db: Session, obj: Idea, fm: dict[str, Any], body: str) -> str:
-    votes: dict[str, int] = {}
+    """Votes as two flat lists of handles (SPEC-V2 S.5.4): `upvotes: [lena]`,
+    `downvotes: [tom]` (Obsidian can edit lists, not nested maps)."""
+    up: list[str] = []
+    down: list[str] = []
     for uid, value in db.execute(
         select(IdeaVote.user_id, IdeaVote.value).where(IdeaVote.idea_id == obj.id)
     ):
         h = vctx.person(db, obj.project_id, uid)
         if h:
-            votes[h] = int(value)
-    if votes:
-        fm["votes"] = dict(sorted(votes.items()))
+            (up if int(value) > 0 else down).append(h)
+    if up:
+        fm["upvotes"] = sorted(up)
+    if down:
+        fm["downvotes"] = sorted(down)
     return body
 
 
 def _idea_read(db: Session, project: Any, fm: dict[str, Any], body: str, values: dict) -> str:
-    raw = fm.get("votes") or {}
     votes: dict[str, int] = {}
+
+    def bad(who: Any, text: str) -> None:
+        values.setdefault(PROBLEMS, []).append(("upvotes", f"vote '{who}': {text}"))
+
+    raw = fm.get("votes")  # the older map form {lena: 1, tom: -1}
     if isinstance(raw, dict):
         for who, v in raw.items():
             uid, _ = vctx.parse_person(db, project.id, who)
@@ -1106,6 +1127,16 @@ def _idea_read(db: Session, project: Any, fm: dict[str, Any], body: str, values:
                 )
                 continue
             votes[uid] = iv
+    for key, value in (("upvotes", 1), ("downvotes", -1)):
+        people = fm.get(key)
+        if people in (None, ""):
+            continue
+        for who in people if isinstance(people, list) else [people]:
+            uid, _ = vctx.parse_person(db, project.id, who)
+            if uid is None:
+                bad(who, "not a member of this project (use a handle from project.md)")
+                continue
+            votes[uid] = value
     values[CHILDREN] = {"votes": votes}
     values["score"] = sum(votes.values())
     return body
@@ -1169,7 +1200,7 @@ register(
         write_extra=_idea_write,
         read_extra=_idea_read,
         apply=_idea_apply,
-        extra_keys=("votes",),
+        extra_keys=("upvotes", "downvotes", "votes"),
     )
 )
 
@@ -1271,9 +1302,7 @@ def board_canvas(db: Session, board: Board, existing: str | None = None) -> str:
         out["edges"] = [
             e
             for e in old.get("edges") or []
-            if isinstance(e, dict)
-            and str(e.get("fromNode")) in ids
-            and str(e.get("toNode")) in ids
+            if isinstance(e, dict) and str(e.get("fromNode")) in ids and str(e.get("toNode")) in ids
         ]
         for k, v in old.items():
             if k not in out:
@@ -1298,9 +1327,9 @@ def _board_write(db: Session, obj: Board, fm: dict[str, Any], body: str) -> str:
     meta: dict[str, Any] = {}
     votes: dict[str, Any] = {}
     for n in notes:
-        e: dict[str, Any] = {"by": _by(db, n), "created": _created(n)}
-        if e["by"] is None:
-            e.pop("by")
+        e: dict[str, Any] = {}
+        _put_by(e, db, n)
+        e["created"] = _created(n)
         _put(e, "cluster", n.cluster)
         if n.promoted_idea_id:
             e["promoted"] = vctx.ref_link(db, obj.project_id, "idea", n.promoted_idea_id)
@@ -1595,7 +1624,7 @@ def _thread_write(db: Session, obj: Thread, fm: dict[str, Any], body: str) -> st
     parsed = dict(parse_posts(text)) if posts else {}
     for p in posts:
         e: dict[str, Any] = {"id": p.id}
-        _put(e, "by", _by(db, p))
+        _put_by(e, db, p)
         e["created"] = _created(p)
         if p.parent_post_id:
             e["parent"] = p.parent_post_id
@@ -1729,13 +1758,27 @@ register_child(Post, lambda db, p: [("thread", p.thread_id)])
 # --------------------------------------------------------------------------- project.md
 
 
+TIMEZONE_SETTING = "timezone"  # Project.settings key: the zone of times in files (S.5.2)
+
+
+def project_tz(project: Any) -> str:
+    """The project's time zone name (`timezone:` in project.md), "UTC" when none is set."""
+    return str(((getattr(project, "settings", None) or {}).get(TIMEZONE_SETTING)) or "UTC")
+
+
 def project_to_file(db: Session, project: Project) -> tuple[dict[str, Any], str]:
+    """project.md (SPEC-V2 S.5.10): name, description, time zone and "Start here" (the body).
+    `members` is a read-only copy (handle, name, role): who may do what is set in the app,
+    never in files, so there is no `visibility`, no scopes and no user ids."""
+    from cairn.vault.fmt import local_date
+
     fm: dict[str, Any] = {"title": project.name, "slug": project.slug}
-    fm["visibility"] = project.visibility
     _put(fm, "description", project.description)
+    fm["timezone"] = project_tz(project)
     if project.archived_at:
-        fm["archived"] = trunc_seconds(project.archived_at)
+        fm["archived"] = local_date(project.archived_at)
     _put(fm, "vault_remote", project.vault_remote)
+    _put(fm, "agent_rules", getattr(project, "agent_rules", None))
     members = []
     rows = db.execute(
         select(Membership, User)
@@ -1745,31 +1788,28 @@ def project_to_file(db: Session, project: Project) -> tuple[dict[str, Any], str]
     ).all()
     for m, u in rows:
         h = vctx.handle_of(db, project.id, u.id)
-        e: dict[str, Any] = {"handle": h, "name": u.name, "role": m.role}
-        _put(e, "scopes", list(m.scopes or []))
-        _put(e, "prefs", dict(m.prefs or {}))
-        e["joined"] = trunc_seconds(m.created_at)
-        e["user_id"] = u.id
-        members.append(e)
+        members.append({"handle": h, "name": u.name, "role": m.role})
     fm["members"] = members
     settings = dict(project.settings or {})
     people = settings.pop(vctx.PEOPLE_SETTING, None) or {}
+    settings.pop(TIMEZONE_SETTING, None)
+    for key in [k for k in settings if k.startswith("vault_push_")]:
+        settings.pop(key)  # instance state of the git remote (A11), not part of the project
     member_ids = {m.user_id for m, _u in rows}
     others = []
     for uid, h in sorted(people.items(), key=lambda kv: kv[1]):
         if uid in member_ids:
             continue
         u = db.get(User, uid)
-        others.append({"handle": h, "name": u.name if u else h, "user_id": uid})
+        others.append({"handle": h, "name": u.name if u else h})
     if others:
         fm["people"] = others
     if settings:
         fm["settings"] = {k: settings[k] for k in sorted(settings)}
-    fm["created"] = trunc_seconds(project.created_at)
+    fm["created"] = local_date(project.created_at)
     if project.created_by_user_id:
-        _put(fm, "created_by", vctx.handle_of(db, project.id, project.created_by_user_id))
+        _put(fm, "by", vctx.handle_of(db, project.id, project.created_by_user_id))
     fm["id"] = project.id
-    fm["cairn_type"] = "project"
     return fm, project.start_here or ""
 
 
@@ -1778,12 +1818,15 @@ PROJECT_KEYS = {
     "slug",
     "visibility",
     "description",
+    "timezone",
     "archived",
     "vault_remote",
+    "agent_rules",
     "members",
     "people",
     "settings",
     "created",
+    "by",
     "created_by",
     "id",
     "cairn_type",
@@ -1791,8 +1834,11 @@ PROJECT_KEYS = {
 
 
 def project_from_file(fm: dict[str, Any], body: str) -> dict[str, Any]:
-    """Column values of the project + "members" [{user_id, handle, role, scopes, prefs, joined}]
-    + "people" {user_id: handle}. Raises FileProblem."""
+    """Column values of the project + "members" [{user_id (older files only), handle, name,
+    role, scopes, prefs, joined}] + "people" [{user_id?, handle, name}] + "timezone".
+    Raises FileProblem."""
+    from cairn.vault.fmt import valid_tz
+
     if not fm.get("id"):
         raise FileProblem("project.md has no 'id'.")
     vis = str(fm.get("visibility") or "private")
@@ -1803,17 +1849,25 @@ def project_from_file(fm: dict[str, Any], body: str) -> dict[str, Any]:
         "name": str(fm.get("title") or fm.get("name") or fm.get("slug") or "Project"),
         "slug": str(fm.get("slug") or ""),
         "visibility": vis,
+        "has_visibility": "visibility" in fm,
         "description": str(fm.get("description") or ""),
         "archived_at": parse_datetime(fm.get("archived")),
         "vault_remote": str(fm["vault_remote"]) if fm.get("vault_remote") else None,
         "start_here": body,
+        "agent_rules": str(fm.get("agent_rules") or ""),
     }
+    tz = fm.get("timezone")
+    values["timezone"] = str(tz).strip() if tz not in (None, "") else None
+    if values["timezone"] and not valid_tz(values["timezone"]):
+        raise FileProblem(
+            f"timezone '{tz}' is unknown — use a name such as Europe/Zurich, America/New_York or UTC"
+        )
     if fm.get("created"):
         values["created_at"] = parse_datetime(fm.get("created"))
     settings = plain(fm.get("settings")) if isinstance(fm.get("settings"), dict) else {}
     members = []
     for e in fm.get("members") or []:
-        if not isinstance(e, dict) or not e.get("user_id"):
+        if not isinstance(e, dict) or not (e.get("user_id") or e.get("handle")):
             continue
         role = str(e.get("role") or "viewer")
         if role not in ("owner", "editor", "commenter", "viewer", "guest"):
@@ -1822,33 +1876,49 @@ def project_from_file(fm: dict[str, Any], body: str) -> dict[str, Any]:
             )
         members.append(
             {
-                "user_id": str(e["user_id"]),
+                "user_id": str(e["user_id"]) if e.get("user_id") else None,
                 "handle": str(e.get("handle") or "") or None,
+                "name": str(e.get("name") or ""),
                 "role": role,
                 "scopes": [str(x) for x in (e.get("scopes") or [])],
                 "prefs": plain(e.get("prefs")) if isinstance(e.get("prefs"), dict) else {},
                 "created_at": parse_datetime(e.get("joined")),
             }
         )
-    people = {
-        str(e["user_id"]): str(e.get("handle") or "")
+    people_list = [
+        {
+            "user_id": str(e["user_id"]) if e.get("user_id") else None,
+            "handle": str(e.get("handle") or ""),
+            "name": str(e.get("name") or ""),
+        }
         for e in (fm.get("people") or [])
-        if isinstance(e, dict) and e.get("user_id") and e.get("handle")
-    }
+        if isinstance(e, dict) and e.get("handle")
+    ]
+    people = {e["user_id"]: e["handle"] for e in people_list if e["user_id"]}
     if people:
         settings[vctx.PEOPLE_SETTING] = people
+    settings.pop(TIMEZONE_SETTING, None)
     values["settings"] = settings
     values["members"] = members
-    values["created_by"] = fm.get("created_by")
+    values["people"] = people_list
+    values["created_by"] = fm.get("by", fm.get("created_by"))
     return values
 
 
-# --------------------------------------------------------------------------- radar.yaml
+# --------------------------------------------------------------------------- radar.md
 
-RADAR_PATH = "literature/radar.yaml"
+RADAR_PATH = "literature/radar.md"
+OLD_RADAR_PATH = "literature/radar.yaml"  # older folders; read until migrate-format
+RADAR_BODY = (
+    "Saved literature searches. Cairn runs each search every `interval_days` days and shows "
+    "new papers under Literature → Suggestions. Edit, add or remove searches here; "
+    "`sources` can be arxiv and openalex."
+)
 
 
 def radar_to_text(db: Session, project_id: str) -> str | None:
+    from cairn.vault.fmt import render_file
+
     rows = list(
         db.scalars(
             select(RadarQuery)
@@ -1863,23 +1933,25 @@ def radar_to_text(db: Session, project_id: str) -> str | None:
         e: dict[str, Any] = {"query": q.query, "sources": list(q.sources or [])}
         e["active"] = bool(q.active)
         e["interval_days"] = int(q.interval_days or 7)
-        if q.last_run_at:
-            e["last_run"] = trunc_seconds(q.last_run_at)
-        _put(e, "last_result", dict(q.last_result or {}))
         e["created"] = _created(q)
-        _put(e, "by", _by(db, q))
+        _put_by(e, db, q)
         e["id"] = q.id
         queries.append(e)
-    head = "# Literature radar: saved searches Cairn runs on a schedule.\n"
-    return head + dump_yaml({"queries": queries})
+    return render_file({"title": "Literature radar", "queries": queries}, RADAR_BODY)
 
 
 def radar_from_text(db: Session, project: Any, text: str) -> list[dict[str, Any]]:
-    from cairn.vault.fmt import load_yaml
+    """Queries from literature/radar.md (front matter `queries:`) or the older radar.yaml (a
+    plain YAML file). `last_run` / `last_result` are not in files any more (churn, S.5.11);
+    an older file that has them is still read."""
+    from cairn.vault.fmt import load_yaml, parse_file
 
-    data = load_yaml(text) or {}
+    if text.lstrip("\ufeff").startswith("---"):
+        data, _body = parse_file(text)
+    else:
+        data = load_yaml(text) or {}
     if not isinstance(data, dict) or not isinstance(data.get("queries", []), list):
-        raise FileProblem("radar.yaml must have a 'queries:' list.")
+        raise FileProblem("radar.md must have a 'queries:' list.")
     out = []
     for e in data.get("queries") or []:
         if not isinstance(e, dict) or not str(e.get("query") or "").strip():
@@ -1889,11 +1961,11 @@ def radar_from_text(db: Session, project: Any, text: str) -> list[dict[str, Any]
             "sources": [str(s) for s in (e.get("sources") or ["arxiv", "openalex"])],
             "active": bool(e.get("active", True)),
             "interval_days": int(e.get("interval_days") or 7),
-            "last_run_at": parse_datetime(e.get("last_run")),
-            "last_result": plain(e.get("last_result"))
-            if isinstance(e.get("last_result"), dict)
-            else {},
         }
+        if "last_run" in e:
+            v["last_run_at"] = parse_datetime(e.get("last_run"))
+        if isinstance(e.get("last_result"), dict):
+            v["last_result"] = plain(e.get("last_result"))
         _entry_common(db, project, e, v)
         out.append(v)
     return out
@@ -2050,7 +2122,7 @@ def comments_to_file(
         if c.guest_name and not c.created_by_user_id:
             e["guest"] = c.guest_name
         else:
-            _put(e, "by", _by(db, c))
+            _put_by(e, db, c)
         e["created"] = _created(c)
         if (c.target_type, c.target_id) != owner:
             e["on"] = f"{c.target_type}:{c.target_id}"
@@ -2079,7 +2151,6 @@ def comments_to_file(
         if owner[0] != "file"
         else f"[[{owner[1]}]]",
         "comments": entries,
-        "cairn_type": "comments",
     }
     return fm, body
 
@@ -2179,8 +2250,76 @@ def _aware(ts: datetime) -> datetime:
 # --------------------------------------------------------------------------- attachments
 
 
-def attachment_file(att: Attachment) -> str:
-    return f"attachments/{att.id}-{slugify_filename(att.filename)}"
+_OLD_ATTACHMENT = re.compile(r"^attachments/[0-9A-HJKMNP-TV-Z]{26}-")
+
+
+def old_attachment_name(path: str) -> bool:
+    """attachments/<id>-<name> (the older form, before SPEC-V2 S.5.8)."""
+    return bool(_OLD_ATTACHMENT.match(path or ""))
+
+
+def attachment_base(att: Any) -> str:
+    """attachments/2026-11-18-loss-curve.png: the day it was added (project time zone) and
+    its file name (SPEC-V2 S.5.8)."""
+    from cairn.vault.fmt import local_date
+
+    when = local_date(getattr(att, "created_at", None))
+    if when is None:
+        from cairn.db import utcnow
+
+        when = local_date(utcnow())
+    return f"attachments/{when.isoformat()}-{slugify_filename(att.filename)}"
+
+
+def attachment_file(att: Any) -> str:
+    """The path of an attachment's copy in the project folder. Its current file when it has
+    one; else a file with the same bytes (sha256) that another attachment already has (one
+    copy); else `attachment_base`, with -2, -3 ... when that name holds other bytes."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(att) if isinstance(att, Attachment) else None
+    if db is None:
+        return attachment_base(att)
+    pid = att.project_id
+    path = vctx.path_of(db, pid, "attachment", att.id)
+    if path is not None:
+        return path
+    from cairn.vault import engine
+
+    pdir = engine.project_dir(db.get(Project, pid).slug) if db.get(Project, pid) else None
+    if att.sha256:
+        for other_id in db.scalars(
+            select(Attachment.id).where(
+                Attachment.project_id == pid,
+                Attachment.sha256 == att.sha256,
+                Attachment.id != att.id,
+            )
+        ):
+            other = vctx.path_of(db, pid, "attachment", other_id)
+            if other is not None and (pdir is None or (pdir / other).is_file()):
+                return other
+    base = attachment_base(att)
+    stem, dot, ext = base.rpartition(".")
+    if not dot or "/" in ext:
+        stem, ext = base, ""
+    cand, n = base, 1
+    while True:
+        hit = vctx.ref_of_path(db, pid, cand)
+        on_disk = pdir is not None and (pdir / cand).is_file()
+        if hit is None and not on_disk:
+            return cand
+        if hit is not None and hit[0] == "attachment" and hit[1] == att.id:
+            return cand
+        if on_disk and hit is None and att.sha256:
+            from cairn.vault.fmt import sha256_bytes
+
+            try:
+                if sha256_bytes((pdir / cand).read_bytes()) == att.sha256:  # type: ignore[operator]
+                    return cand  # the same bytes (a rebuild, or a copy of this file)
+            except OSError:
+                pass
+        n += 1
+        cand = f"{stem}-{n}.{ext}" if ext else f"{stem}-{n}"
 
 
 def slugify_filename(name: str) -> str:
@@ -2221,7 +2360,7 @@ def attachments_fm(
         e["size"] = int(a.size_bytes)
         e["sha256"] = a.sha256
         e["created"] = _created(a)
-        _put(e, "by", _by(db, a))
+        _put_by(e, db, a)
         e["id"] = a.id
         out.append(e)
     return out

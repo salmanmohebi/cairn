@@ -73,7 +73,23 @@ export type ProjectAgent = {
 };
 
 export type McpTool = { name: string; title: string; description: string; read_only: boolean };
-export type ConnectInfo = { base_url: string; mcp_url: string; server_name: string; tools: McpTool[] };
+export type ConnectSnippet = { title: string; code: string; note: string };
+export type ConnectClient = "claude" | "codex" | "cursor" | "other";
+export type ProjectAgentRules = { slug: string; name: string; agent_rules: string; can_edit: boolean };
+export type ConnectInfo = {
+  base_url: string;
+  mcp_url: string;
+  server_name: string;
+  tools: McpTool[];
+  /** the placeholder in the snippets that the new token replaces */
+  token_placeholder: string;
+  env_var: string;
+  /** copy-paste setup per client, made by the server (the one source of this text) */
+  snippets: Partial<Record<ConnectClient, ConnectSnippet[]>>;
+  /** suggested text for CLAUDE.md / AGENTS.md */
+  instructions: string;
+  project: ProjectAgentRules | null;
+};
 
 export type AgentInput = { name: string; kind: AgentKind; description?: string; create_token?: boolean };
 export type TokenInput = { name: string; agent_id?: string | null; scopes: Scope[]; projects?: string[] | null; expires_at?: string | null };
@@ -85,8 +101,9 @@ export const agentKeys = {
   list: ["agents", "list"] as const,
   detail: (id: string) => ["agents", "detail", id] as const,
   tokens: (includeRevoked: boolean) => ["agents", "tokens", includeRevoked] as const,
-  connect: ["agents", "connect-info"] as const,
+  connect: (project: string | null) => ["agents", "connect-info", project ?? ""] as const,
   project: (slug: string) => ["project", slug, "agents"] as const,
+  rules: (slug: string) => ["project", slug, "agent-rules"] as const,
 };
 
 // ---------------------------------------------------------------- hooks
@@ -111,8 +128,27 @@ export function useTokens(includeRevoked = false, enabled = true) {
   });
 }
 
-export function useConnectInfo() {
-  return useQuery({ queryKey: agentKeys.connect, queryFn: () => api.get<ConnectInfo>("/agents/connect-info"), staleTime: 300_000 });
+export function useConnectInfo(project: string | null = null) {
+  return useQuery({
+    queryKey: agentKeys.connect(project),
+    queryFn: () => api.get<ConnectInfo>("/agents/connect-info", { project: project || undefined }),
+    staleTime: 300_000,
+  });
+}
+
+export function useAgentRules(slug: string) {
+  return useQuery({ queryKey: agentKeys.rules(slug), queryFn: () => api.get<ProjectAgentRules>(`/projects/${slug}/agent-rules`), enabled: !!slug });
+}
+
+export function useSaveAgentRules(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (agent_rules: string) => api.put<ProjectAgentRules>(`/projects/${slug}/agent-rules`, { agent_rules }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: agentKeys.rules(slug) });
+      qc.invalidateQueries({ queryKey: ["agents", "connect-info"] });
+    },
+  });
 }
 
 export function useProjectAgents(slug: string) {
@@ -154,6 +190,15 @@ export function useCreateToken() {
   return useMutation({ mutationFn: (body: TokenInput) => api.post<ApiTokenCreated>("/tokens", body), onSuccess: invalidate });
 }
 
+/** Pause (its tokens can read but not write) or resume one of my agents. */
+export function usePauseAgent() {
+  const invalidate = useInvalidateAgents();
+  return useMutation({
+    mutationFn: ({ id, paused }: { id: string; paused: boolean }) => api.post<Agent>(`/agents/${id}/${paused ? "pause" : "resume"}`),
+    onSuccess: invalidate,
+  });
+}
+
 export function useRevokeToken() {
   const invalidate = useInvalidateAgents();
   return useMutation({ mutationFn: (id: string) => api.post<ApiToken>(`/tokens/${id}/revoke`), onSuccess: invalidate });
@@ -161,55 +206,39 @@ export function useRevokeToken() {
 
 // ---------------------------------------------------------------- connect snippets
 
-/** The MCP endpoint as the browser sees it (works behind the Vite proxy and in production). */
-export function mcpUrlFromBrowser(): string {
-  return `${window.location.origin}/mcp`;
+/** Put the new token into a snippet from the server (only the "export CAIRN_TOKEN=" line has it). */
+export function fillToken(code: string, placeholder: string, token: string | null): string {
+  return token ? code.split(placeholder).join(token) : code;
 }
 
-export const TOKEN_PLACEHOLDER = "<YOUR_CAIRN_TOKEN>";
+/** Access levels of a token, as the Connect page and the token form show them. */
+export type Access = "log" | "write" | "read";
+export const ACCESS_SCOPES: Record<Access, Scope[]> = { log: ["read", "log"], write: ["read", "write"], read: ["read"] };
+export const ACCESS_LABELS: Record<Access, string> = {
+  log: "Log work (recommended)",
+  write: "Full access",
+  read: "Read only",
+};
+export const ACCESS_HINTS: Record<Access, string> = {
+  log: "Steps, runs, draft results, comments, ideas, issues and notes. No status changes, no closing, no overwriting.",
+  write: "Everything you can do in the project, also closing issues and accepting decisions.",
+  read: "Can look, never changes anything.",
+};
 
-export function claudeCodeCommand(mcpUrl: string, token: string): string {
-  return `claude mcp add --transport http cairn ${mcpUrl} \\\n  --header "Authorization: Bearer ${token}"`;
+export function accessOf(scopes: string[]): Access {
+  if (scopes.includes("write")) return "write";
+  if (scopes.includes("log")) return "log";
+  return "read";
 }
 
-export function codexConfig(mcpUrl: string): string {
-  return [
-    "# ~/.codex/config.toml",
-    "[mcp_servers.cairn]",
-    `url = "${mcpUrl}"`,
-    'bearer_token_env_var = "CAIRN_TOKEN"',
-  ].join("\n");
-}
+/** Expiry choices: days from now, or null for never. */
+export const EXPIRY_CHOICES: { value: string; label: string; days: number | null }[] = [
+  { value: "90", label: "In 90 days", days: 90 },
+  { value: "365", label: "In 1 year", days: 365 },
+  { value: "never", label: "Never", days: null },
+];
 
-export function codexEnv(token: string): string {
-  return `export CAIRN_TOKEN="${token}"   # add to your shell profile`;
-}
-
-export function cursorConfig(mcpUrl: string, token: string): string {
-  return JSON.stringify({ mcpServers: { cairn: { url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
-}
-
-export function genericMcpJson(mcpUrl: string, token: string): string {
-  return JSON.stringify({ mcpServers: { cairn: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
-}
-
-/** Suggested text for CLAUDE.md / AGENTS.md in the user's code repo. */
-export function agentInstructions(projectSlug: string | null): string {
-  const project = projectSlug ?? "<project-slug>";
-  return `## Cairn (shared research log)
-
-This repo belongs to the Cairn project \`${project}\`. Use the \`cairn\` MCP tools to keep a clear
-trail of your work, so the team can follow it.
-
-- At the start, call \`get_project_state(project="${project}")\`. If a task matches your work, \`claim_task\`.
-- After each meaningful step, call \`log_step\` with: title (what), **why** (the reason - always),
-  how (method, key parameters), stage, the command, git commit, and inputs/outputs as refs
-  ("dataset:<slug>", "run:<id>"). For long jobs use \`start_step\` and \`finish_step\`.
-- Problems in data or code: \`report_issue\` (say what it affects).
-- Training or evaluation: \`register_run\` with the intent, config and metrics.
-- Results worth sharing: \`share_result\` with the claim and the evidence refs.
-- Choices others should know about: \`record_decision\`.
-- Never put secrets, tokens or personal data in Cairn. Never upload data; use \`add_pointer\`.
-- Read the \`cairn://guide\` resource if you are unsure.
-`;
+export function expiryDate(choice: string): string | null {
+  const days = EXPIRY_CHOICES.find((c) => c.value === choice)?.days ?? null;
+  return days === null ? null : new Date(Date.now() + days * 86_400_000).toISOString();
 }

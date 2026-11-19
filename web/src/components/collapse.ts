@@ -5,6 +5,7 @@ export const COLLAPSE_KEYS = {
   nav: "cairn-nav-collapsed",
   homeSide: "cairn-home-side-collapsed",
   entitySide: "cairn-entity-side-collapsed",
+  docMargin: "cairn-doc-margin-collapsed",
 } as const;
 
 const EVENT = "cairn-collapse";

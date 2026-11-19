@@ -52,17 +52,18 @@ Developer commands: `make test` (pytest), `make check` (ruff, TypeScript check, 
 
 ## Self-host with Docker
 
-```sh
-cp .env.example .env    # then edit it (see docs/DEPLOY.md)
-docker compose up -d --build
-```
+The image runs in **production mode**: it refuses to start without a strong
+`CAIRN_SECRET_KEY` (32+ characters) and an `https://` base URL, sign-up is closed (invite only),
+and it uses one worker. Follow [docs/DEPLOY.md](docs/DEPLOY.md) step by step: secrets, admin
+account, start, a test restore, then Caddy for HTTPS.
 
-Cairn runs on http://localhost:8000. The project folders, the database and the figures are in
-the `cairn-data` volume.
-Demo data: `docker compose exec cairn python -m cairn.demo`.
+To try the image on your laptop, see section 9 of DEPLOY.md ("Try it on your laptop",
+`CAIRN_ENV=dev`). Demo data: `docker compose exec cairn python -m cairn.demo`.
 
-For a real server with a domain, HTTPS, backups and closed sign-up, read
-[docs/DEPLOY.md](docs/DEPLOY.md).
+- `make docker-smoke` builds the image and checks it end to end (uid 10001, healthy, demo,
+  backup and restore into a fresh volume). It removes only what it made.
+- `python -m cairn.backup run|list|restore` makes and restores backups (database, figures and
+  project folders with their git history). The compose file has a daily `backup` service.
 
 ## Connect an agent (MCP)
 
@@ -70,12 +71,15 @@ Agents are members of the team. Each agent has its own token and always acts for
 Cairn shows both ("claude-code (for Sara)").
 
 1. In Cairn, open **Agents**, create an agent (for example `claude-code`) and a token. Copy the
-   token: it is shown only once.
+   token: it is shown only once. New agent tokens can only **log work** (steps, runs, draft
+   results, issues, comments). Choose "Full" access only when the agent must change or close
+   things.
 2. Add the MCP server. For Claude Code:
 
    ```sh
+   export CAIRN_TOKEN=cairn_...     # keep the token out of your shell history
    claude mcp add --transport http cairn https://cairn.example.org/mcp \
-     --header "Authorization: Bearer cairn_..."
+     --header "Authorization: Bearer ${CAIRN_TOKEN}"
    ```
 
    The **Connect your agent** page in Cairn has ready-to-copy settings for Claude Code, Codex,

@@ -1,0 +1,3 @@
+# Cairn project folder
+.cairn/*.jsonl merge=union
+.cairn/versions/*.jsonl merge=union

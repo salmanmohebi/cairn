@@ -28,10 +28,10 @@ from starlette.datastructures import UploadFile
 from cairn.auth import (
     ANONYMOUS_SCOPES,
     FULL_SCOPES,
-    SESSION_COOKIE,
     Actor,
     actor_for_token,
     bearer_from_header,
+    session_cookie_value,
     user_for_session,
 )
 from cairn.db import SessionLocal, released_write_lock
@@ -216,7 +216,7 @@ def import_access(slug: str, request: Request) -> None:
                 raise HTTPException(401, "Invalid or revoked API token")
         else:
             user = None
-            cookie = request.cookies.get(SESSION_COOKIE)
+            cookie = session_cookie_value(request)
             if cookie:
                 user = user_for_session(db, cookie)
             actor = (

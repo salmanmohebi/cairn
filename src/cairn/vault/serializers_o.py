@@ -16,6 +16,10 @@ File format (easy to read and edit by hand, SPEC-V2 S.0):
     arxiv_url: https://arxiv.org/abs/0000.00000
     openreview_url: ''
     slug: snow-cover-maps
+    point_links:                   # links of the review points (written by Cairn)
+      R1.1:
+        related:
+          - "[[0007-add-2022-test-year|#7]]"
     ---
     Free notes about the submission (Markdown).
 
@@ -221,7 +225,10 @@ def to_file(db: Session, obj: Submission) -> tuple[dict[str, Any], str]:
         "arxiv_url": obj.arxiv_url or "",
         "openreview_url": obj.openreview_url or "",
         "slug": obj.slug,
-    }  # the engine adds id, cairn_type, created, created_by, links, reactions
+    }  # the engine adds created, by / via, the relations, reactions and id
+    plinks = point_links(db, obj)
+    if plinks:
+        fm["point_links"] = plinks
     notes = (obj.notes or "").rstrip("\n")
     # write the marker also without points when the notes have a "### R1.1" heading of their own
     note_lines = notes.split("\n")
@@ -229,6 +236,20 @@ def to_file(db: Session, obj: Submission) -> tuple[dict[str, Any], str]:
     points = points_body(sorted_points(db, obj), force=force)
     body = "\n\n".join(x for x in (notes, points) if x)
     return fm, (body + "\n") if body else ""
+
+
+def point_links(db: Session, obj: Submission) -> dict[str, Any]:
+    """Links of the review points (to tasks, runs, ...), keyed by the point's label:
+    `point_links: {R1.2: {related: ["[[0007-add-2022-test-year|#7]]"]}}` (SPEC-V2 S.5.3: links
+    live in the file of their source; a point lives in its submission's file)."""
+    from cairn.vault.serializers_v1 import links_fm
+
+    out: dict[str, Any] = {}
+    for p in sorted_points(db, obj):
+        links = links_fm(db, obj.project_id, "review_point", p.id)
+        if links:
+            out[f"{p.reviewer}.{p.number}"] = links
+    return out
 
 
 # --------------------------------------------------------------------------- read
@@ -356,6 +377,15 @@ def from_file(db: Session, project: Any, fm: dict[str, Any], body: str) -> dict[
         values["id"] = str(fm["id"])
     if fm.get("slug"):
         values["slug"] = str(fm["slug"])
+    raw_links = fm.get("point_links")
+    if isinstance(raw_links, dict):
+        labels = {f"{d['reviewer']}.{d['number']}": d for d in values["points"]}
+        for d in values["points"]:
+            d["_links"] = {}  # the file lists the links of every point (none = no links)
+        for label, links in raw_links.items():
+            d = labels.get(str(label))
+            if d is not None and isinstance(links, dict):
+                d["_links"] = links
     return values
 
 
@@ -387,6 +417,10 @@ def apply_points(db: Session, project: Any, sub: Submission, points: list[dict[s
             if getattr(row, col) != data[col]:
                 setattr(row, col, data[col])
         db.flush()
+        if "_links" in data:  # the reader (module S) syncs them like the links of a pointer
+            from cairn.vault import engine
+
+            engine.note_child_social(db, project, "review_point", row.id, data["_links"], None)
 
 
 register_serializer(
@@ -399,7 +433,7 @@ register_serializer(
     options={
         "children": "points",
         "apply": apply_points,
-        "keys": set(FM_KEYS),
+        "keys": set(FM_KEYS) | {"point_links"},
         "child_refs": lambda db, row: [("review_point", p.id) for p in sorted_points(db, row)],
         "search": lambda row: (
             row.title,

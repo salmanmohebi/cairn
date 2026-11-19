@@ -26,6 +26,7 @@ import {
 import { Avatar, actorName, Button, ButtonLink, CommentsPanel, EmptyState, ErrorBox, Markdown, Menu, Modal, PageHeader, PageSpinner, Reactions, StatusBadge, Tabs, TimeAgo, useTabParam } from "@/components";
 import { BoardForm, boardFormToInput, boardToForm, type BoardFormValues } from "./BoardForm";
 import { NOTE_STYLES, useIsDark } from "./shared";
+import { prefersReducedMotion } from "@/components/motion";
 
 const POLL_MS = 2500;
 const NOTE_W = 200;
@@ -424,7 +425,7 @@ function Canvas() {
     const n = board.notes.find((x) => x.id === focusNote);
     if (!n) return;
     focused.current = focusNote;
-    const t = setTimeout(() => flow.setCenter(n.x + NOTE_W / 2, n.y + 60, { zoom: 1.1, duration: 400 }), 150);
+    const t = setTimeout(() => flow.setCenter(n.x + NOTE_W / 2, n.y + 60, { zoom: 1.1, duration: prefersReducedMotion() ? 0 : 400 }), 150);
     return () => clearTimeout(t);
   }, [focusNote, board.notes, flow]);
 
@@ -563,7 +564,7 @@ function StickyNodeView({ id, data, selected }: NodeProps<StickyNodeType>) {
       )}
 
       {note.cluster && (
-        <span className="mb-1 inline-flex max-w-full self-start truncate rounded bg-black/5 px-1.5 py-0.5 text-[11px] font-medium dark:bg-white/10" title={`Cluster: ${note.cluster}`}>
+        <span className="mb-1 inline-flex max-w-full self-start truncate rounded bg-black/5 px-1.5 py-0.5 text-meta font-medium dark:bg-white/10" title={`Cluster: ${note.cluster}`}>
           {note.cluster}
         </span>
       )}
@@ -582,7 +583,7 @@ function StickyNodeView({ id, data, selected }: NodeProps<StickyNodeType>) {
         </p>
       )}
 
-      <div className="mt-2 flex items-center justify-between gap-1 text-[11px] opacity-80">
+      <div className="mt-2 flex items-center justify-between gap-1 text-meta opacity-80">
         <span className="inline-flex min-w-0 items-center gap-1" title={actorName(note.created_by)}>
           <Avatar name={note.created_by.agent?.name ?? note.created_by.user?.name ?? "?"} size={14} />
           <span className="truncate">{actorName(note.created_by)}</span>

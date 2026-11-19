@@ -1,4 +1,5 @@
 /** Shared pieces of the tasks and decisions pages (module D). */
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, CalendarClock, History } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -107,7 +108,7 @@ export function LabelChips({ labels, className }: { labels: string[]; className?
   return (
     <span className={clsx("flex flex-wrap gap-1", className)}>
       {labels.map((l) => (
-        <span key={l} className="rounded bg-subtle px-1.5 py-px text-[11px] text-muted">
+        <span key={l} className="rounded bg-subtle px-1.5 py-px text-meta text-muted">
           {l}
         </span>
       ))}
@@ -201,7 +202,7 @@ export function NewTaskModal({
         <MentionTextarea
           projectSlug={projectSlug}
           label="Details"
-          hint="Markdown. Link other items with [[issue:12]] or [[Doc title]]."
+          hint={<>Markdown works. <FormattingHelp /></>}
           rows={5}
           value={f.body}
           onChange={(e) => set({ body: e.target.value })}

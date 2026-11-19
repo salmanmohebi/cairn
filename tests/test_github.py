@@ -879,6 +879,18 @@ def test_mcp_tools(team, fake, db, make_agent_token, actor_for) -> None:
     assert imp["created"] and imp["entity"]["type"] == "task"
     again = run_tool("import_github_issue", tok, project="lab", ref="example-lab/snow-model#1")
     assert again["created"] is False and again["entity"]["id"] == imp["entity"]["id"]
+    # final round (A10): an agent writes a draft task unless the repo lets agents post
+    draft = run_tool(
+        "create_github_issue", tok, project="lab", repo="example-lab/snow-model", title="X"
+    )
+    assert draft["created"] is False and draft["draft"]["type"] == "task"
+    assert "Post on GitHub: X" in draft["draft"]["title"]
+    from cairn.models import Repo
+
+    db.rollback()
+    repo_row = db.scalar(select(Repo).where(Repo.name == "snow-model"))
+    repo_row.settings = {**(repo_row.settings or {}), "agents_may_post": True}
+    db.commit()
     # create needs the person's token
     with pytest.raises(CairnToolError, match="Account settings"):
         run_tool(
@@ -945,10 +957,13 @@ def test_vault_round_trip(team, fake, db, make_agent_token) -> None:
     assert s is not None and s.model is Repo and s.folder == "repos"
     assert registry.serializer_for_path("repos/example-lab__snow-model.md") is s
     assert s.path_for(repo) == "repos/example-lab__snow-model.md"
+    from cairn.vault import engine
+
     fm, body = s.to_file(db, repo)
-    assert list(fm)[0] == "title" and list(fm)[-2:] == ["id", "cairn_type"]
+    assert list(fm)[0] == "title" and list(fm)[-1] == "id" and "cairn_type" not in fm
     assert fm["title"] == "example-lab/snow-model" and fm["connected_by"] == "tom"
-    assert fm["auto_import_label"] == "cairn" and fm["created_by"] == "tom"
+    full = engine.assemble(db, s, repo, fm)  # the engine adds `created` (a date) and `by`
+    assert fm["auto_import_label"] == "cairn" and full["by"] == "tom"
     assert body == "The model code.\n"
     assert s.to_file(db, repo) == (fm, body)  # deterministic
     values = s.from_file(db, team["p"], fm, body)
@@ -959,9 +974,11 @@ def test_vault_round_trip(team, fake, db, make_agent_token) -> None:
     agent = db.get(Agent, h.agent_id)
     repo.created_by_user_id, repo.created_by_agent_id = team["users"]["lena"].id, agent.id
     fm, body = s.to_file(db, repo)
-    assert fm["created_by"] == "claude-code (for lena)"
-    v = s.from_file(db, team["p"], fm, body)
-    assert (v["created_by_user_id"], v["created_by_agent_id"]) == (
+    full = engine.assemble(db, s, repo, fm)
+    assert (full["by"], full["via"]) == ("lena", "claude-code")
+    from cairn.vault import context as vctx
+
+    assert vctx.parse_by_via(db, team["p"].id, full["by"], full["via"]) == (
         team["users"]["lena"].id,
         agent.id,
     )

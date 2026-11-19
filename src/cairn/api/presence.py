@@ -35,10 +35,10 @@ from cairn import entities
 from cairn.auth import (
     ANONYMOUS_SCOPES,
     FULL_SCOPES,
-    SESSION_COOKIE,
     Actor,
     actor_for_token,
     bearer_from_header,
+    session_cookie_value,
     user_for_session,
 )
 from cairn.enums import ENTITY_TYPES, ROLE_RANK
@@ -166,7 +166,7 @@ def presence_actor(request: Request, db: Session = Depends(read_db)) -> Actor:
         if actor is None:
             raise HTTPException(401, "Invalid or revoked API token")
         return actor
-    cookie = request.cookies.get(SESSION_COOKIE)
+    cookie = session_cookie_value(request)
     if cookie:
         user = user_for_session(db, cookie)
         if user is not None:

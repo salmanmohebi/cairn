@@ -624,12 +624,22 @@ def test_suggestion_title_for_a_long_run_of_steps(client, login, lab, db, actor_
     p = lab["p"]
     for k in range(8):
         db.add(
-            Step(project_id=p.id, title=f"Scaffold part {k}", stage="code",
-                 started_at=_ago(30 - k * 0.1), **who)
+            Step(
+                project_id=p.id,
+                title=f"Scaffold part {k}",
+                stage="code",
+                started_at=_ago(30 - k * 0.1),
+                **who,
+            )
         )
     db.add(
-        Finding(project_id=p.id, title="Loss with stations works", stage="code",
-                created_at=_ago(29), **who)
+        Finding(
+            project_id=p.id,
+            title="Loss with stations works",
+            stage="code",
+            created_at=_ago(29),
+            **who,
+        )
     )
     db.commit()
     login(client, lab["eve"])

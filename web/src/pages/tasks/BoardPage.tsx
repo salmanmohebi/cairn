@@ -1,11 +1,12 @@
 /** Tasks: kanban board and list view with filters (module D). */
 import clsx from "clsx";
-import { Columns3, List, Plus, Search, SquareKanban, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Columns3, List, Plus, Search, SquareKanban } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { TASK_STATUS_LABELS, useAssignees, useTasks, type Task, type TaskFilters } from "@/api/tasks";
-import { Button, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { FilterBar } from "@/components/FilterBar";
 import { KanbanBoard } from "./KanbanBoard";
 import { AssigneeAvatar, DueDate, LabelChips, NewTaskModal, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
@@ -27,14 +28,6 @@ export default function BoardPage() {
     else next.delete(k);
     setParams(next, { replace: true });
   };
-
-  // debounce the text box so typing does not fire a request per key
-  const [qText, setQText] = useState(get("q"));
-  useEffect(() => {
-    const id = setTimeout(() => qText !== get("q") && setParam("q", qText.trim()), 250);
-    return () => clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qText]);
 
   const filters: TaskFilters = {
     q: get("q") || undefined,
@@ -68,7 +61,6 @@ export default function BoardPage() {
   const clearAll = () => {
     const next = new URLSearchParams(params);
     for (const k of FILTER_KEYS) next.delete(k);
-    setQText("");
     setParams(next, { replace: true });
   };
 
@@ -86,66 +78,38 @@ export default function BoardPage() {
     <div>
       <PageHeader
         title="Tasks"
-        description="What the team is working on. Drag cards to change their status or order."
+        // on phones the list starts right under the title (B3)
+        description={<span className="hidden sm:inline">What the team is working on. Drag a card by its handle, or use its “Move” menu, to change its status.</span>}
         actions={
-          <>
-            <div role="tablist" aria-label="View" className="inline-flex rounded-md border border-line bg-surface p-0.5">
-              {(
-                [
-                  ["board", "Board", <Columns3 key="b" size={14} />],
-                  ["list", "List", <List key="l" size={14} />],
-                ] as const
-              ).map(([id, label, icon]) => (
-                <button
-                  key={id}
-                  role="tab"
-                  aria-selected={view === id}
-                  type="button"
-                  onClick={() => setParam("view", id === "board" ? "" : id)}
-                  className={clsx("inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium", view === id ? "bg-subtle text-fg" : "text-muted hover:text-fg")}
-                >
-                  {icon}
-                  {label}
-                </button>
-              ))}
-            </div>
-            {canWrite && (
-              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
-                New task
-              </Button>
-            )}
-          </>
+          canWrite && (
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
+              New task
+            </Button>
+          )
         }
       />
 
-      <div className="mb-4 grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
-        <div className="relative col-span-2 sm:w-56">
-          <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
-          <Input value={qText} onChange={(e) => setQText(e.target.value)} placeholder="Filter tasks…" aria-label="Filter tasks by text" className="pl-8" />
-        </div>
-        <FilterSelect label="Assignee" value={get("assignee")} onChange={(v) => setParam("assignee", v)} placeholder="Anyone" options={assigneeFilterOptions} />
-        <FilterSelect label="Stage" value={get("stage")} onChange={(v) => setParam("stage", v)} placeholder="Any stage" options={stageOptions} />
-        <FilterSelect label="Priority" value={get("priority")} onChange={(v) => setParam("priority", v)} placeholder="Any priority" options={priorityOptions} />
-        {knownLabels.length > 0 && <FilterSelect label="Label" value={get("label")} onChange={(v) => setParam("label", v)} placeholder="Any label" options={knownLabels} />}
-        <FilterSelect
-          label="Due"
-          value={get("due")}
-          onChange={(v) => setParam("due", v)}
-          placeholder="Any due date"
-          options={[
-            { value: "overdue", label: "Overdue" },
-            { value: "week", label: "Due in 7 days" },
-            { value: "any", label: "Has a due date" },
-            { value: "none", label: "No due date" },
-          ]}
-        />
-        {view === "list" && <FilterSelect label="Status" value={get("status")} onChange={(v) => setParam("status", v)} placeholder="Any status" options={statusOptions} />}
-        {active.length > 0 && (
-          <Button size="sm" variant="ghost" icon={<X size={13} />} onClick={clearAll} className="justify-self-start">
-            Clear filters
-          </Button>
-        )}
-      </div>
+      <FilterBar
+        search={{ value: get("q"), onChange: (v) => setParam("q", v.trim()), placeholder: "Filter tasks…", label: "Filter tasks by text" }}
+        filters={[
+          { id: "assignee", label: "Assignee", value: get("assignee"), onChange: (v) => setParam("assignee", v), anyLabel: "Anyone", options: assigneeFilterOptions },
+          { id: "stage", label: "Stage", value: get("stage"), onChange: (v) => setParam("stage", v), options: stageOptions },
+          { id: "priority", label: "Priority", value: get("priority"), onChange: (v) => setParam("priority", v), options: priorityOptions },
+          { id: "label", label: "Label", value: get("label"), onChange: (v) => setParam("label", v), options: knownLabels.map((l) => ({ value: l, label: l })), hidden: knownLabels.length === 0 },
+          { id: "due", label: "Due", value: get("due"), onChange: (v) => setParam("due", v), options: DUE_OPTIONS },
+          { id: "status", label: "Status", value: get("status"), onChange: (v) => setParam("status", v), options: statusOptions, hidden: view !== "list" },
+        ]}
+        sort={view === "list" ? { value: sort, onChange: (v) => setParam("sort", v === "number" ? "" : v), options: SORTS } : undefined}
+        view={{
+          value: view,
+          onChange: (v) => setParam("view", v === "board" ? "" : v),
+          options: [
+            { value: "board", label: "Board", icon: <Columns3 size={14} aria-hidden /> },
+            { value: "list", label: "List", icon: <List size={14} aria-hidden /> },
+          ],
+        }}
+        onClear={clearAll}
+      />
 
       {isLoading && <PageSpinner label="Loading tasks…" />}
       {error && <ErrorBox error={error} />}
@@ -173,7 +137,7 @@ export default function BoardPage() {
           <KanbanBoard projectSlug={slug} tasks={data.items} canWrite={canWrite} newTaskDefaults={defaults} />
         </div>
       )}
-      {data && view === "list" && data.total > 0 && <TaskList slug={slug} tasks={data.items} sort={sort} onSort={(s) => setParam("sort", s === "number" ? "" : s)} />}
+      {data && view === "list" && data.total > 0 && <TaskList slug={slug} tasks={data.items} />}
       {data && data.total > data.items.length && (
         <p className="mt-3 text-xs text-muted">
           Showing {data.items.length} of {data.total} tasks. Use filters to narrow the list.
@@ -185,20 +149,12 @@ export default function BoardPage() {
   );
 }
 
-function FilterSelect({ label, value, onChange, placeholder, options }: { label: string; value: string; onChange: (v: string) => void; placeholder: string; options: Array<string | { value: string; label: string }> }) {
-  return (
-    <div className="min-w-0 sm:w-36">
-      <Select
-        aria-label={label}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        options={options}
-        className={clsx("text-sm", value && "border-accent/60 bg-accent-soft/40 font-medium")}
-      />
-    </div>
-  );
-}
+const DUE_OPTIONS = [
+  { value: "overdue", label: "Overdue" },
+  { value: "week", label: "Due in 7 days" },
+  { value: "any", label: "Has a due date" },
+  { value: "none", label: "No due date" },
+];
 
 const SORTS: { value: NonNullable<TaskFilters["sort"]>; label: string }[] = [
   { value: "number", label: "Number" },
@@ -208,7 +164,7 @@ const SORTS: { value: NonNullable<TaskFilters["sort"]>; label: string }[] = [
   { value: "priority", label: "Priority" },
 ];
 
-function TaskList({ slug, tasks, sort, onSort }: { slug: string; tasks: Task[]; sort: string; onSort: (s: string) => void }) {
+function TaskList({ slug, tasks }: { slug: string; tasks: Task[] }) {
   const navigate = useNavigate();
   const columns: Column<Task>[] = [
     { key: "number", header: "#", className: "w-12 text-muted", render: (t) => `#${t.number}` },
@@ -252,9 +208,6 @@ function TaskList({ slug, tasks, sort, onSort }: { slug: string; tasks: Task[]; 
         <span className="text-xs text-muted">
           {tasks.length} task{tasks.length === 1 ? "" : "s"} · {Object.entries(countBy(tasks)).map(([s, n]) => `${n} ${TASK_STATUS_LABELS[s as Task["status"]].toLowerCase()}`).join(", ")}
         </span>
-        <div className="w-40 shrink-0">
-          <Select aria-label="Sort by" value={sort} onChange={(e) => onSort(e.target.value)} options={SORTS} className="h-7 text-xs" />
-        </div>
       </div>
       <Table columns={columns} rows={tasks} rowKey={(t) => t.id} onRowClick={(t) => navigate(`/p/${slug}/tasks/${t.number}`)} />
     </div>

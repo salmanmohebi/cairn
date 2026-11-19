@@ -54,7 +54,7 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
-from cairn.api.steps import known_issues
+from cairn.api.steps import TrailHealthOut, existing_by_client_key, known_issues, trail_health
 from cairn.auth import Actor
 from cairn.db import (
     PageParams,
@@ -75,6 +75,7 @@ from cairn.permissions import (
     project_dep,
     visibility_for,
 )
+from cairn.redact import needs_redaction, redact_for
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
 from cairn.schemas.data import (
     AffectsOut,
@@ -138,7 +139,9 @@ def get_location_or_404(db: Session, project_id: str, key: str) -> Location:
 
 
 def _index_location(db: Session, loc: Location) -> None:
-    body = "\n".join(x for x in (loc.kind, loc.root, loc.env_var, loc.access_note) if x)
+    # the root and the access note are internal (PLAN A7): search snippets can reach people
+    # outside the team, so only the kind and the variable name are indexed
+    body = "\n".join(x for x in (loc.kind, loc.env_var) if x)
     search.index_entity(db, loc.project_id, "location", loc.id, loc.name, body)
 
 
@@ -165,7 +168,7 @@ def create_location(db: Session, project: Project, actor: Actor, data: LocationI
         "location",
         loc.id,
         f'Added location "{loc.name}"',
-        {"name": loc.name, "kind": loc.kind, "root": loc.root},
+        {"name": loc.name, "kind": loc.kind},
         stage="data",
     )
     _index_location(db, loc)
@@ -195,7 +198,10 @@ def list_locations(
     stmt = select(Location).where(Location.project_id == ctx.project.id)
     if kinds := _split(kind):
         stmt = stmt.where(Location.kind.in_(kinds))
-    stmt = apply_text_filter(stmt, page.q, Location.name, Location.root, Location.access_note)
+    if needs_redaction(ctx.actor, role=ctx.role):  # outsiders cannot probe hidden paths
+        stmt = apply_text_filter(stmt, page.q, Location.name)
+    else:
+        stmt = apply_text_filter(stmt, page.q, Location.name, Location.root, Location.access_note)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(Location.name).limit(page.limit).offset(page.offset)))
     counts = dict(
@@ -205,7 +211,8 @@ def list_locations(
             .group_by(Pointer.location_id)
         ).all()
     )
-    return Page(items=[location_out(db, r, counts.get(r.id, 0)) for r in rows], total=total)
+    items = [location_out(db, r, counts.get(r.id, 0)) for r in rows]
+    return Page(items=redact_for(ctx.actor, items, "location", role=ctx.role), total=total)
 
 
 @router.post("/locations", response_model=LocationOut, status_code=201)
@@ -221,7 +228,8 @@ def post_location(
 def get_location(
     key: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
 ) -> LocationOut:
-    return location_out(ctx.db, get_location_or_404(ctx.db, ctx.project.id, key))
+    out = location_out(ctx.db, get_location_or_404(ctx.db, ctx.project.id, key))
+    return redact_for(ctx.actor, out, "location", role=ctx.role)
 
 
 @router.patch("/locations/{key}", response_model=LocationOut)
@@ -275,7 +283,7 @@ def delete_location(key: str, ctx: ProjectContext = Depends(project_dep("editor"
         "location",
         loc.id,
         f'Removed location "{loc.name}"',
-        {"name": loc.name, "root": loc.root, "pointers_detached": n},
+        {"name": loc.name, "pointers_detached": n},
         stage="data",
     )
     remove_links_of(db, Ref("location", loc.id))
@@ -944,12 +952,12 @@ def list_pointers(
     if not vis.full:
         # a guest: only pointers of items shared with them
         rows = [r for r in db.scalars(stmt.order_by(Pointer.path)) if vis.allows("pointer", r.id)]
-        return Page(
-            items=pointers_out(db, rows[page.offset : page.offset + page.limit]), total=len(rows)
-        )
+        items = pointers_out(db, rows[page.offset : page.offset + page.limit])
+        return Page(items=redact_for(ctx.actor, items, "pointer", role=ctx.role), total=len(rows))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(Pointer.path).limit(page.limit).offset(page.offset)))
-    return Page(items=pointers_out(db, rows), total=total)
+    items = pointers_out(db, rows)
+    return Page(items=redact_for(ctx.actor, items, "pointer", role=ctx.role), total=total)
 
 
 @router.post("/pointers", response_model=PointerOut, status_code=201)
@@ -983,7 +991,8 @@ def post_check_results(
 def get_pointer(
     pointer_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
 ) -> PointerOut:
-    return pointers_out(ctx.db, [get_pointer_or_404(ctx.db, ctx.project.id, pointer_id)])[0]
+    out = pointers_out(ctx.db, [get_pointer_or_404(ctx.db, ctx.project.id, pointer_id)])[0]
+    return redact_for(ctx.actor, out, "pointer", role=ctx.role)
 
 
 @router.patch("/pointers/{pointer_id}", response_model=PointerOut)
@@ -1526,6 +1535,9 @@ def list_issues(
 def post_issue(
     body: IssueIn, ctx: ProjectContext = Depends(project_dep("editor", "issues"))
 ) -> IssueOut:
+    old = existing_by_client_key(ctx.db, Issue, ctx.project, ctx.actor, body.client_key)
+    if old is not None:  # a retry with the same client_key
+        return issues_out(ctx.db, ctx.project, [old])[0]
     issue = report_issue(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return issues_out(ctx.db, ctx.project, [issue])[0]
@@ -1855,3 +1867,16 @@ def delete_annotation(
     search.remove_entity(db, "annotation", a.id)
     db.delete(a)
     db.commit()
+
+
+# =========================================================================== trail health
+
+
+@router.get("/trail-health", response_model=TrailHealthOut)
+def get_trail_health(
+    ctx: ProjectContext = Depends(project_dep("viewer", "steps")),
+) -> TrailHealthOut:
+    """How complete the reproducible trail is (PLAN C4): steps without a commit, why or
+    outcome, runs without code or environment, steps left running for more than 24 h. Counts
+    plus the newest items to fix."""
+    return trail_health(ctx.db, ctx.project)

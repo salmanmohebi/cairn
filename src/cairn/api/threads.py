@@ -64,18 +64,18 @@ router = APIRouter(tags=["talk"])
 # --------------------------------------------------------------------------- helpers
 
 
-def plain(text: str | None, n: int = 240) -> str:
-    """Short plain-text excerpt of Markdown (good enough for cards)."""
-    import re
+def plain(
+    text: str | None,
+    n: int = 240,
+    db: Session | None = None,
+    project_id: str | None = None,
+    cache: dict | None = None,
+) -> str:
+    """Short plain-text excerpt of Markdown for cards (PLAN B4: wikilinks become labels or the
+    titles of the items they point to when `db` is given)."""
+    from cairn.wikilinks import to_plain_text
 
-    t = re.sub(r"```.*?```", " ", text or "", flags=re.S)
-    t = re.sub(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", t)  # list markers
-    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)
-    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
-    t = re.sub(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", lambda m: m.group(2) or m.group(1), t)
-    t = re.sub(r"[#>*_`~]+", "", t)
-    t = " ".join(t.split())
-    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+    return to_plain_text(text, db, project_id, limit=n, cache=cache)
 
 
 def require_participant(db: Session, slug: str, actor: Actor) -> tuple[Project, str]:
@@ -220,13 +220,14 @@ def threads_out(db: Session, project: Project, rows: list[Thread]) -> list[Threa
     refs += [("decision", t.resolved_decision_id) for t in rows if t.resolved_decision_id]
     infos = entities.resolve_many(db, project, refs)  # type: ignore[arg-type]
     out: list[ThreadOut] = []
+    titles: dict = {}  # wikilink titles, looked up once per request
     for t in rows:
         count, first_id, last_id = stats.get(t.id, (0, None, None))
         first = edge_posts.get(first_id or "")
         last = edge_posts.get(last_id or "")
         o = ThreadOut.model_validate(t)
         o.url = entities.entity_url(db, project.slug, "thread", t)
-        o.excerpt = plain(first.body) if first else ""
+        o.excerpt = plain(first.body, db=db, project_id=project.id, cache=titles) if first else ""
         o.reply_count = max(0, count - 1)
         o.participants = parts.get(t.id, [])[:12]
         o.last_post_by = (

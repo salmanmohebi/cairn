@@ -12,6 +12,12 @@ Role ladder (SPEC-V2 L): guest < viewer < commenter < editor < owner (enums.ROLE
 - Public projects can be read by everyone, also anonymous visitors.
 - Private projects you cannot see give 404 (never 403), so their existence is not leaked.
 - A token with only the `read` scope can never write.
+- A token with the `log` scope (and without `write`) may only add work (PLAN D6): the REST
+  routes in LOG_ROUTES (create steps, runs, draft results, comments, ideas, issues, notes;
+  change its own steps, runs, comments, posts and notes). MCP marks log-allowed tools with
+  `allow_log_writes()`. Everything else needs `write`.
+- A token limited to some projects (`ApiToken.project_ids`) gets 404 for every other project.
+- A paused agent (`Agent.paused_at`) cannot write ("paused by its owner").
 - An agent has the same role as the user it acts for.
 - An archived project is read-only: commenter/editor writes give 409 (owners can still manage
   it). Member writes that need only the viewer role (comments, discussions, reactions) call
@@ -24,6 +30,9 @@ events). See `section_for_entity` for the section of an entity type.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
@@ -340,8 +349,13 @@ COLLECTION_TYPES: dict[str, str] = {
 }
 
 
+# The HTTP method of the current request (for the "log" token rules).
+_request_method: ContextVar[str | None] = ContextVar("cairn_request_method", default=None)
+
+
 class RequestContextMiddleware:
-    """ASGI middleware: remember the path and query of each request (for guest checks).
+    """ASGI middleware: remember the path, query and method of each request (for guest checks
+    and the log-token rules).
 
     Install with `install_request_context(app)`.
     """
@@ -355,9 +369,11 @@ class RequestContextMiddleware:
             return
         query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
         token = _request_ctx.set((scope.get("path") or "", query))
+        mtoken = _request_method.set(scope.get("method"))
         try:
             await self.app(scope, receive, send)
         finally:
+            _request_method.reset(mtoken)
             _request_ctx.reset(token)
 
 
@@ -446,7 +462,9 @@ def request_refs(slug: str, *, granting: bool = False) -> list[tuple[str, str]] 
     refs: list[tuple[str, str]] = []
     if granting and not path.startswith(prefix):
         return refs
-    segs = [unquote(s) for s in path[len(prefix) :].split("/") if s] if path.startswith(prefix) else []
+    segs = (
+        [unquote(s) for s in path[len(prefix) :].split("/") if s] if path.startswith(prefix) else []
+    )
     if path.startswith(prefix):
         if len(segs) >= 2 and segs[0] in COLLECTION_TYPES:
             etype = COLLECTION_TYPES[segs[0]]
@@ -578,6 +596,8 @@ def require_ref_access(
 
 
 def can_see(db: Session, project: Project, actor: Actor) -> bool:
+    if not actor.allows_project(project.id):
+        return False
     return project.visibility == "public" or project_role(db, project, actor) is not None
 
 
@@ -592,6 +612,127 @@ def visible_to(project_id_col: Any, user_id: str | None) -> Any:
         member_of = select(Membership.project_id).where(Membership.user_id == user_id)
         cond = or_(cond, project_id_col.in_(member_of))
     return cond
+
+
+# --------------------------------------------------------------------------- token rules (A9)
+
+PAUSED_MESSAGE = "This agent is paused by its owner. Ask them to resume it on the Agents page."
+LOG_ONLY_MESSAGE = (
+    "This token can only log work (steps, runs, draft results, comments, ideas, issues, notes). "
+    "Ask its owner for a token with full access to do this."
+)
+READ_ONLY_MESSAGE = "This token is read-only"
+
+# REST writes a "log" token may make: (method, path after /api/projects/{slug}/, own type).
+# With an own type the item named by the `id` group must have been made by this token's agent
+# (or by the user, for a token without an agent): log tokens never change other people's text.
+_ID = r"(?P<id>[^/]+)"
+LOG_ROUTES: tuple[tuple[str, re.Pattern[str], str | None], ...] = tuple(
+    (method, re.compile("^" + pattern + "$"), own)
+    for method, pattern, own in (
+        ("POST", r"steps", None),
+        ("POST", r"steps/start", None),
+        ("PATCH", rf"steps/{_ID}", "step"),
+        ("POST", rf"steps/{_ID}/finish", "step"),
+        ("POST", r"runs", None),
+        ("PATCH", rf"runs/{_ID}", "run"),
+        ("POST", rf"runs/{_ID}/metrics", "run"),
+        ("POST", r"findings", None),  # draft results; checking is for people (PLAN D5)
+        ("POST", rf"findings/{_ID}/evidence", "finding"),
+        ("POST", r"issues", None),
+        ("POST", rf"issues/{_ID}/affects", "issue"),
+        ("POST", r"ideas", None),
+        ("POST", rf"ideas/{_ID}/evidence", "idea"),
+        ("POST", r"ideas/[^/]+/vote", None),
+        ("POST", r"boards/[^/]+/notes", None),
+        ("PATCH", rf"boards/[^/]+/notes/{_ID}", "note"),
+        ("POST", r"boards/[^/]+/notes/[^/]+/vote", None),
+        ("POST", r"comments", None),
+        ("PATCH", rf"comments/{_ID}", "comment"),
+        ("POST", r"threads", None),
+        ("POST", r"threads/[^/]+/posts", None),
+        ("PATCH", rf"threads/[^/]+/posts/{_ID}", "post"),
+        ("POST", r"reactions", None),
+        ("POST", r"follows", None),
+        ("POST", r"attachments", None),
+        ("POST", r"pointers/check", None),  # `cairn check` reports what it found
+        # adding (never changing) data records, links and papers, like the MCP log tools
+        ("POST", r"datasets", None),
+        ("POST", r"pointers", None),
+        ("POST", r"pointers/bulk", None),
+        ("POST", r"links", None),
+        ("POST", r"papers", None),
+        ("POST", r"suggestions", None),
+    )
+)
+
+# Set by MCP (`allow_log_writes()`) around a tool that only logs work.
+_log_write_ok: ContextVar[bool] = ContextVar("cairn_log_write_ok", default=False)
+
+
+@contextmanager
+def allow_log_writes() -> Iterator[None]:
+    """Let a "log" token write inside this block. MCP's run_tool wraps the log-allowed tools
+    in it (the tool list is in mcp_server); REST uses LOG_ROUTES instead."""
+    token = _log_write_ok.set(True)
+    try:
+        yield
+    finally:
+        _log_write_ok.reset(token)
+
+
+def _own(db: Session, project: Project, actor: Actor, entity_type: str, key: str) -> bool:
+    from cairn import entities
+
+    try:
+        row = entities.get_entity(db, project.id, entity_type, key)
+    except Exception:  # noqa: BLE001 - an unknown type is not "own"
+        return False
+    if row is None:
+        return True  # the route answers 404 itself
+    return (
+        getattr(row, "created_by_user_id", None) == actor.user_id
+        and getattr(row, "created_by_agent_id", None) == actor.agent_id
+    )
+
+
+def log_write_allowed(db: Session, project: Project, actor: Actor) -> bool:
+    """May this "log" token make the current write (LOG_ROUTES, or an MCP log tool)?"""
+    if _log_write_ok.get():
+        return True
+    ctx, method = _request_ctx.get(), _request_method.get()
+    if ctx is None or method is None:
+        return False
+    path = ctx[0]
+    prefix = f"/api/projects/{project.slug}/"
+    if not path.startswith(prefix):
+        return False
+    rest = path[len(prefix) :].rstrip("/")
+    for m, pattern, own in LOG_ROUTES:
+        if m != method:
+            continue
+        found = pattern.match(rest)
+        if found is None:
+            continue
+        if own is None:
+            return True
+        return _own(db, project, actor, own, unquote(found.group("id")))
+    return False
+
+
+def token_may_write(db: Session, project: Project, actor: Actor) -> bool:
+    """The token scopes allow this write: "write", or "log" for a log-allowed write."""
+    if "write" in actor.scopes:
+        return True
+    return "log" in actor.scopes and log_write_allowed(db, project, actor)
+
+
+def require_token_write(db: Session, project: Project, actor: Actor) -> None:
+    """403 unless the token may make this write (and its agent is not paused)."""
+    if actor.is_paused:
+        raise HTTPException(403, PAUSED_MESSAGE)
+    if not token_may_write(db, project, actor):
+        raise HTTPException(403, LOG_ONLY_MESSAGE if "log" in actor.scopes else READ_ONLY_MESSAGE)
 
 
 def require_project_role(
@@ -609,7 +750,7 @@ def require_project_role(
     if section is not None and section not in KNOWN_SECTIONS:
         raise ValueError(f"Unknown section {section!r}")
     project = get_project_by_slug(db, slug)
-    if project is None:
+    if project is None or not actor.allows_project(project.id):
         raise HTTPException(404, "Project not found")
     actual = project_role(db, project, actor)
     if actual is None and project.visibility != "public":
@@ -619,8 +760,7 @@ def require_project_role(
         return project
     if actor.is_anonymous:
         raise HTTPException(401, "Please log in to make changes")
-    if "write" not in actor.scopes:
-        raise HTTPException(403, "This token is read-only")
+    require_token_write(db, project, actor)
     if actual is None or ROLE_RANK[actual] < ROLE_RANK[role]:
         raise HTTPException(403, f"You need the {role} role in this project")
     if project.archived_at is not None and role in ("commenter", "editor"):
@@ -660,8 +800,7 @@ def require_comment_access(
         project = require_project_role(db, slug, actor, "viewer", section=section)
     if actor.is_anonymous:
         raise HTTPException(401, login_message)
-    if "write" not in actor.scopes:
-        raise HTTPException(403, "This token is read-only")
+    require_token_write(db, project, actor)
     role = project_role(db, project, actor)
     if role is None:
         raise HTTPException(403, member_message)
@@ -722,6 +861,8 @@ def can(
     if action not in ACTION_ROLES:
         raise ValueError(f"Unknown action {action!r}")
     section, ref = _ref_of(ref_or_section)
+    if not actor.allows_project(project.id):
+        return False
     m = membership_of(db, project, actor)
     actual = m.role if m is not None else None
     scope: GuestScope | None = None
@@ -738,7 +879,9 @@ def can(
 
     if action == "read":
         return readable()
-    if actor.is_anonymous or actual is None or "write" not in actor.scopes:
+    if actor.is_anonymous or actual is None or actor.is_paused:
+        return False
+    if not token_may_write(db, project, actor):
         return False
     if project.archived_at is not None and action != "manage":
         return False

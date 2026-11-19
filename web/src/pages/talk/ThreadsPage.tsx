@@ -1,5 +1,5 @@
 /** Discussions: list of threads with category tabs, status filter and search (module J). */
-import { MessagesSquare, Plus, Search } from "lucide-react";
+import { MessagesSquare, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useProjectSlug } from "@/api/core";
@@ -8,15 +8,13 @@ import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
-import { Input } from "@/components/Input";
 import { PageHeader } from "@/components/PageHeader";
-import { Select } from "@/components/Select";
+import { FilterBar } from "@/components/FilterBar";
 import { PageSpinner, Spinner } from "@/components/Spinner";
-import { Tabs } from "@/components/Tabs";
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import { NewThreadModal, ThreadRow, useTalkPerms } from "./shared";
 
 const STATUS_FILTERS = [
-  { value: "", label: "Any status" },
   { value: "open,answered", label: "Active" },
   { value: "open", label: "Open" },
   { value: "answered", label: "Answered" },
@@ -31,15 +29,10 @@ export default function ThreadsPage() {
   const [params, setParams] = useSearchParams();
   const category = params.get("category") ?? "";
   const status = params.get("status") ?? "";
-  const [q, setQ] = useState(params.get("q") ?? "");
-  const [debounced, setDebounced] = useState(q);
+  const debounced = (params.get("q") ?? "").trim();
   const [limit, setLimit] = useState(PAGE);
   const [creating, setCreating] = useState(params.get("new") === "1");
 
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(q.trim()), 250);
-    return () => clearTimeout(t);
-  }, [q]);
   useEffect(() => setLimit(PAGE), [category, status, debounced]);
 
   const setParam = (key: string, value: string) => {
@@ -50,18 +43,17 @@ export default function ThreadsPage() {
   };
 
   const { data, isLoading, error, isFetching } = useThreads(slug, { category: category || undefined, status: status || undefined, q: debounced || undefined, limit });
-  const allCount = Object.values(data?.categories ?? {}).reduce((a, b) => a + b, 0);
-  const tabs = [
-    { id: "", label: "All", count: data ? allCount : undefined },
-    ...THREAD_CATEGORIES.map((c) => ({ id: c, label: CATEGORY_LABELS[c], count: data?.categories[c] ?? 0 })),
-  ];
   const filtered = !!(category || status || debounced);
 
   return (
     <div>
       <PageHeader
         title="Discussions"
-        description="Questions, proposals and talks of the team. Mention people with @, link anything with [[type:id]]."
+        description={
+          <>
+            Questions, proposals and talks of the team. <FormattingHelp />
+          </>
+        }
         actions={
           perms.canTalk && (
             <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
@@ -70,15 +62,15 @@ export default function ThreadsPage() {
           )
         }
       />
-      <Tabs tabs={tabs} value={category} onChange={(id) => setParam("category", id)} className="mb-4" />
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative flex-1">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search discussions" className="pl-9" aria-label="Search discussions" />
-        </div>
-        <Select value={status} onChange={(e) => setParam("status", e.target.value)} options={STATUS_FILTERS} aria-label="Status" className="sm:w-44" />
-        {isFetching && !isLoading && <Spinner size={14} />}
-      </div>
+      <FilterBar
+        search={{ value: debounced, onChange: (v) => setParam("q", v.trim()), placeholder: "Search discussions" }}
+        filters={[
+          { id: "category", label: "Kind", value: category, onChange: (v) => setParam("category", v), anyLabel: "All", options: THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c], count: data?.categories[c] ?? 0 })) },
+          { id: "status", label: "Status", value: status, onChange: (v) => setParam("status", v), options: STATUS_FILTERS },
+        ]}
+        onClear={() => setParams(new URLSearchParams(), { replace: true })}
+        extra={isFetching && !isLoading ? <Spinner size={14} /> : undefined}
+      />
 
       {isLoading ? (
         <PageSpinner />
@@ -90,12 +82,7 @@ export default function ThreadsPage() {
           title={filtered ? "No discussions match" : "No discussions yet"}
           action={
             filtered ? (
-              <Button
-                onClick={() => {
-                  setQ("");
-                  setParams(new URLSearchParams(), { replace: true });
-                }}
-              >
+              <Button onClick={() => setParams(new URLSearchParams(), { replace: true })}>
                 Clear filters
               </Button>
             ) : (

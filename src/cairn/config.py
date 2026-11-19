@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     base_url: str = ""
     # Comma-separated list of allowed origins for CORS. Empty = no CORS headers.
     cors: str = ""
-    session_days: int = 30
+    session_days: int = 14
     # How the database schema is prepared on startup:
     #   create_all - SQLAlchemy create_all (default; good for dev and tests)
     #   migrate    - alembic upgrade head, then create_all as a safety net
@@ -120,6 +120,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
+        # "*" is refused in production and dropped in dev by app.cors_origins (credentials are on)
         return [o.strip() for o in self.cors.split(",") if o.strip()]
 
     @property

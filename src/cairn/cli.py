@@ -3,6 +3,7 @@
     cairn login --url https://cairn.example.org --token cairn_... [--project my-project]
     cairn whoami | cairn logout | cairn use <project>
     cairn run -m "why" --stage data --title "Download data" --in dataset:era5 --out out/ -- cmd ...
+    cairn run --run <run-id> --note "RMSE 0.81" -- python train.py   # also pins code + env on the run
     cairn step log --title "..." --stage train -m "why"
     cairn log                         # print the project timeline
     cairn issue report "Title" --affects dataset:era5
@@ -16,6 +17,7 @@ $CAIRN_TOKEN and $CAIRN_PROJECT override it. See docs/cli.md.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -259,8 +261,11 @@ def login(
     if me.get("agent"):
         who = f"{me['agent']['name']} (for {who})"
     typer.echo(f"Logged in to {url} as {who}. Config saved in {path}.")
-    if "write" not in (me.get("scopes") or []):
+    scopes = me.get("scopes") or []
+    if "write" not in scopes and "log" not in scopes:
         typer.secho("Note: this token can only read.", fg=typer.colors.YELLOW)
+    elif "write" not in scopes:
+        typer.echo("This token can log work (steps, runs, draft results, issues, comments).")
 
 
 @app.command()
@@ -335,6 +340,96 @@ def git_info(cwd: Path) -> dict[str, Any]:
     }
 
 
+LOCKFILES = ("uv.lock", "pixi.lock", "poetry.lock", "environment.yml", "environment.yaml")
+CONTAINER_ENV = ("APPTAINER_CONTAINER", "SINGULARITY_CONTAINER", "CONTAINER_IMAGE", "ENROOT_IMAGE")
+UENV_ENV = ("UENV_VIEW", "UENV_MOUNT_LIST", "UENV")
+CUDA_ENV = ("CUDA_VERSION", "CUDA_HOME", "CUDA_PATH")
+
+
+def _sha256_file(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def find_lockfile(cwd: Path) -> dict[str, str] | None:
+    """{name, sha256} of the first lock file found here or at the git top folder: uv.lock,
+    pixi.lock, poetry.lock, environment.yml, then requirements*.txt."""
+    folders = [cwd]
+    top = _git(cwd, "rev-parse", "--show-toplevel")
+    if top and Path(top) != cwd:
+        folders.append(Path(top))
+    for folder in folders:
+        candidates = [folder / n for n in LOCKFILES] + sorted(folder.glob("requirements*.txt"))
+        for path in candidates:
+            if path.is_file():
+                digest = _sha256_file(path)
+                if digest:
+                    return {"name": path.name, "sha256": digest}
+    return None
+
+
+def gpu_name() -> str | None:
+    """The GPU model from nvidia-smi (None when there is no NVIDIA GPU or tool)."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    if out.returncode != 0 or not names:
+        return None
+    return names[0] if len(set(names)) == 1 and len(names) == 1 else f"{len(names)}x {names[0]}"
+
+
+def run_trail(cwd: Path, git: dict[str, Any], wall_s: float | None = None) -> dict[str, Any]:
+    """code / environment / compute of a run, from this machine (never secrets)."""
+    code: dict[str, Any] = {}
+    if git:
+        code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
+        if git.get("dirty"):
+            diff = _git(cwd, "diff", "HEAD")
+            if diff is not None:
+                code["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
+    env: dict[str, Any] = {
+        "python": platform.python_version(),
+        "host": socket.gethostname().split(".")[0],
+    }
+    lock = find_lockfile(cwd)
+    if lock:
+        env["lockfile"] = lock
+    for key, names in (("container_image", CONTAINER_ENV), ("uenv", UENV_ENV), ("cuda", CUDA_ENV)):
+        value = next((os.environ[n] for n in names if os.environ.get(n)), None)
+        if value:
+            env[key] = value[:300]
+    if os.environ.get("SLURM_JOB_ID"):
+        env["slurm_job_id"] = os.environ["SLURM_JOB_ID"][:100]
+    gpu = gpu_name()
+    if gpu:
+        env["gpu"] = gpu
+    compute: dict[str, Any] = {}
+    if wall_s is not None:
+        compute["wall_s"] = round(wall_s, 1)
+    nodes = os.environ.get("SLURM_NNODES") or os.environ.get("SLURM_JOB_NUM_NODES")
+    if nodes and nodes.isdigit():
+        compute["nodes"] = int(nodes)
+    out: dict[str, Any] = {"environment": env}
+    if code:
+        out["code"] = code
+    if compute:
+        out["compute"] = compute
+    return out
+
+
 def env_subset(extra: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """A safe subset of the environment (never anything that looks like a secret)."""
     env: dict[str, Any] = {
@@ -400,10 +495,20 @@ def run(
     outputs: Annotated[
         list[str] | None, typer.Option("--out", help="Output: type:key or a path (repeat)")
     ] = None,
-    run_id: Annotated[str | None, typer.Option("--run", help="Run id this step belongs to")] = None,
+    run_id: Annotated[
+        str | None,
+        typer.Option(
+            "--run",
+            help="Run id this step belongs to. The run also gets the code (git commit), the "
+            "environment (python, lock file, container, GPU) and the wall time.",
+        ),
+    ] = None,
     env_names: Annotated[
         list[str] | None, typer.Option("--env", help="Also record this env variable (repeat)")
     ] = None,
+    note: Annotated[
+        str, typer.Option("--note", help="The outcome: what came out of it (saved on the step)")
+    ] = "",
     project: ProjectOpt = None,
 ) -> None:
     """Run a command and log it as a step (git commit, cwd, exit code, duration, env subset)."""
@@ -431,6 +536,12 @@ def run(
         how_parts.append("Outputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in out_paths))
     if git.get("dirty"):
         how_parts.append("The git working tree had uncommitted changes.")
+        typer.secho(
+            "Warning: the git working tree has uncommitted changes, so this commit alone does not "
+            "say which code ran. Commit first to make the run reproducible.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
     body: dict[str, Any] = {
         "stage": stage,
         "title": (title or " ".join(command))[:500],
@@ -467,12 +578,13 @@ def run(
         typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
     duration = time.monotonic() - t0
     status = "done" if code == 0 else "failed"
+    outcome = note.strip()
+    finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": _now()}
+    if outcome:
+        finish["outcome"] = outcome
     try:
         if step_id:
-            api.post(
-                proj(slug, f"/steps/{step_id}/finish"),
-                json={"exit_code": code, "status": status, "ended_at": _now()},
-            )
+            api.post(proj(slug, f"/steps/{step_id}/finish"), json=finish)
         else:
             step = api.post(
                 proj(slug, "/steps"),
@@ -482,6 +594,7 @@ def run(
                     "exit_code": code,
                     "started_at": started,
                     "ended_at": _now(),
+                    **({"outcome": outcome} if outcome else {}),
                 },
             )
             step_id = step["id"]
@@ -495,7 +608,29 @@ def run(
     except CliError as e:
         typer.secho(f"Could not log the step: {e}", fg=typer.colors.RED, err=True)
         typer.echo(json.dumps({**body, "exit_code": code, "status": status}), err=True)
+    if run_id:
+        _pin_run(api, slug, run_id, cwd, git, duration)
     raise typer.Exit(code)
+
+
+def _pin_run(
+    api: Api, slug: str, run_id: str, cwd: Path, git: dict[str, Any], duration: float
+) -> None:
+    """PATCH the run with the code, environment and compute of this machine (PLAN C4)."""
+    trail = run_trail(cwd, git, duration)
+    try:
+        api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=trail)
+    except CliError as e:
+        typer.secho(f"Could not save code and environment on the run: {e}", fg=typer.colors.YELLOW,
+                    err=True)  # fmt: skip
+        return
+    commit = (trail.get("code") or {}).get("commit", "")
+    typer.secho(
+        f"Run {run_id}: saved code {commit[:12] or '(no git)'} and environment "
+        f"({', '.join(sorted(trail['environment']))}).",
+        fg=typer.colors.BLUE,
+        err=True,
+    )
 
 
 def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:

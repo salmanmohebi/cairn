@@ -27,11 +27,17 @@ from sqlalchemy.orm import Session
 from cairn import entities, search
 from cairn.auth import Actor, current_actor
 from cairn.db import PageParams, get_db, page_params
-from cairn.enums import RELS
+from cairn.enums import RELS, ROLE_RANK
 from cairn.events import verify_chain
 from cairn.links import LinkError, Ref, add_link, impact, links_of, remove_link
 from cairn.models.core import Event, Link, Membership, Project
-from cairn.permissions import Visibility, require_project_role, section_for_entity, visibility_for
+from cairn.permissions import (
+    Visibility,
+    project_role,
+    require_project_role,
+    section_for_entity,
+    visibility_for,
+)
 from cairn.schemas.core import (
     EntityInfoOut,
     EntityLookupOut,
@@ -267,13 +273,34 @@ def list_events(
 GUEST_SCAN_LIMIT = 5000
 
 
+# project id -> (last seq, number of events, result). The check reads every event, so it is
+# done again only when new events were added (or one was removed).
+_VERIFY_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
 @router.get("/projects/{slug}/events/verify")
 def verify_events(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> dict[str, Any]:
-    """Check that no event was changed or removed (hash chain)."""
+    """Check that no event was changed or removed (hash chain). Editors and owners only: it
+    reads the whole log. The result is kept until the log changes."""
     project = require_project_role(db, slug, actor, "viewer", section="project")
-    return verify_chain(db, project.id)
+    role = project_role(db, project, actor)
+    if role is None or ROLE_RANK.get(role, 0) < ROLE_RANK["editor"]:
+        raise HTTPException(403, "You need the editor role in this project")
+    last, count = db.execute(
+        select(func.coalesce(func.max(Event.seq), 0), func.count()).where(
+            Event.project_id == project.id
+        )
+    ).one()
+    cached = _VERIFY_CACHE.get(project.id)
+    if cached is not None and cached[0] == last and cached[1] == count:
+        return dict(cached[2])
+    result = verify_chain(db, project.id)
+    if len(_VERIFY_CACHE) > 1000:
+        _VERIFY_CACHE.clear()
+    _VERIFY_CACHE[project.id] = (int(last), int(count), dict(result))
+    return result
 
 
 # --------------------------------------------------------------------------- search
@@ -354,6 +381,8 @@ def search_all(
     if include_public or actor.is_anonymous:
         conds.append(Project.visibility == "public")
     projects = {p.id: p for p in db.scalars(select(Project).where(or_(*conds)))} if conds else {}
+    if actor.project_ids is not None:  # a token limited to some projects
+        projects = {pid: p for pid, p in projects.items() if actor.allows_project(pid)}
     views = {pid: visibility_for(db, p, actor) for pid, p in projects.items()}
     if all(v.full for v in views.values()):
         hits, total = search.search(

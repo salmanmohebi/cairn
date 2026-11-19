@@ -51,32 +51,52 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
     // react to the URL only
   }, [compose]);
   if (modes.length === 0) return null;
+  const pick = (id: Mode) => {
+    setMode(id);
+    setExpanded(true);
+    setDone(null);
+  };
+  // arrow keys move between the tabs (WAI-ARIA tabs pattern)
+  const onTabKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const i = modes.findIndex((m) => m.id === mode);
+    let j = -1;
+    if (e.key === "ArrowRight") j = (i + 1) % modes.length;
+    else if (e.key === "ArrowLeft") j = (i - 1 + modes.length) % modes.length;
+    else if (e.key === "Home") j = 0;
+    else if (e.key === "End") j = modes.length - 1;
+    if (j < 0) return;
+    e.preventDefault();
+    pick(modes[j].id);
+    document.getElementById(`composer-tab-${modes[j].id}`)?.focus();
+  };
   const finish = (d: Done) => {
     setDone(d);
     setExpanded(false);
   };
   return (
     <section className="rounded-lg border border-line bg-surface shadow-xs" aria-label="Share with the team">
-      <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line px-2 pt-1.5">
-        {modes.map((m) => (
-          <button
-            key={m.id}
-            role="tab"
-            type="button"
-            aria-selected={mode === m.id}
-            onClick={() => {
-              setMode(m.id);
-              setExpanded(true);
-              setDone(null);
-            }}
-            className={clsx(
-              "-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap",
-              mode === m.id ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
-            )}
-          >
-            <m.icon size={15} aria-hidden /> {m.label}
-          </button>
-        ))}
+      <div className="flex items-end gap-1 overflow-x-auto border-b border-line px-2 pt-1.5">
+        {/* only the three modes are tabs; "Log a step" and "Report an issue" open dialogs */}
+        <div role="tablist" aria-label="What to share" className="flex gap-1" onKeyDown={onTabKey}>
+          {modes.map((m) => (
+            <button
+              key={m.id}
+              id={`composer-tab-${m.id}`}
+              role="tab"
+              type="button"
+              aria-selected={mode === m.id}
+              aria-controls="composer-panel"
+              tabIndex={mode === m.id ? 0 : -1}
+              onClick={() => pick(m.id)}
+              className={clsx(
+                "-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap",
+                mode === m.id ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
+              )}
+            >
+              <m.icon size={15} aria-hidden /> {m.label}
+            </button>
+          ))}
+        </div>
         {canEdit && (
           <button
             type="button"
@@ -98,7 +118,7 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
           </button>
         )}
       </div>
-      <div className="p-3 sm:p-4">
+      <div className="p-3 sm:p-4" id="composer-panel" role="tabpanel" aria-labelledby={`composer-tab-${mode}`}>
         {done && !expanded && (
           <p className="mb-3 rounded-md bg-ok-soft px-3 py-2 text-sm text-ok">
             {done.text}{" "}

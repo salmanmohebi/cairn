@@ -1,25 +1,76 @@
-import "katex/dist/katex.min.css";
 import "./docview/docview.css";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import type { Element as HastElement, ElementContent, Root as HastRoot } from "hast";
 import { Link2, Lock } from "lucide-react";
-import { lazy, Suspense, useMemo, useRef, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import rehypeKatex from "rehype-katex";
+import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options as MarkdownOptions } from "react-markdown";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { Link } from "react-router";
 import { visit } from "unist-util-visit";
 import { ApiError } from "@/api/client";
-import { ENTITY_LABELS, useEntity, type EntityType } from "@/api/core";
+import { useEntity } from "@/api/core";
+import { typeLabel } from "./EntityLink";
 import { shareAttachmentUrl, shareRequest } from "./docview/api";
 import { toggleTask } from "./docview/markdownSource";
 import { GitHubIssueChip } from "./slots/GitHubChips";
 
 const MermaidBlock = lazy(() => import("./docview/Mermaid"));
+
+// ---------------------------------------------------------------- lazy plugins (PLAN A14)
+// KaTeX (math) and highlight.js (code colors) are big. They load only when a text has math or a
+// fenced code block with a language; until then that part shows as plain text for a moment.
+type PluggableList = NonNullable<MarkdownOptions["rehypePlugins"]>;
+type RehypePlugin = Extract<PluggableList[number], (...args: never[]) => unknown>;
+const lazyPlugins: { katex: RehypePlugin | null; highlight: RehypePlugin | null } = { katex: null, highlight: null };
+let katexLoading: Promise<unknown> | null = null;
+let highlightLoading: Promise<unknown> | null = null;
+
+function loadKatex(): Promise<unknown> {
+  katexLoading ??= Promise.all([import("rehype-katex"), import("katex/dist/katex.min.css")]).then(([m]) => {
+    lazyPlugins.katex = m.default as unknown as RehypePlugin;
+  });
+  return katexLoading;
+}
+function loadHighlight(): Promise<unknown> {
+  highlightLoading ??= import("rehype-highlight").then((m) => {
+    lazyPlugins.highlight = m.default as unknown as RehypePlugin;
+  });
+  return highlightLoading;
+}
+
+/** Math: "$…$" or "$$…$$" (a "$" followed later by another on the same line, or "$$"). */
+const HAS_MATH = /\$\$|\$[^$\n]+\$/;
+/** A fenced code block with a language ("```python"), the only kind rehype-highlight colors. */
+const HAS_CODE = /^\s*(?:```|~~~)\s*[\w+#.-]+/m;
+
+/** Loads the plugins a text needs and re-renders once they are there. */
+function useLazyPlugins(text: string) {
+  const needMath = HAS_MATH.test(text);
+  const needCode = HAS_CODE.test(text);
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const missing = (needMath && !lazyPlugins.katex) || (needCode && !lazyPlugins.highlight);
+  useEffect(() => {
+    if (!missing) return;
+    let alive = true;
+    const jobs = [needMath ? loadKatex() : null, needCode ? loadHighlight() : null].filter(Boolean);
+    Promise.all(jobs).then(
+      () => alive && rerender(),
+      () => undefined, // offline or a failed chunk: the text stays readable without them
+    );
+    return () => {
+      alive = false;
+    };
+  }, [missing, needMath, needCode]);
+  return { katex: needMath ? lazyPlugins.katex : null, highlight: needCode ? lazyPlugins.highlight : null };
+}
+
+/** For tests and pages that know they will show math or code soon (e.g. a deck): start loading now. */
+export function preloadMarkdownPlugins(): Promise<unknown> {
+  return Promise.all([loadKatex(), loadHighlight()]);
+}
 
 /**
  * Safe Markdown (module N owns this file): GitHub flavour, no raw HTML (it is dropped), safe URLs
@@ -44,6 +95,8 @@ export type MarkdownProps = {
   shareToken?: string;
   /** add "#" links next to headings (default: on unless compact) */
   headingAnchors?: boolean;
+  /** hide the first "# heading" when its text equals this (the page already shows the title) */
+  dropTitle?: string;
 };
 
 const WIKILINK = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+))?\]\]/g;
@@ -122,6 +175,21 @@ function rehypeTaskIndex() {
   };
 }
 
+/** Same text, ignoring case, spaces and Markdown marks (for "is this heading the title?"). */
+export function sameTitle(a: string, b: string): boolean {
+  const norm = (x: string) => x.replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  return !!norm(a) && norm(a) === norm(b);
+}
+
+/** Remove the first top-level <h1> when its text equals `title` (it repeats the page title). */
+function rehypeDropTitle({ title }: { title: string }) {
+  return (tree: HastRoot) => {
+    const i = tree.children.findIndex((n) => n.type === "element");
+    const first = i >= 0 ? (tree.children[i] as HastElement) : null;
+    if (first && first.tagName === "h1" && sameTitle(textOf(first), title)) tree.children.splice(i, 1);
+  };
+}
+
 function textOf(node: ElementContent | HastElement | undefined): string {
   if (!node) return "";
   if (node.type === "text") return node.value;
@@ -132,7 +200,7 @@ function textOf(node: ElementContent | HastElement | undefined): string {
 const MATH_OPTIONS = { trust: false, strict: "ignore" as const, throwOnError: false, output: "htmlAndMathml" as const };
 const HIGHLIGHT_OPTIONS = { detect: false, plainText: ["mermaid", "text", "txt", "plain", "math"] };
 
-export function Markdown({ children, projectSlug, className, compact, onChange, shareToken, headingAnchors }: MarkdownProps) {
+export function Markdown({ children, projectSlug, className, compact, onChange, shareToken, headingAnchors, dropTitle }: MarkdownProps) {
   const text = children ?? "";
   const textRef = useRef(text);
   textRef.current = text;
@@ -233,11 +301,20 @@ export function Markdown({ children, projectSlug, className, compact, onChange, 
   }, [projectSlug, shareToken, editable, anchors]);
 
   const source = useMemo(() => (projectSlug ? linkify(text) : text), [projectSlug, text]);
+  const lazy = useLazyPlugins(text);
+  const rehypePlugins = useMemo<PluggableList>(() => {
+    const list: PluggableList = [rehypeSlug];
+    if (lazy.katex) list.push([lazy.katex, MATH_OPTIONS]);
+    if (lazy.highlight) list.push([lazy.highlight, HIGHLIGHT_OPTIONS]);
+    list.push(rehypeTaskIndex);
+    if (dropTitle) list.push([rehypeDropTitle, { title: dropTitle }]);
+    return list;
+  }, [lazy.katex, lazy.highlight, dropTitle]);
   return (
     <div className={clsx("cairn-markdown prose prose-cairn max-w-none dark:prose-invert", compact ? "prose-sm" : "prose-sm sm:prose-base", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeSlug, [rehypeKatex, MATH_OPTIONS], [rehypeHighlight, HIGHLIGHT_OPTIONS], rehypeTaskIndex]}
+        rehypePlugins={rehypePlugins}
         skipHtml
         urlTransform={urlTransform}
         components={components}
@@ -297,7 +374,7 @@ function ProjectChip({ projectSlug, type, id, label }: { projectSlug: string; ty
 
 function EntityChip({ projectSlug, type, id, label }: { projectSlug: string; type: string; id: string; label?: string }) {
   const { data, isError } = useEntity(projectSlug, type, id);
-  const typeLabel = ENTITY_LABELS[type as EntityType] ?? type;
+  const typeName = typeLabel(type);
   const missing = isError || data?.found === false;
   // the resolver answers a hidden item with found=false, an empty id and the title "private item"
   // (a ref that does not exist keeps its key as the id)
@@ -318,13 +395,13 @@ function EntityChip({ projectSlug, type, id, label }: { projectSlug: string; typ
   }
   if (type === "doc") {
     return (
-      <Link to={data.url} className="font-medium text-accent hover:underline" title={`${typeLabel}: ${data.title}`}>
+      <Link to={data.url} className="font-medium text-accent hover:underline" title={`${typeName}: ${data.title}`}>
         {label ?? data.title}
       </Link>
     );
   }
   return (
-    <ChipShell to={data.url} title={`${typeLabel}: ${data.title}${data.status ? ` (${data.status})` : ""}`}>
+    <ChipShell to={data.url} title={`${typeName}: ${data.title}${data.status ? ` (${data.status})` : ""}`}>
       {label ?? data.title}
     </ChipShell>
   );

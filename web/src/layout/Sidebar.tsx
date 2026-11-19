@@ -1,9 +1,11 @@
 import clsx from "clsx";
-import { Globe, Lock, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Bot, ChevronDown, Download, Globe, Lock, PanelLeftClose, PanelLeftOpen, Settings, Users } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router";
+import { exportZipUrl } from "@/api/files";
 import type { ProjectV2 } from "@/api/sharing";
+import { Menu, type MenuItem } from "@/components/Menu";
 import { navItemActive, relPath, visibleFooter, visibleNav, type NavItem } from "./nav";
 
 type Tip = { label: string; top: number; left: number } | null;
@@ -12,7 +14,20 @@ type Tip = { label: string; top: number; left: number } | null;
  * The project navigation (SPEC-V2 U.3). `collapsed` shows only icons (an icon rail, with
  * tooltips); `onToggle` shows the collapse button (wide screens only; phones use a drawer).
  */
-export function Sidebar({ project, onNavigate, collapsed = false, onToggle }: { project: ProjectV2; onNavigate?: () => void; collapsed?: boolean; onToggle?: () => void }) {
+export function Sidebar({
+  project,
+  onNavigate,
+  collapsed = false,
+  onToggle,
+  controls,
+}: {
+  project: ProjectV2;
+  onNavigate?: () => void;
+  collapsed?: boolean;
+  onToggle?: () => void;
+  /** id of the element the collapse button changes (aria-controls) */
+  controls?: string;
+}) {
   const base = `/p/${project.slug}`;
   const rel = relPath(useLocation().pathname, base);
   const [tip, setTip] = useState<Tip>(null);
@@ -61,6 +76,7 @@ export function Sidebar({ project, onNavigate, collapsed = false, onToggle }: { 
       className={clsx("flex shrink-0 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-fg", collapsed ? "h-9 w-9" : "h-7 w-7")}
       aria-label={`${toggleLabel} ([)`}
       aria-expanded={!collapsed}
+      aria-controls={controls}
       title={collapsed ? undefined : `${toggleLabel} ([)`}
       {...tipProps(`${toggleLabel} ([)`)}
     >
@@ -76,14 +92,7 @@ export function Sidebar({ project, onNavigate, collapsed = false, onToggle }: { 
       ) : (
         <div className="mb-4 flex items-start gap-1 px-2">
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-semibold text-fg" title={project.name}>
-              {project.name}
-            </p>
-            <p className="mt-0.5 flex items-center gap-1 text-xs text-muted">
-              {project.visibility === "public" ? <Globe size={12} /> : <Lock size={12} />}
-              {project.visibility === "public" ? "Public" : "Private"}
-              {project.my_role && <span>· {project.my_role}</span>}
-            </p>
+            <ProjectHeader project={project} base={base} onNavigate={onNavigate} />
           </div>
           {toggle}
         </div>
@@ -95,7 +104,7 @@ export function Sidebar({ project, onNavigate, collapsed = false, onToggle }: { 
               (collapsed ? (
                 <hr className="mx-auto mb-2 w-6 border-line" aria-hidden />
               ) : (
-                <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-muted/80">{group.title}</p>
+                <p className="mb-1 px-2 text-xs font-semibold uppercase tracking-wider text-muted">{group.title}</p>
               ))}
             <ul className="space-y-0.5">{group.items.map(row)}</ul>
           </div>
@@ -137,5 +146,55 @@ export function Sidebar({ project, onNavigate, collapsed = false, onToggle }: { 
           document.body,
         )}
     </nav>
+  );
+}
+
+/** The project name at the top of the sidebar. For members it is a menu (PLAN B1): Settings,
+ * Members and sharing, Agents, Export. */
+function ProjectHeader({ project, base, onNavigate }: { project: ProjectV2; base: string; onNavigate?: () => void }) {
+  const info = (
+    <span className="block min-w-0 text-left">
+      <span className="flex items-center gap-1">
+        <span className="truncate text-sm font-semibold text-fg" title={project.name}>
+          {project.name}
+        </span>
+      </span>
+      <span className="mt-0.5 flex items-center gap-1 text-xs text-muted">
+        {project.visibility === "public" ? <Globe size={12} aria-hidden /> : <Lock size={12} aria-hidden />}
+        {project.visibility === "public" ? "Public" : "Private"}
+        {project.my_role && <span>· {project.my_role}</span>}
+      </span>
+    </span>
+  );
+  const member = !!project.my_role && project.my_role !== "guest";
+  if (!member) return info;
+  const items: MenuItem[] = [
+    { label: "Project settings", icon: <Settings size={15} />, to: `${base}/settings` },
+    { label: "Members and sharing", icon: <Users size={15} />, to: `${base}/settings/sharing` },
+    { label: "Agents", icon: <Bot size={15} />, to: `${base}/agents` },
+    { divider: true },
+    {
+      label: "Export the project (.zip)",
+      icon: <Download size={15} />,
+      onClick: () => {
+        window.location.href = exportZipUrl(project.slug);
+      },
+    },
+  ];
+  return (
+    <div onClick={(e) => (e.target as HTMLElement).closest("[role=menuitem]") && onNavigate?.()}>
+      <Menu
+        align="left"
+        label={`${project.name}: project menu`}
+        className="min-w-0"
+        items={items}
+        trigger={
+          <span className="flex min-w-0 items-start gap-1 rounded-md py-0.5 hover:bg-subtle">
+            {info}
+            <ChevronDown size={14} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+          </span>
+        }
+      />
+    </div>
   );
 }

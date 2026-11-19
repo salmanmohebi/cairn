@@ -7,16 +7,18 @@
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Bug, Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Bug, Clock, Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
-import { ENTITY_LABELS, useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
+import { useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
 import { useSearch } from "@/api/overview";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { navPages } from "@/layout/nav";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
+import { typeLabel } from "./EntityLink";
+import { useFocusTrap } from "./focusTrap";
 import { Spinner } from "./Spinner";
 
 /** A palette entry: go to `to`, or call `run` (then `to` is unused). */
@@ -25,7 +27,43 @@ type Action = { id: string; label: string; icon: LucideIcon; to: string; run?: (
 const itemClass =
   "flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm text-fg select-none data-[selected=true]:bg-subtle data-[disabled=true]:opacity-50";
 const groupClass =
-  "px-2 pb-1 [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-muted";
+  "px-2 pb-1 [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-meta [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-muted";
+
+/**
+ * Search results are ordered by type first (B4), then by the search score: the things people
+ * look for most come first.
+ */
+const TYPE_TIER: Record<string, number> = {
+  finding: 0, idea: 0, decision: 0, doc: 0, dataset: 0, thread: 0,
+  task: 1, run: 1, step: 1, issue: 1, meeting: 1, paper: 1, chapter: 1, submission: 1,
+  comment: 2, pointer: 2, note: 2, post: 2, annotation: 2, attachment: 2,
+};
+export function rankHits(hits: SearchHit[]): SearchHit[] {
+  return hits
+    .map((h, i) => ({ h, i, tier: TYPE_TIER[h.type] ?? 1 }))
+    .sort((a, b) => a.tier - b.tier || a.i - b.i)
+    .map((x) => x.h);
+}
+
+// ---------------------------------------------------------------- recent pages (empty query)
+type Recent = { to: string; label: string; type?: string; slug?: string };
+const RECENT_KEY = "cairn-palette-recent";
+function readRecent(): Recent[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((r) => r && typeof r.to === "string" && typeof r.label === "string").slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+function remember(r: Recent) {
+  try {
+    const next = [r, ...readRecent().filter((x) => x.to !== r.to)].slice(0, 12);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    /* storage may be blocked */
+  }
+}
 
 function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -73,7 +111,10 @@ function Palette({ onClose }: { onClose: () => void }) {
   }, [query]);
   const searching = debounced.trim().length >= 2;
   const search = useSearch(slug, { q: searching ? debounced : "", limit: 8, includePublic: !loggedIn });
-  const hits = searching ? (search.data?.items ?? []) : [];
+  const hits = useMemo(() => (searching ? rankHits(search.data?.items ?? []) : []), [searching, search.data]);
+  const dialog = useRef<HTMLDivElement>(null);
+  // Tab stays in the palette, Escape closes it from anywhere, focus goes back on close (A13)
+  useFocusTrap(dialog, true, { onEscape: onClose });
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -83,7 +124,8 @@ function Palette({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  const go = (to: string) => {
+  const go = (to: string, label?: string, type?: string) => {
+    if (label) remember({ to, label, type, slug });
     onClose();
     navigate(to);
   };
@@ -91,8 +133,10 @@ function Palette({ onClose }: { onClose: () => void }) {
     if (a.run) {
       onClose();
       a.run();
-    } else go(a.to);
+    } else go(a.to, a.label);
   };
+  // the last 3 places opened from the palette (in this project, or anywhere outside projects)
+  const recent = useMemo(() => (query.trim() ? [] : readRecent().filter((r) => (slug ? r.slug === slug : !r.slug)).slice(0, 3)), [query, slug]);
 
   const createActions: Action[] =
     slug && canWrite
@@ -162,7 +206,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const globals = matching(globalActions, query);
   const seeAll = searching ? `__search` : "";
   // same order as the groups below: matching pages, create actions, then search results
-  const order = [...pages.map((a) => a.id), ...creates.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
+  const order = [...recent.map((r) => `recent:${r.to}`), ...pages.map((a) => a.id), ...creates.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
   const [selected, setSelected] = useState("");
   const first = order[0] ?? "";
   // keep a valid item selected while results change (search results arrive later than typing)
@@ -172,7 +216,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const nothing = order.length === 0;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center p-0 sm:p-4 sm:pt-[12vh]" role="dialog" aria-modal="true" aria-label="Search and jump">
+    <div ref={dialog} className="fixed inset-0 z-[60] flex items-start justify-center p-0 sm:p-4 sm:pt-[12vh]" role="dialog" aria-modal="true" aria-label="Search and jump">
       <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
       <Command
         label="Command palette"
@@ -199,19 +243,30 @@ function Palette({ onClose }: { onClose: () => void }) {
             className="h-12 w-full bg-transparent text-base text-fg placeholder:text-muted sm:text-sm"
           />
           {search.isFetching && searching && <Spinner size={14} />}
-          <button type="button" onClick={onClose} className="rounded border border-line px-1.5 text-[10px] text-muted hover:text-fg">
+          <button type="button" onClick={onClose} className="rounded border border-line px-1.5 text-xs text-muted hover:text-fg" aria-label="Close (Esc)">
             Esc
           </button>
         </div>
         <Command.List className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
           {nothing && <div className="px-4 py-8 text-center text-sm text-muted">{search.isFetching ? "Searching…" : "No matches."}</div>}
 
+          {recent.length > 0 && (
+            <Command.Group heading="Recent" className={groupClass}>
+              {recent.map((r) => (
+                <Command.Item key={r.to} value={`recent:${r.to}`} onSelect={() => go(r.to, r.label, r.type)} className={itemClass}>
+                  <Clock size={15} className="shrink-0 text-muted" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                  {r.type && <span className="shrink-0 text-xs text-muted">{typeLabel(r.type)}</span>}
+                </Command.Item>
+              ))}
+            </Command.Group>
+          )}
           <ActionGroup heading="Go to" actions={pages} act={act} />
           <ActionGroup heading="Create" actions={creates} act={act} />
           {hits.length > 0 && (
             <Command.Group heading={slug ? "In this project" : "In your projects"} className={groupClass}>
               {hits.map((h) => (
-                <HitItem key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} showProject={!slug} onSelect={() => go(h.url)} />
+                <HitItem key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} showProject={!slug} onSelect={() => go(h.url, h.title, h.type)} />
               ))}
             </Command.Group>
           )}
@@ -230,7 +285,7 @@ function Palette({ onClose }: { onClose: () => void }) {
           <ActionGroup heading="Projects" actions={projectsShown} act={act} />
           <ActionGroup heading="Cairn" actions={globals} act={act} />
         </Command.List>
-        <div className="hidden items-center gap-3 border-t border-line px-4 py-2 text-[11px] text-muted sm:flex">
+        <div className="hidden items-center gap-3 border-t border-line px-4 py-2 text-meta text-muted sm:flex">
           <span>↑↓ to move</span>
           <span className="inline-flex items-center gap-1">
             <CornerDownLeft size={11} /> to open
@@ -279,7 +334,7 @@ function ActionItem({ action, onSelect }: { action: Action; onSelect: () => void
 function HitItem({ hit, showProject, onSelect }: { hit: SearchHit; showProject: boolean; onSelect: () => void }) {
   return (
     <Command.Item value={hitValue(hit)} onSelect={onSelect} className={clsx(itemClass, "items-start")}>
-      <span className="mt-0.5 w-16 shrink-0 truncate rounded bg-subtle px-1.5 py-0.5 text-center text-[10px] font-medium text-muted">{ENTITY_LABELS[hit.type] ?? hit.type}</span>
+      <span className="mt-0.5 w-16 shrink-0 truncate rounded bg-subtle px-1.5 py-0.5 text-center text-meta font-medium text-muted">{typeLabel(hit.type)}</span>
       <span className="min-w-0 flex-1">
         <span className="block truncate">{hit.title}</span>
         {hit.snippet && <span className="block truncate text-xs text-muted">{hit.snippet}</span>}

@@ -26,10 +26,12 @@ Rules (the engine relies on them):
   friendly sentence for a file that cannot be used (it goes to Vault health; the DB keeps the
   last good state). Soft problems: put [(front matter key, message)] in values["_problems"].
 
-What the engine adds for every entity file (do not write these yourself unless you need to):
-`created`, `created_by` (a handle), one key per link rel (`derived_from: ["[[file]]"]` ...),
-`reactions`, `attachments`, `id`, `cairn_type`. It reads them back too (from_file may still
-return created_at / created_by_user_id / created_by_agent_id to override).
+What the engine adds for every entity file (do not write these yourself; SPEC-V2 S.5):
+`created` (a date), `by` (a handle) and `via` (an agent), one list per link rel
+(`derived_from: ["[[file]]"]`, `related:` for the rel "relates" ...), `reactions_<kind>` lists,
+`attachments`, `id`. There is no type key: the folder decides the type. It reads them back too
+(also the older `created_by`, `reactions` and `cairn_type`; from_file may still return
+created_at / created_by_user_id / created_by_agent_id to override).
 
 Options (all optional):
 - "numbered": True     the model has a per-project `number`; a hand-made file without one gets
