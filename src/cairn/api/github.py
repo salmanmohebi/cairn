@@ -31,6 +31,7 @@ project members (a public Cairn project does not leak them).
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 
@@ -514,6 +515,12 @@ def _clean_label(value: str | None) -> str:
 # --------------------------------------------------------------------------- services (API + MCP)
 
 
+NOT_CHECKED = (
+    "Not checked: GitHub cannot show this repo without a token (it may be private). "
+    "Add a GitHub token in Account settings, then press Sync now."
+)
+
+
 def connect_repo(
     db: Session, slug: str, actor: Actor, data: RepoIn
 ) -> tuple[Project, Repo, gh.SyncResult]:
@@ -540,7 +547,17 @@ def connect_repo(
     with released_write_lock(db):
         fetched = gh.fetch_repo(snap, full=data.sync)
     project = require_project_role(db, slug, actor, "editor", section=SECTION)
-    if fetched.fatal is not None and fetched.fatal.kind in ("not_found", "auth", "forbidden"):
+    unchecked = (
+        fetched.fatal is not None
+        and fetched.fatal.kind in ("not_found", "auth", "forbidden")
+        and not data.sync
+        and not token
+    )
+    if unchecked:
+        # No token and no sync: GitHub cannot show the repo (it may be private). Keep the record,
+        # so the project lists its code repos now; a token and "Sync now" fill it in later.
+        fetched.etag = {}
+    elif fetched.fatal is not None and fetched.fatal.kind in ("not_found", "auth", "forbidden"):
         err = fetched.fatal
         if err.kind == "not_found":
             raise HTTPException(
@@ -583,6 +600,9 @@ def connect_repo(
         {"why": repo.why},
     )
     result = gh.apply_sync(db, repo, fetched)
+    if unchecked:
+        repo.last_error = NOT_CHECKED
+        result.error = NOT_CHECKED
     _index_repo(db, project, repo)
     return project, repo, result
 
@@ -647,6 +667,41 @@ def entity_text(row: Any) -> str:
         if isinstance(val, str) and val.strip() and val.strip() not in parts:
             parts.append(val.strip())
     return "\n\n".join(parts)
+
+
+_CODE_SPANS = re.compile(r"(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)")
+# "@name" as Cairn writes mentions (not inside a word or an e-mail address)
+_AT_MENTION = re.compile(r"(?<![\w@.+\-/])@(?=[\w])")
+
+
+def github_safe_text(db: Session, project: Project, text: str) -> str:
+    """Cairn text made safe for a GitHub issue draft: "@Lena" mentions lose the "@" (on GitHub
+    it would notify whoever owns that login), and [[wikilinks]] become plain text (their label,
+    else the item's title). Code is left as it is."""
+    from cairn.wikilinks import WIKILINK, WikiRef, normalize_type, resolve_wikilink
+
+    def wiki(m: re.Match[str]) -> str:
+        target, label = m.group(1).strip(), (m.group(2) or "").strip()
+        if label:
+            return label
+        etype, key = None, target
+        if ":" in target:
+            t, k = target.split(":", 1)
+            if normalize_type(t):
+                etype, key = normalize_type(t), k.strip()
+        hit = resolve_wikilink(db, project.id, WikiRef(raw=m.group(0), type=etype, key=key))
+        if hit is not None:
+            return entities.entity_title(hit[0], hit[1])
+        return key
+
+    parts = _CODE_SPANS.split(text or "")
+    out = []
+    for n, part in enumerate(parts):
+        if n % 2 == 1:
+            out.append(part)
+        else:
+            out.append(_AT_MENTION.sub("", WIKILINK.sub(wiki, part)))
+    return "".join(out)
 
 
 def entity_plain_title(etype: str, row: Any) -> str:
@@ -1211,7 +1266,8 @@ def draft(
     ) or ("", None)
     title = entity_plain_title(etype, row)
     url = back_link(db, project, etype, row)
-    return DraftOut(title=title, body=with_back_link(entity_text(row), title, url), back_link=url)
+    text = github_safe_text(db, project, entity_text(row))
+    return DraftOut(title=title, body=with_back_link(text, title, url), back_link=url)
 
 
 @router.post("/projects/{slug}/github/issues", response_model=CreatedIssueOut, status_code=201)

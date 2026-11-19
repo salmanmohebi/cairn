@@ -339,15 +339,45 @@ def install_request_context(app: Any) -> Any:
     return app
 
 
-def request_refs(slug: str) -> list[tuple[str, str]] | None:
+# Routes ("/api/projects/{slug}/<segment>...") whose query parameters `type/id`,
+# `target_type/target_id` or `owner_type/owner_id` name the item the route reads. Only these may
+# use query refs to let a guest in; any other route ignores such parameters, so a ref in the query
+# would open a whole list ("/docs?type=doc&id=<shared doc>").
+QUERY_TARGET_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "comments",
+        "attachments",
+        "reactions",
+        "follows",
+        "links",
+        "presence",
+        "annotations",
+        "pointers",
+        "files",
+        "github",
+        "story",
+    }
+)
+
+
+def request_refs(slug: str, *, granting: bool = False) -> list[tuple[str, str]] | None:
     """Entity refs named by the current request's URL (path and query), or None when the request
-    is not known (no RequestContextMiddleware, or not an HTTP request)."""
+    is not known (no RequestContextMiddleware, or not an HTTP request).
+
+    `granting=True`: only refs that the route really reads (the path of the project's API, and
+    query refs only for QUERY_TARGET_SEGMENTS), because these refs may let a guest in."""
     ctx = _request_ctx.get()
     if ctx is None:
         return None
     path, query = ctx
     prefix = f"/api/projects/{slug}/"
     refs: list[tuple[str, str]] = []
+    if granting:
+        if not path.startswith(prefix):
+            return refs
+        first = unquote(path[len(prefix) :].split("/", 1)[0])
+        if first not in QUERY_TARGET_SEGMENTS:
+            query = {}
     if path.startswith(prefix):
         segs = [unquote(s) for s in path[len(prefix) :].split("/") if s]
         if len(segs) >= 2 and segs[0] in COLLECTION_TYPES:
@@ -405,7 +435,7 @@ def _check_section(
     vis = Visibility(db, project, scope)
     if section is not None and vis.section(section):
         return
-    named = request_refs(project.slug)
+    named = request_refs(project.slug, granting=section != PROJECT_WIDE)
     if section == PROJECT_WIDE:
         for t, key in named or []:
             if t not in _REF_CHECK_TYPES:
@@ -416,12 +446,29 @@ def _check_section(
         return
     if section is not None and named:
         for t, key in named:
-            if section_for_entity(t) != section and t not in _PARENT_COLUMNS:
-                continue
             ref = _resolve_ref(db, project, t, key)
-            if ref is not None and vis.allows(*ref):
+            if ref is None:
+                continue
+            # a child row (comment, post, attachment, ...) counts only for the section of the
+            # item it belongs to: a visible comment on a doc never opens the ideas list
+            if _top_section(vis, ref) != section:
+                continue
+            if vis.allows(*ref):
                 return
     raise HTTPException(404, NOT_SHARED_MESSAGE)
+
+
+def _top_section(vis: Visibility, ref: tuple[str, str]) -> str:
+    """The section of an item; for a child row, the section of the item it belongs to."""
+    t, i = ref
+    for _ in range(5):
+        if t not in _PARENT_COLUMNS:
+            break
+        parent = vis._parent(t, i)
+        if parent is None:
+            return section_for_entity(t)
+        t, i = parent
+    return section_for_entity(t)
 
 
 # Entity types whose single-item URLs under PROJECT_WIDE checks must be visible to guests.

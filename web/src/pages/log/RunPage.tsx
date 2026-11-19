@@ -332,7 +332,7 @@ export default function RunPage() {
             <Downstream slug={slug} runId={run.id} />
           </Section>
           <p className="text-sm text-muted">
-            See everything as a graph on the <Link to={`/p/${slug}/graph?focus=run:${run.id}`} className="text-accent hover:underline">Graph page</Link>.
+            See all links on the <Link to={`/p/${slug}/graph?focus=run:${run.id}`} className="text-accent hover:underline">map</Link>.
           </p>
         </div>
       )}

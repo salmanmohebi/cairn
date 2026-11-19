@@ -1,11 +1,11 @@
 import clsx from "clsx";
-import { ArrowUpRight, Copy, FilePen, FileText, Link2, MoreHorizontal, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Copy, FilePen, FileText, History, Link2, MoreHorizontal, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import { conflictOf, useBacklinks, useDeleteDoc, useDoc, useDocVersion, useDocVersions, useSaveDoc, type Doc, type DocVersion } from "@/api/docs";
-import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, Tabs, TimeAgo, useTabParam } from "@/components";
+import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, TimeAgo, useTabParam } from "@/components";
 import { DocEditor } from "./DocEditor";
 import { DocShell } from "./DocLayout";
 import { NewDocModal } from "./DocsPage";
@@ -106,17 +106,18 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
       }
       side={<DocSide doc={doc} slug={slug} canWrite={canWrite} />}
     >
-      <Tabs
-        tabs={[
-          { id: "read", label: "Read" },
-          { id: "history", label: "History", count: doc.version },
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-
       {tab === "history" ? (
-        <DocHistory doc={doc} slug={slug} canWrite={canWrite} onRestored={() => setTab("read")} />
+        <>
+          {/* one way in (the History button in the document toolbar), one way back */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
+            <History size={16} className="text-muted" aria-hidden />
+            <h2 className="text-sm font-semibold text-fg">History · {doc.version === 1 ? "1 version" : `${doc.version} versions`}</h2>
+            <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} className="ml-auto" onClick={() => setTab("read")}>
+              Back to the document
+            </Button>
+          </div>
+          <DocHistory doc={doc} slug={slug} canWrite={canWrite} onRestored={() => setTab("read")} />
+        </>
       ) : (
         <DocumentView
           projectSlug={slug}

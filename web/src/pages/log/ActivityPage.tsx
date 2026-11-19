@@ -175,7 +175,7 @@ export default function ActivityPage() {
   return (
     <div>
       <PageHeader
-        title="Activity"
+        title="Live"
         description="What people and agents are doing in this project right now."
         badges={<LiveDot state={paused ? "off" : state} />}
         actions={
@@ -217,7 +217,7 @@ export default function ActivityPage() {
             )}
             {items.length > 0 && (
               <p className="mt-3 text-center text-xs text-muted">
-                Older activity is on the <Link to={`/p/${slug}/timeline`} className="text-accent hover:underline">Timeline</Link>.
+                Older activity is in the <Link to={`/p/${slug}/timeline`} className="text-accent hover:underline">log</Link>.
               </p>
             )}
           </div>

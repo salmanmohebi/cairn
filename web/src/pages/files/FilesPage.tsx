@@ -27,7 +27,7 @@ export default function FilesPage() {
   return (
     <div>
       <PageHeader
-        title="Files"
+        title="All files"
         description="Every item of this project is a plain Markdown file. You can also open the folder in Obsidian or any editor."
         actions={
           <a href={exportZipUrl(slug)} className={buttonClass("secondary", "md")} download>

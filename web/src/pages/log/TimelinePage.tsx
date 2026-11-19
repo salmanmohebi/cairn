@@ -6,7 +6,7 @@ import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
 import { ENTITY_LABELS, STAGES, useCanWrite, useMembers, useProjectSlug, type ActorRef, type EntityType, type Stage } from "@/api/core";
 import { fetchTimeline, useLifecycle, useTimeline, type Lifecycle, type TimelineDay, type TimelineItem } from "@/api/log";
-import { ActorBadge, Avatar, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, Tabs, actorName, formatDate } from "@/components";
+import { ActorBadge, Avatar, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, actorName, formatDate } from "@/components";
 import { FilterSelect, LogStepModal, formatDuration } from "./shared";
 
 // ---------------------------------------------------------------- filters
@@ -371,8 +371,12 @@ export default function TimelinePage() {
   return (
     <div>
       <PageHeader
-        title="Timeline"
-        description="Everything that happened in this project, day by day: steps, runs, results, data, ideas and talk, by people and agents."
+        title={view === "lifecycle" ? "Stages" : "Log"}
+        description={
+          view === "lifecycle"
+            ? "How much happened in each stage of the project, week by week. Click a cell to see that part of the log."
+            : "Everything that happened in this project, day by day: steps, runs, results, data, ideas and talk, by people and agents."
+        }
         actions={
           <>
             <Button
@@ -392,16 +396,6 @@ export default function TimelinePage() {
           </>
         }
       />
-      <Tabs
-        className="mb-4"
-        tabs={[
-          { id: "timeline", label: "By day", icon: <Clock size={14} /> },
-          { id: "lifecycle", label: "Stages", icon: <Footprints size={14} /> },
-        ]}
-        value={view}
-        onChange={(v) => set({ view: v === "timeline" ? "" : v })}
-      />
-
       {view === "lifecycle" ? (
         <Swimlanes slug={slug} onPick={(s, from, to) => set({ view: "", stage: s, since: from ?? "", until: to ?? "" })} />
       ) : (

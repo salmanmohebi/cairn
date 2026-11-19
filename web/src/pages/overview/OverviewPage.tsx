@@ -284,7 +284,7 @@ function StageCard({ stages, base }: { stages: StageProgress[]; base: string }) 
           <ul className="space-y-2.5">
             {stages.map((s) => (
               <li key={s.stage} className="grid grid-cols-[4.5rem_1fr_auto] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[5rem_1fr_2.5rem_8rem]">
-                <Link to={`${base}/timeline?stage=${s.stage}`} className="justify-self-start" title={`See ${s.stage} on the timeline`}>
+                <Link to={`${base}/timeline?stage=${s.stage}`} className="justify-self-start" title={`See ${s.stage} in the log`}>
                   <StageBadge stage={s.stage} />
                 </Link>
                 <div className="min-w-0">

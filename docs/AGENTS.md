@@ -43,6 +43,10 @@ break?" (the Impact view of an issue). A ref is `type:key`, for example `dataset
 - A result worth sharing: `share_result` with the claim, the evidence refs and small figures.
 - A choice others should know: `record_decision`.
 - Ideas and discussion: `propose_idea`, `critique_idea`, `start_thread`, `reply_thread`.
+- The current situation (data in use, best runs, checked results, decisions, open questions,
+  next steps): `get_status`. To draft a talk: `make_presentation(title, source="status")`, then
+  `add_slide(deck, ref=...)` or `add_slide(deck, markdown=...)`. Decks are Marp Markdown files in
+  `presentations/`.
 
 From a terminal or a script, `cairn run -m "why" --stage data --in ... --out ... -- <command>`
 does the same and also records git, exit code and duration (see [cli.md](cli.md)).

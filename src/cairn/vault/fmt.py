@@ -282,9 +282,45 @@ def dump_yaml(data: dict[str, Any]) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+# Front matter is small. YAML anchors and aliases can make a tiny file stand for a huge tree
+# ("billion laughs": `&a [x, x, ...]`, `&b [*a, *a, ...]`, ...). PyYAML shares the aliased
+# objects, so parsing is cheap, but walking or copying the value (serializers, search, the DB)
+# is not. So the expanded tree is counted with early exit, before anything uses it.
+MAX_FM_NODES = 20_000
+MAX_FM_DEPTH = 50
+
+
+def check_tree(data: Any, max_nodes: int = MAX_FM_NODES, max_depth: int = MAX_FM_DEPTH) -> None:
+    """Raise VaultParseError if `data` (after alias expansion) is too large or too deep."""
+    count = 0
+    stack: list[tuple[Any, int]] = [(data, 0)]
+    while stack:
+        value, depth = stack.pop()
+        count += 1
+        if count > max_nodes:
+            raise VaultParseError(
+                "The front matter is too large once its YAML anchors and aliases are expanded "
+                f"(more than {max_nodes} values)."
+            )
+        if depth > max_depth:
+            raise VaultParseError(
+                f"The front matter is nested too deeply (more than {max_depth} levels), "
+                "or a YAML alias points to itself."
+            )
+        if isinstance(value, dict):
+            for k, v in value.items():
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
+        elif isinstance(value, list | tuple | set):
+            stack.extend((v, depth + 1) for v in value)
+
+
 def load_yaml(text: str, *, line_offset: int = 0) -> Any:
     try:
-        return yaml.load(text, Loader=_Loader)  # noqa: S506 - safe loader
+        data = yaml.load(text, Loader=_Loader)  # noqa: S506 - safe loader
+        if "*" in text:  # aliases only exist with '*'; skip the walk for normal files
+            check_tree(data)
+        return data
     except yaml.MarkedYAMLError as exc:
         mark = exc.problem_mark or exc.context_mark
         line = (mark.line + 1 + line_offset) if mark is not None else None
@@ -442,6 +478,10 @@ def merge_front_matter(old_fm_text: str, new_fm: dict[str, Any], managed: set[st
     wrote that Cairn does not manage. Keys in `managed` that are not in `new_fm` are removed;
     other unknown keys stay. Returns the new YAML text (ends with a newline)."""
     y = _ruamel()
+    try:
+        load_yaml(old_fm_text)  # refuses alias bombs before ruamel walks the tree
+    except VaultParseError:
+        return dump_yaml(new_fm)
     old = y.load(old_fm_text) if old_fm_text.strip() else None
     if old is None or not hasattr(old, "items"):
         return dump_yaml(new_fm)

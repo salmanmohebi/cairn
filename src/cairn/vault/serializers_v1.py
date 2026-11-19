@@ -1439,6 +1439,32 @@ def parse_posts(body: str) -> list[tuple[str | None, str]]:
     return out
 
 
+# A reply heading as Cairn writes it ("### lena · 2026-11-18 10:32"). One that a person typed
+# without the hidden `<!-- post:ID -->` line after it is a new reply (not part of the post above).
+_REPLY_HEAD = re.compile(
+    r"^### +(?P<who>[^\n·]+?) +· +(?P<when>\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?)[ \t]*$",
+    re.M,
+)
+
+
+def split_new_replies(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """[(text, meta)]: the text of a post, then one entry per reply heading a person added by
+    hand (meta = {"by", "created"}). Text inside code blocks is left alone."""
+    heads = [m for m in _REPLY_HEAD.finditer(text) if not _in_code(text, m.start())]
+    if not heads:
+        return [(text, {})]
+    out: list[tuple[str, dict[str, Any]]] = [(text[: heads[0].start()].rstrip("\n"), {})]
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        reply = text[m.end() : end].strip("\n")
+        out.append((reply, {"by": m.group("who").strip(), "created": m.group("when")}))
+    return out
+
+
+def _in_code(text: str, pos: int) -> bool:
+    return text[:pos].count("```") % 2 == 1 or text[:pos].count("~~~") % 2 == 1
+
+
 def _thread_write(db: Session, obj: Thread, fm: dict[str, Any], body: str) -> str:
     posts = _posts_of(db, obj.id)
     if obj.target_type and obj.target_id:
@@ -1490,10 +1516,21 @@ def _thread_read(db: Session, project: Any, fm: dict[str, Any], body: str, value
     meta = [e for e in (fm.get("posts") or []) if isinstance(e, dict)]
     by_id = {str(e.get("id")): e for e in meta if e.get("id")}
     texts = parse_posts(body)
+    if any(t[0] for t in texts):
+        # replies typed by hand (a "### who · date" heading without a marker) are new posts
+        split: list[tuple[str | None, str, dict[str, Any]]] = []
+        for pid, text in texts:
+            parts = split_new_replies(text)
+            split.append((pid, parts[0][0], {}))
+            split += [(None, t, extra) for t, extra in parts[1:]]
+    else:
+        split = [(pid, text, {}) for pid, text in texts]
     rows = []
-    for i, (pid, text) in enumerate(texts):
-        m = by_id.get(pid or "") or (
-            {} if pid else (meta[i] if i < len(meta) and not any(t[0] for t in texts) else {})
+    for i, (pid, text, extra) in enumerate(split):
+        m = (
+            extra
+            or by_id.get(pid or "")
+            or ({} if pid else (meta[i] if i < len(meta) and not any(t[0] for t in texts) else {}))
         )
         v: dict[str, Any] = {
             "body": m["body"] if isinstance(m.get("body"), str) else text,
@@ -1795,6 +1832,51 @@ def render_comment_body(db: Session, rows: list[Comment]) -> str:
 
 
 _HEADER = re.compile(r"\*\*[^\n]*?\*\*[^\n]*?: ")
+# A comment line as Cairn writes it: "**lena** · 2026-11-18 10:32 (reply): text". One that a person
+# typed without the hidden `<!-- comment:ID -->` line before it is a new comment.
+_NEW_COMMENT = re.compile(
+    r"^\*\*(?P<who>[^*\n]+)\*\* +· +(?P<when>\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?)"
+    r"(?P<flags>(?: \((?:reply|resolved)\))*): (?P<text>.*)$",
+    re.M,
+)
+
+
+def _new_comment_starts(seg: str, offset: int) -> list[re.Match[str]]:
+    return [
+        m
+        for m in _NEW_COMMENT.finditer(seg)
+        if m.start() >= offset and not _in_code(seg, m.start())
+    ]
+
+
+def parse_new_comments(body: str) -> list[dict[str, Any]]:
+    """Comments a person typed by hand (no marker): [{by, created, body, reply, after}] where
+    `after` is the id of the comment above (a reply belongs to its thread)."""
+    marks = find_markers(body, "comment")
+    out: list[dict[str, Any]] = []
+    segments = [(None, 0, marks[0][1] if marks else len(body))]
+    for i, (cid, _start, end) in enumerate(marks):
+        stop = marks[i + 1][1] if i + 1 < len(marks) else len(body)
+        segments.append((cid, end, stop))
+    for cid, start, stop in segments:
+        seg = body[start:stop]
+        # the first header after a marker belongs to that marked comment
+        first = _HEADER.search(seg) if cid else None
+        offset = first.end() if first else 0
+        news = _new_comment_starts(seg, offset)
+        for j, m in enumerate(news):
+            end = news[j + 1].start() if j + 1 < len(news) else len(seg)
+            text = (m.group("text") + seg[m.end() : end]).strip("\n")
+            out.append(
+                {
+                    "by": m.group("who").strip(),
+                    "created": m.group("when"),
+                    "body": text,
+                    "reply": "(reply)" in (m.group("flags") or ""),
+                    "after": cid,
+                }
+            )
+    return out
 
 
 def parse_comment_body(body: str) -> dict[str, str]:
@@ -1804,6 +1886,10 @@ def parse_comment_body(body: str) -> dict[str, str]:
     for i, (cid, _start, end) in enumerate(marks):
         stop = marks[i + 1][1] if i + 1 < len(marks) else len(body)
         seg = body[end:stop]
+        first = _HEADER.search(seg)
+        news = _new_comment_starts(seg, first.end() if first else 0)
+        if news:  # a comment typed by hand below this one is not part of it
+            seg = seg[: news[0].start()].rstrip("\n")
         if i + 1 < len(marks):
             seg = seg[:-2] if seg.endswith("\n\n") else seg.rstrip("\n")
         seg = seg[1:] if seg.startswith("\n") else seg
@@ -1902,6 +1988,32 @@ def comments_from_file(
         if "by" not in e:
             v["created_by_user_id"] = None
             v["created_by_agent_id"] = None
+        out.append(v)
+    # comments typed by hand without a marker: new comments (a "(reply)" joins the thread above)
+    info = {
+        str(e["id"]): (str(e["parent"]) if e.get("parent") else None, e.get("on"))
+        for e in fm.get("comments") or []
+        if isinstance(e, dict) and e.get("id")
+    }
+    for n in parse_new_comments(body):
+        if not n["body"].strip():
+            continue
+        above = n["after"]
+        parent, on = info.get(above or "", (None, None))
+        target = owner
+        if on:
+            t, _, i = str(on).partition(":")
+            target = (t, i)
+        v = {
+            "target_type": target[0],
+            "target_id": target[1],
+            "parent_id": (parent or above) if n["reply"] and above else None,
+            "anchor": None,
+            "body": n["body"],
+            "resolved": False,
+            "_hand_made": True,
+        }
+        _entry_common(db, project, {"by": n["by"], "created": n["created"]}, v)
         out.append(v)
     return out
 

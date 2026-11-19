@@ -89,6 +89,14 @@ class ShareField(BaseModel):
     value: str
 
 
+class ShareAttachmentOut(BaseModel):
+    id: str
+    filename: str
+    content_type: str
+    caption: str = ""
+    url: str
+
+
 class ShareItemOut(BaseModel):
     type: str
     id: str
@@ -98,6 +106,8 @@ class ShareItemOut(BaseModel):
     comments_allowed: bool
     comment_count: int
     updated_at: datetime | None
+    # the item's own figures and files (a result's figure is its main content)
+    attachments: list[ShareAttachmentOut] = []
 
 
 class UnlockIn(BaseModel):
@@ -659,7 +669,63 @@ def _visible_row(acc: ShareAccess, entity_type: str, key: str) -> tuple[str, Any
         raise HTTPException(404, "This item is not part of the link")
     if t not in SECTION_TYPES.get(_section_of(t), ()) and t != "project":
         raise HTTPException(404, "This item is not part of the link")
+    if t == "file" and not shared_file_ok(acc.vis, row.path):
+        raise HTTPException(404, "This item is not part of the link")
     return t, row
+
+
+def shared_file_ok(vis: Visibility, path: str) -> bool:
+    """A share of the Files section shows free Markdown files only (notes people added). Item
+    files, comment files and other machine files of the folder are shown only when that exact
+    file was shared (P9 least exposure)."""
+    from cairn.vault import reader
+
+    if ("file", path) in vis.ref_ids:
+        return not any(x.startswith(".") for x in path.split("/"))
+    return reader.kind_of(path)[0] == "free"
+
+
+def _attachments_of(acc: ShareAccess, t: str, row: Any) -> list[ShareAttachmentOut]:
+    if t in ("file", "project"):
+        return []
+    rows = acc.db.scalars(
+        select(Attachment)
+        .where(
+            Attachment.project_id == acc.project.id,
+            Attachment.target_type == t,
+            Attachment.target_id == row.id,
+        )
+        .order_by(Attachment.created_at, Attachment.id)
+    )
+    out = []
+    for a in rows:
+        if not acc.allows("attachment", a.id):
+            continue
+        url = f"/api/share/{acc.token}/attachments/{a.id}"
+        if acc.key:
+            url += f"?k={acc.key}"
+        out.append(
+            ShareAttachmentOut(
+                id=a.id,
+                filename=a.filename,
+                content_type=a.content_type,
+                caption=a.caption or "",
+                url=url,
+            )
+        )
+    return out
+
+
+def _with_figures(md: str, atts: list[ShareAttachmentOut]) -> str:
+    """Show the item's images after its text (unless the text embeds them already), so the
+    shared view shows a result's figure like the result page does."""
+    figs = [
+        a for a in atts if a.content_type.startswith("image/") and f"/attachments/{a.id}" not in md
+    ]
+    if not figs:
+        return md
+    lines = [f"![{_md_escape(a.caption or a.filename)}]({a.url})" for a in figs]
+    return _join(md, "\n\n".join(lines))
 
 
 def _section_of(t: str) -> str:
@@ -675,6 +741,8 @@ def get_item(entity_type: str, key: str, acc: ShareAccess = Depends(share_access
     token = acc.token
     md, fields = render_item(acc.db, acc.project, t, row)
     md = rewrite_markdown(md, acc, token)
+    atts = _attachments_of(acc, t, row)
+    md = _with_figures(md, atts)
     if t == "chapter":
         md = _join(md, _chapter_items(acc, token, row.id))
     count = 0
@@ -690,6 +758,7 @@ def get_item(entity_type: str, key: str, acc: ShareAccess = Depends(share_access
         comments_allowed=acc.share.allow_comments,
         comment_count=count,
         updated_at=getattr(row, "updated_at", None),
+        attachments=atts,
     )
 
 
@@ -808,3 +877,103 @@ def get_attachment(att_id: str, acc: ShareAccess = Depends(share_access)) -> Fil
     if not path.is_file():
         raise HTTPException(404, "The file is missing")
     return FileResponse(path, media_type=a.content_type, headers=att_service.download_headers(a))
+
+
+# --------------------------------------------------------------------------- story (module M)
+# A share of the Story section shows the story path with zoom, like the Story page: the path of
+# stages (counts and abstracts only), the chapters of a stage, and the items of a chapter. Items
+# that are not shared show as a count ("3 private items"), never by title (P9).
+
+
+class ShareStoryGroupOut(BaseModel):
+    group: Any
+    items: list[Any]
+    hidden: int = 0
+
+
+def _story_access(acc: ShareAccess) -> None:
+    if not acc.vis.section("story"):
+        raise HTTPException(404, "The story is not part of this link")
+
+
+def _share_item(acc: ShareAccess, item: Any) -> Any | None:
+    if not acc.allows(item.type, item.id):
+        return None
+    return item.model_copy(update={"url": item_path(acc.token, item.type, item.id)})
+
+
+def _share_group(acc: ShareAccess, g: Any) -> Any:
+    keys = [x for x in (_share_item(acc, i) for i in g.key_items) if x is not None]
+    return g.model_copy(
+        update={
+            "key_items": keys,
+            "summary": rewrite_markdown(g.summary or "", acc, acc.token),
+            "abstract": _plain_abstract(acc, g.abstract or ""),
+        }
+    )
+
+
+def _plain_abstract(acc: ShareAccess, text: str) -> str:
+    """An abstract is one plain line: wikilinks become their label, or "private item"."""
+
+    def wiki(m: re.Match[str]) -> str:
+        label = (m.group(2) or "").strip()
+        target = m.group(1).strip()
+        etype, key = None, target
+        if ":" in target:
+            t, k = target.split(":", 1)
+            if normalize_type(t):
+                etype, key = normalize_type(t), k.strip()
+        hit = resolve_wikilink(acc.db, acc.project.id, WikiRef(raw=m.group(0), type=etype, key=key))
+        if hit is None:
+            return label or key
+        t, row = hit
+        if not acc.allows(t, _ref_key(t, row)) and not acc.allows(t, row.id):
+            return "private item"
+        return label or entities.entity_title(t, row)
+
+    return WIKILINK.sub(wiki, text)
+
+
+@router.get("/story")
+def share_story(acc: ShareAccess = Depends(share_access)) -> Any:
+    """Level 1 of a shared story: the path of stages (counts and abstracts, no item titles)."""
+    from cairn.api.story import build_story
+
+    _story_access(acc)
+    out = build_story(acc.db, acc.project)
+    stages = [
+        s.model_copy(update={"abstract": _plain_abstract(acc, s.abstract)}) for s in out.stages
+    ]
+    return out.model_copy(update={"stages": stages})
+
+
+@router.get("/story/stages/{stage}")
+def share_story_stage(stage: str, acc: ShareAccess = Depends(share_access)) -> Any:
+    """Level 2: the chapters (and automatic groups) of one stage."""
+    from cairn.api.story import stage_view
+
+    _story_access(acc)
+    out = stage_view(acc.db, acc.project, stage)
+    return out.model_copy(
+        update={
+            "stage": out.stage.model_copy(
+                update={"abstract": _plain_abstract(acc, out.stage.abstract)}
+            ),
+            "chapters": [_share_group(acc, g) for g in out.chapters],
+            "unsorted": [_share_group(acc, g) for g in out.unsorted],
+        }
+    )
+
+
+@router.get("/story/groups/{key}", response_model=ShareStoryGroupOut)
+def share_story_group(key: str, acc: ShareAccess = Depends(share_access)) -> ShareStoryGroupOut:
+    """Level 3: the items of a chapter or group in time order; private ones only as a count."""
+    from cairn.api.story import group_view
+
+    _story_access(acc)
+    out = group_view(acc.db, acc.project, key)
+    items = [x for x in (_share_item(acc, i) for i in out.items) if x is not None]
+    return ShareStoryGroupOut(
+        group=_share_group(acc, out.group), items=items, hidden=len(out.items) - len(items)
+    )

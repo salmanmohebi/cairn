@@ -80,13 +80,23 @@ def vault_status(
         git=git,
         last_commit=gitops.last_commit(pdir) if pdir.is_dir() else None,
         remote=project.vault_remote if role in ("owner", "editor") else None,
-        problems=reader.problems_of(db, project) if role is not None else [],
+        problems=reader.problems_of(db, project) if role not in (None, "guest") else [],
         events=chain,
         can_manage=role == "owner",
     )
 
 
 _REMOTE = re.compile(r"^(https://[^\s]+|ssh://[^\s]+|git@[\w.-]+:[^\s]+|file://[^\s]+|/[^\s]+)$")
+
+
+def remote_allowed(remote: str) -> bool:
+    """https remotes always; ssh, file:// and local paths only when the operator allows them
+    (CAIRN_VAULT_LOCAL_REMOTES): git would use the server's ssh keys or write on its disk."""
+    from cairn.config import get_settings
+
+    if remote.startswith("https://"):
+        return True
+    return bool(get_settings().vault_local_remotes)
 
 
 class RemoteIn(BaseModel):
@@ -107,6 +117,13 @@ def set_remote(
             )
         if not _REMOTE.match(remote):
             raise HTTPException(400, "Use a git URL such as https://github.com/me/my-project.git.")
+        if not remote_allowed(remote):
+            raise HTTPException(
+                400,
+                "Use an https URL such as https://github.com/me/my-project.git. ssh and local "
+                "remotes would use the server's own keys; the server admin can allow them with "
+                "CAIRN_VAULT_LOCAL_REMOTES.",
+            )
     project.vault_remote = remote
     record_event(
         db,
@@ -141,8 +158,10 @@ def push(
     if not gitops.enabled():
         raise HTTPException(409, "git is not available on this server.")
     remote = project.vault_remote
+    if not remote_allowed(remote):
+        raise HTTPException(400, "This remote is not allowed on this server. Use an https URL.")
     token = None
-    if remote.startswith("https://"):
+    if gitops.token_host_ok(remote):
         try:
             from cairn.github import token_for_user
 
@@ -213,7 +232,7 @@ def export_zip(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> StreamingResponse:
     project = require_project_role(db, slug, actor, "viewer", section="files")
-    if project_role(db, project, actor) is None:
+    if project_role(db, project, actor) in (None, "guest"):
         raise HTTPException(403, "Only project members can download the folder.")
     pdir = engine.project_dir(project.slug)
     if not pdir.is_dir():

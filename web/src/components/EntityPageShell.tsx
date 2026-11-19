@@ -7,9 +7,12 @@ import { FollowButton } from "./FollowButton";
 import { LinksPanel } from "./LinksPanel";
 import { PageHeader, type Crumb } from "./PageHeader";
 import { Reactions } from "./Reactions";
+import { COLLAPSE_KEYS } from "./collapse";
+import { SideColumnLayout } from "./SideColumn";
 import { ChapterChip } from "./slots/ChapterChip";
 import { GitHubChips } from "./slots/GitHubChips";
 import { GitHubIssueButton } from "./slots/GitHubIssueButton";
+import { PresentationButton } from "./slots/PresentationButton";
 import { ShareButton } from "./slots/ShareButton";
 
 export type EntityPageShellProps = {
@@ -41,7 +44,7 @@ export type EntityPageShellProps = {
 /**
  * Standard layout for every entity page:
  *   header (breadcrumbs, title, badges, actions; v2 slots: Share (L), Create GitHub issue (K))
- *   main column | side column: your `side`, v2 slots ("Open file" (S), story chapter (M),
+ *   main column | side column (collapsible, SPEC-V2 U.1): your `side`, v2 slots ("Open file" (S), story chapter (M),
  *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
  *   comments below the main column.
  */
@@ -76,30 +79,38 @@ export function EntityPageShell({
             {showFollow && <FollowButton {...target} />}
             <ShareButton {...target} />
             <GitHubIssueButton {...target} />
+            <PresentationButton {...target} />
             {actions}
           </>
         }
       />
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="min-w-0 space-y-6">
-          {children}
-          {showReactions && <Reactions {...target} />}
-          {showComments && (
-            <div className="border-t border-line pt-6">
-              <CommentsPanel {...target} />
-            </div>
-          )}
-        </div>
-        <aside className="min-w-0 space-y-6 lg:border-l lg:border-line lg:pl-6">
-          {side}
-          <OpenFileLink {...target} />
-          <ChapterChip {...target} />
-          <GitHubChips {...target} />
-          {showAttachments && <AttachmentUploader {...target} />}
-          {showLinks && <LinksPanel {...target} />}
-          {showDiscussions && <DiscussionsAbout {...target} />}
-        </aside>
-      </div>
+      <SideColumnLayout
+        storageKey={COLLAPSE_KEYS.entitySide}
+        label="details"
+        sideClassName="lg:border-l lg:border-line lg:pl-6"
+        main={
+          <>
+            {children}
+            {showReactions && <Reactions {...target} />}
+            {showComments && (
+              <div className="border-t border-line pt-6">
+                <CommentsPanel {...target} />
+              </div>
+            )}
+          </>
+        }
+        side={
+          <>
+            {side}
+            <OpenFileLink {...target} />
+            <ChapterChip {...target} />
+            <GitHubChips {...target} />
+            {showAttachments && <AttachmentUploader {...target} />}
+            {showLinks && <LinksPanel {...target} />}
+            {showDiscussions && <DiscussionsAbout {...target} />}
+          </>
+        }
+      />
     </div>
   );
 }

@@ -3,9 +3,9 @@
  * and the "make a share link" form used by the Share button and the Members & sharing page.
  */
 import clsx from "clsx";
-import { Check, Copy, KeyRound, Link2, MessageSquare } from "lucide-react";
+import { Check, Copy, KeyRound, Link2, MessageSquare, X } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
-import type { Role } from "@/api/core";
+import { ENTITY_LABELS, useEntity, type EntityType, type Role } from "@/api/core";
 import {
   COMMENT_SCOPE,
   ROLE_INFO,
@@ -24,6 +24,7 @@ import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { Select } from "@/components/Select";
+import { RefPicker, type PickedRef } from "@/pages/home/RefPicker";
 
 /** A read-only field with a link and a Copy button. */
 export function CopyField({ value, label, hint }: { value: string; label?: ReactNode; hint?: ReactNode }) {
@@ -54,25 +55,94 @@ export function CopyField({ value, label, hint }: { value: string; label?: React
   );
 }
 
-/** Choose the parts of a project a guest may see (+ "can comment"). */
-export function ScopePicker({ value, onChange }: { value: string[]; onChange: (scopes: string[]) => void }) {
+/** Entity types that can be shared one by one or given to a guest (SPEC-V2 L). */
+export const SHAREABLE_TYPES = ["doc", "meeting", "finding", "idea", "board", "decision", "issue", "run", "dataset", "step", "task", "thread", "paper", "chapter", "submission", "repo", "file"];
+
+/** "type:id" refs as one line of chips, with titles (resolved when not known yet) and a remove button. */
+export function RefChips({ slug, refs, titles, onRemove }: { slug: string; refs: string[]; titles?: Record<string, string>; onRemove?: (ref: string) => void }) {
+  if (refs.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label="Chosen items">
+      {refs.map((ref) => {
+        const i = ref.indexOf(":");
+        const type = ref.slice(0, i);
+        const id = ref.slice(i + 1);
+        return (
+          <li key={ref} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-subtle py-0.5 pr-1 pl-2 text-xs">
+            <span className="text-muted">{ENTITY_LABELS[type as EntityType] ?? type}:</span>
+            <RefTitle slug={slug} type={type} id={id} known={titles?.[ref]} />
+            {onRemove && (
+              <button type="button" onClick={() => onRemove(ref)} className="rounded-full p-0.5 text-muted hover:bg-surface hover:text-fg" aria-label={`Remove ${titles?.[ref] ?? ref}`}>
+                <X size={12} />
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function RefTitle({ slug, type, id, known }: { slug: string; type: string; id: string; known?: string }) {
+  const { data } = useEntity(known ? "" : slug, type, id);
+  return <span className="truncate font-medium text-fg">{known || (data?.found !== false && data?.title) || id}</span>;
+}
+
+/**
+ * Pick single items ("type:id" refs) by searching the project: used for hand-picked share links
+ * (a collection) and for the single items a guest may see.
+ */
+export function ItemsPicker({ slug, value, onChange, label, hint }: { slug: string; value: string[]; onChange: (refs: string[]) => void; label: string; hint?: ReactNode }) {
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  const picked: PickedRef[] = value.map((r) => ({ type: r.slice(0, r.indexOf(":")), id: r.slice(r.indexOf(":") + 1), title: titles[r] ?? "" }));
+  return (
+    <div className="space-y-2">
+      <RefPicker
+        slug={slug}
+        value={picked}
+        showChips={false}
+        types={SHAREABLE_TYPES}
+        label={label}
+        placeholder="Search docs, results, runs, ideas…"
+        onChange={(next) => {
+          setTitles((t) => ({ ...t, ...Object.fromEntries(next.map((p) => [`${p.type}:${p.id}`, p.title])) }));
+          onChange(next.map((p) => `${p.type}:${p.id}`));
+        }}
+      />
+      {hint && <p className="text-xs text-muted">{hint}</p>}
+      <RefChips slug={slug} refs={value} titles={titles} onRemove={(ref) => onChange(value.filter((r) => r !== ref))} />
+    </div>
+  );
+}
+
+/** Choose what a guest may see: parts of the project and/or single items (+ "can comment"). */
+export function ScopePicker({ slug, value, onChange }: { slug: string; value: string[]; onChange: (scopes: string[]) => void }) {
   const has = (s: string) => value.includes(s);
   const toggle = (s: string) => onChange(has(s) ? value.filter((x) => x !== s) : [...value, s]);
   const refs = value.filter((s) => s.includes(":"));
+  const sections = value.filter((s) => !s.includes(":"));
   return (
-    <fieldset>
-      <legend className="mb-1 text-sm font-medium text-fg">What can the guest see?</legend>
-      <p className="mb-2 text-xs text-muted">Guests see only these parts. Everything else stays hidden, also in search and the activity feed.</p>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-3">
-        {SECTIONS.map((s) => (
-          <label key={s} className="flex items-center gap-2 text-sm text-fg">
-            <input type="checkbox" className="accent-accent" checked={has(s)} onChange={() => toggle(s)} />
-            {SECTION_LABELS[s]}
-          </label>
-        ))}
+    <fieldset className="space-y-3">
+      <div>
+        <legend className="mb-1 text-sm font-medium text-fg">What can the guest see?</legend>
+        <p className="mb-2 text-xs text-muted">Guests see only these parts and items. Everything else stays hidden, also in search and the activity feed.</p>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-3">
+          {SECTIONS.map((s) => (
+            <label key={s} className="flex items-center gap-2 text-sm text-fg">
+              <input type="checkbox" className="accent-accent" checked={has(s)} onChange={() => toggle(s)} />
+              {SECTION_LABELS[s]}
+            </label>
+          ))}
+        </div>
       </div>
-      {refs.length > 0 && <p className="mt-2 text-xs text-muted">Also {refs.length} single item{refs.length === 1 ? "" : "s"}.</p>}
-      <label className="mt-3 flex items-center gap-2 text-sm text-fg">
+      <ItemsPicker
+        slug={slug}
+        value={refs}
+        onChange={(next) => onChange([...sections, ...next])}
+        label="Single items"
+        hint="Add single items (a doc, a result, a run…) when the guest should not see the whole part."
+      />
+      <label className="flex items-center gap-2 text-sm text-fg">
         <input type="checkbox" className="accent-accent" checked={has(COMMENT_SCOPE)} onChange={() => toggle(COMMENT_SCOPE)} />
         <MessageSquare size={14} className="text-muted" /> Can comment on what they see
       </label>

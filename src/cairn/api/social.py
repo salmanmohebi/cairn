@@ -44,6 +44,7 @@ from cairn.permissions import (
     require_comment_access,
     require_project_role,
     section_for_entity,
+    visibility_for,
     visible_to,
 )
 from cairn.schemas.core import (
@@ -404,6 +405,15 @@ def list_attachments(
         stmt = stmt.where(
             Attachment.filename.ilike(f"%{page.q}%") | Attachment.caption.ilike(f"%{page.q}%")
         )
+    vis = visibility_for(db, project, actor)
+    if not vis.full:  # a guest: only attachments of items they can see
+        allowed = [
+            a
+            for a in db.scalars(stmt.order_by(Attachment.created_at))
+            if vis.allows(a.target_type, a.target_id)
+        ]
+        rows_g = allowed[page.offset : page.offset + page.limit]
+        return Page(items=[attachment_out(project.slug, a) for a in rows_g], total=len(allowed))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.order_by(Attachment.created_at).limit(page.limit).offset(page.offset))
     return Page(items=[attachment_out(project.slug, a) for a in rows], total=total)

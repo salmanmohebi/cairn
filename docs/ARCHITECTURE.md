@@ -235,8 +235,26 @@ people is in [VAULT.md](VAULT.md).
   `ref_link`, `parse_ref`). Links of child rows without an entry of their own (review points)
   live in `.cairn/links.yaml`.
 - **Git.** `vault/gitops.py` (subprocess, one lock per folder) commits a burst of writes once, in
-  a background thread, with the actor as author. `vault.flush_commits()` waits for them. Push
-  uses the owner's GitHub token through an http header, never stored in git config.
+  a background thread. One pending commit per folder **and author**: writes of different people
+  never share a commit. A steady stream of writes is still committed every `gitops.MAX_DELAY`
+  (60 s). Author `<name> <handle@users.cairn.local>`, committer "Cairn". Only the paths that
+  Cairn wrote or read (and `.cairn/`) are staged, never `git add -A`; a file that looks like it
+  holds a secret (a token, a private key) is not committed. git runs without the server user's
+  global git config. `vault.flush_commits()` waits for the commits. "Push now" sends the owner's
+  GitHub token through an http header, only to an https GitHub host (`gitops.token_host_ok`),
+  never stored in git config. Remotes must be https unless `CAIRN_VAULT_LOCAL_REMOTES` is on.
+  Auto-push after each commit is off (`CAIRN_VAULT_AUTO_PUSH`).
+- **Lost-update guard.** `engine.write_md` checks the file on disk first. When it changed after
+  Cairn last wrote or read it (its sha256 differs from `vault_files`), Cairn merges per key with
+  the last committed version as the base (`engine.three_way`): a key or the body that only the
+  person changed keeps the person's value, and the file is read back after the commit
+  (`edited_in_file`). When both changed the same key, the app's value wins and the person's
+  version is saved in `.cairn/conflicts/` with a problem on Vault health.
+- **Reconcile.** At startup and every 5 minutes while the watcher runs,
+  `reader.reconcile_project` compares each folder with `vault_files`: changed and new files are
+  read, items whose file is gone are deleted (unless many files are gone at once: then a problem
+  is shown and nothing is deleted). Events in `.cairn/events.jsonl` that are newer than the
+  database (a restored backup) are added back first, so numbers and the hash chain go on.
 - **Read path (files → DB).** `vault/watcher.py` (watchfiles, `CAIRN_VAULT_WATCH`) sees edits from
   Obsidian or any editor and calls `vault/reader.ingest_path`. It skips Cairn's own writes by
   sha256, updates the rows, records `<type>.edited_in_file` (actor "files", or the person who
@@ -288,3 +306,26 @@ Cairn project and in the entity resolver.
 - Weekly digest: built only from events (`api/digest.py`). The e-mail goes out only when
   `CAIRN_SMTP_HOST` is set and `CAIRN_BACKGROUND_JOBS` is true, on Mondays from 07:00 UTC, once
   per member and ISO week, to members who opted in on the "This week" page.
+
+## Status page and presentations (P)
+
+`api/status.py`: `GET /api/projects/{slug}/status` builds the current situation from the rows
+(active datasets, the best run per run group by one metric with the baseline, checked results
+with their first figure, accepted decisions not superseded, open discussions and issues, open
+tasks, papers out), filtered with `visibility_for` for guests. Curation is the free file
+`status.md`: front matter lists `data`, `models`, `results`, `decisions` (wikilinks), `metric`
+and `metric_goal`, and text under `## Data now`, `## Models`, ... `POST /status/pins` edits it.
+Decks are Marp Markdown files in `presentations/` (`POST /presentations`, `POST
+/presentations/slides`); machine markers are `[//]: # (cairn:ref type:id)` lines. All writes go
+through `files.put_raw` (editor, event, git). MCP: `get_status`, `make_presentation`,
+`add_slide` (`mcp_tools/status.py`).
+
+Web: `pages/status/StatusPage.tsx` (route `status`) shows the sections with pin buttons; pinned
+items come first and the automatic picks fold away. `PresentationsPage.tsx` (Docs › Presentations,
+route `presentations`) lists the decks, `DeckPage.tsx` (route `presentations/:name`) shows the
+slides with Present mode (full screen, keys, notes = HTML comments), Print / PDF (print CSS, one
+16:9 slide per page) and Download .md. The slot `components/slots/PresentationButton.tsx` adds
+"Add to presentation" (and "Pin to Status") to the header of result, run, dataset, decision and
+chapter pages. Slides are rendered with Cairn's safe Markdown component, not Marp: Marp-only
+syntax such as `![w:700](...)` image sizes is kept in the file but not applied in the browser.
+

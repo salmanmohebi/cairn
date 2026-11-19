@@ -1,6 +1,6 @@
 import { Eye, KeyRound, Link2, LogOut, MailPlus, MessageSquare, Pencil, Settings2, Trash2, UserPlus, Users } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useMe, useProject, useProjectSlug, type Project, type Role } from "@/api/core";
 import {
   ROLE_INFO,
@@ -24,9 +24,10 @@ import {
   type Section,
   type Share,
   type ShareCreated,
+  type ShareTarget,
 } from "@/api/sharing";
 import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, TimeAgo, actorName } from "@/components";
-import { CopyField, RoleSelect, ScopePicker, SectionSelect, ShareForm, ShareStatusBadge } from "./parts";
+import { CopyField, ItemsPicker, RoleSelect, ScopePicker, SectionSelect, ShareForm, ShareStatusBadge } from "./parts";
 
 const ALL_ROLES: Role[] = ["owner", "editor", "commenter", "viewer", "guest"];
 
@@ -184,6 +185,7 @@ function MembersCard({ project }: { project: Project }) {
       {adding && <AddMemberModal slug={slug} onClose={() => setAdding(false)} />}
       {editScopes && (
         <ScopesModal
+          slug={slug}
           member={editScopes}
           busy={update.isPending}
           error={update.error}
@@ -234,7 +236,7 @@ function AddMemberModal({ slug, onClose }: { slug: string; onClose: () => void }
       <form onSubmit={submit} className="space-y-4">
         <Input label="Email" type="email" required placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint="They need a Cairn account. No account yet? Use an invite link instead." />
         <RoleSelect label="Role" value={role} onChange={setRole} roles={ALL_ROLES} />
-        {role === "guest" && <ScopePicker value={scopes} onChange={setScopes} />}
+        {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
         <ErrorBox error={add.error} />
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>
@@ -249,7 +251,7 @@ function AddMemberModal({ slug, onClose }: { slug: string; onClose: () => void }
   );
 }
 
-function ScopesModal({ member, onClose, onSave, busy, error }: { member: MemberV2; onClose: () => void; onSave: (scopes: string[]) => void; busy: boolean; error: unknown }) {
+function ScopesModal({ slug, member, onClose, onSave, busy, error }: { slug: string; member: MemberV2; onClose: () => void; onSave: (scopes: string[]) => void; busy: boolean; error: unknown }) {
   const [scopes, setScopes] = useState<string[]>(member.scopes ?? []);
   return (
     <Modal
@@ -266,7 +268,7 @@ function ScopesModal({ member, onClose, onSave, busy, error }: { member: MemberV
         </>
       }
     >
-      <ScopePicker value={scopes} onChange={setScopes} />
+      <ScopePicker slug={slug} value={scopes} onChange={setScopes} />
       <ErrorBox error={error} className="mt-3" />
     </Modal>
   );
@@ -376,7 +378,7 @@ function InviteModal({ slug, roles, smtp, onClose }: { slug: string; roles: Role
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <RoleSelect label="Role" value={role} onChange={setRole} roles={roles} />
-          {role === "guest" && <ScopePicker value={scopes} onChange={setScopes} />}
+          {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
           <Input label="Email (optional)" type="email" placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint={email ? `Only this email can use the link.${smtp ? " We also send it by email." : ""}` : "Leave empty to make a link for anyone you give it to."} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Select
@@ -437,14 +439,14 @@ function SharesCard({ project, canShare }: { project: Project; canShare: boolean
       actions={
         canShare ? (
           <Button size="sm" icon={<Link2 size={14} />} onClick={() => setOpen(true)}>
-            Share a part
+            New share link
           </Button>
         ) : undefined
       }
       flush
     >
       <p className="border-b border-line px-4 py-2.5 text-sm text-muted">
-        People without an account can open a share link. They see only what you share. To share one item, use the <span className="font-medium text-fg">Share</span> button on its page.
+        People without an account can open a share link. They see only what you share: one part of the project, or items you pick by hand. To share one item, you can also use the <span className="font-medium text-fg">Share</span> button on its page.
       </p>
       <div className="px-4">
         <ErrorBox error={error} className="mt-3" />
@@ -469,7 +471,7 @@ function SharesCard({ project, canShare }: { project: Project; canShare: boolean
           </button>
         </div>
       )}
-      {open && <NewSectionShareModal slug={slug} onClose={() => setOpen(false)} />}
+      {open && <NewShareModal slug={slug} onClose={() => setOpen(false)} />}
     </Card>
   );
 }
@@ -488,6 +490,18 @@ function ShareRow({ slug, share, isOwner }: { slug: string; share: Share; isOwne
           <p className="truncate text-xs text-muted">
             {describeTarget(share)} · by {actorName(share.created_by)} · <TimeAgo date={share.created_at} />
           </p>
+          {share.target.kind === "collection" && share.items.length > 0 && (
+            <ul className="mt-1 flex flex-wrap gap-1" aria-label="Shared items">
+              {share.items.slice(0, 8).map((it) => (
+                <li key={`${it.type}:${it.id}`}>
+                  <Link to={it.url} className="block max-w-48 truncate rounded bg-subtle px-1.5 text-xs text-muted hover:text-fg" title={it.title}>
+                    {it.title}
+                  </Link>
+                </li>
+              ))}
+              {share.items.length > 8 && <li className="text-xs text-muted">+{share.items.length - 8} more</li>}
+            </ul>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
             <span className="inline-flex items-center gap-1">
               <Eye size={12} /> {share.views} view{share.views === 1 ? "" : "s"}
@@ -601,11 +615,17 @@ function EditShareModal({ slug, share, onClose }: { slug: string; share: Share; 
   );
 }
 
-function NewSectionShareModal({ slug, onClose }: { slug: string; onClose: () => void }) {
+/** A new share link: a whole part of the project, or a hand-picked collection of items. */
+function NewShareModal({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const [kind, setKind] = useState<"section" | "collection">("section");
   const [section, setSection] = useState<Section>("results");
+  const [refs, setRefs] = useState<string[]>([]);
   const [created, setCreated] = useState<ShareCreated | null>(null);
+  // one picked item is a normal one-item link; more items make a collection
+  const target: ShareTarget | null =
+    kind === "section" ? { kind: "section", section } : refs.length === 0 ? null : refs.length === 1 ? { kind: "entity", refs } : { kind: "collection", refs };
   return (
-    <Modal open onClose={onClose} title={created ? "Share link ready" : "Share a part of the project"} size="md">
+    <Modal open onClose={onClose} title={created ? "Share link ready" : "New share link"} size="md">
       {created ? (
         <div className="space-y-4">
           <CopyField value={created.url} label="Your link" hint="Copy it now: for safety it is shown only once." />
@@ -617,19 +637,50 @@ function NewSectionShareModal({ slug, onClose }: { slug: string; onClose: () => 
         </div>
       ) : (
         <ShareForm
-          key={section}
+          key={kind === "section" ? section : "collection"}
           slug={slug}
-          target={{ kind: "section", section }}
+          target={target}
           onCreated={setCreated}
           extra={
             <>
-              <SectionSelect value={section} onChange={setSection} />
-              <p className="text-xs text-muted">People see everything in this part, also what is added later. Links to other parts show as "private item".</p>
+              <fieldset>
+                <legend className="mb-1.5 text-sm font-medium text-fg">What do you want to share?</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <KindChoice checked={kind === "section"} onChange={() => setKind("section")} title="A part of the project" text="Everything in one part, also what is added later." />
+                  <KindChoice checked={kind === "collection"} onChange={() => setKind("collection")} title="Items you pick" text="For example 2 results and 1 doc, in one link." />
+                </div>
+              </fieldset>
+              {kind === "section" ? (
+                <>
+                  <SectionSelect value={section} onChange={setSection} />
+                  <p className="text-xs text-muted">Links to other parts show as "private item".</p>
+                </>
+              ) : (
+                <ItemsPicker
+                  slug={slug}
+                  value={refs}
+                  onChange={setRefs}
+                  label="Items to share"
+                  hint={refs.length === 0 ? "Search and add one or more items." : `People see ${refs.length === 1 ? "this item" : `these ${refs.length} items`} and nothing else. Links to other items show as "private item".`}
+                />
+              )}
             </>
           }
         />
       )}
     </Modal>
+  );
+}
+
+function KindChoice({ checked, onChange, title, text }: { checked: boolean; onChange: () => void; title: string; text: string }) {
+  return (
+    <label className={`flex cursor-pointer gap-2 rounded-md border p-2.5 text-sm ${checked ? "border-accent bg-accent-soft" : "border-line hover:bg-subtle"}`}>
+      <input type="radio" name="share-kind" className="mt-0.5 accent-accent" checked={checked} onChange={onChange} />
+      <span>
+        <span className="block font-medium text-fg">{title}</span>
+        <span className="block text-xs text-muted">{text}</span>
+      </span>
+    </label>
   );
 }
 

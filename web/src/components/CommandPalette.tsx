@@ -15,7 +15,7 @@ import { ENTITY_LABELS, useCanWrite, useMe, useProjects, type SearchHit } from "
 import { useSearch } from "@/api/overview";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
-import { PROJECT_NAV } from "@/layout/nav";
+import { navPages } from "@/layout/nav";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { Spinner } from "./Spinner";
 
@@ -123,16 +123,14 @@ function Palette({ onClose }: { onClose: () => void }) {
 
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
-    return PROJECT_NAV.flatMap((g) =>
-      g.items.map((i) => ({
-        id: `nav:${i.path}`,
-        label: i.label,
-        icon: i.icon,
-        to: `/p/${slug}${i.path ? `/${i.path}` : ""}`,
-        keywords: [g.title ?? "", i.path],
-        hint: g.title,
-      })),
-    );
+    return navPages().map((i) => ({
+      id: i.id,
+      label: i.label,
+      icon: i.icon,
+      to: `/p/${slug}${i.path ? `/${i.path}` : ""}${i.view ? `?view=${i.view}` : ""}`,
+      keywords: i.keywords,
+      hint: i.group,
+    }));
   }, [slug]);
 
   const globalActions: Action[] = [

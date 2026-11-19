@@ -1011,3 +1011,75 @@ def test_wikilink_lookup_of_github_issue_key(team, fake) -> None:
     body = r.json()
     assert body["found"] is not False and body["status"] == "open"
     assert body["url"] == "/p/lab/repos/example-lab/snow-model?item=1"
+
+
+# --------------------------------------------------------------------------- audit round 1
+
+
+def test_editor_cannot_point_a_repo_file_at_another_repo_with_the_owners_token(team, fake) -> None:
+    lena, tom, vic = team["lena"], team["tom"], team["vic"]
+    lena.put("/api/me/github", json={"token": GOOD})
+    _connect(lena)
+    path = "repos/example-lab__snow-model.md"
+    cur = tom.get("/api/projects/lab/files/raw", params={"path": path}).json()
+    text = cur["content"].replace(
+        "title: example-lab/snow-model", "title: example-lab/secret-model"
+    )
+    assert text != cur["content"]
+    r = tom.put(
+        "/api/projects/lab/files/raw",
+        json={"path": path, "content": text, "base_sha": cur["sha256"]},
+    )
+    assert r.status_code == 200, r.text
+    fake.requests.clear()
+    tom.post("/api/projects/lab/repos/example-lab/secret-model/sync")
+    sent = [r.headers.get("authorization", "") for r in fake.requests]
+    assert not any(GOOD in h for h in sent)
+    r = vic.get("/api/projects/lab/repos/example-lab/secret-model/items")
+    assert "Secret bug" not in r.text
+    # a new hand-made repo file cannot name the owner as the token holder either
+    new = "---\ntitle: example-lab/snow-model\nconnected_by: lena\n---\nCode.\n"
+    r = tom.put(
+        "/api/projects/lab/files/raw",
+        json={"path": "repos/example-lab__snow-model-2.md", "content": new},
+    )
+    assert r.status_code == 200, r.text
+    lst = {x["key"]: x for x in lena.get("/api/projects/lab/repos").json()}
+    assert lst["example-lab/snow-model"]["reads_with_token"] is False
+
+
+def test_connect_private_repo_without_token_and_without_sync(team, fake) -> None:
+    tom = team["tom"]
+    r = tom.post(
+        "/api/projects/lab/repos", json={"repo": "example-lab/secret-model", "sync": False}
+    )
+    assert r.status_code == 201, r.text
+    assert "Not checked" in r.json()["error"] and r.json()["ok"] is False
+    lst = {x["key"]: x for x in tom.get("/api/projects/lab/repos").json()}
+    assert "Not checked" in lst["example-lab/secret-model"]["last_error"]
+    # with sync, a repo GitHub cannot find is still refused
+    r = tom.post("/api/projects/lab/repos", json={"repo": "example-lab/nothing"})
+    assert r.status_code == 404
+    # after a token is added, Sync now fills it in
+    tom.put("/api/me/github", json={"token": TOM})
+    r = tom.post("/api/projects/lab/repos/example-lab/secret-model/sync")
+    assert r.status_code == 200, r.text
+
+
+def test_github_draft_does_not_mention_people(team, fake, db, actor_for) -> None:
+    _connect(team["lena"])
+    issue = _cairn_issue(db, team["p"], team["users"]["lena"], actor_for)
+    issue.body = (
+        "@Lena Example can you check the spring months? See [[issue:1]] and "
+        "[[0001-mask-bug|the mask bug]]. Mail lena@example.org. Code: `@keep`"
+    )
+    db.commit()
+    d = (
+        team["tom"]
+        .get("/api/projects/lab/github/draft", params={"type": "issue", "id": issue.id})
+        .json()
+    )
+    body = d["body"]
+    assert "@Lena" not in body and "Lena Example can you check" in body
+    assert "[[" not in body and "the mask bug" in body and "Mask bug" in body
+    assert "lena@example.org" in body and "`@keep`" in body

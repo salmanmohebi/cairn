@@ -502,7 +502,9 @@ def test_git_commit_author_and_message(vault_git, team, db) -> None:  # noqa: AN
     log = _git(d, "log", "-n1", "--format=%an|%ae|%s")
     name, email, subject = log.strip().split("|", 2)
     assert name == "claude-code (for Ana Lopez)"
-    assert email == f"{team['ana'].id}@users.cairn.local"
+    # SPEC-V2 S.5.13: the member's handle (no ids, no real e-mails); committer "Cairn"
+    assert email == "ana@users.cairn.local"
+    assert _git(d, "log", "-n1", "--format=%cn").strip() == "Cairn"
     assert subject.startswith('Created task #1 "Commit me"') or "Commit me" in subject
     # a burst of writes is one commit (debounced)
     vault_git.vault_git_commit_seconds = 30

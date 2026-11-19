@@ -96,6 +96,31 @@ def _created_at(db: Session, repo_id: str | None, value: Any) -> datetime | None
     return datetime.combine(day, time(0, 0), tzinfo=UTC)
 
 
+def _connected_by(
+    db: Session, project: Any, fm: dict[str, Any], values: dict[str, Any], owner: str, name: str
+) -> str | None:
+    """Whose GitHub token reads this repo. Never taken from an edited file (SPEC-V2 S.5.10:
+    permissions never come from files): an editor could else make Cairn read any repo with
+    another member's token. The connection stays as it is in the app; when the file names another
+    repo, nobody's token is used (public repos still work). Only a rebuild of the whole folder
+    into an empty database (a restore, an import) takes `connected_by` from the file."""
+    from cairn.vault import context as vctx
+
+    row = None
+    path = db.info.get("cairn_vault_current_path")
+    ref = vctx.ref_of_path(db, project.id, path) if path else None
+    if ref and ref[0] == "repo" and ref[1]:
+        row = db.get(Repo, ref[1])
+    if row is None and values.get("id"):
+        row = db.get(Repo, values["id"])
+    if row is not None and row.project_id == project.id:
+        same = (row.owner.lower(), row.name.lower()) == (owner.lower(), name.lower())
+        return row.connected_by_user_id if same else None
+    if db.info.get("cairn_vault_pending_ids") is not None:  # a rebuild of the whole folder
+        return parse_person(db, project.id, fm.get("connected_by"))[0]
+    return None
+
+
 def from_file(db: Session, project: Any, fm: dict[str, Any], body: str) -> dict[str, Any]:
     """Front matter + body -> Repo column values. Raises ValueError for a file without a repo."""
     fm = fm or {}
@@ -122,11 +147,11 @@ def from_file(db: Session, project: Any, fm: dict[str, Any], body: str) -> dict[
         "name": name,
         "why": why.rstrip("\n"),
         "default_branch": str(branch).strip() if branch else "main",
-        "connected_by_user_id": parse_person(db, project.id, fm.get("connected_by"))[0],
         "settings": settings,
     }
     if fm.get("id"):
         values["id"] = str(fm["id"]).strip()
+    values["connected_by_user_id"] = _connected_by(db, project, fm, values, owner, name)
     created = _created_at(db, values.get("id"), fm.get("created"))
     if created is not None:
         values["created_at"] = created

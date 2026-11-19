@@ -67,8 +67,31 @@ def rebuild(project: str | None = PROJECT_OPT) -> None:
 
     _setup()
     with session_scope() as db:
-        slugs = [p.slug for p in _projects(db, project)]
+        from cairn.models import Project
+
+        stmt = select(Project.slug).order_by(Project.slug)
+        if project:
+            stmt = stmt.where(Project.slug == project)
+        slugs = list(db.scalars(stmt))
+        # folders whose project is not in the database (a deleted or new database)
+        orphans = [d for d in reader.orphan_folders(db) if not project or d.name == project]
+    if project and not slugs and not orphans:
+        typer.echo(f"No project with the slug '{project}' and no folder for it.", err=True)
+        raise typer.Exit(1)
+    if not slugs and not orphans:
+        typer.echo(f"No projects in the database and no project folders in {engine.vault_root()}.")
+        return
     failed = False
+    for pdir in orphans:
+        try:
+            with session_scope(write=True) as db, engine.mode(db, "off"):
+                report = reader.import_folder(db, pdir, pdir.name)
+        except ValueError as exc:
+            typer.echo(f"{pdir.name}: could not read the folder: {exc}", err=True)
+            failed = True
+            continue
+        typer.echo(f"{pdir.name}: not in the database; read from the folder.")
+        failed = _report(pdir.name, report) or failed
     for slug in slugs:
         pdir = engine.project_dir(slug)
         if not (pdir / "project.md").exists():
@@ -77,17 +100,31 @@ def rebuild(project: str | None = PROJECT_OPT) -> None:
         with session_scope(write=True) as db:
             p = _projects(db, slug)[0]
             report = reader.rebuild_project(db, pdir, p)
-        ev = report["events"]
-        chain = "ok" if ev.get("ok") else f"BROKEN at {ev.get('broken_at')}"
-        typer.echo(
-            f"{slug}: {report['entities']} items from {report['files']} files; "
-            f"{ev.get('count', 0)} events (hash chain {chain}); {len(report['problems'])} problems"
-        )
-        for prob in report["problems"]:
-            typer.echo(f"  ! {prob['path']}: {prob['error']}")
-        failed = failed or not ev.get("ok", True)
+        failed = _report(slug, report) or failed
     if failed:
         raise typer.Exit(2)
+
+
+def _report(slug: str, report: dict) -> bool:
+    """Print a rebuild report. True when the event log has a problem."""
+    ev = report.get("events") or {}
+    chain = "ok" if ev.get("ok") else f"BROKEN at {ev.get('broken_at')}"
+    typer.echo(
+        f"{slug}: {report['entities']} items from {report['files']} files; "
+        f"{ev.get('count', 0)} events (hash chain {chain}); {len(report['problems'])} problems"
+    )
+    if ev.get("missing_people") or ev.get("missing_agents"):
+        typer.echo(
+            f"  {ev.get('missing_people', 0)} people and {ev.get('missing_agents', 0)} agents of "
+            "this project are not on this server (people live only in the database). Their "
+            "items and events have no author, and the hash chain was made again in the "
+            "database. To keep them, restore the users and agents tables first."
+        )
+    if report.get("history") is False:
+        typer.echo("  The folder had no git history (or git is off): history starts now.")
+    for prob in report["problems"]:
+        typer.echo(f"  ! {prob['path']}: {prob['error']}")
+    return not ev.get("ok", True)
 
 
 @vault_app.command("import")
@@ -106,9 +143,8 @@ def import_folder(
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    typer.echo(
-        f"Imported {report['project']}: {report['entities']} items, {len(report['problems'])} problems"
-    )
+    typer.echo(f"Imported {report['project']}" + (" (in place)" if report.get("in_place") else ""))
+    _report(report["project"], report)
     typer.echo("Members are taken from project.md; people unknown on this server are skipped.")
 
 

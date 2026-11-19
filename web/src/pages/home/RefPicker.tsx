@@ -17,6 +17,8 @@ export function RefPicker({
   types = ["run", "dataset", "idea", "step", "paper", "issue", "doc"],
   label = "Link runs, datasets, ideas…",
   disabled,
+  showChips = true,
+  placeholder = "Search by name…",
 }: {
   slug: string;
   value: PickedRef[];
@@ -24,6 +26,9 @@ export function RefPicker({
   types?: string[];
   label?: string;
   disabled?: boolean;
+  /** false: the caller shows the picked items itself */
+  showChips?: boolean;
+  placeholder?: string;
 }) {
   const id = useId();
   const [q, setQ] = useState("");
@@ -51,7 +56,7 @@ export function RefPicker({
       <label htmlFor={id} className="flex items-center gap-1.5 text-sm font-medium text-fg">
         <Link2 size={14} className="text-muted" aria-hidden /> {label}
       </label>
-      {value.length > 0 && (
+      {showChips && value.length > 0 && (
         <ul className="flex flex-wrap gap-1.5">
           {value.map((v) => (
             <li key={`${v.type}:${v.id}`} className="inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-subtle py-0.5 pr-1 pl-2 text-xs">
@@ -83,6 +88,8 @@ export function RefPicker({
           onFocus={() => setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={(e) => {
+            // Enter in the search box picks an item; it never sends the form around it
+            if (e.key === "Enter") e.preventDefault();
             if (!open || hits.length === 0) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -97,7 +104,7 @@ export function RefPicker({
               setOpen(false);
             }
           }}
-          placeholder="Search by name…"
+          placeholder={placeholder}
           autoComplete="off"
           className={clsx(controlClass, "h-9")}
           role="combobox"

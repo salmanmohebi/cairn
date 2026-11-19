@@ -83,6 +83,8 @@ export function ConnectRepoModal({ slug, open, onClose }: { slug: string; open: 
   const [why, setWhy] = useState("");
   const [autoImport, setAutoImport] = useState(false);
   const [label, setLabel] = useState("cairn");
+  // a private repo without a token cannot be checked on GitHub: save it now, sync later
+  const [check, setCheck] = useState(true);
 
   const close = () => {
     connect.reset();
@@ -91,7 +93,7 @@ export function ConnectRepoModal({ slug, open, onClose }: { slug: string; open: 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     connect.mutate(
-      { repo: repo.trim(), why, auto_import_label: autoImport ? label.trim() : null, sync: true },
+      { repo: repo.trim(), why, auto_import_label: autoImport ? label.trim() : null, sync: check },
       {
         onSuccess: (r) => {
           setRepo("");
@@ -112,7 +114,7 @@ export function ConnectRepoModal({ slug, open, onClose }: { slug: string; open: 
         <>
           <Button onClick={close}>Cancel</Button>
           <Button type="submit" form="connect-repo-form" variant="primary" loading={connect.isPending} disabled={!repo.trim()}>
-            {connect.isPending ? "Connecting…" : "Connect"}
+            {connect.isPending ? "Connecting…" : check ? "Connect" : "Save without checking"}
           </Button>
         </>
       }
@@ -142,6 +144,13 @@ export function ConnectRepoModal({ slug, open, onClose }: { slug: string; open: 
           </label>
           {autoImport && <Input aria-label="Label" value={label} maxLength={50} onChange={(e) => setLabel(e.target.value)} className="max-w-48" />}
         </div>
+        <label className="flex items-start gap-2 text-sm text-fg">
+          <input type="checkbox" className="mt-0.5 accent-[var(--color-accent)]" checked={!check} onChange={(e) => setCheck(!e.target.checked)} />
+          <span>
+            Save without checking on GitHub
+            <span className="block text-xs text-muted">For a private repo when you have no token yet. Cairn saves the repo now; use Sync now after you add a token.</span>
+          </span>
+        </label>
         <ErrorBox error={connect.error} />
       </form>
     </Modal>

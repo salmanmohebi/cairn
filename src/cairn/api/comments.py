@@ -1008,8 +1008,16 @@ def list_comments(
         roots = roots.where(Comment.resolved.is_(resolved))
     if anchored is not None:
         roots = roots.where(Comment.anchor.is_not(None) if anchored else Comment.anchor.is_(None))
-    total = db.scalar(select(func.count()).select_from(roots.order_by(None).subquery())) or 0
-    root_rows = list(db.scalars(roots.limit(limit).offset(offset)))
+    from cairn.permissions import visibility_for
+
+    vis = visibility_for(db, project, actor)
+    if vis.full:
+        total = db.scalar(select(func.count()).select_from(roots.order_by(None).subquery())) or 0
+        root_rows = list(db.scalars(roots.limit(limit).offset(offset)))
+    else:  # a guest: only threads on items they can see (also for the whole-project list)
+        allowed = [c for c in db.scalars(roots) if vis.allows(c.target_type, c.target_id)]
+        total = len(allowed)
+        root_rows = allowed[offset : offset + limit]
     replies = (
         list(
             db.scalars(

@@ -182,7 +182,7 @@ export default function GraphPage() {
   return (
     <div>
       <PageHeader
-        title="Graph"
+        title="Map"
         description="How data, steps, runs, results, ideas and docs connect. Click a box to see what it impacts; double-click to open it."
         actions={isFetching && !isLoading && <Spinner size={14} label="Updating" />}
       />

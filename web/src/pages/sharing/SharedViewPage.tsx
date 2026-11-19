@@ -18,6 +18,7 @@ import {
 } from "@/api/sharing";
 import { Badge, Button, DocumentView, EmptyState, ErrorBox, Input, PageSpinner, Textarea, TimeAgo } from "@/components";
 import { CairnMark } from "@/layout/Logo";
+import { SharedStory } from "./SharedStory";
 
 /**
  * /s/:token and /s/:token/i/<type>/<id>: what someone shared from a Cairn project. No account
@@ -50,12 +51,23 @@ export default function SharedViewPage() {
   }
   // the item in the URL: /s/:token/i/<type>/<id...>
   const m = rest.match(/^i\/([^/]+)\/(.+)$/);
-  const single = view.items.length === 1 ? view.items[0] : null;
+  // a link to the Story part shows the path with zoom (stages, chapters, items)
+  const story = view.kind === "section" && view.section === "story";
+  const single = view.items.length === 1 && !story ? view.items[0] : null;
   const current = m ? { type: m[1], id: decodeURIComponent(m[2]) } : single ? { type: single.type, id: single.id } : null;
   return (
     <div>
       <Header view={view} />
-      {view.items.length === 0 ? (
+      {story && !current ? (
+        <SharedStory token={token} shareKey={key} />
+      ) : story && current ? (
+        <div>
+          <Link to={`/s/${token}`} className="mb-3 inline-flex items-center gap-1 text-sm text-accent hover:underline">
+            <ChevronLeft size={15} /> Back to the story
+          </Link>
+          <SharedItem token={token} shareKey={key} type={current.type} id={current.id} allowComments={view.allow_comments} />
+        </div>
+      ) : view.items.length === 0 ? (
         <EmptyState icon={<FileText />} title="Nothing here yet">
           This link shows {view.section ? `the ${SECTION_LABELS[view.section]?.toLowerCase() ?? view.section} of the project` : "some items"}, but there is nothing to show yet.
         </EmptyState>

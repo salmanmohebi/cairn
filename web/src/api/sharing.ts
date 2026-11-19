@@ -5,6 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./client";
 import { qk, type ActorRef, type Me, type Page, type Project, type Role, type UserRef } from "./core";
+import type { StageView, Story, StoryGroup, StoryItem } from "./story";
 
 // ---------------------------------------------------------------- types
 
@@ -60,7 +61,7 @@ export const ROLE_INFO: Record<Role, { label: string; help: string }> = {
   editor: { label: "Editor", help: "Can add and change things" },
   commenter: { label: "Commenter", help: "Can read, comment, react, vote and add brainstorm notes" },
   viewer: { label: "Viewer", help: "Can read" },
-  guest: { label: "Guest", help: "Can read only the parts you choose" },
+  guest: { label: "Guest", help: "Can read only the parts or items you choose" },
 };
 
 /** Project with the module L fields. */
@@ -480,6 +481,39 @@ export function useAddShareComment(token: string, key: string, type: string, id:
   });
 }
 
+// ---------------------------------------------------------------- shared story (links of the Story part)
+
+/** Level 3 of a shared story: the items you may see, and how many others are private. */
+export type ShareStoryGroup = { group: StoryGroup; items: StoryItem[]; hidden: number };
+
+export function useShareStory(token: string, key: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["share", token, "story", key] as const,
+    queryFn: () => shareFetch<Story>(token, key, "/story"),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useShareStoryStage(token: string, key: string, stage: string | null) {
+  return useQuery({
+    queryKey: ["share", token, "story", key, "stage", stage ?? ""] as const,
+    queryFn: () => shareFetch<StageView>(token, key, `/story/stages/${encodeURIComponent(stage ?? "")}`),
+    enabled: !!stage,
+    retry: false,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useShareStoryGroup(token: string, key: string, group: string | null) {
+  return useQuery({
+    queryKey: ["share", token, "story", key, "group", group ?? ""] as const,
+    queryFn: () => shareFetch<ShareStoryGroup>(token, key, `/story/groups/${encodeURIComponent(group ?? "")}`),
+    enabled: !!group,
+    retry: false,
+  });
+}
+
 export function unlockShare(token: string, password: string) {
   return shareFetch<{ key: string; expires_at: string }>(token, "", "/unlock", {
     method: "POST",
@@ -501,7 +535,9 @@ export function describeTarget(share: Pick<Share, "target" | "items">): string {
 
 /** Human text for guest scopes, e.g. "Results, Story · can comment". */
 export function describeScopes(scopes: string[]): string {
-  const parts = scopes.filter((s) => s !== COMMENT_SCOPE).map((s) => (s in SECTION_LABELS ? SECTION_LABELS[s as Section] : s.split(":")[0] + " item"));
+  const parts = scopes.filter((s) => s !== COMMENT_SCOPE && !s.includes(":")).map((s) => SECTION_LABELS[s as Section] ?? s);
+  const items = scopes.filter((s) => s.includes(":")).length;
+  if (items) parts.push(items === 1 ? "1 single item" : `${items} single items`);
   const text = parts.length ? parts.join(", ") : "nothing yet";
   return scopes.includes(COMMENT_SCOPE) ? `${text} · can comment` : text;
 }

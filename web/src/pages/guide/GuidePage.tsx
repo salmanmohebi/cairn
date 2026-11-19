@@ -1,4 +1,4 @@
-import { Bot, Database, Link2, LogIn } from "lucide-react";
+import { Bot, CalendarRange, ClipboardList, Database, FolderGit2, FolderTree, LayoutTemplate, Link2, LogIn, MessageSquareText, Presentation, Route, Send, UserPlus, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useMe } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
@@ -7,6 +7,16 @@ import { PageHeader } from "@/components/PageHeader";
 import { PARTS } from "./parts";
 
 const WEEK: { when: string; what: ReactNode }[] = [
+  {
+    when: "Monday morning",
+    what: (
+      <>
+        Open <b>Home → This week</b>: new results, decisions, issues, ideas and who did what in the last 7 days. Open{" "}
+        <b>Status</b> to see where the project stands now: the data in use, the best runs, the main results and the open
+        questions.
+      </>
+    ),
+  },
   {
     when: "Monday meeting",
     what: (
@@ -49,8 +59,18 @@ const WEEK: { when: string; what: ReactNode }[] = [
     when: "Friday: new ideas and papers",
     what: (
       <>
-        Add an <b>Idea</b> or open a <b>Brainstorm</b> board with sticky notes and dot votes. A new paper goes to{" "}
-        <b>Literature → Suggestions</b>; someone accepts it and links it to the idea.
+        Add an <b>Idea</b> or open a brainstorm board (<b>Ideas → Boards</b>) with sticky notes and dot votes. A new paper goes
+        to <b>Literature → Suggestions</b>; someone accepts it and links it to the idea.
+      </>
+    ),
+  },
+  {
+    when: "Before a deadline",
+    what: (
+      <>
+        Track the paper in <b>Submissions</b>: venue, deadline and status. When reviews come in, add each review point
+        (R1.1, R1.2, …), write the answers, and press <b>Export rebuttal as Markdown</b>. A co-author outside the team can read
+        the draft through a <b>share link</b>.
       </>
     ),
   },
@@ -59,17 +79,17 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         Your own AI agent (Claude Code, Codex, …) connects to Cairn and does the same things for you: reads the context, logs
-        steps, reports issues, drafts results. Its work shows as “agent (for You)” in <b>Activity</b>.
+        steps, reports issues, drafts results. Its work shows as “agent (for You)” in <b>Log → Live</b>.
       </>
     ),
   },
 ];
 
 const FIRST_STEPS: { title: string; text: ReactNode }[] = [
-  { title: "Log in", text: "Use the account your project owner gave you. On a private project you see nothing until you log in." },
+  { title: "Log in or join", text: "Use your account, or open the invite link you got: it lets you join, even when sign-up is closed. On a private project you see nothing until you log in." },
   { title: "Open the project", text: "Click it on the projects page. You land on Home: the feed of everything new." },
-  { title: "Read “Start here”", text: "Open Overview. The “Start here” box says what the project is about and what to read first." },
-  { title: "Look around", text: "Open Issues (known data problems), Decisions (what was chosen) and Ideas (what to try next)." },
+  { title: "Read “Start here”", text: "On Home, the “Start here” box on the right says what the project is about and what to read first." },
+  { title: "Look around", text: "Open Status (where we are now) and Story (how we got here). Then Issues (known data problems), Decisions and Ideas." },
   { title: "Add one thing", text: "Share a result, propose an idea, or comment on a discussion. Use @name to ask someone." },
   { title: "Connect your agent", text: "Optional. Agents → Connect your agent gives a copy-paste setup for Claude Code and Codex." },
 ];
@@ -82,6 +102,132 @@ const WORDS: [string, string][] = [
   ["Issue", "A known problem in data or code, with its impact and its fix."],
   ["Decision", "What the team chose, why, and what it replaced."],
   ["Link", "Any item can point to any other, for example [[issue:3]] or [[dataset:era5]]. Links are how Cairn shows impact."],
+  ["Chapter", "A part of the Story: a group of steps, runs, results and decisions with a short summary."],
+  ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). The folder is the truth; Cairn reads and writes it."],
+  ["Share link", "A link that people without an account can open. It shows only what you chose: one item, one part, or items you picked."],
+  ["Guest", "A member who sees only some parts or items of a project."],
+  ["Submission", "A paper sent to a venue, with its deadline, status, review points and your answers."],
+];
+
+/** The v2 features: what they do and where to find them. */
+const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNode }[] = [
+  {
+    icon: Route,
+    title: "Story: the big picture",
+    where: "Story → Path, Map, Numbers",
+    text: (
+      <>
+        The stages from data to release on one path, with “you are here”. Click a stage to see its chapters, and a chapter to
+        see every step. It works without any setup; you can group items into chapters later. <b>Map</b> shows how things are
+        linked, <b>Numbers</b> shows progress by stage.
+      </>
+    ),
+  },
+  {
+    icon: ClipboardList,
+    title: "Status: where we are now",
+    where: "Status",
+    text: (
+      <>
+        The data in use, the best run per group, the checked results, the decisions in force, open questions, next tasks and papers. No
+        history noise. <b>Pin</b> the items that matter so they show first; the pins live in <code>status.md</code>.
+      </>
+    ),
+  },
+  {
+    icon: Presentation,
+    title: "Presentations",
+    where: "Docs → Presentations",
+    text: (
+      <>
+        <b>Make presentation</b> on the Status page writes a draft slide deck. <b>Add to presentation</b> on a result, run, dataset,
+        decision or chapter adds a slide. A deck is a Markdown file (Marp format) you can edit anywhere. <b>Present</b> shows it full
+        screen (arrow keys, N for notes); <b>Print / PDF</b> gives one slide per page.
+      </>
+    ),
+  },
+  {
+    icon: FolderTree,
+    title: "Markdown files and Obsidian",
+    where: "Docs → All files",
+    text: (
+      <>
+        Every idea, task, result and doc is a plain Markdown file in the project folder. Open the folder in <b>Obsidian</b> or
+        VS Code and edit it: Cairn picks the change up. Each file has a <b>History</b> with a side-by-side diff and{" "}
+        <b>Restore</b>. <b>Download .zip</b> gives you the whole folder.
+      </>
+    ),
+  },
+  {
+    icon: MessageSquareText,
+    title: "Comments in the margin",
+    where: "Any doc, meeting or file",
+    text: (
+      <>
+        Select text and choose <b>Comment</b>, <b>Suggest edit</b> or <b>Copy link to here</b>. Comments show in the right
+        margin next to the text. A suggested edit shows old → new; an editor can <b>Accept</b> it. Resolve a comment when it is
+        done. <b>Edit</b> changes the text in place; <b>Print</b> saves it as a PDF.
+      </>
+    ),
+  },
+  {
+    icon: FolderGit2,
+    title: "GitHub",
+    where: "Code",
+    text: (
+      <>
+        Connect one or more repos: you see their issues, pull requests, commits and README. Press <b>Create GitHub issue</b> on
+        a Cairn issue, task or idea, or import a GitHub issue into Cairn. Add your GitHub token in your account settings.
+      </>
+    ),
+  },
+  {
+    icon: UserPlus,
+    title: "Invites and roles",
+    where: "Settings → Members and sharing",
+    text: (
+      <>
+        Send an invite link. Roles: <b>owner</b>, <b>editor</b>, <b>commenter</b> (can comment and vote, not edit),{" "}
+        <b>viewer</b>, and <b>guest</b> (sees only the parts or single items you choose).
+      </>
+    ),
+  },
+  {
+    icon: Link2,
+    title: "Share links",
+    where: "Share button, or Settings → Members and sharing",
+    text: (
+      <>
+        Share one item, one part of the project (for example Results or Story), or items you pick by hand, with people who have
+        no account. You can allow comments, set an end date and a password. Links to things you did not share show as
+        “private item”.
+      </>
+    ),
+  },
+  {
+    icon: Send,
+    title: "Submissions and rebuttal",
+    where: "Submissions",
+    text: <>Deadlines and status of each paper. Review points per reviewer with your answers and a progress bar; export the rebuttal as Markdown.</>,
+  },
+  {
+    icon: CalendarRange,
+    title: "This week",
+    where: "Home → This week",
+    text: <>A summary of any week: results, decisions, issues opened and fixed, ideas, steps per stage, who did what, and deadlines. If your server sends e-mail, you can get it every Monday.</>,
+  },
+  {
+    icon: LayoutTemplate,
+    title: "Templates and W&B",
+    where: "New project, New doc, Runs",
+    text: (
+      <>
+        Start a project from the <b>ML research</b> template, and a doc from templates like meeting notes, experiment report,
+        paper draft or rebuttal. With your Weights &amp; Biases key, a run can <b>Fetch from W&amp;B</b> its metrics and
+        config.
+      </>
+    ),
+  },
 ];
 
 /** "/guide": how Cairn works, in plain words. Readable without an account. */
@@ -107,7 +253,11 @@ export default function GuidePage() {
 
       <section>
         <h2 className="mb-1 text-base font-semibold text-fg">The four parts of a project</h2>
-        <p className="mb-4 text-sm text-muted">The left sidebar of every project has these four groups.</p>
+        <p className="mb-4 text-sm text-muted">
+          The left sidebar of every project has these four parts: the rows at the top (Share), then Think, Work and Trace. Some
+          rows have tabs, for example Story → Path, Map and Numbers. Press{" "}
+          <kbd className="rounded border border-line px-1 text-[11px]">[</kbd> to make the sidebar small, and again to open it.
+        </p>
         <div className="grid gap-4 sm:grid-cols-2">
           {PARTS.map((p) => (
             <Card key={p.title}>
@@ -118,6 +268,23 @@ export default function GuidePage() {
               <p className="mt-1 text-sm text-fg">{p.summary}</p>
               <p className="mt-1 text-xs text-muted">{p.pages}</p>
               <p className="mt-3 border-l-2 border-line pl-3 text-sm text-muted">{p.example}</p>
+            </Card>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-1 text-base font-semibold text-fg">More you can do</h2>
+        <p className="mb-4 text-sm text-muted">What each feature does, and where to find it in a project.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {FEATURES.map((f) => (
+            <Card key={f.title}>
+              <div className="flex items-center gap-2">
+                <f.icon size={18} className="shrink-0 text-accent" aria-hidden />
+                <h3 className="font-semibold text-fg">{f.title}</h3>
+              </div>
+              <p className="mt-0.5 text-xs text-muted">Where: {f.where}</p>
+              <p className="mt-2 text-sm text-muted [&_b]:font-medium [&_b]:text-fg">{f.text}</p>
             </Card>
           ))}
         </div>
@@ -181,7 +348,7 @@ export default function GuidePage() {
           </div>
           <p className="mt-2 text-sm text-muted">
             Write <code className="rounded bg-subtle px-1 text-[12px]">[[issue:3]]</code> or{" "}
-            <code className="rounded bg-subtle px-1 text-[12px]">@name</code> in any text. The Graph page and the Impact tab
+            <code className="rounded bg-subtle px-1 text-[12px]">@name</code> in any text. Story → Map and the Impact tab
             follow these links.
           </p>
         </Card>

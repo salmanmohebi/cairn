@@ -46,7 +46,7 @@ export default function RepoPage() {
     const notFound = error instanceof ApiError && error.status === 404;
     return (
       <div>
-        <PageHeader breadcrumbs={[{ label: "Repos", to: `/p/${slug}/repos` }, { label: key }]} title={key} />
+        <PageHeader breadcrumbs={[{ label: "Code", to: `/p/${slug}/repos` }, { label: key }]} title={key} />
         {notFound ? (
           <EmptyState icon={<FolderGit2 />} title="This repo is not connected" action={<Link to={`/p/${slug}/repos`} className="text-sm text-accent hover:underline">See the connected repos</Link>}>
             It may have been disconnected, or the link is wrong.
@@ -70,7 +70,7 @@ export default function RepoPage() {
   return (
     <div>
       <PageHeader
-        breadcrumbs={[{ label: "Repos", to: `/p/${slug}/repos` }, { label: key }]}
+        breadcrumbs={[{ label: "Code", to: `/p/${slug}/repos` }, { label: key }]}
         title={
           <span className="break-all">
             <span className="font-normal text-muted">{repo.owner}/</span>

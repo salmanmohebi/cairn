@@ -99,6 +99,8 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.digest", "/api/projects/{slug}/digest"),
     ("cairn.api.templates", "/api/templates"),
     ("cairn.api.wandb", "/api"),
+    # P status page and presentations
+    ("cairn.api.status", "/api/projects/{slug}"),
 ]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

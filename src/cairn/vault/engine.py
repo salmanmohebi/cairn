@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
@@ -117,8 +118,10 @@ class _State:
     summaries: dict[str, list[str]] = field(default_factory=dict)  # project_id -> [summary]
     authors: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     changed: dict[str, set[str]] = field(default_factory=dict)  # project_id -> paths written
+    # files where a hand edit was merged into Cairn's write: read them back after the commit
+    reingest: set[tuple[str, str]] = field(default_factory=set)
     # resolved before commit, for after_commit (git)
-    commits: list[tuple[Path, list[str], tuple[str, str], str | None]] = field(default_factory=list)
+    commits: list[tuple] = field(default_factory=list)
 
 
 def _state(session: Session) -> _State:
@@ -320,8 +323,27 @@ def _after_commit(session: Session) -> None:
         return
     from cairn.vault import gitops
 
-    for pdir, messages, author, remote in st.commits:
-        gitops.schedule(pdir, messages, author, remote)
+    for pdir, messages, author, remote, paths in st.commits:
+        gitops.schedule(pdir, messages, author, remote, paths)
+    if st.reingest:
+        _reingest(st.reingest)
+
+
+def _reingest(items: set[tuple[str, str]]) -> None:
+    """Read back files where a hand edit was merged into a Cairn write (lost-update guard), so
+    the database gets the hand-made values too (event `<type>.edited_in_file`)."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+    from cairn.vault import reader
+
+    for pid, path in sorted(items):
+        try:
+            with session_scope(write=True) as db:
+                project = db.get(Project, pid)
+                if project is not None:
+                    reader.ingest_path(db, project, path)
+        except Exception:  # noqa: BLE001 - the file stays as it is; the watcher tries again
+            log.exception("vault: could not read back %s", path)
 
 
 def _after_rollback(session: Session) -> None:
@@ -781,6 +803,17 @@ def write_md(
     data = text.encode("utf-8")
     if full.exists():
         old = full.read_bytes()
+        vf = vctx.vf_row(session, project.id, path)
+        if (
+            old != data
+            and vf is not None
+            and vf.sha256 != sha256_bytes(old)
+            and not session.info.get(FORCE_KEY)
+        ):
+            # Lost-update guard (SPEC-V2 S.5.13): the file changed on disk after Cairn last
+            # wrote or read it, and Cairn has not read that change yet.
+            _write_guarded(session, project, path, full, old, fm, body, managed, st, entity)
+            return
         if old != data:
             merged = _merge(old.decode("utf-8", errors="replace"), fm, body, managed)
             if merged is not None:
@@ -790,6 +823,130 @@ def write_md(
             return
     atomic_write(full, data)
     _record(session, project, path, sha256_bytes(data), entity)
+    _changed(st, project.id, path)
+
+
+FORCE_KEY = "cairn_vault_force"  # session.info flag: write the DB's version (cairn vault export)
+CONFLICTS_DIR = ".cairn/conflicts"
+_MISSING = object()
+
+
+def _base_text(project: Any, path: str, sha: str) -> str | None:
+    """The version of `path` that Cairn last wrote or read (its sha is in vault_files), from the
+    last git commit. None when git does not have exactly that version."""
+    from cairn.vault import gitops
+
+    pdir = project_dir(project.slug)
+    if not gitops.available() or not gitops.is_repo(pdir):
+        return None
+    try:
+        data = gitops.show(pdir, "HEAD", path)
+    except Exception:  # noqa: BLE001
+        return None
+    if data is None or sha256_bytes(data) != sha:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _parts(text: str) -> tuple[dict[str, Any], str] | None:
+    from cairn.vault.fmt import parse_file, plain
+
+    try:
+        fm, body = parse_file(text)
+    except ValueError:
+        return None
+    return {str(k): plain(v) for k, v in fm.items()}, body
+
+
+def three_way(
+    base: tuple[dict[str, Any], str],
+    disk: tuple[dict[str, Any], str],
+    new: tuple[dict[str, Any], str],
+) -> tuple[dict[str, Any], str, list[str], list[str]]:
+    """Merge per key: a key (or the body) that only the person changed on disk takes the disk
+    value; one that only Cairn changed takes Cairn's; both changed to different values is a
+    conflict (Cairn's value is kept). Returns (front matter, body, taken from disk, conflicts)."""
+    from cairn.vault.fmt import plain
+
+    bfm, bbody = base
+    dfm, dbody = disk
+    nfm, nbody = new
+    out = dict(nfm)
+    took: list[str] = []
+    conflicts: list[str] = []
+    for k in list(nfm) + [k for k in dfm if k not in nfm]:
+        b, d = bfm.get(k, _MISSING), dfm.get(k, _MISSING)
+        n = plain(nfm[k]) if k in nfm else _MISSING
+        if d == b or d == n:
+            continue
+        if n == b:
+            took.append(k)
+            if d is _MISSING:
+                out.pop(k, None)
+            else:
+                out[k] = d
+        else:
+            conflicts.append(k)
+    out_body = nbody
+    if dbody.strip() != bbody.strip() and dbody.strip() != nbody.strip():
+        if nbody.strip() == bbody.strip():
+            out_body = dbody
+            took.append("(text)")
+        else:
+            conflicts.append("(text)")
+    return out, out_body, took, conflicts
+
+
+def _write_guarded(
+    session: Session,
+    project: Any,
+    path: str,
+    full: Path,
+    old: bytes,
+    fm: dict[str, Any],
+    body: str,
+    managed: set[str],
+    st: _State | None,
+    entity: tuple[str | None, str | None],
+) -> None:
+    from cairn.vault import reader
+
+    vf = vctx.vf_row(session, project.id, path)
+    old_text = old.decode("utf-8", errors="replace")
+    disk = _parts(old_text)
+    base_text = _base_text(project, path, vf.sha256) if vf is not None else None
+    base = _parts(base_text) if base_text is not None else None
+    canonical = render_file(fm, body).encode("utf-8")
+    if disk is not None and base is not None:
+        out_fm, out_body, took, conflicts = three_way(base, disk, (fm, body))
+    else:  # no known base: keep Cairn's version, keep the person's version as a copy
+        out_fm, out_body, took, conflicts = fm, body, [], ["(the whole file)"]
+    merged = _merge(old_text, out_fm, out_body, managed)
+    data = (merged if merged is not None else render_file(out_fm, out_body)).encode("utf-8")
+    if conflicts:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+        copy = f"{CONFLICTS_DIR}/{stamp}-{path.replace('/', '__')}"
+        dest = project_dir(project.slug) / copy
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(dest, old)
+        _changed(st, project.id, copy)
+        reader.set_problem(
+            session,
+            project,
+            copy,
+            f"{path} was changed by hand while the same part was changed in Cairn ("
+            + ", ".join(conflicts)
+            + f"). Cairn kept the app's version; the hand-made version is saved in {copy}.",
+        )
+    atomic_write(full, data)
+    if took and data != canonical:
+        # the database does not have the hand-made values yet: record Cairn's own version, so
+        # the file reads as changed, and read it back after the commit
+        _record(session, project, path, sha256_bytes(canonical), entity)
+        if st is not None:
+            st.reingest.add((project.id, path))
+    else:
+        _record(session, project, path, sha256_bytes(data), entity)
     _changed(st, project.id, path)
 
 
@@ -1044,9 +1201,37 @@ def sync_events_file(session: Session, project: Any) -> None:
             f.write(_dump_line(event_line(ev)))
 
 
+DROPPED_EVENTS_FILE = ".cairn/events-dropped.jsonl"
+
+
 def _rewrite_events(session: Session, project: Any, path: Path) -> None:
+    """Write the event log again from the database. Lines of the old file that the database
+    does not have (a rolled-back write, or events after a restored backup that could not be
+    read back) are kept in .cairn/events-dropped.jsonl, so no history is lost."""
     from cairn.models import Event
 
+    if path.exists():
+        have = {
+            (seq, h, i)
+            for seq, h, i in session.execute(
+                select(Event.seq, Event.hash, Event.id).where(Event.project_id == project.id)
+            )
+        }
+        ids = {i for _seq, _h, i in have}
+        dropped = []
+        for line in path.read_text("utf-8", errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+                key = (int(d.get("seq") or 0), d.get("hash"), d.get("id"))
+            except (ValueError, TypeError, AttributeError):
+                key = None
+            # an event the database has (also with a new hash after a rebuild) is not dropped
+            if line.strip() and key not in have and (key is None or key[2] not in ids):
+                dropped.append(line)
+        if dropped:
+            extra = project_dir(project.slug) / DROPPED_EVENTS_FILE
+            with extra.open("a", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(dropped) + "\n")
     lines = [
         _dump_line(event_line(ev))
         for ev in session.scalars(
@@ -1173,10 +1358,32 @@ def flush_commits(project_id: str | None = None) -> None:
     gitops.flush(pdir)
 
 
+def touch(session: Session, project_id: str, path: str) -> None:
+    """A file Cairn read (or found deleted): git must record it in the next commit."""
+    _changed(_state(session), project_id, path)
+
+
+def git_author(session: Session, project_id: str, uid: str | None, aid: str | None):
+    """(name, email) for git: the person's name and `<handle>@users.cairn.local` (SPEC-V2
+    S.5.13; no real e-mails, no ids), agents as "claude-code (for Lena)"."""
+    from cairn.models import Agent, User
+
+    user = session.get(User, uid) if uid else None
+    agent = session.get(Agent, aid) if aid else None
+    if user is None:
+        return ("Cairn", "files@cairn.local")
+    handle = vctx.person(session, project_id, user.id) or user.id
+    handle = re.sub(r"[^A-Za-z0-9._-]+", "-", str(handle)).strip("-.") or user.id
+    email = f"{handle}@users.cairn.local"
+    if agent is not None:
+        return (f"{agent.name} (for {user.name})", email)
+    return (user.name, email)
+
+
 def _commit_plan(
     session: Session, st: _State
-) -> list[tuple[Path, list[str], tuple[str, str], str | None]]:
-    from cairn.models import Agent, Project, User
+) -> list[tuple[Path, list[str], tuple[str, str], str | None, set[str]]]:
+    from cairn.models import Project
 
     settings = get_settings()
     if not settings.vault_git:
@@ -1190,16 +1397,10 @@ def _commit_plan(
         if project is None:
             continue
         uid, aid = st.authors.get(pid, (None, None))
-        user = session.get(User, uid) if uid else None
-        agent = session.get(Agent, aid) if aid else None
-        if user is None:
-            author = ("Cairn", "files@cairn.local")
-        elif agent is not None:
-            author = (f"{agent.name} (for {user.name})", f"{user.id}@users.cairn.local")
-        else:
-            author = (user.name, f"{user.id}@users.cairn.local")
+        author = git_author(session, pid, uid, aid)
         messages = st.summaries.get(pid) or [f"Update {len(paths)} file(s)"]
-        out.append((project_dir(project.slug), messages, author, project.vault_remote))
+        remote = project.vault_remote if settings.vault_auto_push else None
+        out.append((project_dir(project.slug), messages, author, remote, set(paths)))
     st.changed = {}
     st.summaries = {}
     st.authors = {}
@@ -1221,17 +1422,24 @@ async def lifespan(settings: Settings) -> AsyncIterator[None]:
         await run_in_threadpool(reader.export_missing)
     except Exception:  # noqa: BLE001 - never block the app start
         log.exception("vault: startup export failed")
+    try:
+        # edits made while the server was stopped (or a restored database): read them now,
+        # before any write could overwrite them
+        await run_in_threadpool(reader.reconcile_all)
+    except Exception:  # noqa: BLE001
+        log.exception("vault: startup reconcile failed")
     stop = asyncio.Event()
-    task = None
+    tasks = []
     if settings.vault_watch:
-        from cairn.vault.watcher import watch
+        from cairn.vault.watcher import reconcile_loop, watch
 
-        task = asyncio.create_task(watch(settings, stop))
+        tasks.append(asyncio.create_task(watch(settings, stop)))
+        tasks.append(asyncio.create_task(reconcile_loop(stop)))
     try:
         yield
     finally:
         stop.set()
-        if task is not None:
+        for task in tasks:
             task.cancel()
             try:
                 await task

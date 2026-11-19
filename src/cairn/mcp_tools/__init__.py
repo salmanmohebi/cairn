@@ -62,6 +62,7 @@ MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.story",  # M
     "cairn.mcp_tools.docs_v2",  # N
     "cairn.mcp_tools.extras",  # O
+    "cairn.mcp_tools.status",  # P
 )
 
 

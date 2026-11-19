@@ -146,8 +146,15 @@ and `api.openalex.org`. **Run now** on the Radar page works even when the schedu
 
 ## 6. Backups
 
-Everything is in the `cairn-data` volume: the SQLite database `/data/cairn.db` and the figures in
-`/data/attachments`. The database runs in WAL mode, so **do not just copy the file** while Cairn
+Everything is in the `cairn-data` volume:
+
+- the **project folders** in `/data/vault` (one folder per project, each a git repository). They
+  are the source of truth: every item is a Markdown file there, and free notes exist only there.
+- the SQLite database `/data/cairn.db` (users, sessions, tokens, invites and share links, and an
+  index of the folders),
+- the figures in `/data/attachments`.
+
+Back up all three. The database runs in WAL mode, so **do not just copy the file** while Cairn
 runs. Use SQLite's online backup instead:
 
 ```sh
@@ -161,6 +168,7 @@ dst.close()
 "
 docker compose cp cairn:/data/backup.db "backups/cairn-$(date +%F).db"
 docker compose exec -T cairn tar -czf - -C /data attachments > "backups/attachments-$(date +%F).tar.gz"
+docker compose exec -T cairn tar -czf - -C /data vault > "backups/vault-$(date +%F).tar.gz"
 ```
 
 Run this every night with cron and copy `backups/` to another machine (for example with `rsync`
@@ -175,7 +183,15 @@ docker compose run --rm -T cairn sh -c "rm -f /data/cairn.db-wal /data/cairn.db-
 docker compose start cairn
 ```
 
-Restore the figures the same way (unpack the tar file into `/data/attachments`).
+Restore the figures the same way (unpack the tar file into `/data/attachments`). Keep the
+project folders as they are when you restore only the database: they are newer than the backup.
+
+On start, Cairn compares every project folder with the database. Files that changed while the
+server was stopped (or after the backup was made) are read again, items made after the backup come
+back with their numbers, and events in `.cairn/events.jsonl` that are newer than the backup are
+added back to the database. If many files are missing at once, Cairn does not delete their items;
+Settings → Vault shows a problem instead. To make the database match a folder completely, run
+`cairn vault rebuild --project <slug>` (with the server stopped).
 
 The event log is hash-chained. To check a restored project, open
 `https://cairn.example.org/api/projects/<slug>/events/verify` while logged in: it checks the
@@ -193,12 +209,18 @@ docker compose logs -f cairn
 Database migrations run on start (`CAIRN_DB_INIT=migrate` in the image). If something goes
 wrong, check out the previous version, restore the backup and start again.
 
+The project folders are on the `/data` volume (`CAIRN_VAULT_DIR=/data/vault` in the image), so
+`--build` keeps them. If you run an image older than this guide, the folders were in
+`/app/data/vault` inside the container: copy them out before the upgrade with
+`docker compose cp cairn:/app/data/vault ./vault-old`, then copy them to `/data/vault` after it.
+
 ## 8. Checklist
 
 - [ ] DNS points to the server; https://cairn.example.org opens with a valid certificate
 - [ ] `CAIRN_BASE_URL` is the https URL
 - [ ] you signed up first and are the admin
 - [ ] `CAIRN_ALLOW_SIGNUP=false` (unless you want open sign-up)
-- [ ] nightly backup of the database and attachments, copied off the server
+- [ ] nightly backup of the database, the attachments and the project folders (`/data/vault`),
+      copied off the server
 - [ ] the radar is on or off on purpose
 - [ ] agents connect with `https://cairn.example.org/mcp` (see the Connect page)

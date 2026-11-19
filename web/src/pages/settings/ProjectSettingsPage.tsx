@@ -18,7 +18,7 @@ export default function ProjectSettingsPage() {
     <div className="max-w-3xl space-y-6">
       <PageHeader
         title="Project settings"
-        description={isOwner ? "Name, visibility and more. Members and roles are in Members and sharing." : "Only owners can change the settings. Editors can edit the Start here text on the Overview."}
+        description={isOwner ? "Name, visibility and more. Members and roles are in Members and sharing." : "Only owners can change the settings. Editors can edit the Start here text under Story → Numbers."}
       />
       <GeneralCard project={project} />
       <div className="grid gap-4 sm:grid-cols-2">

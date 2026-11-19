@@ -1,18 +1,20 @@
 import { Archive } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Navigate, Outlet, useLocation, useParams } from "react-router";
+import clsx from "clsx";
+import { Link, Navigate, Outlet, useLocation, useParams, useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject } from "@/api/core";
 import { useProjectLive } from "@/api/live";
 import type { ProjectV2 } from "@/api/sharing";
 import { EntityLink } from "@/components/EntityLink";
 import { ButtonLink } from "@/components/Button";
+import { COLLAPSE_KEYS, isTyping, useCollapsed } from "@/components/collapse";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
 import { LogStepHost } from "./LogStepHost";
 import { ReportIssueHost } from "./ReportIssueHost";
-import { isLimitedGuest, scopeRefs, scopeSections, visibleNav } from "./nav";
+import { currentTabs, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -25,6 +27,18 @@ export function ProjectLayout() {
   // one live connection per open project: new events refresh the pages that show them
   useProjectLive(project ? project.slug : undefined);
   const drawerRef = useRef<HTMLElement>(null);
+  // the left navigation can collapse to an icon rail (SPEC-V2 U.1): button or the `[` key
+  const [navCollapsed, setNavCollapsed] = useCollapsed(COLLAPSE_KEYS.nav);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "[" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || isTyping(e)) return;
+      if (document.querySelector("[role=dialog][aria-modal=true]")) return;
+      e.preventDefault();
+      setNavCollapsed((c) => !c);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [setNavCollapsed]);
   useEffect(() => setDrawer(false), [location.pathname]);
   // the drawer is a modal dialog: Escape closes it, focus moves into it while open
   useEffect(() => {
@@ -61,8 +75,13 @@ export function ProjectLayout() {
       )}
       {project && (
         <div className="flex">
-          <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-56 shrink-0 border-r border-line bg-surface lg:block">
-            <Sidebar project={project} />
+          <aside
+            className={clsx(
+              "sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 border-r border-line bg-surface transition-[width] duration-150 lg:block",
+              navCollapsed ? "w-14" : "w-56",
+            )}
+          >
+            <Sidebar project={project} collapsed={navCollapsed} onToggle={() => setNavCollapsed((c) => !c)} />
           </aside>
           {drawer && (
             <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Project navigation">
@@ -80,6 +99,7 @@ export function ProjectLayout() {
                   <span>This project is archived. It is read-only.</span>
                 </div>
               )}
+              <SectionTabs project={project} pathname={location.pathname} />
               <Suspense fallback={<PageSpinner />}>
                 <GuestGate project={project} pathname={location.pathname}>
                   <Outlet />
@@ -92,6 +112,35 @@ export function ProjectLayout() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Tabs of a sidebar row with several pages (SPEC-V2 U.3: Home = Feed / This week, Story = Path /
+ * Map / Numbers, ...). Shown only on those pages, not on the item pages below them. */
+function SectionTabs({ project, pathname }: { project: ProjectV2; pathname: string }) {
+  const [params] = useSearchParams();
+  const base = `/p/${project.slug}`;
+  const hit = currentTabs(visibleNav(project), relPath(pathname, base), params.get("view"));
+  if (!hit) return null;
+  return (
+    <nav aria-label={hit.item.label} className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
+      {hit.item.tabs!.map((t) => {
+        const active = t === hit.active;
+        return (
+          <Link
+            key={`${t.path}:${t.view ?? ""}`}
+            to={tabHref(base, t)}
+            aria-current={active ? "page" : undefined}
+            className={clsx(
+              "-mb-px inline-flex items-center border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors",
+              active ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
+            )}
+          >
+            {t.label}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 

@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     vault_git: bool = True
     # S: wait this long after the last write before one git commit for the burst of writes.
     vault_git_commit_seconds: float = 3.0
+    # S: push to the project's git remote after every commit. Off: owners use "Push now"
+    # (SPEC-V2 S.5.13: auto-push only for a remote that is known to be private).
+    vault_auto_push: bool = False
+    # S: also allow ssh, file:// and local path remotes. They push with the server's own ssh
+    # keys or into its disk, so turn this on only when you trust every project owner.
+    vault_local_remotes: bool = False
     # K: background sync of connected GitHub repos, in minutes (0 = off; needs background_jobs).
     github_sync_minutes: float = 10.0
     # K: GitHub API base URL (change only for GitHub Enterprise).

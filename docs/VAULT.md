@@ -7,8 +7,14 @@ seconds.
 
 The folders live in `CAIRN_VAULT_DIR` (default `./data/vault`), one folder per project:
 `<vault>/<project-slug>/`. Each folder is a git repository: Cairn saves a version a few seconds
-after each change (`CAIRN_VAULT_GIT_COMMIT_SECONDS`, default 3), with the person or agent as
-the author. Nothing is lost.
+after each change (`CAIRN_VAULT_GIT_COMMIT_SECONDS`, default 3, and at least once a minute), with
+the person or agent as the author. Only files that Cairn wrote or read are saved; a file that
+looks like it holds a secret (a token or a private key) is never saved in git.
+
+Edits made while Cairn is stopped are read when it starts again. If you change a file at the same
+moment as someone changes the same item in the app, Cairn keeps both changes when they touch
+different fields. When they change the same field, the app's value wins and your version is saved
+in `.cairn/conflicts/`, with a note under Settings → Project folder.
 
 ## What is in a folder
 
@@ -121,10 +127,14 @@ while you write; the `id` is added the next time Cairn itself writes the file.
 
 - A discussion file has the first post as its text. Replies are sections
   `### tom · 2026-11-18 10:32` with a hidden `<!-- post:ID -->` line under the heading. Edit the
-  text of a post freely; keep the hidden line.
+  text of a post freely; keep the hidden line. To reply by hand, add a new heading in the same
+  form (`### tom · 2026-11-18 10:32`, your handle and the time) and your text under it; Cairn adds
+  the hidden line later.
 - Comments on an item live in `comments/<same path>.md`: the quoted passage (`> ...`), then
   `**lena** · 2026-11-18 10:32: the comment`. Each comment starts with a hidden
-  `<!-- comment:ID -->` line.
+  `<!-- comment:ID -->` line. To comment by hand, add a new line in the same form (your handle,
+  the time, then `: ` and the text); write `**lena** · 2026-11-18 10:32 (reply): ...` to reply
+  to the comment above.
 - A brainstorm board is `boards/<slug>.canvas` (open it in Obsidian Canvas: notes are text cards,
   clusters are groups; move a card into another group to change its cluster) plus
   `boards/<slug>.md` for the question, status and dot votes.
@@ -218,10 +228,12 @@ folder** with the line number, for example:
 
 ```bash
 cairn vault export   [--project SLUG]   # write every file from the database (safe to repeat)
-cairn vault rebuild  [--project SLUG]   # make the database match the folders (files win)
+cairn vault rebuild  [--project SLUG]   # make the database match the folders (files win);
+                                        # also reads folders whose project is not in the database
 cairn vault status   [--project SLUG]   # folder, git state, files with problems
 cairn vault lint     [--project SLUG]   # check every file, change nothing
-cairn vault import   PATH [--slug S]    # copy a project folder (from another Cairn) and read it
+cairn vault import   PATH [--slug S]    # copy a project folder (from another Cairn) and read it,
+                                        # with its git history; a folder in the vault is read in place
 ```
 
 The same in the app: **Files** (read, comment, edit source, history with side-by-side diff and
@@ -235,3 +247,9 @@ notifications, follows, the search index, encrypted secrets (GitHub and W&B toke
 invite secrets, share view counts, the GitHub cache and presence. Permissions never come from
 files: the members list in `project.md` is for reading. They live only in the database: back up
 the database too.
+
+So the database can be built again from the folders (`cairn vault rebuild`), but people are not in
+the files. In a new, empty database the items come back without their authors, members,
+assignees, votes and reactions (the rebuild lists them as problems), and the hash chain of the
+events is made again in the database. To keep all of that, restore the `users` and `agents`
+tables from a backup first, then run the rebuild.

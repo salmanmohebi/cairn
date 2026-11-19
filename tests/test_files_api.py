@@ -271,6 +271,7 @@ def test_history_without_git(team) -> None:  # noqa: ANN001
 def test_status_remote_and_push(vault_git, team, tmp_path) -> None:  # noqa: ANN001
     import subprocess
 
+    vault_git.vault_local_remotes = True  # a local bare repo as the remote (tests only)
     c = team["c"]["ana"]
     assert c.post("/api/projects/snow/vault/push").status_code == 400  # no remote yet
     bad = c.put(

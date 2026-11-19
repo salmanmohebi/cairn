@@ -17,7 +17,7 @@ export default function ReposPage() {
   return (
     <div>
       <PageHeader
-        title="Repos"
+        title="Code"
         description="GitHub repositories of this project: their issues, pull requests, commits and README, next to the work in Cairn."
         actions={
           canWrite &&

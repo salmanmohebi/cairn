@@ -1,4 +1,4 @@
-import { Eye, Link2, Share2 } from "lucide-react";
+import { Eye, Link2, Plus, Share2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useProject } from "@/api/core";
@@ -6,7 +6,7 @@ import { useSharingSettings, useShares, type ShareCreated } from "@/api/sharing"
 import { Button } from "../Button";
 import { Modal } from "../Modal";
 import { TimeAgo } from "../TimeAgo";
-import { CopyField, ShareForm, ShareStatusBadge } from "@/pages/sharing/parts";
+import { CopyField, ItemsPicker, ShareForm, ShareStatusBadge } from "@/pages/sharing/parts";
 import type { EntitySlotProps } from "./types";
 
 // Entity types that can be shared one by one (SPEC-V2 L).
@@ -35,6 +35,9 @@ export function ShareButton({ projectSlug, targetType, targetId }: EntitySlotPro
 
 function ShareModal({ projectSlug, targetType, targetId, onClose }: EntitySlotProps & { onClose: () => void }) {
   const [created, setCreated] = useState<ShareCreated | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [more, setMore] = useState<string[]>([]);
+  const self = `${targetType}:${targetId}`;
   const { data: existing } = useShares(projectSlug, { type: targetType, id: targetId });
   const active = (existing ?? []).filter((s) => s.status === "active");
   return (
@@ -60,8 +63,23 @@ function ShareModal({ projectSlug, targetType, targetId, onClose }: EntitySlotPr
         </div>
       ) : (
         <div className="space-y-5">
-          <p className="text-sm text-muted">People who open the link see only this item, in a simple reading view. They cannot see the rest of the project.</p>
-          <ShareForm slug={projectSlug} target={{ kind: "entity", refs: [`${targetType}:${targetId}`] }} onCreated={setCreated} />
+          <p className="text-sm text-muted">
+            People who open the link see only {more.length ? `this item and ${more.length === 1 ? "1 more" : `${more.length} more`}` : "this item"}, in a simple reading view. They cannot see the rest of the project.
+          </p>
+          <ShareForm
+            slug={projectSlug}
+            target={more.length ? { kind: "collection", refs: [self, ...more.filter((r) => r !== self)] } : { kind: "entity", refs: [self] }}
+            onCreated={setCreated}
+            extra={
+              adding ? (
+                <ItemsPicker slug={projectSlug} value={more} onChange={(refs) => setMore(refs.filter((r) => r !== self))} label="More items in the same link" hint="One link for several items, for example a doc with two results." />
+              ) : (
+                <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1 text-sm text-accent hover:underline">
+                  <Plus size={14} aria-hidden /> Add more items to this link
+                </button>
+              )
+            }
+          />
           {active.length > 0 && (
             <div className="border-t border-line pt-4">
               <p className="mb-2 text-sm font-medium text-fg">Links that already show this</p>

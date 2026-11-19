@@ -46,6 +46,7 @@ from cairn.permissions import (
     section_for_entity,
 )
 from cairn.schemas.core import ActorOut, EntityInfoOut
+from cairn.vault import reader
 
 router = APIRouter(tags=["sharing"])
 
@@ -202,6 +203,8 @@ def share_items(
             if t == "file":
                 stmt = stmt.where(model.path.like("%.md"))
             for row in db.scalars(stmt.order_by(order).limit(limit)):
+                if t == "file" and reader.kind_of(row.path)[0] != "free":
+                    continue  # only free notes; item and comment files stay private (P9)
                 refs.append((t, row.path if t == "file" else row.id))
     else:
         for r in target.get("refs") or []:

@@ -77,3 +77,25 @@ async def watch(settings: Settings, stop: asyncio.Event) -> None:
                 await run_in_threadpool(apply_changes, root, paths)
         except Exception:  # noqa: BLE001
             log.exception("vault: watcher batch failed")
+
+
+# How often the whole folder is compared with the index while the server runs (SPEC-V2 S.5.14):
+# catches changes the watcher missed (a sleeping laptop, a sync tool, a full event queue).
+RECONCILE_SECONDS = 300.0
+
+
+async def reconcile_loop(stop: asyncio.Event) -> None:
+    from cairn.db import write_gate
+    from cairn.vault import reader
+
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=RECONCILE_SECONDS)
+            return
+        except TimeoutError:
+            pass
+        try:
+            async with write_gate():
+                await run_in_threadpool(reader.reconcile_all)
+        except Exception:  # noqa: BLE001
+            log.exception("vault: reconcile failed")

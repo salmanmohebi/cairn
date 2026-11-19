@@ -37,7 +37,7 @@ def week(client, login, team):
     """A busy week: a result, a decision, an issue opened and fixed, an idea, steps, a task due
     soon and a submission deadline; two steps by an agent."""
     login(client, team["eve"])
-    soon = (date.today() + timedelta(days=3)).isoformat()
+    soon = (utcnow().date() + timedelta(days=3)).isoformat()
     assert client.post(f"{P}/findings", json={"title": "Masks help"}).status_code == 201
     d = client.post(f"{P}/decisions", json={"title": "Use 1 km grid", "status": "accepted"})
     assert d.status_code == 201
@@ -61,7 +61,7 @@ def test_digest_this_week(week, team):
     r = week.get(f"{P}/digest")
     assert r.status_code == 200, r.text
     d = r.json()
-    assert d["days"] == 7 and d["until"] == date.today().isoformat()
+    assert d["days"] == 7 and d["until"] == utcnow().date().isoformat()
     assert d["project"] == {"slug": "lab", "name": "Snow lab"}
     c = d["counts"]
     assert (c["results"], c["decisions"], c["issues_opened"], c["issues_fixed"], c["ideas"]) == (
@@ -96,8 +96,8 @@ def test_digest_this_week(week, team):
 
 
 def test_digest_ranges(week, team, db):
-    old = (date.today() - timedelta(days=40)).isoformat()
-    older = (date.today() - timedelta(days=50)).isoformat()
+    old = (utcnow().date() - timedelta(days=40)).isoformat()
+    older = (utcnow().date() - timedelta(days=50)).isoformat()
     d = week.get(f"{P}/digest", params={"since": older, "until": old}).json()
     assert d["empty"] is True and d["summary"] == "Nothing happened in this period."
     assert d["results"] == [] and d["people"] == []

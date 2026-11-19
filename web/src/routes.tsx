@@ -23,6 +23,10 @@ export const projectRoutes: RouteObject[] = [
   // home (J) + overview (G)
   { index: true, element: page(() => import("./pages/home/HomeFeedPage")) },
   { path: "overview", element: page(() => import("./pages/overview/OverviewPage")) },
+  // v2 STATUS (P): the current situation, without the history
+  { path: "status", element: page(() => import("./pages/status/StatusPage")) },
+  { path: "presentations", element: page(() => import("./pages/status/PresentationsPage")) },
+  { path: "presentations/:name", element: page(() => import("./pages/status/DeckPage")) },
   // v2 STORY (M)
   { path: "story", element: page(() => import("./pages/story/StoryPage")) },
   // THINK — ideas & brainstorm (I)

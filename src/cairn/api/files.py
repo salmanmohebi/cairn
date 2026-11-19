@@ -28,7 +28,13 @@ from sqlalchemy.orm import Session
 from cairn.auth import Actor, current_actor
 from cairn.db import get_db
 from cairn.events import record_event
-from cairn.permissions import can, project_role, require_project_role, section_for_entity
+from cairn.permissions import (
+    can,
+    project_role,
+    require_project_role,
+    section_for_entity,
+    visibility_for,
+)
 from cairn.vault import engine, gitops, reader
 from cairn.vault.fmt import VaultParseError, atomic_write, parse_file, sha256_bytes
 
@@ -93,9 +99,50 @@ def _can_read_ref(db: Session, actor: Actor, project: Any, etype: str | None) ->
         return True
 
 
+def guest_file_ok(db: Session, project: Any, vis: Any, rel: str) -> bool:
+    """May a limited viewer (a guest, a share link) read the file `rel`? Only what their scopes
+    show: never hidden files (.cairn/ events, caches), item files only of visible items (also old
+    paths in the git history: the folder decides the type), comment files only of visible items,
+    attachments only of visible items, free files with the 'files' section or a file ref."""
+    if vis.full:
+        return True
+    parts = rel.split("/")
+    if any(x.startswith(".") for x in parts):
+        return False
+    kind, ser = reader.kind_of(rel)
+    if kind in ("entity", "canvas"):
+        etype, eid = _entity_ref(db, project, rel)
+        if etype and eid:
+            return bool(vis.allows(etype, eid))
+        return ser is not None and bool(vis.section(section_for_entity(ser.entity_type)))
+    if kind == "comments":
+        owner = reader._comments_owner(db, project, rel, {})
+        return owner is not None and bool(vis.allows(*owner))
+    if kind == "project":
+        return bool(vis.section("home"))
+    if kind == "radar":
+        return bool(vis.section("literature"))
+    if kind == "readme":
+        return True
+    if kind == "attachment":
+        from cairn.models import Attachment
+
+        aid = parts[-1].split("-", 1)[0]
+        row = db.get(Attachment, aid)
+        return (
+            row is not None
+            and row.project_id == project.id
+            and bool(vis.allows(row.target_type, row.target_id))
+        )
+    return bool(vis.section("files") or vis.allows("file", rel))
+
+
 def _check_read(db: Session, actor: Actor, project: Any, rel: str) -> tuple[str | None, str | None]:
     etype, eid = _entity_ref(db, project, rel)
     if not _can_read_ref(db, actor, project, etype):
+        raise HTTPException(404, "File not found")
+    vis = visibility_for(db, project, actor)
+    if not guest_file_ok(db, project, vis, rel):
         raise HTTPException(404, "File not found")
     return etype, eid
 
@@ -164,12 +211,15 @@ def tree(
     allowed: dict[str, bool] = {}
     items: list[TreeItem] = []
     dirs: set[str] = set()
+    vis = visibility_for(db, project, actor)
     for rel in files:
         etype, eid = vf.get(rel, (None, None))
         key = etype or "file"
         if key not in allowed:
             allowed[key] = _can_read_ref(db, actor, project, etype)
         if not allowed[key]:
+            continue
+        if not vis.full and not guest_file_ok(db, project, vis, rel):
             continue
         kind, _ser = reader.kind_of(rel)
         entity = None

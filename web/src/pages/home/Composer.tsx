@@ -81,7 +81,7 @@ export function Composer({ slug, canEdit, canTalk }: { slug: string; canEdit: bo
           <button
             type="button"
             onClick={() => openLogStep()}
-            title="Log what you did, why and how. It goes to the Timeline and the Steps list."
+            title="Log what you did, why and how. It goes to the Log and the Steps list."
             className="-mb-px ml-auto inline-flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-sm whitespace-nowrap text-muted hover:text-fg"
           >
             <Footprints size={15} aria-hidden /> Log a step

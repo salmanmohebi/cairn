@@ -7,6 +7,8 @@
  */
 import type { ReactNode } from "react";
 import { AttachmentUploader, CommentsPanel, FollowButton, LinksPanel, PageHeader, Reactions, type Crumb } from "@/components";
+import { COLLAPSE_KEYS } from "@/components/collapse";
+import { SideColumnLayout } from "@/components/SideColumn";
 import { ChapterChip } from "@/components/slots/ChapterChip";
 import { GitHubChips } from "@/components/slots/GitHubChips";
 import { GitHubIssueButton } from "@/components/slots/GitHubIssueButton";
@@ -49,21 +51,29 @@ export function DocShell({ projectSlug, targetType, targetId, title, subtitle, b
         }
       />
       <div className="space-y-4">{children}</div>
-      <div className="mt-8 grid gap-8 border-t border-line pt-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="min-w-0 space-y-6">
-          {below}
-          <Reactions {...target} />
-          <CommentsPanel {...target} title="Comments on the whole page" anchored={false} />
-        </div>
-        <aside className="min-w-0 space-y-6 lg:border-l lg:border-line lg:pl-6">
-          {side}
-          <ChapterChip {...target} />
-          <GitHubChips {...target} />
-          <AttachmentUploader {...target} />
-          <LinksPanel {...target} />
-          <DiscussionsAbout {...target} />
-        </aside>
-      </div>
+      <SideColumnLayout
+        storageKey={COLLAPSE_KEYS.entitySide}
+        label="details"
+        className="mt-8 border-t border-line pt-6"
+        sideClassName="lg:border-l lg:border-line lg:pl-6"
+        main={
+          <>
+            {below}
+            <Reactions {...target} />
+            <CommentsPanel {...target} title="Comments on the whole page" anchored={false} />
+          </>
+        }
+        side={
+          <>
+            {side}
+            <ChapterChip {...target} />
+            <GitHubChips {...target} />
+            <AttachmentUploader {...target} />
+            <LinksPanel {...target} />
+            <DiscussionsAbout {...target} />
+          </>
+        }
+      />
     </div>
   );
 }

@@ -8,6 +8,8 @@ import { useProject, useProjectSlug } from "@/api/core";
 import { FEED_TYPES, useFeed, useFeedLive, useThreads, type FeedType } from "@/api/talk";
 import { ButtonLink, Button } from "@/components/Button";
 import { Card } from "@/components/Card";
+import { COLLAPSE_KEYS } from "@/components/collapse";
+import { SideColumnLayout } from "@/components/SideColumn";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { FollowButton } from "@/components/FollowButton";
@@ -69,8 +71,14 @@ export default function HomeFeedPage() {
           <FollowButton projectSlug={slug} />
         }
       />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="min-w-0 space-y-4">
+      <SideColumnLayout
+        storageKey={COLLAPSE_KEYS.homeSide}
+        label="side column"
+        gap="gap-6"
+        mainSpace="space-y-4"
+        sideSpace="space-y-4"
+        main={
+        <>
           {(perms.canTalk || perms.isEditor) && <Composer slug={slug} canEdit={perms.isEditor} canTalk={perms.canTalk} />}
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -112,7 +120,7 @@ export default function HomeFeedPage() {
                 filtered ? (
                   <Button onClick={() => setParams(new URLSearchParams(), { replace: true })}>Show everything</Button>
                 ) : (
-                  <ButtonLink to={`/p/${slug}/overview`}>Open the overview</ButtonLink>
+                  <ButtonLink to={`/p/${slug}/story`}>See the story</ButtonLink>
                 )
               }
             >
@@ -151,13 +159,15 @@ export default function HomeFeedPage() {
               )}
             </div>
           )}
-        </div>
-
-        <aside className="min-w-0 space-y-4">
-          {project?.start_here && <StartHere slug={slug} text={project.start_here} />}
-          <ActiveDiscussions slug={slug} />
-        </aside>
-      </div>
+        </>
+        }
+        side={
+          <>
+            {project?.start_here && <StartHere slug={slug} text={project.start_here} />}
+            <ActiveDiscussions slug={slug} />
+          </>
+        }
+      />
     </div>
   );
 }
