@@ -74,6 +74,8 @@ export type MemberV2 = {
   created_at: string;
   scopes: string[];
   handle: string | null;
+  /** false for a guest in a public project: everyone reads all of it, so the scopes do not limit reading */
+  scopes_apply?: boolean;
 };
 
 export type InviteStatus = "pending" | "used" | "expired" | "revoked";
@@ -92,7 +94,7 @@ export type Invite = {
   created_by: ActorRef;
 };
 
-export type InviteCreated = Invite & { token: string; url: string; emailed: boolean; email_error: string | null };
+export type InviteCreated = Invite & { token: string; url: string; emailed: boolean; email_error: string | null; warning?: string | null };
 
 export type InviteIn = {
   role: Role;
@@ -117,6 +119,8 @@ export type InvitePublic = {
   already_member: boolean;
   my_role: Role | null;
   signup_open: boolean;
+  /** a public project: a guest reads all of it anyway */
+  project_public?: boolean;
 };
 
 export type SharingSettings = {
@@ -126,6 +130,8 @@ export type SharingSettings = {
   can_share: boolean;
   smtp_enabled: boolean;
   roles_i_can_invite: Role[];
+  /** a public project: everyone reads everything, guest scopes do not limit reading */
+  project_public?: boolean;
 };
 
 export type ShareTarget =
@@ -532,6 +538,9 @@ export function describeTarget(share: Pick<Share, "target" | "items">): string {
   if (t.kind === "entity") return share.items[0]?.title ? `One item: ${share.items[0].title}` : "One item";
   return `${n} item${n === 1 ? "" : "s"}`;
 }
+
+/** Shown where guest scopes are chosen or listed in a public project. */
+export const PUBLIC_GUEST_NOTE = "This project is public: everyone can read all of it. The parts you choose do not limit what a guest reads. Make the project private to share only some parts.";
 
 /** Human text for guest scopes, e.g. "Results, Story · can comment". */
 export function describeScopes(scopes: string[]): string {

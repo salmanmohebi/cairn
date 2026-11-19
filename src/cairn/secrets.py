@@ -14,13 +14,43 @@ Never log, return or print a decrypted secret. APIs show only `last4(token)` and
 from __future__ import annotations
 
 import base64
+import re
 from functools import lru_cache
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from cairn.config import get_settings
+
+# Things that must never go into git (and maybe to a remote), nor into the event log: tokens
+# and private keys. Used by the git secret scan (vault/gitops.py) and `scrub` (events.py).
+SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{32,}\b"),
+    re.compile(r"\bcairn_[A-Za-z0-9_-]{24,}\b"),
+    re.compile(r"(?im)^\s*CAIRN_SECRET_KEY\s*=\s*\S+"),
+]
+SECRET_MARK = "[removed: looks like a secret]"
+
+
+def scrub(value: Any) -> Any:
+    """`value` (text, or lists and maps of text) with token-like strings replaced."""
+    if isinstance(value, str):
+        out = value
+        for pat in SECRET_PATTERNS:
+            out = pat.sub(SECRET_MARK, out)
+        return out
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    return value
 
 _SALT = b"cairn-user-secrets-v1"
 _INFO = b"cairn fernet key for user secrets"

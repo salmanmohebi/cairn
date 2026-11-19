@@ -102,6 +102,30 @@ export function useAddSlide(slug: string) {
   });
 }
 
+/** One data block of a deck in a refresh (POST /presentations/refresh). */
+export type BlockChange = {
+  key: string;
+  /** same: no change; update: new data, block not edited; edited: changed by a person (kept unless taken);
+   * take: edited, but the new data is taken; gone: no data now (the block is kept) */
+  status: "same" | "update" | "edited" | "take" | "gone";
+  old: string;
+  new: string | null;
+};
+export type RefreshResult = { path: string; blocks: BlockChange[]; diff: string; written: boolean };
+
+/** "Refresh from data" of a deck: dry_run=true shows the changes, dry_run=false writes them (one commit). */
+export function useRefreshDeck(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { deck: string; dry_run: boolean; take?: string[] }) => api.post<RefreshResult>(`/projects/${slug}/presentations/refresh`, body),
+    onSuccess: (data) => {
+      if (!data.written) return;
+      qc.invalidateQueries({ queryKey: decksKey(slug) });
+      qc.invalidateQueries({ queryKey: ["files", slug] });
+    },
+  });
+}
+
 /** The slides of a Marp deck: the body without front matter, split at `---` lines outside code. */
 export function splitSlides(text: string): string[] {
   let body = text.replace(/\r\n/g, "\n");

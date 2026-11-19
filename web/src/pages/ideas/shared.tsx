@@ -41,7 +41,7 @@ export function VoteControl({ slug, idea, canVote, compact }: { slug: string; id
         }}
         aria-pressed={active}
         aria-label={value === 1 ? (active ? "Remove my up vote" : "Vote up") : active ? "Remove my down vote" : "Vote down"}
-        title={canVote ? (value === 1 ? "Vote up" : "Vote down") : "Members with write access can vote"}
+        title={canVote ? (value === 1 ? "Vote up" : "Vote down") : "You need the commenter role or higher to vote"}
         className={clsx(
           "flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:cursor-default disabled:opacity-60",
           active ? (value === 1 ? "bg-accent-soft text-accent" : "bg-danger-soft text-danger") : "text-muted enabled:hover:bg-subtle enabled:hover:text-fg",

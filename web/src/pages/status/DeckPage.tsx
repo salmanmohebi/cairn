@@ -3,28 +3,19 @@
  * the slides, and has Present mode (full screen, arrow keys or space, slide counter, speaker
  * notes with N), Print / PDF (one 16:9 slide per page) and Download .md. The text is edited in
  * the file itself (All files, or any editor); Cairn keeps the file as it is.
+ * Editors also get "Refresh from data" (P.2): a dry run lists the generated data blocks and a diff;
+ * blocks a person edited are kept unless ticked "take new"; the real refresh is one file write.
  */
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, Download, FileText, Play, Printer, StickyNote, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, FileText, Play, Printer, RefreshCw, StickyNote } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router";
-import { useProjectSlug } from "@/api/core";
+import { errorMessage } from "@/api/client";
+import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useRawFile } from "@/api/files";
-import { splitSlides } from "@/api/status";
-import { Button, ButtonLink, EmptyState, ErrorBox, Markdown, PageHeader, PageSpinner } from "@/components";
-
-type Slide = { md: string; notes: string };
-
-/** Speaker notes are HTML comments (Marp convention); Marp directives (<!-- _class: x -->) are not notes. */
-function toSlide(text: string): Slide {
-  const notes: string[] = [];
-  const md = text.replace(/<!--([\s\S]*?)-->/g, (_m, inner: string) => {
-    const t = inner.trim();
-    if (t && !/^_?[a-zA-Z]+:\s/.test(t)) notes.push(t);
-    return "";
-  });
-  return { md: md.trim(), notes: notes.join("\n\n") };
-}
+import { useRefreshDeck, type BlockChange, type RefreshResult } from "@/api/status";
+import { Badge, Button, ButtonLink, EmptyState, ErrorBox, Modal, PageHeader, PageSpinner, type BadgeTone } from "@/components";
+import { DECK_CSS, PresentMode, SlideFrame, deckSlides } from "./deck";
 
 function deckTitle(text: string, fallback: string): string {
   const fm = text.match(/^---\n([\s\S]*?)\n---/);
@@ -37,8 +28,11 @@ export default function DeckPage() {
   const name = useParams().name ?? "";
   const path = `presentations/${name}.md`;
   const { data: file, isLoading, error } = useRawFile(slug, path);
-  const slides = useMemo(() => (file ? splitSlides(file.content).map(toSlide) : []), [file]);
+  const slides = useMemo(() => (file ? deckSlides(file.content) : []), [file]);
   const [presenting, setPresenting] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const canWrite = useCanWrite(slug);
+  const hasBlocks = !!file && /^\[\/\/\]: # \(cairn:data /m.test(file.content);
   const title = file ? deckTitle(file.content, name) : name;
 
   useEffect(() => {
@@ -78,6 +72,11 @@ export default function DeckPage() {
             <Button variant="primary" icon={<Play size={15} />} disabled={slides.length === 0} onClick={() => setPresenting(0)}>
               Present
             </Button>
+            {canWrite && file.editable && hasBlocks && (
+              <Button icon={<RefreshCw size={15} />} onClick={() => setRefreshing(true)} title="Update the generated tables and lists with the current data">
+                Refresh from data
+              </Button>
+            )}
             <ButtonLink to={`/p/${slug}/files/${path}`} icon={<FileText size={15} />}>
               {file.editable ? "Edit file" : "Open file"}
             </ButtonLink>
@@ -90,7 +89,7 @@ export default function DeckPage() {
           </>
         }
       />
-      <style>{PRINT_CSS}</style>
+      <style>{DECK_CSS}</style>
       {slides.length === 0 ? (
         <EmptyState icon={<FileText />} title="No slides yet">
           Add text to the file, or use "Add to presentation" on a result, run or decision.
@@ -114,112 +113,135 @@ export default function DeckPage() {
           ))}
         </ol>
       )}
+      {refreshing && <RefreshModal slug={slug} deck={path} onClose={() => setRefreshing(false)} />}
       {presenting !== null && <PresentMode slides={slides} slug={slug} start={presenting} onClose={() => setPresenting(null)} />}
     </div>
   );
 }
 
-/** A 16:9 slide box. `big` = Present mode. */
-function SlideFrame({ slide, slug, big }: { slide: Slide; slug: string; big?: boolean }) {
+const BLOCK_STATUS: Record<BlockChange["status"], { label: string; tone: BadgeTone; help: string }> = {
+  same: { label: "No change", tone: "neutral", help: "The data has not changed." },
+  update: { label: "Will update", tone: "info", help: "New data. Nobody edited this block, so it is replaced." },
+  edited: { label: "Edited by a person", tone: "warn", help: "Someone changed this block. It is kept unless you tick “Take new”." },
+  take: { label: "Take new", tone: "accent", help: "Edited, but the new data replaces your text." },
+  gone: { label: "No data now", tone: "neutral", help: "The item or section has no data now. The block is kept." },
+};
+
+/** A readable name for a block key ("models", "item:run:<id>"). */
+function blockName(key: string): string {
+  const names: Record<string, string> = { data: "Data now", models: "Models", decisions: "Decisions", questions: "Open questions", next: "Next steps" };
+  if (names[key]) return names[key];
+  const m = key.match(/^item:([a-z_]+):/);
+  return m ? `${m[1] === "finding" ? "Result" : m[1][0].toUpperCase() + m[1].slice(1)} slide` : key;
+}
+
+/** "Refresh from data": dry run first, then write with the ticked edited blocks in `take`. */
+function RefreshModal({ slug, deck, onClose }: { slug: string; deck: string; onClose: () => void }) {
+  const refresh = useRefreshDeck(slug);
+  const [preview, setPreview] = useState<RefreshResult | null>(null);
+  const [take, setTake] = useState<string[]>([]);
+  const [done, setDone] = useState<RefreshResult | null>(null);
+  const { mutate } = refresh;
+
+  const runDry = useCallback(
+    (keys: string[]) => mutate({ deck, dry_run: true, take: keys }, { onSuccess: (r) => setPreview(r) }),
+    [deck, mutate],
+  );
+  useEffect(() => runDry([]), [runDry]);
+
+  const toggle = (key: string) => {
+    const next = take.includes(key) ? take.filter((k) => k !== key) : [...take, key];
+    setTake(next);
+    runDry(next);
+  };
+  const changes = preview ? preview.blocks.filter((b) => b.status === "update" || b.status === "take").length : 0;
+  const write = () => mutate({ deck, dry_run: false, take }, { onSuccess: (r) => setDone(r) });
+
   return (
-    <div
-      className={clsx(
-        "deck-slide relative aspect-video w-full overflow-hidden border-line bg-surface text-fg",
-        big ? "rounded-none px-[6%] py-[5%] text-[clamp(1rem,2.2vw,2.2rem)]" : "rounded-lg border px-[6%] py-[5%] text-[0.7rem] shadow-xs group-hover:border-accent",
-      )}
+    <Modal
+      open
+      onClose={onClose}
+      size="xl"
+      title="Refresh from data"
+      footer={
+        done ? (
+          <Button variant="primary" onClick={onClose}>
+            Close
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={refresh.isPending} disabled={!preview || changes === 0} onClick={write}>
+              {changes === 0 ? "Nothing to update" : `Update ${changes === 1 ? "1 block" : `${changes} blocks`}`}
+            </Button>
+          </>
+        )
+      }
     >
-      <Markdown projectSlug={slug} headingAnchors={false} className={clsx("deck-md", big && "deck-md-big")}>
-        {slide.md}
-      </Markdown>
-    </div>
-  );
-}
-
-function PresentMode({ slides, slug, start, onClose }: { slides: Slide[]; slug: string; start: number; onClose: () => void }) {
-  const [i, setI] = useState(start);
-  const [notes, setNotes] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const go = useCallback((d: number) => setI((x) => Math.min(slides.length - 1, Math.max(0, x + d))), [slides.length]);
-
-  useEffect(() => {
-    const el = box.current;
-    try {
-      void el?.requestFullscreen?.().catch(() => undefined);
-    } catch {
-      /* full screen is optional */
-    }
-    const onFs = () => {
-      if (!document.fullscreenElement) onClose();
-    };
-    document.addEventListener("fullscreenchange", onFs);
-    return () => {
-      document.removeEventListener("fullscreenchange", onFs);
-      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-    };
-  }, [onClose]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (["ArrowRight", "ArrowDown", "PageDown", " ", "Enter"].includes(e.key)) {
-        e.preventDefault();
-        go(1);
-      } else if (["ArrowLeft", "ArrowUp", "PageUp", "Backspace"].includes(e.key)) {
-        e.preventDefault();
-        go(-1);
-      } else if (e.key === "Home") setI(0);
-      else if (e.key === "End") setI(slides.length - 1);
-      else if (e.key === "Escape") onClose();
-      else if (e.key === "n" || e.key === "N") setNotes((v) => !v);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [go, onClose, slides.length]);
-
-  const slide = slides[i];
-  return (
-    <div ref={box} role="dialog" aria-modal="true" aria-label="Present mode" className="fixed inset-0 z-50 flex flex-col bg-bg">
-      <div className="flex min-h-0 flex-1 items-center justify-center p-2 sm:p-6">
-        <div className="w-full max-w-[min(100%,calc((100vh-6rem)*16/9))]">
-          <SlideFrame slide={slide} slug={slug} big />
-        </div>
-      </div>
-      {notes && (
-        <div className="max-h-40 overflow-auto border-t border-line bg-surface px-6 py-3 text-sm whitespace-pre-wrap text-fg">
-          {slide.notes || <span className="text-muted">No notes on this slide.</span>}
+      {done ? (
+        <p className="text-sm text-fg">{done.written ? "The deck was updated. The change is one edit in the file history." : "Nothing changed."}</p>
+      ) : (
+        <div className="space-y-4 text-sm">
+          <p className="text-muted">
+            Tables and lists that Cairn made are updated with the current data. Text outside these blocks, speaker notes and the slide order are never changed. Nothing is written until you click Update.
+          </p>
+          {refresh.error && <p className="text-danger">{errorMessage(refresh.error)}</p>}
+          {!preview ? (
+            <p className="text-muted">Checking the data…</p>
+          ) : preview.blocks.length === 0 ? (
+            <p className="text-muted">This deck has no generated data blocks.</p>
+          ) : (
+            <ul className="divide-y divide-line rounded-lg border border-line">
+              {preview.blocks.map((b, i) => {
+                const st = BLOCK_STATUS[b.status];
+                const canTake = b.status === "edited" || b.status === "take";
+                return (
+                  <li key={`${b.key}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                    <span className="font-medium text-fg">{blockName(b.key)}</span>
+                    <Badge tone={st.tone} title={st.help}>
+                      {st.label}
+                    </Badge>
+                    {canTake && (
+                      <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted">
+                        <input type="checkbox" className="accent-[var(--color-accent)]" checked={take.includes(b.key)} onChange={() => toggle(b.key)} disabled={refresh.isPending} />
+                        Take new (replace the edited text)
+                      </label>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {preview && (
+            <div>
+              <h3 className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Changes to the file</h3>
+              {preview.diff ? <DiffView diff={preview.diff} /> : <p className="text-muted">No changes.</p>}
+            </div>
+          )}
         </div>
       )}
-      <div className="flex items-center gap-2 border-t border-line bg-surface px-3 py-2 text-sm text-muted">
-        <Button size="sm" variant="ghost" icon={<ChevronLeft size={14} />} onClick={() => go(-1)} disabled={i === 0} aria-label="Previous slide" />
-        <span className="tabular-nums">
-          {i + 1} / {slides.length}
-        </span>
-        <Button size="sm" variant="ghost" icon={<ChevronRight size={14} />} onClick={() => go(1)} disabled={i === slides.length - 1} aria-label="Next slide" />
-        <Button size="sm" variant="ghost" icon={<StickyNote size={14} />} onClick={() => setNotes((v) => !v)} className="ml-2">
-          {notes ? "Hide notes" : "Notes (N)"}
-        </Button>
-        <span className="ml-auto hidden text-xs sm:inline">Arrow keys or space to move · Esc to stop</span>
-        <Button size="sm" variant="ghost" icon={<X size={14} />} onClick={onClose}>
-          Stop
-        </Button>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
-/** Slide text sizes, and Print / PDF: only the slides, one 16:9 slide per page. */
-const PRINT_CSS = `
-.deck-md h1 { font-size: 2.2em; line-height: 1.15; margin: 0 0 .4em; }
-.deck-md h2 { font-size: 1.6em; line-height: 1.2; margin: 0 0 .5em; }
-.deck-md h3 { font-size: 1.25em; margin: 0 0 .4em; }
-.deck-md, .deck-md p, .deck-md li, .deck-md td, .deck-md th { font-size: 1em; }
-.deck-md img { max-height: 55%; max-width: 100%; object-fit: contain; }
-@media print {
-  @page { size: 1280px 720px; margin: 0; }
-  body * { visibility: hidden; }
-  .deck-print-area, .deck-print-area * { visibility: visible; }
-  .deck-print-area { position: absolute; inset: 0 auto auto 0; width: 1280px; display: block; }
-  .deck-print-slide { width: 1280px; height: 720px; break-after: page; page-break-after: always; }
-  .deck-print-slide .deck-slide { width: 1280px; height: 720px; border: 0; border-radius: 0; box-shadow: none; font-size: 28px; }
-  .deck-no-print { display: none !important; }
+function DiffView({ diff }: { diff: string }) {
+  return (
+    <pre className="max-h-80 overflow-auto rounded-lg border border-line bg-subtle p-2 font-mono text-xs leading-5">
+      {diff.split("\n").map((line, i) => (
+        <div
+          key={i}
+          className={clsx(
+            "whitespace-pre-wrap break-words",
+            line.startsWith("+") && !line.startsWith("+++") && "bg-ok-soft text-ok",
+            line.startsWith("-") && !line.startsWith("---") && "bg-danger-soft text-danger",
+            line.startsWith("@@") && "text-info",
+          )}
+        >
+          {line || "\u00a0"}
+        </div>
+      ))}
+    </pre>
+  );
 }
-`;

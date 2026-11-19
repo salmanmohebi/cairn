@@ -48,7 +48,7 @@ from cairn.db import SessionLocal, begin_write, get_db, utcnow
 from cairn.models.core import Agent, Attachment, Link, Project, User
 from cairn.models.docs import Comment
 from cairn.models.sharing import Share
-from cairn.permissions import Visibility
+from cairn.permissions import Visibility, remember_visibility
 from cairn.schemas.core import EntityLookupOut
 from cairn.wikilinks import WIKILINK, WikiRef, normalize_type, resolve_wikilink
 
@@ -200,6 +200,7 @@ class ShareAccess:
     ):
         self.db, self.share, self.project, self.key, self.token = db, share, project, key, token
         self.vis: Visibility = Visibility(db, project, share_scope(share))
+        remember_visibility(db, self.vis)
 
     def allows(self, entity_type: str, entity_id: str) -> bool:
         return self.vis.allows(entity_type, entity_id)
@@ -682,7 +683,10 @@ def shared_file_ok(vis: Visibility, path: str) -> bool:
 
     if ("file", path) in vis.ref_ids:
         return not any(x.startswith(".") for x in path.split("/"))
-    return reader.kind_of(path)[0] == "free"
+    from cairn.permissions import generated_file
+
+    # decks and status.md quote items of every section: only when that exact file is shared
+    return reader.kind_of(path)[0] == "free" and not generated_file(path)
 
 
 def _attachments_of(acc: ShareAccess, t: str, row: Any) -> list[ShareAttachmentOut]:

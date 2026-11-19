@@ -42,6 +42,7 @@ from cairn.vault import context as vctx
 from cairn.vault import registry
 from cairn.vault.fmt import (
     atomic_write,
+    dump_yaml,
     load_yaml,
     merge_front_matter,
     render_file,
@@ -92,10 +93,76 @@ GITIGNORE_TEXT = """# Cairn project folder
 .trash/
 .obsidian/workspace*.json
 .cairn-*.tmp
+.cairn/cache/
 """
+
+GITATTRIBUTES = ".gitattributes"
+# The event log and doc versions only grow: on a git merge keep the lines of both sides
+# (no conflict markers; a rebuild finds every event by its id). SPEC-V2 S.5.5, S.5.16.
+GITATTRIBUTES_TEXT = """# Cairn project folder
+.cairn/*.jsonl merge=union
+.cairn/versions/*.jsonl merge=union
+"""
+
+# Written only when the folder has no .obsidian/ yet (S.5.16): Obsidian hides Cairn's machine
+# folder and knows the types of the common properties.
+OBSIDIAN_APP = {"userIgnoreFilters": [".cairn/"]}
+OBSIDIAN_TYPES = {
+    "types": {
+        "status": "text",
+        "stage": "text",
+        "owner": "text",
+        "assignee": "text",
+        "tags": "tags",
+        "created": "datetime",
+        "due": "date",
+        "date": "date",
+    }
+}
 
 
 # --------------------------------------------------------------------------- folders
+
+
+# Folders of file sync tools (SPEC-V2 S.5.16): a sync tool and git in the same folder lose or
+# duplicate files ("file (1).md", half-synced .git objects).
+SYNCED_DIR_MARKERS = (
+    "/Library/Mobile Documents/",  # iCloud Drive (macOS)
+    "/Library/CloudStorage/",  # Dropbox, OneDrive, Google Drive, Box (macOS File Provider)
+    "/iCloudDrive/",
+    "/iCloud Drive/",
+    "/Dropbox/",
+    "/OneDrive/",
+    "/OneDrive - ",
+    "/Google Drive/",
+    "/My Drive/",
+)
+
+
+def synced_dir(path: Path) -> str | None:
+    """The sync tool marker in `path`, or None when the path is not in a synced folder."""
+    text = str(path).replace("\\", "/") + "/"
+    for marker in SYNCED_DIR_MARKERS:
+        if marker in text:
+            return marker.strip("/ -")
+    return None
+
+
+class SyncedFolderError(RuntimeError):
+    pass
+
+
+def check_vault_dir(settings: Settings | None = None) -> None:
+    """Refuse a vault folder inside iCloud Drive, Dropbox, OneDrive or Google Drive."""
+    settings = settings or get_settings()
+    root = vault_root(settings)
+    hit = synced_dir(root)
+    if hit and not settings.vault_allow_synced_dir:
+        raise SyncedFolderError(
+            f"CAIRN_VAULT_DIR ({root}) is inside a synced folder ({hit}). A sync tool and git "
+            "in one folder can lose or duplicate files. Choose a folder outside it (and use a "
+            "git remote to share), or set CAIRN_VAULT_ALLOW_SYNCED_DIR=true if you are sure."
+        )
 
 
 def vault_root(settings: Settings | None = None) -> Path:
@@ -120,8 +187,11 @@ class _State:
     summaries: dict[str, list[str]] = field(default_factory=dict)  # project_id -> [summary]
     authors: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     changed: dict[str, set[str]] = field(default_factory=dict)  # project_id -> paths written
+    seqs: dict[str, list[int]] = field(default_factory=dict)  # project_id -> event numbers
     # files where a hand edit was merged into Cairn's write: read them back after the commit
     reingest: set[tuple[str, str]] = field(default_factory=set)
+    # files with a problem on Vault health that Cairn wrote: check them again after the commit
+    revalidate: set[tuple[str, str]] = field(default_factory=set)
     # resolved before commit, for after_commit (git)
     commits: list[tuple] = field(default_factory=list)
 
@@ -207,6 +277,8 @@ def _track(session: Session, obj: Any, deleted: bool) -> None:
             st.pending.append(("events", obj.project_id))
             st.summaries.setdefault(obj.project_id, []).append(obj.summary or obj.kind)
             st.authors.setdefault(obj.project_id, (obj.actor_user_id, obj.actor_agent_id))
+            if getattr(obj, "seq", None) is not None:
+                st.seqs.setdefault(obj.project_id, []).append(int(obj.seq))
         return
     if cls is M("DocVersion"):
         st.pending.append(("version", obj.doc_id))
@@ -325,10 +397,29 @@ def _after_commit(session: Session) -> None:
         return
     from cairn.vault import gitops
 
-    for pdir, messages, author, remote, paths in st.commits:
-        gitops.schedule(pdir, messages, author, remote, paths)
+    for pdir, messages, author, remote, paths, extra in st.commits:
+        gitops.schedule(pdir, messages, author, remote, paths, **extra)
     if st.reingest:
         _reingest(st.reingest)
+    if st.revalidate:
+        _revalidate(st.revalidate - st.reingest)
+
+
+def _revalidate(items: set[tuple[str, str]]) -> None:
+    """Cairn wrote a file that had a problem (for example the app set a valid status): check
+    the file again, so Vault health does not keep a warning that is no longer true."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+    from cairn.vault import reader
+
+    for pid, path in sorted(items):
+        try:
+            with session_scope(write=True) as db:
+                project = db.get(Project, pid)
+                if project is not None:
+                    reader.recheck_path(db, project, path)
+        except Exception:  # noqa: BLE001 - the warning stays until the next read
+            log.exception("vault: could not check %s again", path)
 
 
 def _reingest(items: set[tuple[str, str]]) -> None:
@@ -524,7 +615,10 @@ def _process(session: Session, st: _State) -> None:
 def ensure_folder(project: Any) -> Path:
     """Create the project folder (git repo, README, .gitignore) when it does not exist."""
     pdir = project_dir(project.slug)
+    new_folder = not pdir.exists()
     pdir.mkdir(parents=True, exist_ok=True)
+    if new_folder:
+        _init_folder_files(pdir)
     readme = pdir / README
     if not readme.exists() or readme.read_text("utf-8", errors="replace") != README_TEXT:
         atomic_write(readme, README_TEXT.encode())
@@ -535,6 +629,17 @@ def ensure_folder(project: Any) -> Path:
 
     gitops.init(pdir)
     return pdir
+
+
+def _init_folder_files(pdir: Path) -> None:
+    """A new project folder: .gitattributes, and Obsidian settings when there are none."""
+    ga = pdir / GITATTRIBUTES
+    if not ga.exists():
+        atomic_write(ga, GITATTRIBUTES_TEXT.encode())
+    obs = pdir / ".obsidian"
+    if not obs.exists():
+        atomic_write(obs / "app.json", (json.dumps(OBSIDIAN_APP, indent=2) + "\n").encode())
+        atomic_write(obs / "types.json", (json.dumps(OBSIDIAN_TYPES, indent=2) + "\n").encode())
 
 
 def _retire_folder(slug: str, project_id: str) -> None:
@@ -797,10 +902,202 @@ def hand_base(project_id: str, path: str, now: float | None = None) -> str | Non
     return hit[1]
 
 
-def defer_write(project_id: str, path: str, entity_type: str, entity_id: str) -> None:
+# (project id, path) -> {key: the item's value Cairn kept when the file had a bad value}
+_bad_values: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def set_bad_values(project_id: str, path: str, kept: dict[str, Any]) -> None:
+    """Remember the keys of a file whose value Cairn could not use (see keep_bad_values)."""
+    with _quiet_lock:
+        if kept:
+            _bad_values[(project_id, path)] = dict(kept)
+        else:
+            _bad_values.pop((project_id, path), None)
+
+
+def bad_values_for(project_id: str, path: str) -> dict[str, Any]:
+    with _quiet_lock:
+        return dict(_bad_values.get((project_id, path)) or {})
+
+
+def _has_problem(session: Session, project_id: str, path: str) -> bool:
+    from cairn.models import VaultProblem
+
+    return (
+        session.scalar(
+            select(VaultProblem.id).where(
+                VaultProblem.project_id == project_id, VaultProblem.path == path
+            )
+        )
+        is not None
+    )
+
+
+def keep_bad_values(
+    session: Session,
+    project: Any,
+    path: str,
+    old: bytes,
+    fm: dict[str, Any],
+    entity: tuple[str | None, str | None],
+) -> dict[str, Any]:
+    """Never write the default over what a person typed (VAULT.md: "Cairn keeps the last good
+    state"). A key whose value in the file is not valid (status 'bogus') stays as the person
+    wrote it while the app did not change that key; the problem stays on Vault health. In
+    `cairn vault export` (no memory of the read) a file with a problem keeps its bad values."""
+    from cairn.vault.fmt import plain
+    from cairn.vault.serializers_v1 import KEEP_ON_BAD_KINDS, SPECS, decode
+
+    remembered = bad_values_for(project.id, path)
+    force = bool(session.info.get(FORCE_KEY))
+    if not remembered and not force:
+        return fm
+    spec = SPECS.get(entity[0] or "")
+    if spec is None:
+        return fm
+    parts = _parts(old.decode("utf-8", errors="replace"))
+    if parts is None:
+        return fm
+    old_fm = parts[0]
+    problem = None
+    out = fm
+    for f in spec.fields:
+        if f.key not in old_fm or f.kind not in KEEP_ON_BAD_KINDS:
+            continue
+        if f.key in remembered:
+            if plain(fm.get(f.key)) != remembered[f.key]:
+                continue  # the app changed this key: the new value wins
+        elif not force:
+            continue
+        else:
+            if problem is None:
+                problem = _has_problem(session, project.id, path)
+            if not problem:
+                continue
+        raw = old_fm[f.key]
+        ok, _v = decode(session, project.id, spec.model, f, raw, [])
+        if ok:
+            continue
+        if out is fm:
+            out = dict(fm)
+        if f.key in out:
+            out[f.key] = raw
+        else:
+            items = list(out.items())
+            pos = next((n for n, (k, _x) in enumerate(items) if k in ("id", "cairn_type")), len(items))
+            items.insert(pos, (f.key, raw))
+            out = dict(items)
+    return out
+
+
+# (project id, path) -> (user id, agent id, event summaries) of the app writes that wait, so
+# the commit made after the quiet window names the real author and what they did
+_deferred_meta: dict[tuple[str, str], tuple[str | None, str | None, list[str]]] = {}
+# (project id, path) -> (type, id): hand-made item files that only need `id:` / `number:`
+_stamps: dict[tuple[str, str], tuple[str, str]] = {}
+
+
+def defer_write(
+    project_id: str,
+    path: str,
+    entity_type: str,
+    entity_id: str,
+    author: tuple[str | None, str | None] | None = None,
+    summaries: list[str] | None = None,
+) -> None:
     """Write this item's file later, when the person has not saved it for a while."""
     with _quiet_lock:
         _deferred[(project_id, path)] = (entity_type, entity_id)
+        if author is not None or summaries:
+            uid, aid, msgs = _deferred_meta.get((project_id, path), (None, None, []))
+            if author is not None and author[0]:
+                uid, aid = author
+            _deferred_meta[(project_id, path)] = (uid, aid, msgs + list(summaries or []))
+
+
+def defer_stamp(project_id: str, path: str, entity_type: str, entity_id: str) -> None:
+    """A hand-made item file has no `id:` (or `number:`) yet: add only these keys later, when
+    the person has not saved it for a while. Nothing else in the file changes (S.0.5/S.0.6)."""
+    with _quiet_lock:
+        _stamps[(project_id, path)] = (entity_type, entity_id)
+
+
+def stamp_text(text: str, keys: dict[str, Any]) -> str:
+    """`text` with `keys` added at the end of the front matter (or in a new front matter).
+    Everything else stays byte for byte: the body, comments, quoting, key order."""
+    from cairn.vault.fmt import _ruamel, load_yaml
+
+    if not keys:
+        return text
+    bom = ""
+    if text.startswith("\ufeff"):
+        bom, text = "\ufeff", text[1:]
+    nl = "\r\n" if "\r\n" in text else "\n"
+    if not (text.startswith("---\n") or text.startswith("---\r\n")):
+        head = "---\n" + dump_yaml(keys) + "---\n"
+        return bom + head.replace("\n", nl) + nl + text
+    start = 5 if text.startswith("---\r\n") else 4
+    m = re.search(r"(?m)^(---|\.\.\.)[ \t]*\r?$", text[start:])
+    if m is None:
+        raise ValueError("The front matter has no closing '---' line.")
+    fm_text = text[start : start + m.start()]
+    rest = text[start + m.start() :]
+    norm = fm_text.replace("\r\n", "\n")
+    load_yaml(norm)  # refuses alias bombs before ruamel walks the tree
+    y = _ruamel()
+    data = y.load(norm) if norm.strip() else None
+    if data is None:
+        new_fm = dump_yaml(keys)
+    else:
+        if not hasattr(data, "items"):
+            raise ValueError("The front matter is not a list of 'key: value' lines.")
+        for k, v in keys.items():
+            data[k] = v
+        import io
+
+        buf = io.StringIO()
+        y.dump(data, buf)
+        new_fm = buf.getvalue()
+        if not new_fm.endswith("\n"):
+            new_fm += "\n"
+    return bom + text[:start] + new_fm.replace("\n", nl) + rest
+
+
+def _stamp(db: Session, project: Any, path: str, etype: str, eid: str) -> bool:
+    """Add the missing `id:` / `number:` of a hand-made item file. Returns True when written."""
+    from cairn.vault.fmt import parse_file
+
+    ser = registry.get_serializer(etype)
+    if ser is None or ser.model is None:
+        return False
+    row = db.get(ser.model, eid)
+    full = project_dir(project.slug) / path
+    if row is None or not full.is_file():
+        return False
+    data = full.read_bytes()
+    vf = vctx.vf_row(db, project.id, path)
+    if vf is not None and vf.sha256 != sha256_bytes(data):
+        return False  # changed again and not read yet: the watcher reads it first
+    text = data.decode("utf-8")
+    fm, _body = parse_file(text)
+    want: dict[str, Any] = {}
+    if str(fm.get("id") or "") != row.id:
+        want["id"] = row.id
+    if ser.options.get("numbered") and getattr(row, "number", None) is not None:
+        if fm.get("number") != row.number:
+            want["number"] = row.number
+    if not want:
+        return False
+    new = stamp_text(text, want)
+    st = _state(db)
+    write_raw(db, project, path, new, st, entity=(etype, eid))
+    st.summaries.setdefault(project.id, []).append(f"Add {' and '.join(want)} to {path}")
+    return True
+
+
+def has_waiting() -> bool:
+    """Writes or id stamps wait for a quiet window."""
+    return bool(_deferred or _stamps)
 
 
 def deferred_for(project_id: str, path: str) -> tuple[str, str] | None:
@@ -813,6 +1110,9 @@ def reset_quiet() -> None:
     with _quiet_lock:
         _hand_saves.clear()
         _deferred.clear()
+        _deferred_meta.clear()
+        _stamps.clear()
+        _bad_values.clear()
 
 
 def flush_deferred(now: float | None = None, *, force: bool = False) -> int:
@@ -824,27 +1124,52 @@ def flush_deferred(now: float | None = None, *, force: bool = False) -> int:
     t = _clock(now)
     with _quiet_lock:
         due = []
+        stamps = []
         for key, unit in list(_deferred.items()):
             hit = _hand_saves.get(key)
             if force or hit is None or t - hit[0] >= HAND_QUIET_SECONDS:
-                due.append((key, unit))
+                due.append((key, unit, _deferred_meta.pop(key, None)))
                 _deferred.pop(key, None)
-                _hand_saves.pop(key, None)
+                _stamps.pop(key, None)  # the full write adds the id too
+        for key, unit in list(_stamps.items()):
+            hit = _hand_saves.get(key)
+            if force or hit is None or t - hit[0] >= HAND_QUIET_SECONDS:
+                stamps.append((key, unit))
+                _stamps.pop(key, None)
+        for key, _unit, _meta in due:
+            _hand_saves.pop(key, None)
+        for key, _unit in stamps:
+            _hand_saves.pop(key, None)
         for key, hit in list(_hand_saves.items()):
             if t - hit[0] >= HAND_QUIET_SECONDS:
                 _hand_saves.pop(key, None)
     n = 0
-    for (pid, _path), (etype, eid) in due:
+    for (pid, _path), (etype, eid), meta in due:
         try:
             with session_scope(write=True) as db:
                 project = db.get(Project, pid)
                 if project is None:
                     continue
-                _state(db).pending.append(("e", pid, etype, eid))
+                st = _state(db)
+                if meta is not None:  # the person who made the change, and what they did
+                    uid, aid, msgs = meta
+                    if uid:
+                        st.authors[pid] = (uid, aid)
+                    if msgs:
+                        st.summaries.setdefault(pid, []).extend(msgs)
+                st.pending.append(("e", pid, etype, eid))
                 db.flush()
                 n += 1
         except Exception:  # noqa: BLE001 - the next write of the item tries again
             log.exception("vault: could not write %s:%s after the quiet window", etype, eid)
+    for (pid, path), (etype, eid) in stamps:
+        try:
+            with session_scope(write=True) as db:
+                project = db.get(Project, pid)
+                if project is not None and _stamp(db, project, path, etype, eid):
+                    n += 1
+        except Exception:  # noqa: BLE001 - a later write of the item adds the id
+            log.exception("vault: could not add the id to %s", path)
     return n
 
 
@@ -863,7 +1188,15 @@ def write_entity(
         and any(hand_base(project.id, p) is not None for p in own)
     ):
         # a person saved this file a moment ago: write it when they stopped (S.0.6)
-        defer_write(project.id, path, ser.entity_type, row.id)
+        st0 = session.info.get(STATE_KEY)
+        defer_write(
+            project.id,
+            path,
+            ser.entity_type,
+            row.id,
+            author=st0.authors.get(project.id) if st0 is not None else None,
+            summaries=list(st0.summaries.get(project.id) or []) if st0 is not None else None,
+        )
         return
     fm_s, body = ser.to_file(session, row)
     fm = assemble(session, ser, row, fm_s)
@@ -922,6 +1255,7 @@ def write_md(
             return
         if old != data:
             kept = _keep_unknown_people(session, project, old, fm)
+            kept = keep_bad_values(session, project, path, old, kept, entity)
             if kept is not fm:
                 fm = kept
                 data = render_file(fm, body).encode("utf-8")
@@ -935,6 +1269,8 @@ def write_md(
     atomic_write(full, data)
     _record(session, project, path, sha256_bytes(data), entity)
     _changed(st, project.id, path)
+    if st is not None and entity[0] and _has_problem(session, project.id, path):
+        st.revalidate.add((project.id, path))
 
 
 # Keys that name one person (a handle). A handle that this server does not know (a person typed
@@ -1553,11 +1889,13 @@ def git_author(session: Session, project_id: str, uid: str | None, aid: str | No
 
 def _commit_plan(
     session: Session, st: _State
-) -> list[tuple[Path, list[str], tuple[str, str], str | None, set[str]]]:
+) -> list[tuple[Path, list[str], tuple[str, str], str | None, set[str], dict[str, Any]]]:
     from cairn.models import Project
+    from cairn.vault import gitops
 
     settings = get_settings()
     if not settings.vault_git:
+        st.seqs = {}
         return []
     out = []
     # projects with written files, and with events (a file a person changed and Cairn read
@@ -1569,12 +1907,29 @@ def _commit_plan(
             continue
         uid, aid = st.authors.get(pid, (None, None))
         author = git_author(session, pid, uid, aid)
-        messages = st.summaries.get(pid) or [f"Update {len(paths)} file(s)"]
+        messages = st.summaries.get(pid) or [gitops.update_message(paths)]
         remote = project.vault_remote if settings.vault_auto_push else None
-        out.append((project_dir(project.slug), messages, author, remote, set(paths)))
+        pdir = project_dir(project.slug)
+        # the bytes this write left in each file: the commit holds this author's version, also
+        # when another person changes the file before the commit is made (S.5.13)
+        snap: dict[str, bytes | None] = {}
+        for rel in paths:
+            full = pdir / rel
+            try:
+                snap[rel] = full.read_bytes() if full.is_file() else None
+            except OSError:
+                continue
+        ev = pdir / EVENTS_FILE
+        extra: dict[str, Any] = {
+            "snap": snap,
+            "events_end": ev.stat().st_size if ev.is_file() else None,
+            "seqs": list(st.seqs.get(pid) or []),
+        }
+        out.append((pdir, messages, author, remote, set(paths), extra))
     st.changed = {}
     st.summaries = {}
     st.authors = {}
+    st.seqs = {}
     return out
 
 
@@ -1589,6 +1944,7 @@ async def lifespan(settings: Settings) -> AsyncIterator[None]:
 
     from cairn.vault import gitops, reader
 
+    check_vault_dir(settings)  # S.5.16: never inside iCloud, Dropbox, OneDrive, Google Drive
     try:
         await run_in_threadpool(reader.export_missing)
     except Exception:  # noqa: BLE001 - never block the app start

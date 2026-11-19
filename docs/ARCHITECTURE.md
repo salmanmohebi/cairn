@@ -237,7 +237,13 @@ people is in [VAULT.md](VAULT.md).
   live in `.cairn/links.yaml`.
 - **Git.** `vault/gitops.py` (subprocess, one lock per folder) commits a burst of writes once, in
   a background thread. One pending commit per folder **and author**: writes of different people
-  never share a commit. A steady stream of writes is still committed every `gitops.MAX_DELAY`
+  never share a commit. When another person writes in the same folder, the open burst is sealed
+  (it takes no more writes), so a commit holds one person's consecutive writes. `engine._commit_plan`
+  passes the bytes each write left in its files (`snap`) and the size of `.cairn/events.jsonl`
+  after it (`events_end`); `gitops.commit` stages exactly those bytes (`git hash-object` +
+  `update-index`) and the event log up to that size, so a later change by someone else never
+  lands in the first author's commit. The message ends with `Cairn-Events: a..b`. Without
+  events the message names the file (`gitops.update_message`), never "Update 1 file(s)". A steady stream of writes is still committed every `gitops.MAX_DELAY`
   (60 s). Author `<name> <handle@users.cairn.local>`, committer "Cairn". Only the paths that
   Cairn wrote or read (and `.cairn/`) are staged, never `git add -A`; a file that looks like it
   holds a secret (a token, a private key) is not committed. git runs without the server user's
@@ -257,9 +263,17 @@ people is in [VAULT.md](VAULT.md).
   is shown and nothing is deleted). Events in `.cairn/events.jsonl` that are newer than the
   database (a restored backup) are added back first, so numbers and the hash chain go on.
 - **Quiet window.** A file the watcher saw a person save is not written by Cairn for 30 s
-  (`engine.HAND_QUIET_SECONDS`): the write waits (`engine.defer_write`) and the watcher writes it
-  later (`engine.flush_deferred`, every second). A second hand save in that time is merged per
-  key with the first save as the base. Hand-made item files get `id:`/`number:` this way.
+  (`engine.HAND_QUIET_SECONDS`): the write waits (`engine.defer_write`, which keeps the author
+  and the event summaries for the later commit) and the watcher writes it later
+  (`engine.flush_deferred`, every second). A second hand save in that time is merged per key
+  with the first save as the base. A hand-made item file that only lacks `id:`/`number:` gets
+  just these two lines (`engine.defer_stamp` → `engine.stamp_text`); the rest of the file stays
+  byte for byte.
+- **Bad values.** A value `from_file` cannot use (unknown status, bad date, ...) is not set:
+  the row keeps its last good value. `reader._remember_bad_values` notes the key, and
+  `engine.keep_bad_values` keeps the person's text when Cairn writes the file again, until the
+  app changes that key (in `cairn vault export`: while the file has a problem). After Cairn
+  writes a file with a problem, `reader.recheck_path` checks it again and clears the note.
 - **Deletes.** The watcher applies a removed file after 2 s (`watcher.DELETE_DELAY`) and holds
   deletes when more than 20 files (or 10%) go in 2 minutes, like reconcile. A delete event keeps
   the links other items had to the item (`payload.inbound_links`); they come back with the file.
@@ -269,6 +283,16 @@ people is in [VAULT.md](VAULT.md).
   that is not in the database does, and unknown people and agents get placeholder accounts
   (`reader.restore_people`). The event log is only appended to (`engine._rewrite_events` keeps
   every old line as it is).
+- **Search of child rows.** `reader.index_children` indexes posts (and the thread with its first
+  post), board notes, review points, pointers, attachments, comments and the project the same
+  way the API does: for the whole project in a rebuild, and for one item after a hand edit of
+  its file or its comments file. A rebuild also turns `[[wikilinks]]` typed in bodies into
+  `mentions` links (`reader.add_text_mentions`). When a file is renamed by hand,
+  `reader._rewrite_inbound` writes the files that link to it again, so their wikilinks use the
+  new file name.
+- **Folder checks.** `engine.check_vault_dir` refuses a vault dir in iCloud Drive, Dropbox,
+  OneDrive or Google Drive (`CAIRN_VAULT_ALLOW_SYNCED_DIR`). A new folder gets `.gitattributes`
+  and, without `.obsidian/`, `app.json` and `types.json`.
 - **Read path (files → DB).** `vault/watcher.py` (watchfiles, `CAIRN_VAULT_WATCH`) sees edits from
   Obsidian or any editor and calls `vault/reader.ingest_path`. It skips Cairn's own writes by
   sha256, updates the rows, records `<type>.edited_in_file` (actor "files", or the person who
@@ -300,6 +324,22 @@ Cairn project and in the entity resolver.
   resolver, notifications). `RequestContextMiddleware` (installed by `create_app`) lets a guest
   open a single item by URL; comments and reactions check the target from the body
   (`require_comment_access(..., ref=...)`).
+- The limited `Visibility` of a request (a guest in a private project, a share link) is kept on
+  the DB session (`permissions.remember_visibility`, `db.info["cairn_visibility"]`), and
+  `entities.resolve_many` leaves out items it does not allow. So related items in detail and
+  list answers (evidence, inputs, open issues, links, steps of a run) never name hidden items.
+  `entities.visible(...)` is the same check for rows that are not resolved. MCP `search` and
+  `get_notifications` without a project filter guest projects the same way.
+- `status.md` and decks in `presentations/` are generated from items of many sections
+  (`permissions.generated_file`): the `files` section does not show them; only a file ref to
+  that exact file does. Guests get the commit message "Update" in file history and no last
+  commit message or changed paths in the vault status (a commit may name hidden items). In a
+  public project guest scopes limit nothing: members answers say `scopes_apply: false`, the
+  sharing settings and the invite page say `project_public`, and a guest invite answers with a
+  `warning`; the Members and sharing page and the invite page show these notes.
+- `GET /api/projects/{slug}` has `can_contribute` (commenter or higher, write session, not
+  archived): the web uses it for idea votes and brainstorm notes (`useCanContribute`).
+  `can_comment` alone is not enough, because `COMMENT_ROLE` is still "viewer".
 - Share links (`/s/<token>`, API `/api/share/<token>/...`) are a guest scope built from
   `Share.target`. Markdown in a share is rewritten on the server: links to items that are not
   shared become "private item". Tokens are stored only as sha256 hashes, passwords as argon2.
@@ -330,7 +370,13 @@ tasks, papers out), filtered with `visibility_for` for guests. Curation is the f
 `status.md`: front matter lists `data`, `models`, `results`, `decisions` (wikilinks), `metric`
 and `metric_goal`, and text under `## Data now`, `## Models`, ... `POST /status/pins` edits it.
 Decks are Marp Markdown files in `presentations/` (`POST /presentations`, `POST
-/presentations/slides`); machine markers are `[//]: # (cairn:ref type:id)` lines. All writes go
+/presentations/slides`); machine markers are `[//]: # (cairn:ref type:id)` lines. Generated
+tables and lists are data blocks (`[//]: # (cairn:data <key> sha:<12 hex>)` ... `[//]: #
+(cairn:end)`; keys `data`, `models`, `decisions`, `questions`, `next`, `item:<type>:<id>`).
+`POST /presentations/refresh {deck, dry_run, take}` (MCP `refresh_presentation`) rebuilds each
+block from the data, replaces it only when its sha shows nobody edited it (or the key is in
+`take`), and returns the block statuses and a unified diff; a real refresh is one file write
+(one event, one commit). All writes go
 through `files.put_raw` (editor, event, git). MCP: `get_status`, `make_presentation`,
 `add_slide` (`mcp_tools/status.py`).
 
@@ -338,7 +384,11 @@ Web: `pages/status/StatusPage.tsx` (route `status`) shows the sections with pin 
 items come first and the automatic picks fold away. `PresentationsPage.tsx` (Docs › Presentations,
 route `presentations`) lists the decks, `DeckPage.tsx` (route `presentations/:name`) shows the
 slides with Present mode (full screen, keys, notes = HTML comments), Print / PDF (print CSS, one
-16:9 slide per page) and Download .md. The slot `components/slots/PresentationButton.tsx` adds
+16:9 slide per page) and Download .md. Editors get "Refresh from data" there: a dry run lists
+each block's status and the diff, edited blocks can be ticked "take new", then one real refresh.
+The slide parts (`toSlide`, `SlideFrame`, `PresentMode`) are in `pages/status/deck.tsx`; a share
+link to a deck file (`file:presentations/<name>.md`) opens it in Present mode
+(`SharedViewPage.tsx`). The slot `components/slots/PresentationButton.tsx` adds
 "Add to presentation" (and "Pin to Status") to the header of result, run, dataset, decision and
 chapter pages. Slides are rendered with Cairn's safe Markdown component, not Marp: Marp-only
 syntax such as `![w:700](...)` image sizes is kept in the file but not applied in the browser.

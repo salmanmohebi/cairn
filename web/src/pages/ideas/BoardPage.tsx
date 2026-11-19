@@ -8,7 +8,7 @@ import { ArrowUpRight, Ellipsis, Layers, LayoutGrid, Lightbulb, Minus, Pencil, P
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
-import { useCanWrite, useProjectSlug } from "@/api/core";
+import { useCanContribute, useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import {
   BOARD_STATUS_LABELS,
   boardKey,
@@ -109,9 +109,12 @@ type Actions = ReturnType<typeof useBoardMutations>;
 type BoardCtxValue = {
   slug: string;
   board: BoardDetail;
-  canWrite: boolean;
-  canEdit: boolean; // write access and board not closed
-  canVote: boolean; // write access and board is voting
+  canWrite: boolean; // editor or owner: board settings, status, promote
+  canManage: boolean; // editor or owner and board not closed: arrange, promote clusters
+  canAdd: boolean; // commenter or higher and board not closed: add notes
+  canChange: (note: BoardNote) => boolean; // canAdd, and the note is mine (or I am an editor/owner)
+  canVote: boolean; // commenter or higher and board is voting
+  manager: boolean; // canWrite: may change every note, not only own ones
   editingId: string | null;
   setEditingId: (id: string | null) => void;
   actions: Actions;
@@ -126,15 +129,21 @@ function useBoardCtx(): BoardCtxValue {
 
 function BoardView({ slug, board, live }: { slug: string; board: BoardDetail; live: boolean }) {
   const canWrite = useCanWrite(slug);
+  const canContribute = useCanContribute(slug);
+  const myId = useMe().data?.user?.id ?? null;
   const actions = useBoardMutations(slug, board.id);
   const [tab, setTab] = useTabParam("canvas", "view");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [settings, setSettings] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const canEdit = canWrite && board.status !== "closed";
-  const canVote = canWrite && board.status === "voting";
+  const open = board.status !== "closed";
+  const canManage = canWrite && open;
+  const canAdd = canContribute && open;
+  const canVote = canContribute && board.status === "voting";
+  // Commenters may change only their own notes; editors and owners any note (the API checks the same).
+  const canChange = useCallback((note: BoardNote) => canAdd && (canWrite || (!!myId && note.created_by.user?.id === myId)), [canAdd, canWrite, myId]);
   const clusterNames = useMemo(() => board.clusters.map((c) => c.name).filter(Boolean), [board.clusters]);
-  const ctx: BoardCtxValue = { slug, board, canWrite, canEdit, canVote, editingId, setEditingId, actions, clusterNames };
+  const ctx: BoardCtxValue = { slug, board, canWrite, canManage, canAdd, canChange, canVote, manager: canWrite, editingId, setEditingId, actions, clusterNames };
   const anyError = actions.updateNote.error || actions.addNote.error || actions.vote.error || actions.update.error || actions.promote.error || actions.deleteNote.error || actions.arrange.error;
 
   return (
@@ -172,7 +181,7 @@ function BoardView({ slug, board, live }: { slug: string; board: BoardDetail; li
                 }
                 items={[
                   { label: "Edit board", icon: <Settings size={14} />, onClick: () => setSettings(true) },
-                  ...(canEdit ? [{ label: "Arrange notes by cluster", icon: <LayoutGrid size={14} />, onClick: () => actions.arrange.mutate() }] : []),
+                  ...(canManage ? [{ label: "Arrange notes by cluster", icon: <LayoutGrid size={14} />, onClick: () => actions.arrange.mutate() }] : []),
                   { divider: true },
                   { label: "Delete board", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
                 ]}
@@ -206,7 +215,7 @@ function BoardView({ slug, board, live }: { slug: string; board: BoardDetail; li
       {tab === "canvas" && (
         <>
           <VotingBar board={board} canVote={canVote} />
-          {canEdit && <FastEntry />}
+          {canAdd && <FastEntry />}
           <ReactFlowProvider>
             <Canvas />
           </ReactFlowProvider>
@@ -270,7 +279,7 @@ function VotingBar({ board, canVote }: { board: BoardDetail; canVote: boolean })
           </span>
         </>
       ) : (
-        <span>Members with write access can vote.</span>
+        <span>You can see the votes. You need the commenter role or higher to vote.</span>
       )}
     </div>
   );
@@ -379,7 +388,7 @@ function clusterNodes(notes: BoardNote[], clusters: Cluster[]): ClusterNodeType[
 }
 
 function Canvas() {
-  const { board, canEdit, actions, setEditingId } = useBoardCtx();
+  const { board, canAdd, canChange, manager, actions, setEditingId } = useBoardCtx();
   const dark = useIsDark();
   const flow = useReactFlow();
   const [params, setParams] = useSearchParams();
@@ -401,13 +410,13 @@ function Canvas() {
           position: keep ? p.position : { x: note.x, y: note.y },
           data: { note, focused: note.id === focusNote },
           selected: p?.selected ?? false,
-          draggable: canEdit,
+          draggable: canChange(note),
           zIndex: 1,
         };
       });
       return [...clusterNodes(board.notes, board.clusters), ...stickies];
     });
-  }, [board.notes, board.clusters, canEdit, focusNote, setNodes]);
+  }, [board.notes, board.clusters, canChange, focusNote, setNodes]);
 
   // ?note=<id>: center on that note once
   useEffect(() => {
@@ -442,7 +451,7 @@ function Canvas() {
         next.delete("note");
         setParams(next, { replace: true });
       }
-      if (!canEdit || e.detail !== 2) return;
+      if (!canAdd || e.detail !== 2) return;
       // double-click on empty canvas: add a note right there and start typing
       const pos = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
       actions.addNote.mutate(
@@ -450,7 +459,7 @@ function Canvas() {
         { onSuccess: (n) => setEditingId(n.id) },
       );
     },
-    [canEdit, flow, actions.addNote, setEditingId, focusNote, params, setParams],
+    [canAdd, flow, actions.addNote, setEditingId, focusNote, params, setParams],
   );
 
   return (
@@ -481,18 +490,23 @@ function Canvas() {
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
           <div className="max-w-sm text-sm text-muted">
             <StickyNote className="mx-auto mb-2 h-8 w-8" />
-            {canEdit ? "No notes yet. Type one in the box above and press Enter, or double-click here." : "No notes on this board yet."}
+            {canAdd ? "No notes yet. Type one in the box above and press Enter, or double-click here." : "No notes on this board yet."}
           </div>
         </div>
       )}
-      {canEdit && board.notes.length > 0 && <p className="pointer-events-none absolute bottom-2 left-3 hidden text-xs text-muted sm:block">Drag to move · double-click a note to edit · double-click the canvas to add</p>}
+      {canAdd && board.notes.length > 0 && (
+        <p className="pointer-events-none absolute bottom-2 left-3 hidden text-xs text-muted sm:block">
+          {manager ? "Drag to move · double-click a note to edit · double-click the canvas to add" : "Drag your notes to move them · double-click your note to edit · double-click the canvas to add"}
+        </p>
+      )}
     </div>
   );
 }
 
 function StickyNodeView({ id, data, selected }: NodeProps<StickyNodeType>) {
-  const { slug, canEdit, canVote, board, editingId, setEditingId, actions, clusterNames } = useBoardCtx();
+  const { slug, canChange, canWrite, canVote, board, editingId, setEditingId, actions, clusterNames } = useBoardCtx();
   const note = data.note;
+  const canEdit = canChange(note);
   const editing = editingId === id;
   const [mode, setMode] = useState<"none" | "cluster">("none");
   const style = NOTE_STYLES[note.color] ?? NOTE_STYLES.yellow;
@@ -535,7 +549,7 @@ function StickyNodeView({ id, data, selected }: NodeProps<StickyNodeType>) {
               <ToolButton label="Set cluster" onClick={() => setMode("cluster")}>
                 <Tag size={13} />
               </ToolButton>
-              {!note.promoted_idea && (
+              {canWrite && !note.promoted_idea && (
                 <ToolButton label="Promote to idea" onClick={() => actions.promote.mutate({ note_id: id })}>
                   <Lightbulb size={13} />
                 </ToolButton>
@@ -710,7 +724,7 @@ function ClusterInput({ initial, options, onDone }: { initial: string; options: 
 }
 
 function ClusterLabelView({ data }: NodeProps<ClusterNodeType>) {
-  const { slug, canEdit, actions } = useBoardCtx();
+  const { slug, canManage, actions } = useBoardCtx();
   const c = data.cluster;
   return (
     <div className="flex w-[200px] items-center gap-1.5 text-sm">
@@ -727,7 +741,7 @@ function ClusterLabelView({ data }: NodeProps<ClusterNodeType>) {
           #{c.promoted_idea.number}
         </Link>
       ) : (
-        canEdit && (
+        canManage && (
           <button type="button" className="nodrag pointer-events-auto ml-auto shrink-0 rounded p-0.5 text-muted hover:bg-subtle hover:text-accent" title="Promote this cluster to an idea" aria-label={`Promote cluster ${c.name} to an idea`} onClick={() => actions.promote.mutate({ cluster: c.name })}>
             <Lightbulb size={13} />
           </button>

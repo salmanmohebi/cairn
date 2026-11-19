@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMe, useProject, useProjectSlug, type Project, type Role } from "@/api/core";
 import {
+  PUBLIC_GUEST_NOTE,
   ROLE_INFO,
   describeScopes,
   describeTarget,
@@ -47,8 +48,8 @@ export default function MembersSharingPage() {
         description="Who is in this project and what they can do. Invite people, or share parts of the project with a link."
       />
       {project.archived_at && <p className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">This project is archived. You cannot invite people or make new links until an owner unarchives it.</p>}
-      <MembersCard project={project} />
-      {settings?.can_invite && <InvitesCard project={project} roles={settings.roles_i_can_invite} smtp={settings.smtp_enabled} />}
+      <MembersCard project={project} publicProject={!!settings?.project_public || project.visibility === "public"} />
+      {settings?.can_invite && <InvitesCard project={project} roles={settings.roles_i_can_invite} smtp={settings.smtp_enabled} publicProject={!!settings.project_public || project.visibility === "public"} />}
       {(settings?.can_share || isOwner) && <SharesCard project={project} canShare={!!settings?.can_share} />}
       {isOwner && settings && <RulesCard slug={slug} editorsCanInvite={settings.editors_can_invite} editorsCanShare={settings.editors_can_share} />}
       {!settings?.can_invite && !settings?.can_share && !isOwner && (
@@ -58,9 +59,14 @@ export default function MembersSharingPage() {
   );
 }
 
+/** Guest scopes do not limit reading in a public project (everyone reads all of it). */
+function PublicGuestNote({ className }: { className?: string }) {
+  return <p className={`rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg ${className ?? ""}`}>{PUBLIC_GUEST_NOTE}</p>;
+}
+
 // ---------------------------------------------------------------- members
 
-function MembersCard({ project }: { project: Project }) {
+function MembersCard({ project, publicProject }: { project: Project; publicProject: boolean }) {
   const slug = project.slug;
   const navigate = useNavigate();
   const { data: me } = useMe();
@@ -71,6 +77,7 @@ function MembersCard({ project }: { project: Project }) {
   const [confirm, setConfirm] = useState<MemberV2 | null>(null);
   const [editScopes, setEditScopes] = useState<MemberV2 | null>(null);
   const [adding, setAdding] = useState(false);
+  const guestsUnlimited = (members ?? []).some((m) => m.role === "guest" && (m.scopes_apply === false || publicProject));
   const counts = (members ?? []).reduce<Record<string, number>>((acc, m) => ({ ...acc, [m.role]: (acc[m.role] ?? 0) + 1 }), {});
 
   const doRemove = () => {
@@ -110,6 +117,7 @@ function MembersCard({ project }: { project: Project }) {
           ))}
         </div>
       )}
+      {guestsUnlimited && <PublicGuestNote className="mx-4 mt-3" />}
       <div className="px-4">
         <ErrorBox error={error ?? update.error} className="mt-3" />
       </div>
@@ -133,6 +141,11 @@ function MembersCard({ project }: { project: Project }) {
                   {m.role === "guest" && (
                     <p className="mt-0.5 truncate text-xs text-muted">
                       Sees: {describeScopes(m.scopes)}
+                      {(m.scopes_apply === false || publicProject) && (
+                        <span className="ml-1 text-warn" title={PUBLIC_GUEST_NOTE}>
+                          (not a limit here: the project is public)
+                        </span>
+                      )}
                       {isOwner && (
                         <button type="button" className="ml-2 inline-flex items-center gap-1 text-accent hover:underline" onClick={() => setEditScopes(m)}>
                           <Pencil size={11} /> change
@@ -182,10 +195,11 @@ function MembersCard({ project }: { project: Project }) {
           </div>
         ))}
       </dl>
-      {adding && <AddMemberModal slug={slug} onClose={() => setAdding(false)} />}
+      {adding && <AddMemberModal slug={slug} publicProject={publicProject} onClose={() => setAdding(false)} />}
       {editScopes && (
         <ScopesModal
           slug={slug}
+          publicProject={publicProject}
           member={editScopes}
           busy={update.isPending}
           error={update.error}
@@ -222,7 +236,7 @@ function MembersCard({ project }: { project: Project }) {
   );
 }
 
-function AddMemberModal({ slug, onClose }: { slug: string; onClose: () => void }) {
+function AddMemberModal({ slug, publicProject, onClose }: { slug: string; publicProject: boolean; onClose: () => void }) {
   const add = useAddMemberV2(slug);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("editor");
@@ -236,6 +250,7 @@ function AddMemberModal({ slug, onClose }: { slug: string; onClose: () => void }
       <form onSubmit={submit} className="space-y-4">
         <Input label="Email" type="email" required placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint="They need a Cairn account. No account yet? Use an invite link instead." />
         <RoleSelect label="Role" value={role} onChange={setRole} roles={ALL_ROLES} />
+        {role === "guest" && publicProject && <PublicGuestNote />}
         {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
         <ErrorBox error={add.error} />
         <div className="flex justify-end gap-2">
@@ -251,7 +266,7 @@ function AddMemberModal({ slug, onClose }: { slug: string; onClose: () => void }
   );
 }
 
-function ScopesModal({ slug, member, onClose, onSave, busy, error }: { slug: string; member: MemberV2; onClose: () => void; onSave: (scopes: string[]) => void; busy: boolean; error: unknown }) {
+function ScopesModal({ slug, member, publicProject, onClose, onSave, busy, error }: { slug: string; member: MemberV2; publicProject: boolean; onClose: () => void; onSave: (scopes: string[]) => void; busy: boolean; error: unknown }) {
   const [scopes, setScopes] = useState<string[]>(member.scopes ?? []);
   return (
     <Modal
@@ -268,6 +283,7 @@ function ScopesModal({ slug, member, onClose, onSave, busy, error }: { slug: str
         </>
       }
     >
+      {publicProject && <PublicGuestNote className="mb-3" />}
       <ScopePicker slug={slug} value={scopes} onChange={setScopes} />
       <ErrorBox error={error} className="mt-3" />
     </Modal>
@@ -276,7 +292,7 @@ function ScopesModal({ slug, member, onClose, onSave, busy, error }: { slug: str
 
 // ---------------------------------------------------------------- invites
 
-function InvitesCard({ project, roles, smtp }: { project: Project; roles: Role[]; smtp: boolean }) {
+function InvitesCard({ project, roles, smtp, publicProject }: { project: Project; roles: Role[]; smtp: boolean; publicProject: boolean }) {
   const slug = project.slug;
   const { data: invites, isLoading, error } = useInvites(slug);
   const revoke = useRevokeInvite(slug);
@@ -336,12 +352,12 @@ function InvitesCard({ project, roles, smtp }: { project: Project; roles: Role[]
           Invite people to join with a role you choose.
         </EmptyState>
       )}
-      {open && <InviteModal slug={slug} roles={roles} smtp={smtp} onClose={() => setOpen(false)} />}
+      {open && <InviteModal slug={slug} roles={roles} smtp={smtp} publicProject={publicProject} onClose={() => setOpen(false)} />}
     </Card>
   );
 }
 
-function InviteModal({ slug, roles, smtp, onClose }: { slug: string; roles: Role[]; smtp: boolean; onClose: () => void }) {
+function InviteModal({ slug, roles, smtp, publicProject, onClose }: { slug: string; roles: Role[]; smtp: boolean; publicProject: boolean; onClose: () => void }) {
   const create = useCreateInvite(slug);
   const [role, setRole] = useState<Role>(roles.includes("editor") ? "editor" : roles[0]);
   const [email, setEmail] = useState("");
@@ -368,6 +384,7 @@ function InviteModal({ slug, roles, smtp, onClose }: { slug: string; roles: Role
         <div className="space-y-4">
           {created.emailed && <p className="rounded-md bg-ok-soft px-3 py-2 text-sm text-fg">We sent the invite to {created.email}.</p>}
           {created.email_error && <p className="rounded-md bg-warn-soft px-3 py-2 text-sm text-fg">{created.email_error}</p>}
+          {created.warning && <p className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-fg">{created.warning}</p>}
           <CopyField value={created.url} label="Invite link" hint="Copy it now: for safety it is shown only once. You can cancel it at any time." />
           <div className="flex justify-end">
             <Button variant="primary" onClick={onClose}>
@@ -378,6 +395,7 @@ function InviteModal({ slug, roles, smtp, onClose }: { slug: string; roles: Role
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <RoleSelect label="Role" value={role} onChange={setRole} roles={roles} />
+          {role === "guest" && publicProject && <PublicGuestNote />}
           {role === "guest" && <ScopePicker slug={slug} value={scopes} onChange={setScopes} />}
           <Input label="Email (optional)" type="email" placeholder="name@example.org" value={email} onChange={(e) => setEmail(e.target.value)} hint={email ? `Only this email can use the link.${smtp ? " We also send it by email." : ""}` : "Leave empty to make a link for anyone you give it to."} />
           <div className="grid gap-3 sm:grid-cols-2">

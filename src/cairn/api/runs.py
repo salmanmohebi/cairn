@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from cairn import search
+from cairn import entities, search
 from cairn.api.steps import (
     duration_s,
     fixed_issues,
@@ -393,7 +393,9 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     detail.upstream = [i for r, _ in upstream if (i := info.get(tuple(r)))]
     detail.results = [i for link in result_links if (i := info.get((link.src_type, link.src_id)))]
     detail.compare_runs = [i for rid in run.compare_to or [] if (i := info.get(("run", rid)))]
-    detail.steps = steps_out(db, project, steps)
+    detail.steps = steps_out(
+        db, project, [s for s in steps if entities.visible(db, project.id, "step", s.id)]
+    )
     detail.issues = issues_affecting(db, project, me, upstream)
     detail.open_issues = known_issues(db, project, [me]).get(me, [])
     detail.fixed_issues = fixed_issues(db, project, [me]).get(me, [])

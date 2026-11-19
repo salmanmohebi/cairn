@@ -41,6 +41,7 @@ from cairn.models.sharing import Share
 from cairn.permissions import (
     GuestScope,
     Visibility,
+    generated_file,
     project_role,
     require_project_role,
     section_for_entity,
@@ -203,7 +204,9 @@ def share_items(
             if t == "file":
                 stmt = stmt.where(model.path.like("%.md"))
             for row in db.scalars(stmt.order_by(order).limit(limit)):
-                if t == "file" and reader.kind_of(row.path)[0] != "free":
+                if t == "file" and (
+                    reader.kind_of(row.path)[0] != "free" or generated_file(row.path)
+                ):
                     continue  # only free notes; item and comment files stay private (P9)
                 refs.append((t, row.path if t == "file" else row.id))
     else:

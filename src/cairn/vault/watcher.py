@@ -133,7 +133,8 @@ def _after_hand_save(project, pdir: Path, rel: str, result: dict) -> None:  # no
         return
     missing_number = bool(ser.options.get("numbered")) and fm.get("number") is None
     if str(fm.get("id") or "") != eid or missing_number:
-        engine.defer_write(project.id, rel, et, eid)
+        # only `id:` / `number:` are added later; the person's text is not rewritten
+        engine.defer_stamp(project.id, rel, et, eid)
 
 
 def _apply_deletes(db, project, pdir, now, reader, VaultFile, func, select) -> int:  # noqa: ANN001, N803
@@ -226,13 +227,13 @@ async def watch(settings: Settings, stop: asyncio.Event) -> None:
         yield_on_timeout=True,  # an empty batch every second applies the deletions that are due
     ):
         paths = {p for _c, p in changes}
-        if not paths and not any(_pending.values()) and not engine._deferred:
+        if not paths and not any(_pending.values()) and not engine.has_waiting():
             continue
         try:
             async with write_gate():
                 if paths or any(_pending.values()):
                     await run_in_threadpool(apply_changes, root, paths)
-                if engine._deferred:
+                if engine.has_waiting():
                     await run_in_threadpool(engine.flush_deferred)
         except Exception:  # noqa: BLE001
             log.exception("vault: watcher batch failed")

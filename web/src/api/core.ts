@@ -70,6 +70,10 @@ export type Project = {
   updated_at: string;
   my_role: Role | null;
   can_write: boolean;
+  /** v2: may comment and react (set by the v2 API; any member with a write-capable session today) */
+  can_comment?: boolean;
+  /** commenter or higher, write session, project not archived: may vote on ideas and add brainstorm notes */
+  can_contribute?: boolean;
   member_count: number;
   /** set when the project is archived (read-only) */
   archived_at?: string | null;
@@ -218,6 +222,17 @@ export function useIsGuest(slug: string | undefined): boolean {
 export function useCanWrite(slug: string | undefined): boolean {
   const { data } = useProject(slug);
   return !!data?.can_write;
+}
+
+/** Can the current actor take part (vote on ideas, add and vote on brainstorm notes)?
+ * True for editors and owners (can_write), and for commenters with a write-capable session in a
+ * project that is not archived. The API uses the "commenter" role for these routes (SPEC-V2 L). */
+export function useCanContribute(slug: string | undefined): boolean {
+  const { data } = useProject(slug);
+  if (!data) return false;
+  if (typeof data.can_contribute === "boolean") return data.can_contribute; // from the API
+  if (data.can_write) return true;
+  return data.my_role === "commenter" && !!data.can_comment && !data.archived_at;
 }
 
 export function useProjects(scope: "mine" | "public" | "all" | "default" = "default", q?: string) {

@@ -561,3 +561,18 @@ def test_share_secrets_are_never_written(lab, db, vault_dir) -> None:
             text = path.read_text("utf-8", "ignore")
             assert s["token"] not in text and row.token_hash not in text
             assert row.password_hash not in text
+
+
+def test_can_contribute_flag(lab, make_user, add_member, new_client, login) -> None:
+    """can_contribute: commenter or higher, write session, not archived (the UI uses it for
+    idea votes and brainstorm notes); viewers can comment but not contribute."""
+    carl = make_user("carl@example.org", "Carl")
+    add_member(lab["p"], carl, "commenter")
+    commenter = login(new_client(), carl)
+    assert lab["owner"].get("/api/projects/lab").json()["can_contribute"] is True
+    assert lab["editor"].get("/api/projects/lab").json()["can_contribute"] is True
+    assert commenter.get("/api/projects/lab").json()["can_contribute"] is True
+    viewer = lab["viewer"].get("/api/projects/lab").json()
+    assert viewer["can_comment"] is True and viewer["can_contribute"] is False
+    lab["owner"].post("/api/projects/lab/archive")
+    assert commenter.get("/api/projects/lab").json()["can_contribute"] is False

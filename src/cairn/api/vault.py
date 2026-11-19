@@ -73,17 +73,38 @@ def vault_status(
         or 0
     )
     chain = verify_chain(db, project.id)
+    last = gitops.last_commit(pdir) if pdir.is_dir() else None
+    if role == "guest" and project.visibility != "public":
+        # the last commit message and the changed paths may name items a guest cannot see
+        if last:
+            last = {**last, "message": ""}
+        git = {**git, "dirty": []}
     return VaultStatus(
         exists=(pdir / "project.md").exists(),
         folder=str(pdir) if role in ("owner", "editor") else None,
         files=int(n),
         git=git,
-        last_commit=gitops.last_commit(pdir) if pdir.is_dir() else None,
+        last_commit=last,
         remote=project.vault_remote if role in ("owner", "editor") else None,
-        problems=reader.problems_of(db, project) if role not in (None, "guest") else [],
+        problems=(reader.problems_of(db, project) + _secret_problems(pdir))
+        if role not in (None, "guest")
+        else [],
         events=chain,
         can_manage=role == "owner",
     )
+
+
+def _secret_problems(pdir: Path) -> list[dict[str, Any]]:
+    """Files left out of git because they look like they hold a secret (a token, a key)."""
+    return [
+        {
+            "path": rel,
+            "error": "This file looks like it holds a secret (a token or a private key), so "
+            "Cairn does not save it in git. Remove the secret from the file.",
+            "seen_at": None,
+        }
+        for rel in gitops.secret_skips(pdir)
+    ]
 
 
 _REMOTE = re.compile(r"^(https://[^\s]+|ssh://[^\s]+|git@[\w.-]+:[^\s]+|file://[^\s]+|/[^\s]+)$")

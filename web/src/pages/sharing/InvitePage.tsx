@@ -35,6 +35,9 @@ export default function InvitePage() {
           {info.invited_by ? <span className="font-medium">{info.invited_by}</span> : "Someone"} invited you as <Badge tone="accent">{role?.label ?? info.role}</Badge>
         </p>
         <p className="mt-1 text-xs text-muted">{role?.help}.</p>
+        {info.project_public && (
+          <p className="mt-2 text-xs text-muted">This project is public: everyone can read all of it{info.role === "guest" ? ", so as a guest you can also read more than the parts you were invited to" : ""}.</p>
+        )}
         {info.project_description && <p className="mt-2 line-clamp-3 text-xs text-muted">{info.project_description}</p>}
         {info.expires_at && info.valid && (
           <p className="mt-2 text-xs text-muted">

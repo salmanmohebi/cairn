@@ -103,6 +103,13 @@ class InviteCreated(InviteOut):
     url: str
     emailed: bool = False
     email_error: str | None = None
+    warning: str | None = None  # e.g. a guest invite to a public project
+
+
+PUBLIC_GUEST_WARNING = (
+    "This project is public: everyone can read all of it. The parts you chose do not limit "
+    "what a guest reads. Make the project private to share only some parts."
+)
 
 
 class InvitePublicOut(BaseModel):
@@ -121,6 +128,7 @@ class InvitePublicOut(BaseModel):
     already_member: bool
     my_role: str | None
     signup_open: bool
+    project_public: bool = False  # a public project: a guest reads all of it anyway
 
 
 class AcceptOut(BaseModel):
@@ -136,6 +144,8 @@ class SharingSettingsOut(BaseModel):
     can_share: bool  # the caller
     smtp_enabled: bool
     roles_i_can_invite: list[str]
+    # a public project: everyone reads everything, guest scopes do not limit reading
+    project_public: bool = False
 
 
 class SharingSettingsPatch(BaseModel):
@@ -349,6 +359,8 @@ def create_invite(
     db.commit()
     url = invite_url(token)
     out = InviteCreated(**invite_out(inv).model_dump(), token=token, url=url)
+    if body.role == "guest" and project.visibility == "public":
+        out.warning = PUBLIC_GUEST_WARNING
     if body.email and body.send_email and get_settings().smtp_enabled:
         inviter = actor.display
         with released_write_lock(db):  # never hold the write lock during network calls
@@ -419,6 +431,7 @@ def _settings_out(db: Session, project: Project, actor: Actor) -> SharingSetting
         can_share=can_share(db, project, actor),
         smtp_enabled=get_settings().smtp_enabled,
         roles_i_can_invite=roles,
+        project_public=project.visibility == "public",
     )
 
 
@@ -481,6 +494,7 @@ def open_invite(
         already_member=m is not None,
         my_role=m.role if m is not None else None,
         signup_open=get_settings().allow_signup or first_user,
+        project_public=project.visibility == "public",
     )
 
 

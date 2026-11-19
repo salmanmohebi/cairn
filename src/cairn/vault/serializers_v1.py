@@ -66,6 +66,10 @@ MENTION_FIELDS: dict[str, tuple[str, ...]] = {
     "doc": ("body",),
     "post": ("body",),
 }
+# Field kinds whose bad value keeps the item's last good state (and the person's text in the
+# file, see engine.keep_bad_values) instead of the default.
+KEEP_ON_BAD_KINDS = frozenset({"choice", "int", "float", "bool", "date", "dt", "str", "list"})
+
 PROBLEMS = "_problems"  # values key: [(front matter key or None, message)]
 CHILDREN = "_children"  # values key handled by Spec.apply
 
@@ -102,6 +106,12 @@ def _col_default(model: Any, col: str) -> Any:
         except TypeError:
             return d.arg()
     return None
+
+
+def _dynamic_default(model: Any, col: str) -> bool:
+    """The column default is computed at insert time (e.g. utcnow): no value is "the default"."""
+    column = model.__table__.columns.get(col)
+    return bool(column is not None and getattr(column.default, "is_callable", False))
 
 
 def missing_value(model: Any, f: F) -> Any:
@@ -261,7 +271,9 @@ def _to_file(spec: Spec) -> Callable[[Session, Any], tuple[dict[str, Any], str]]
         fm: dict[str, Any] = {}
         for f in spec.fields:
             v = encode(db, obj, f)
-            if not f.always and _is_empty_like(v, missing_value(spec.model, f)):
+            if f.kind == "dt" and v is not None and _dynamic_default(spec.model, f.col):
+                pass  # a time that equals "now" is a real value (thread last_activity)
+            elif not f.always and _is_empty_like(v, missing_value(spec.model, f)):
                 continue
             if v is None and f.always:
                 continue
@@ -307,7 +319,13 @@ def _from_file(spec: Spec) -> Callable[[Session, Any, dict[str, Any], str], dict
             if f.key in fm:
                 ok, v = decode(db, project.id, spec.model, f, fm[f.key], problems)
                 if not ok:
+                    if f.kind in KEEP_ON_BAD_KINDS:
+                        # an unknown value (a typo): keep the item's last good state, never
+                        # reset it to the default (the problem is shown on Vault health)
+                        continue
                     v = missing_value(spec.model, f)
+            elif f.kind == "dt" and _dynamic_default(spec.model, f.col):
+                continue  # no "now" from a missing key (a rebuild would set the rebuild time)
             else:
                 v = missing_value(spec.model, f)
             if f.kind == "actor":
@@ -1641,7 +1659,7 @@ def _thread_read(db: Session, project: Any, fm: dict[str, Any], body: str, value
             v["edited_at"] = None
         _entry_common(db, project, {**m, "id": pid or m.get("id")}, v)
         rows.append(v)
-    values[CHILDREN] = {"posts": rows}
+    values[CHILDREN] = {"posts": rows, "no_last_activity": "last_activity" not in fm}
     return ""
 
 
@@ -1652,6 +1670,13 @@ def _thread_apply(db: Session, project: Any, obj: Thread, payload: dict[str, Any
         if r.get("parent_post_id") and r["parent_post_id"] not in ids:
             r["parent_post_id"] = None
     sync_children(db, project, Post, _posts_of(db, obj.id), rows, {"thread_id": obj.id}, "post")
+    if payload.get("no_last_activity"):
+        # an older file without `last_activity`: the time of the newest post (or the thread)
+        times = [p.created_at for p in _posts_of(db, obj.id) if p.created_at is not None]
+        if obj.created_at is not None:
+            times.append(obj.created_at)
+        if times:
+            obj.last_activity_at = max(t.replace(tzinfo=None) if t.tzinfo else t for t in times)
 
 
 register(
@@ -1978,6 +2003,8 @@ def parse_new_comments(body: str, own: dict[str, str] | None = None) -> list[dic
                     "body": text,
                     "reply": "(reply)" in (m.group("flags") or ""),
                     "after": cid,
+                    # the comment just above is also typed by hand (index in this list)
+                    "after_new": len(out) - 1 if j > 0 else None,
                 }
             )
     return out
@@ -2104,7 +2131,11 @@ def comments_from_file(
         for e in fm.get("comments") or []
         if isinstance(e, dict) and e.get("id") and isinstance(e.get("body"), str)
     }
-    for n in parse_new_comments(body, own):
+    from cairn.db import utcnow
+
+    now = utcnow()
+    where: dict[int, int] = {}  # index in parse_new_comments -> index in `out`
+    for k, n in enumerate(parse_new_comments(body, own)):
         if not n["body"].strip():
             continue
         above = n["after"]
@@ -2122,9 +2153,27 @@ def comments_from_file(
             "resolved": False,
             "_hand_made": True,
         }
+        if n["reply"] and n.get("after_new") is not None and n["after_new"] in where:
+            # "(reply)" answers the comment just above, also when that one is typed by hand
+            prev = out[where[n["after_new"]]]
+            v["target_type"], v["target_id"] = prev["target_type"], prev["target_id"]
+            v["parent_id"] = None
+            v["_reply_to"] = where[n["after_new"]]
         _entry_common(db, project, {"by": n["by"], "created": n["created"]}, v)
+        created = v.get("created_at")
+        if created is not None and _aware(created) > _aware(now):
+            # a time "in the future" (often local time read as UTC): the comment is new now,
+            # so it stays below the comments that were there when it was typed
+            v["created_at"] = now
+        where[k] = len(out)
         out.append(v)
     return out
+
+
+def _aware(ts: datetime) -> datetime:
+    from datetime import UTC
+
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
 # --------------------------------------------------------------------------- attachments

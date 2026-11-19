@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -28,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from cairn.config import get_settings
+from cairn.secrets import SECRET_PATTERNS
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +108,7 @@ def run(
     env: dict[str, str] | None = None,
     timeout: float = 60,
     binary: bool = False,
+    input: bytes | None = None,  # noqa: A002 - the name subprocess uses
 ) -> Any:
     cmd = ["git", *_BASE, "-C", str(pdir), *args]
     proc = subprocess.run(  # noqa: S603 - fixed binary, no shell
@@ -116,6 +117,7 @@ def run(
         env=_env(author, env),
         timeout=timeout,
         check=False,
+        input=input,
     )
     if check and proc.returncode != 0:
         msg = proc.stderr.decode("utf-8", errors="replace").strip() or "git failed"
@@ -186,10 +188,18 @@ class _Pending:
     first: float = 0.0  # when the first write of this burst came
     seq: int = 0  # order of the bursts (commits are made in this order)
     paths: set[str] | None = field(default_factory=set)  # None = stage everything
+    # the bytes of each path as this author's writes left it (None = deleted): the commit holds
+    # exactly this author's version, also when another person changed the file afterwards
+    snap: dict[str, bytes | None] = field(default_factory=dict)
+    events_end: int | None = None  # .cairn/events.jsonl up to this byte: this burst's events
+    seqs: list[int] = field(default_factory=list)  # event numbers (trailer Cairn-Events)
+    sealed: bool = False  # another author wrote after this burst: it takes no more writes
 
 
-# (folder, author) -> the pending commit of that person in that folder
-_pending: dict[tuple[str, tuple[str, str]], _Pending] = {}
+# (folder, author, burst number) -> a pending commit. Bursts of different people never mix:
+# when another person writes in the same folder, the open burst is sealed, so every commit
+# holds one person's consecutive writes (and the event lines in between are theirs only).
+_pending: dict[tuple[str, tuple[str, str], int], _Pending] = {}
 _running: dict[str, int] = {}  # folder -> commits being made now
 _cond = threading.Condition()
 _thread: threading.Thread | None = None
@@ -202,26 +212,47 @@ def schedule(
     author: tuple[str, str],
     remote: str | None,
     paths: set[str] | list[str] | None = None,
+    *,
+    snap: dict[str, bytes | None] | None = None,
+    events_end: int | None = None,
+    seqs: list[int] | None = None,
 ) -> None:
     """Add writes to the pending commit of `author` in `pdir`. `paths`: the files written or
-    read (relative to the folder); None stages every change (whole-folder operations)."""
+    read (relative to the folder); None stages every change (whole-folder operations).
+    `snap`: the bytes of those paths right after the write (the commit holds these, not what
+    the file holds later); `events_end`: the size of .cairn/events.jsonl after the write;
+    `seqs`: the event numbers of the write."""
     global _seq
     if not enabled():
         return
     delay = max(0.0, float(get_settings().vault_git_commit_seconds))
     now = time.monotonic()
+    author = tuple(author)  # type: ignore[assignment]
     with _cond:
-        key = (str(pdir), tuple(author))
-        p = _pending.get(key)
-        if p is None:
+        folder = str(pdir)
+        mine = [k for k in _pending if k[0] == folder]
+        last = max(mine, key=lambda k: _pending[k].seq) if mine else None
+        p = _pending.get(last) if last is not None else None
+        if p is None or p.author != author or p.sealed:
+            for k in mine:  # another person writes now: earlier bursts take no more writes
+                _pending[k].sealed = True
             _seq += 1
-            p = _pending[key] = _Pending(author=tuple(author), first=now, seq=_seq)
+            p = _Pending(author=author, first=now, seq=_seq)  # type: ignore[arg-type]
+            _pending[(folder, author, _seq)] = p  # type: ignore[index]
         p.messages.extend(messages)
         p.remote = remote
         if paths is None:
             p.paths = None
         elif p.paths is not None:
             p.paths.update(paths)
+        if snap is not None and p.paths is not None:
+            p.snap.update(snap)
+        elif paths is not None:
+            for rel in paths:  # no bytes given: stage the file as it is at commit time
+                p.snap.pop(rel, None)
+        if events_end is not None:
+            p.events_end = max(p.events_end or 0, events_end)
+        p.seqs.extend(seqs or [])
         p.due = min(now + delay, p.first + max(delay, MAX_DELAY))
         _ensure_thread()
         _cond.notify_all()
@@ -285,18 +316,39 @@ def forget(pdir: Path) -> None:
             _pending.pop(k, None)
 
 
-def message_for(messages: list[str]) -> str:
+def message_for(messages: list[str], seqs: list[int] | None = None) -> str:
     msgs = [m.strip().splitlines()[0] if m.strip() else "Update" for m in messages] or ["Update"]
+    msgs = list(dict.fromkeys(msgs))  # the same generic line twice says nothing more
     first = msgs[0][:200]
-    if len(msgs) == 1:
-        return first
-    head = f"{first} (+{len(msgs) - 1} more)"
-    return head + "\n\n" + "\n".join(f"- {m}" for m in msgs)
+    out = first
+    if len(msgs) > 1:
+        out = f"{first} (+{len(msgs) - 1} more)" + "\n\n" + "\n".join(f"- {m}" for m in msgs)
+    if seqs:  # SPEC-V2 S.5.13: which events this commit holds
+        lo, hi = min(seqs), max(seqs)
+        out += f"\n\nCairn-Events: {lo}..{hi}" if hi != lo else f"\n\nCairn-Events: {lo}"
+    return out
+
+
+def update_message(paths: set[str] | list[str] | None) -> str:
+    """A commit message when no event says what happened (README, export, id stamps)."""
+    names = sorted(p for p in (paths or []) if not p.startswith(".cairn/"))
+    if len(names) == 1:
+        return f"Update {names[0]}"
+    if names:
+        return f"Update {len(names)} files"
+    return "Update the project folder"
 
 
 def _commit_now(pdir: Path, job: _Pending) -> None:
     try:
-        commit(pdir, message_for(job.messages), job.author, paths=job.paths)
+        commit(
+            pdir,
+            message_for(job.messages, job.seqs),
+            job.author,
+            paths=job.paths,
+            snap=job.snap if job.paths is not None else None,
+            events_end=job.events_end if job.paths is not None else None,
+        )
         # Auto-push is off (SPEC-V2 S.5.13: only after the remote is checked to be private).
         # `job.remote` is set only when the operator allows it (see engine._commit_plan).
         if job.remote:
@@ -312,17 +364,26 @@ def _commit_now(pdir: Path, job: _Pending) -> None:
 
 # Things that must never go into git (and maybe to a remote). A file with one of them is left
 # out of the commit; the log says which file.
-SECRET_PATTERNS = [
-    re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{32,}\b"),
-    re.compile(r"\bcairn_[A-Za-z0-9_-]{24,}\b"),
-    re.compile(r"(?im)^\s*CAIRN_SECRET_KEY\s*=\s*\S+"),
-]
+# token-like strings (shared with the event log scrub): cairn.secrets.SECRET_PATTERNS
 _SCAN_LIMIT = 5 * 1024 * 1024
+
+
+# folder -> {path: first time seen} of files left out of git because they look like they hold
+# a secret; the vault status shows them, so a person can remove the secret
+_secret_skips: dict[str, dict[str, float]] = {}
+
+
+def note_secret(pdir: Path, rel: str) -> None:
+    _secret_skips.setdefault(str(pdir), {}).setdefault(rel, time.time())
+
+
+def clear_secret(pdir: Path, rel: str) -> None:
+    _secret_skips.get(str(pdir), {}).pop(rel, None)
+
+
+def secret_skips(pdir: Path) -> list[str]:
+    """Paths of this folder that git does not get because they look like they hold a secret."""
+    return sorted(_secret_skips.get(str(pdir), {}))
 
 
 def has_secret(data: bytes) -> bool:
@@ -367,17 +428,50 @@ def _safe_rel(rel: str) -> bool:
     return bool(rel) and not rel.startswith("/") and ".." not in parts and ".git" not in parts
 
 
+EVENTS_PATH = ".cairn/events.jsonl"
+
+
+def _stage_bytes(pdir: Path, rel: str, data: bytes) -> None:
+    """Put exactly `data` in the index for `rel` (not what the file holds now)."""
+    sha = run(pdir, "hash-object", "-w", "--stdin", input=data).stdout.strip()
+    run(pdir, "update-index", "--add", "--cacheinfo", f"100644,{sha},{rel}")
+
+
+def _stage_events(pdir: Path, end: int) -> bool:
+    """Stage .cairn/events.jsonl up to byte `end` (the events of this burst and before).
+    Returns False when that is not possible (then the file is staged as it is)."""
+    full = pdir / EVENTS_PATH
+    try:
+        data = full.read_bytes()[:end]
+    except OSError:
+        return False
+    if not data.endswith(b"\n") and data:
+        return False
+    if has_secret(data):
+        note_secret(pdir, EVENTS_PATH)
+        return True  # never committed; the vault status says so
+    _stage_bytes(pdir, EVENTS_PATH, data)
+    return True
+
+
 def commit(
     pdir: Path,
     message: str,
     author: tuple[str, str] = SYSTEM_AUTHOR,
     paths: set[str] | list[str] | None = None,
+    *,
+    snap: dict[str, bytes | None] | None = None,
+    events_end: int | None = None,
 ) -> str | None:
     """Stage `paths` (and `.cairn/`) and commit. `paths=None` stages every change (only for
-    whole-folder operations: import, the first commit). Files that look like they hold a secret
-    are never staged. Returns the new commit sha, or None when nothing changed."""
+    whole-folder operations: import, the first commit). `snap`: the bytes to commit for some
+    paths (the version this author's write left; None = deleted). `events_end`: commit
+    .cairn/events.jsonl only up to this byte (the events of this burst). Files that look like
+    they hold a secret are never staged. Returns the new commit sha, or None when nothing
+    changed."""
     if not enabled() or not pdir.is_dir():
         return None
+    snap = dict(snap or {})
     with lock(pdir):
         if not is_repo(pdir):
             run(pdir, "init", "-q")
@@ -393,10 +487,23 @@ def commit(
                 st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", "--", *own)
                 wanted += _porcelain_paths(st.stdout)
         wanted = [p for p in dict.fromkeys(wanted) if _safe_rel(p)]
-        secret = _secret_files(pdir, wanted)
+        if events_end is not None and EVENTS_PATH in wanted and paths is not None:
+            if _stage_events(pdir, events_end):
+                wanted.remove(EVENTS_PATH)
+        exact = {p: d for p, d in snap.items() if p in wanted and d is not None}
+        secret = _secret_files(pdir, [p for p in wanted if p not in exact])
+        secret |= {p for p, d in exact.items() if has_secret(d)}
         for rel in sorted(secret):
             log.warning("vault: %s/%s looks like it holds a secret; it is not committed", pdir, rel)
+            note_secret(pdir, rel)
+        for rel, data in exact.items():
+            if rel not in secret:
+                _stage_bytes(pdir, rel, data)
+                clear_secret(pdir, rel)
+        wanted = [p for p in wanted if p not in exact]
         present = [p for p in wanted if p not in secret and (pdir / p).exists()]
+        for rel in present:
+            clear_secret(pdir, rel)
         missing = [p for p in wanted if p not in secret and not (pdir / p).exists()]
         for i in range(0, len(present), 200):
             run(

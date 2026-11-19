@@ -1,6 +1,6 @@
 import clsx from "clsx";
-import { ChevronLeft, FileText, KeyRound, Link2Off, MessageSquare, Send } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { ChevronLeft, FileText, KeyRound, Link2Off, MessageSquare, Play, Send } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { ENTITY_LABELS } from "@/api/core";
@@ -18,6 +18,7 @@ import {
 } from "@/api/sharing";
 import { Badge, Button, DocumentView, EmptyState, ErrorBox, Input, PageSpinner, Textarea, TimeAgo } from "@/components";
 import { CairnMark } from "@/layout/Logo";
+import { DECK_CSS, PresentMode, SlideFrame, deckSlides } from "../status/deck";
 import { SharedStory } from "./SharedStory";
 
 /**
@@ -169,6 +170,8 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
       <ErrorBox error={error} />
     );
   }
+  // a deck (presentations/<name>.md) opens in present mode (SPEC-V2 P.2)
+  if (item.type === "file" && /^presentations\/[^/]+\.md$/.test(item.id)) return <SharedDeck token={token} title={item.title} markdown={item.markdown} />;
   // comments in the margin of the document view (module N); the plain list only when there is no text
   const withComments = allowComments && item.comments_allowed;
   return (
@@ -199,6 +202,43 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
         )}
       </div>
       {withComments && !item.markdown.trim() && <SharedComments token={token} shareKey={shareKey} type={item.type} id={item.id} />}
+    </article>
+  );
+}
+
+/** A shared deck: starts in present mode; Stop shows all slides, click one to present from there. */
+function SharedDeck({ token, title, markdown }: { token: string; title: string; markdown: string }) {
+  const slides = useMemo(() => deckSlides(markdown), [markdown]);
+  const [presenting, setPresenting] = useState<number | null>(slides.length > 0 ? 0 : null);
+  const stop = useCallback(() => setPresenting(null), []);
+  return (
+    <article className="min-w-0">
+      <style>{DECK_CSS}</style>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs text-muted">Presentation</p>
+          <h2 className="text-lg font-semibold text-fg sm:text-xl">{title}</h2>
+          <p className="text-xs text-muted">{slides.length === 1 ? "1 slide" : `${slides.length} slides`}</p>
+        </div>
+        <Button variant="primary" icon={<Play size={15} />} disabled={slides.length === 0} onClick={() => setPresenting(0)}>
+          Present
+        </Button>
+      </div>
+      {slides.length === 0 ? (
+        <p className="text-sm text-muted italic">No slides yet.</p>
+      ) : (
+        <ol className="deck-print-area grid gap-6 lg:grid-cols-2">
+          {slides.map((s, i) => (
+            <li key={i} className="deck-print-slide">
+              <button type="button" onClick={() => setPresenting(i)} className="group block w-full text-left" aria-label={`Present from slide ${i + 1}`}>
+                <SlideFrame slide={s} slug="" shareToken={token} />
+              </button>
+              <p className="deck-no-print mt-1 text-xs text-muted tabular-nums">{i + 1}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+      {presenting !== null && <PresentMode slides={slides} slug="" shareToken={token} start={presenting} onClose={stop} />}
     </article>
   );
 }

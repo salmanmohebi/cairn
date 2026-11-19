@@ -101,7 +101,7 @@ from cairn.models import (
     Task,
     Thread,
 )
-from cairn.permissions import project_role, require_project_role, visible_to
+from cairn.permissions import project_role, require_project_role, visibility_for, visible_to
 from cairn.schemas.core import check_http_url, check_safe_source
 from cairn.schemas.ideas import NoteIn
 from cairn.wikilinks import WIKILINK_NOTE, parse_wikilinks, resolve_wikilink
@@ -772,9 +772,19 @@ def search(
     bad = [t for t in types or [] if t not in entities.REGISTRY]
     if bad:
         raise CairnToolError(f"Unknown types: {', '.join(bad)}")
-    hits, total = search_service.search(
-        db, list(projects), query, entity_types=types or None, limit=_limit(limit, 100)
-    )
+    # guests see only what is shared with them (module L), like GET /api/search
+    views = {pid: visibility_for(db, p, actor) for pid, p in projects.items()}
+    if all(v.full for v in views.values()):
+        hits, total = search_service.search(
+            db, list(projects), query, entity_types=types or None, limit=_limit(limit, 100)
+        )
+    else:
+        hits, _ = search_service.search(
+            db, list(projects), query, entity_types=types or None, limit=500
+        )
+        hits = [h for h in hits if views[h.project_id].allows(h.entity_type, h.entity_id)]
+        total = len(hits)
+        hits = hits[: _limit(limit, 100)]
     resolved: dict[tuple[str, str], entities.EntityInfo] = {}
     for pid, p in projects.items():
         refs = [(h.entity_type, h.entity_id) for h in hits if h.project_id == pid]
@@ -3671,12 +3681,17 @@ def get_notifications(
         raise CairnToolError("This token is read-only")
     items = []
     now = utcnow()
+    views: dict[str, Any] = {}
     for n in rows:
         p = projects.get(n.project_id) or db.get(Project, n.project_id)
         if p is None:
             continue
         projects[p.id] = p
         ev = n.event
+        if p.id not in views:
+            views[p.id] = visibility_for(db, p, actor)
+        if not views[p.id].event(ev):
+            continue  # a guest no longer sees this item (module L)
         info = entities.resolve(db, p, ev.entity_type, ev.entity_id)
         items.append(
             {

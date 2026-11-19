@@ -119,6 +119,18 @@ _PARENT_COLUMNS: dict[str, tuple[str, str]] = {
 }
 
 
+# Markdown files that Cairn generates from items of many sections (Status curation, decks).
+# They are not "free notes people added": the Files section alone does not show them.
+GENERATED_FILES = frozenset({"status.md"})
+GENERATED_DIRS = ("presentations/",)
+
+
+def generated_file(path: str | None) -> bool:
+    """status.md and decks in presentations/ (they quote titles and text of other items)."""
+    p = (path or "").strip().lstrip("/")
+    return p in GENERATED_FILES or p.startswith(GENERATED_DIRS)
+
+
 @dataclass(frozen=True)
 class GuestScope:
     """What a guest (or a share link) may see: whole sections, single entities, and whether
@@ -213,6 +225,10 @@ class Visibility:
             return parent is not None and depth < 4 and self.allows(*parent, _depth=depth + 1)
         if entity_type == "project":
             return entity_id == self.project.id and self.section("home")
+        if entity_type == "file" and generated_file(entity_id):
+            # decks and status.md hold titles and text of items from every section: only
+            # when that exact file is shared
+            return (entity_type, entity_id) in self.ref_ids
         if self.section(section_for_entity(entity_type)):
             return True
         return (entity_type, entity_id) in self.ref_ids
@@ -267,7 +283,27 @@ def guest_scope(db: Session, project: Project, actor: Actor) -> GuestScope | Non
 def visibility_for(db: Session, project: Project, actor: Actor) -> Visibility:
     """What `actor` may read in `project` (full for everyone except guests in private projects)."""
     scope = guest_scope(db, project, actor)
-    return Visibility(db, project, scope, full=scope is None)
+    vis = Visibility(db, project, scope, full=scope is None)
+    remember_visibility(db, vis)
+    return vis
+
+
+# The limited Visibility of the request (guests, share links), kept on the DB session per
+# project. `entities.resolve_many` uses it, so related items in detail and list answers
+# (evidence, inputs, open issues, links) never show titles of items that are not shared.
+VISIBILITY_KEY = "cairn_visibility"
+
+
+def remember_visibility(db: Session, vis: Visibility) -> None:
+    """Keep a limited Visibility on the session (a full one is not stored)."""
+    if vis.full:
+        return
+    db.info.setdefault(VISIBILITY_KEY, {})[vis.project.id] = vis
+
+
+def session_visibility(db: Session, project_id: str) -> Visibility | None:
+    """The limited Visibility remembered for this project on this session, if any."""
+    return (db.info.get(VISIBILITY_KEY) or {}).get(project_id)
 
 
 # The request path and query of the current HTTP request, set by RequestContextMiddleware.
@@ -470,6 +506,7 @@ def _check_section(
         return
     scope = GuestScope.parse(membership_scopes(db, project, actor))
     vis = Visibility(db, project, scope)
+    remember_visibility(db, vis)
     if section is not None and vis.section(section):
         return
     named = request_refs(project.slug, granting=section != PROJECT_WIDE)

@@ -5,7 +5,7 @@ import { ArrowRight, Ellipsis, FlaskConical, GitBranch, Link2, Pencil, Plus, Sea
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError, errorMessage } from "@/api/client";
-import { ENTITY_LABELS, STAGES, useCanWrite, useMe, useProjectSlug, useRemoveLink, type EntityType, type Page, type SearchHit } from "@/api/core";
+import { ENTITY_LABELS, STAGES, useCanContribute, useCanWrite, useMe, useProjectSlug, useRemoveLink, type EntityType, type Page, type SearchHit } from "@/api/core";
 import {
   EFFORT_LABELS,
   IDEA_NEXT,
@@ -70,6 +70,7 @@ const SOURCE_LABELS: Record<string, string> = { web: "Web", meeting: "Meeting", 
 
 function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
   const canWrite = useCanWrite(slug);
+  const canVote = useCanContribute(slug);
   const navigate = useNavigate();
   const key = String(idea.number);
   const update = useUpdateIdea(slug, key);
@@ -93,7 +94,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       title={
         <span className="flex items-start gap-3">
           <span className="hidden sm:block">
-            <VoteControl slug={slug} idea={idea} canVote={canWrite} />
+            <VoteControl slug={slug} idea={idea} canVote={canVote} />
           </span>
           <span className={clsx("min-w-0", idea.status === "rejected" && "text-muted")}>
             <span className="mr-2 font-normal text-muted">#{idea.number}</span>
@@ -104,7 +105,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       badges={
         <>
           <span className="sm:hidden">
-            <VoteControl slug={slug} idea={idea} canVote={canWrite} compact />
+            <VoteControl slug={slug} idea={idea} canVote={canVote} compact />
           </span>
           <StatusBadge status={idea.status} />
           {idea.effort && <Badge>{EFFORT_LABELS[idea.effort]} effort</Badge>}

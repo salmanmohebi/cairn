@@ -436,6 +436,26 @@ any picked items) into a **presentation**.
     when `.obsidian/` is missing; generated README not regenerated after a person edits it. Refuse a
     vault dir inside iCloud/Dropbox/OneDrive folders.
 
+**Implementation status of S.5 (recorded 2026-11-19, so code, docs and this spec agree).** The
+format that Cairn writes today is described in docs/VAULT.md. Points marked "later" need a
+migration of existing folders (with a round-trip test) and are planned as one format change, not
+piece by piece:
+- Done: 7 (sidecar comments, readable bodies), 9, 10 (no `shares/`; permissions never from
+  files), 12 (byte-identical round trip for Cairn's files; a bad value in a hand file keeps the
+  person's text), 13 (lost-update guard, only written paths staged, one author per commit with
+  that author's version of each file, 60 s max, `Cairn-Events` trailer, secret scan with a Vault
+  health note, secrets removed from the event log, auto-push off), 14 (except the `merge-tree`
+  merge after a pull), 15, 16 (`.gitattributes`, `.gitignore` with `.cairn/cache/`,
+  `.obsidian/app.json` + `types.json` only when `.obsidian/` is missing, refuse a vault dir in
+  iCloud Drive / Dropbox / OneDrive / Google Drive unless `CAIRN_VAULT_ALLOW_SYNCED_DIR=true`).
+- Later (the current format stays until then): 1 (`cairn_type:` is still written), 2 (`created_by:`
+  and a UTC `created:` time; `project.md` members still hold `user_id`), 3 (`.cairn/links.yaml` for
+  links of child rows without their own entry), 4 (`votes:` / `reactions:` maps), 5 (one
+  `.cairn/events.jsonl` with the hash chain; `.gitattributes` already merges it with
+  `merge=union`), 6 (step files keep the id suffix; names stay stable after creation), 8
+  (attachments named `<id>-<name>`), 11 (`literature/radar.yaml` with `last_run`/`last_result`;
+  suggestions as files).
+
 ## U.3 Navigation decision (D4 from the audit)
 Sidebar (17 rows): top **Home** (tabs Feed / This week), **Status**, **Story** (tabs Path / Map = old
 Graph / Numbers = old Overview widgets), **Results**; THINK **Ideas** (tabs Ideas / Boards),

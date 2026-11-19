@@ -8,8 +8,20 @@ seconds.
 The folders live in `CAIRN_VAULT_DIR` (default `./data/vault`), one folder per project:
 `<vault>/<project-slug>/`. Each folder is a git repository: Cairn saves a version a few seconds
 after each change (`CAIRN_VAULT_GIT_COMMIT_SECONDS`, default 3, and at least once a minute), with
-the person or agent as the author. Only files that Cairn wrote or read are saved; a file that
-looks like it holds a secret (a token or a private key) is never saved in git.
+the person or agent as the author. Writes of different people never share a commit, and each
+commit holds the version of the file that its author left (also when someone else changed the
+file a second later). The commit message names what happened and ends with
+`Cairn-Events: <first>..<last>` (the numbers of the events in it). Only files that Cairn wrote or
+read are saved; a file that looks like it holds a secret (a token or a private key) is never
+saved in git, and **Settings → Project folder** lists it so you can remove the secret. Tokens
+that someone pastes into a text are also removed from the event log
+(`[removed: looks like a secret]`), so the log is always saved.
+
+Do not put `CAIRN_VAULT_DIR` inside iCloud Drive, Dropbox, OneDrive or Google Drive: a sync tool
+and git in one folder lose or duplicate files. Cairn refuses to start there (set
+`CAIRN_VAULT_ALLOW_SYNCED_DIR=true` only if you are sure). Share a project with a git remote
+instead. A new project folder gets a `.gitattributes` (the event log merges without conflicts)
+and, when it has no `.obsidian/` folder yet, small Obsidian settings that hide `.cairn/`.
 
 Edits made while Cairn is stopped are read when it starts again. If you change a file at the same
 moment as someone changes the same item in the app, Cairn keeps both changes when they touch
@@ -127,13 +139,20 @@ More layers, same data.
 ```
 
 Cairn makes it an idea with the next number and default values. It does not change your file
-while you write: Cairn waits until nobody saved the file for 30 seconds, then adds `id:` and
-`number:` (and anything the app changed in the meantime, for example a vote). If you save again
-during those 30 seconds, your change and the app's change are merged; neither is lost.
+while you write: Cairn waits until nobody saved the file for 30 seconds, then adds only the
+`id:` and `number:` lines at the end of the header. Nothing else in your file changes: your
+heading stays a heading, your values stay as you typed them. When the app changes the item in
+the meantime (for example a vote), Cairn writes that change after the 30 seconds, with the
+person who made it as the git author. If you save again during those 30 seconds, your change
+and the app's change are merged; neither is lost.
 
 - **Rename or move** a file freely. A file with `id:` stays the same item. A new file without
   `id:` that has the same content as a file that just disappeared is the same item too. Its
-  comments file (`comments/<path>.md`) moves with it.
+  comments file (`comments/<path>.md`) moves with it. Cairn also updates the lists it wrote in
+  other files (`mentions:`, `relates:`, ... and `target:` of the comments file) to the new file
+  name, so a rebuild still finds the links. Links you typed in a text are not changed.
+- **Links in a text:** a `[[file-name]]` you type in the text of a task, result, doc, meeting,
+  step or post is a "mentions" link, also after a rebuild of the database.
 - **Copies:** when two files have the same `id` or `number`, the older file keeps them (first
   added in git, else the older modification time); the copy gets a new id and number, and Vault
   health says so.
@@ -154,7 +173,9 @@ during those 30 seconds, your change and the app's change are merged; neither is
   `**lena** · 2026-11-18 10:32: the comment`. Each comment starts with a hidden
   `<!-- comment:ID -->` line. To comment by hand, add a new line in the same form (your handle,
   the time, then `: ` and the text); write `**lena** · 2026-11-18 10:32 (reply): ...` to reply
-  to the comment above.
+  to the comment above (also when the comment above is one you typed by hand). A time in the
+  future (for example your local time read as UTC) counts as "now", so your comment stays where
+  you typed it.
 - A brainstorm board is `boards/<slug>.canvas` (open it in Obsidian Canvas: notes are text cards,
   clusters are groups; move a card into another group to change its cluster) plus
   `boards/<slug>.md` for the question, status and dot votes. A card you add in Obsidian keeps
@@ -247,7 +268,11 @@ folder** with the line number, for example:
 
 > This file has a problem: status 'doing-it' is unknown — use one of: backlog, todo, doing, review, done (line 3)
 
-`cairn vault lint` prints the same list.
+A value Cairn cannot use (an unknown status, a typo, a bad date) never resets the item to the
+default: the item keeps its last good value (a new file gets the default), and Cairn keeps your
+text in the file when it writes the file again (also in `cairn vault export`), until you fix it
+or someone sets that field in the app. The note goes away as soon as the file is right again,
+also when the app fixed it. `cairn vault lint` prints the same list.
 
 ## Commands (on the server)
 
@@ -296,16 +321,38 @@ You can also restore the `users` and `agents` tables from a backup first, then r
 The event log `.cairn/events.jsonl` is history: Cairn only adds lines to it, and never writes old
 lines again. A line of a write that was rolled back moves to `.cairn/events-dropped.jsonl`.
 
+## Decks and status.md
+
+`status.md` (the Status page curation) and the decks in `presentations/` are Markdown files that
+Cairn writes from items of many parts of the project. A guest or a share link that sees the
+**Files** part does not see them; share a deck by its file to show it. The generated tables and
+lists of a deck are in data blocks:
+
+```markdown
+[//]: # (cairn:data models sha:1a2b3c4d5e6f)
+| Group | Best run | rmse | Baseline | rmse |
+|---|---|---|---|---|
+| unet | unet-big | 0.3 | baseline-a | 0.5 |
+[//]: # (cairn:end)
+```
+
+**Refresh from data** (`POST /presentations/refresh`, MCP `refresh_presentation`) shows what
+would change first, then replaces a block only when nobody edited it (its text still has the
+`sha`). An edited block is kept unless you pick "take new". Text outside the blocks, speaker
+notes and the slide order never change.
+
 ## How far the format follows SPEC-V2 S.5
 
-SPEC-V2 S.5 ("frozen file format decisions") describes a newer format. Cairn does not write it
-yet. Done: no `shares/` folder; permissions and members are never read from files (only in a
-restore); the 30-second wait; the mass-delete guard and the delete delay; the older file keeps a
-duplicated id or number; Cairn's own `.gitignore` is committed. Not yet: files still have
+SPEC-V2 S.5 ("frozen file format decisions") describes a newer format. Cairn does not write all
+of it yet (SPEC-V2 S.5 has a status line per point). Done: no `shares/` folder; permissions and
+members are never read from files (only in a restore); the 30-second wait; the mass-delete guard
+and the delete delay; the older file keeps a duplicated id or number; Cairn's own `.gitignore`
+and `.gitattributes` are committed; `.obsidian/` settings on init; the synced-folder check;
+staged paths only, one author per commit, the `Cairn-Events` trailer and the secret scan. Not
+yet: files still have
 `cairn_type:` and `id:` keys, `created_by:` (not `by:`/`via:`), `created:` with a UTC time,
 votes and reactions as maps (`votes: {lena: 1}`, `reactions: {like: [...]}`), one
 `.cairn/events.jsonl` with the hash chain (not `.cairn/events/YYYY-MM.jsonl`), step names with
 an id suffix, `literature/radar.yaml` and `literature/suggestions/`, attachments named
 `<id>-<name>`, `user_id` in the members of `project.md`, link notes inside the wikilink text,
-times in UTC (not the project time zone), and no `.gitattributes` or `.obsidian/` on init. This
-page describes the format Cairn writes today.
+and times in UTC (not the project time zone). This page describes the format Cairn writes today.

@@ -79,6 +79,9 @@ a small U-Net trained against satellite snow maps.
 def seed(settings: Settings | None = None) -> dict[str, Any]:
     """Create (or complete) the demo project. Returns login info and what was done."""
     settings = settings or get_settings()
+    from cairn.vault.engine import check_vault_dir
+
+    check_vault_dir(settings)  # never in iCloud, Dropbox, OneDrive (SPEC-V2 S.5.16)
     _prepare_schema(settings)
     with session_scope(write=True) as db:
         users = _ensure_people(db)
@@ -92,6 +95,12 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
     if has_content:
         return info
     extra = _seed_content(settings)
+    with session_scope(write=True) as db:
+        # [[wikilinks]] in seeded bodies become mentions, as a rebuild of the folder makes them
+        from cairn.models import Project
+        from cairn.vault.reader import add_text_mentions
+
+        add_text_mentions(db, db.get(Project, project_id))
     with session_scope(write=True) as db:
         _spread_history(db, project_id)
     from cairn.vault import flush_commits

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from cairn.auth import Actor
 from cairn.db import lock_project, utcnow
 from cairn.models.core import Event
+from cairn.secrets import scrub
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +68,9 @@ def record_event(
     summary is one short human sentence, e.g. 'Created dataset "ERA5 hourly"'.
     stage defaults to payload["stage"] when present.
     """
-    payload = dict(payload or {})
+    # the event log goes to .cairn/events.jsonl and git: never a token someone pasted
+    payload = scrub(dict(payload or {}))
+    summary = scrub(summary)
     if stage is None and isinstance(payload.get("stage"), str):
         stage = payload["stage"]
     lock_project(db, project_id)  # no two writers compute the same seq (Postgres)

@@ -506,6 +506,7 @@ def apply_entity(
     if created:
         db.add(row)
     db.flush()
+    _remember_bad_values(db, project, ser, path, fm, row, problems)
     if payload is not None and ser.options.get("apply"):
         ser.options["apply"](db, project, row, payload)
     # links, reactions, attachments of the entity and of its children
@@ -531,6 +532,34 @@ def apply_entity(
     return row, problems, created
 
 
+def _remember_bad_values(
+    db: Session,
+    project: Any,
+    ser: registry.Serializer,
+    path: str,
+    fm: dict[str, Any],
+    row: Any,
+    problems: list[tuple[str | None, str]],
+) -> None:
+    """A key with a value Cairn cannot use (an unknown status, a typo) keeps the item's last
+    good state. Remember that state, so Cairn's next write of the file keeps the person's text
+    for that key as long as nobody changed the key in the app (engine.keep_bad_values)."""
+    from cairn.vault.fmt import plain
+    from cairn.vault.serializers_v1 import KEEP_ON_BAD_KINDS, SPECS, encode
+
+    spec = SPECS.get(ser.entity_type)
+    bad = {k for k, _m in problems if k}
+    kept: dict[str, Any] = {}
+    if spec is not None and bad:
+        for f in spec.fields:
+            if f.key in bad and f.key in fm and f.kind in KEEP_ON_BAD_KINDS:
+                try:
+                    kept[f.key] = plain(encode(db, row, f))
+                except Exception:  # noqa: BLE001 - nothing to keep
+                    continue
+    engine.set_bad_values(project.id, path, kept)
+
+
 def sync_text_mentions(db: Session, project: Any, etype: str, row: Any) -> None:
     """A person may add [[wikilinks]] in an editor: make the `mentions` links follow the text
     (like the API does). Discussions: each post."""
@@ -552,6 +581,54 @@ def sync_text_mentions(db: Session, project: Any, etype: str, row: Any) -> None:
             log.exception("vault: could not sync mentions of %s", t)
 
 
+def add_text_mentions(db: Session, project: Any) -> int:
+    """Rebuild: [[wikilinks]] typed in a body (and not yet in its `mentions:` list) become
+    `mentions` links again, like the live read path makes them. Only adds links."""
+    from cairn.links import LinkError, Ref, add_link
+    from cairn.models import Link, Post
+    from cairn.vault.serializers_v1 import MENTION_FIELDS
+    from cairn.wikilinks import WIKILINK_NOTE, resolve_all
+
+    n = 0
+    for etype, fields in MENTION_FIELDS.items():
+        ser = registry.get_serializer(etype)
+        model = ser.model if ser is not None else (Post if etype == "post" else None)
+        if model is None or not hasattr(model, "project_id"):
+            continue
+        for row in db.scalars(select(model).where(model.project_id == project.id)):
+            texts = [getattr(row, f, "") or "" for f in fields]
+            if not any("[[" in t for t in texts):
+                continue
+            src = Ref(etype, row.id)
+            have = {
+                (lk.dst_type, lk.dst_id)
+                for lk in db.scalars(
+                    select(Link).where(
+                        Link.src_type == etype, Link.src_id == row.id, Link.rel == "mentions"
+                    )
+                )
+            }
+            for text in texts:
+                try:
+                    found, _missing = resolve_all(db, project.id, text)
+                except Exception:  # noqa: BLE001 - mentions are a convenience
+                    continue
+                for _w, ref in found:
+                    if ref == src or (ref.type, ref.id) in have:
+                        continue
+                    try:
+                        with db.begin_nested():
+                            add_link(
+                                db, project.id, None, src, "mentions", ref, WIKILINK_NOTE,
+                                record=False,
+                            )
+                        have.add((ref.type, ref.id))
+                        n += 1
+                    except (LinkError, Exception):  # noqa: BLE001
+                        continue
+    return n
+
+
 def index_row(db: Session, project: Any, ser: registry.Serializer, row: Any) -> None:
     from cairn.entities import entity_title
     from cairn.search import index_entity
@@ -567,6 +644,92 @@ def index_row(db: Session, project: Any, ser: registry.Serializer, row: Any) -> 
                 body = getattr(row, col)
                 break
     index_entity(db, project.id, ser.entity_type, row.id, title or "", body or "")
+
+
+def index_children(db: Session, project: Any, owner: tuple[str, str] | None = None) -> int:
+    """Put the rows that live inside other files in the search index, the same way the app
+    does: posts (and the thread with its first post), board notes, review points, pointers,
+    attachments, comments and the project itself. `owner` = only the rows of one item (after
+    a hand edit of its file); None = the whole project (rebuild). Returns how many rows."""
+    from cairn.api.boards import _index_note
+    from cairn.api.data import _index_pointer
+    from cairn.api.submissions import _index_point
+    from cairn.api.threads import _index_post, _index_thread
+    from cairn.entities import entity_title, get_entity
+    from cairn.models import Attachment, Board, BoardNote, Comment, Post, Thread
+    from cairn.models.data import Pointer
+    from cairn.models.submissions import ReviewPoint, Submission
+    from cairn.search import index_entity
+
+    pid = project.id
+    n = 0
+    otype, oid = owner if owner else (None, None)
+
+    def want(t: str) -> bool:
+        return otype is None or otype == t
+
+    if want("thread"):
+        stmt = select(Thread).where(Thread.project_id == pid)
+        if oid:
+            stmt = stmt.where(Thread.id == oid)
+        for t in db.scalars(stmt):
+            _index_thread(db, t)
+            for p in db.scalars(select(Post).where(Post.thread_id == t.id)):
+                _index_post(db, t, p)
+                n += 1
+    if want("board"):
+        stmt = select(Board).where(Board.project_id == pid)
+        if oid:
+            stmt = stmt.where(Board.id == oid)
+        for b in db.scalars(stmt):
+            for note in db.scalars(select(BoardNote).where(BoardNote.board_id == b.id)):
+                _index_note(db, note, b)
+                n += 1
+    if want("submission"):
+        stmt = select(Submission).where(Submission.project_id == pid)
+        if oid:
+            stmt = stmt.where(Submission.id == oid)
+        for sub in db.scalars(stmt):
+            for rp in db.scalars(select(ReviewPoint).where(ReviewPoint.submission_id == sub.id)):
+                _index_point(db, sub, rp)
+                n += 1
+    stmt = select(Pointer).where(Pointer.project_id == pid)
+    if otype:
+        stmt = stmt.where(Pointer.owner_type == otype, Pointer.owner_id == oid)
+    for ptr in db.scalars(stmt):
+        _index_pointer(db, ptr)
+        n += 1
+    stmt = select(Attachment).where(Attachment.project_id == pid)
+    if otype:
+        stmt = stmt.where(Attachment.target_type == otype, Attachment.target_id == oid)
+    for a in db.scalars(stmt):
+        index_entity(db, pid, "attachment", a.id, a.caption or a.filename, a.filename)
+        n += 1
+    stmt = select(Comment).where(Comment.project_id == pid)
+    if otype:
+        stmt = stmt.where(Comment.target_type == otype, Comment.target_id == oid)
+    titles: dict[tuple[str, str], str] = {}
+    for c in db.scalars(stmt):
+        key = (c.target_type, c.target_id)
+        if key not in titles:
+            row = get_entity(db, pid, c.target_type, c.target_id) if c.target_type else None
+            titles[key] = (
+                entity_title(c.target_type, row) if row is not None else str(c.target_id or "")
+            )
+        body = "\n".join(x for x in (c.body, c.suggestion or "") if x)
+        index_entity(db, pid, "comment", c.id, f"Comment on {titles[key]}", body)
+        n += 1
+    if otype is None or otype == "project":
+        index_entity(
+            db,
+            pid,
+            "project",
+            pid,
+            project.name,
+            f"{project.description or ''}\n{project.start_here or ''}",
+        )
+        n += 1
+    return n
 
 
 def _event(
@@ -639,6 +802,28 @@ def _ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
     return _ingest_text(db, project, path, data, kind, ser)
 
 
+def _rewrite_inbound(db: Session, project: Any, etype: str, eid: str) -> None:
+    """The file of an item got a new name (renamed or moved by hand). Cairn stores ids, so the
+    links still work in the app, but other files name the item by its old file name in the
+    lists Cairn writes (`mentions:`, `relates:`, comment `target:`). Write those files again,
+    so a rebuild finds the links (S.0.6). Text a person typed in a body is never changed."""
+    from cairn.models import Comment, Link
+
+    st = engine._state(db)
+    for src_type, src_id in db.execute(
+        select(Link.src_type, Link.src_id).where(
+            Link.project_id == project.id, Link.dst_type == etype, Link.dst_id == eid
+        )
+    ).all():
+        st.pending.append(("ref", project.id, src_type, src_id))
+    if db.scalar(
+        select(Comment.id)
+        .where(Comment.target_type == etype, Comment.target_id == eid)
+        .limit(1)
+    ):
+        st.pending.append(("ref_comments", project.id, etype, eid))
+
+
 def _merge_waiting_write(db: Session, project: Any, ser: Any, path: str, text: str) -> str:
     """The person saved the file again while an app change to it waited for the quiet window
     (S.0.6). Their editor did not see the app change (a vote, the id, the number), so a key
@@ -709,6 +894,9 @@ def _ingest_text(
         with db.begin_nested(), engine.mode(db, "ingest", skip):
             result = _apply_text(db, project, path, text, kind, ser)
             engine._record(db, project, path, sha, result.pop("_entity", (None, None)))
+            if vf is None and result.get("action") == "edited" and result.get("type"):
+                # a renamed or moved file: other files name it by its old file name
+                _rewrite_inbound(db, project, result["type"], result["id"])
     except (ValueError, VaultParseError) as exc:
         set_problem(db, project, path, f"This file could not be read: {exc}")
         return {"action": "problem", "path": path, "error": str(exc)}
@@ -733,6 +921,7 @@ def _apply_text(
     if kind == "project":
         fm, body = parse_file(text)
         drift = apply_project(db, project, fm, body, update_only=True)
+        index_children(db, project, ("project", project.id))
         _event(
             db,
             project,
@@ -766,6 +955,7 @@ def _apply_text(
         if owner is None:
             raise ValueError("The comments file does not belong to any item (check 'target').")
         apply_comments(db, project, owner, fm, body, None)
+        index_children(db, project, owner)
         _event(
             db,
             project,
@@ -791,12 +981,15 @@ def _apply_text(
         if created:
             restore_inbound_links(db, project, ser.entity_type, row.id)
         index_row(db, project, ser, row)
+        index_children(db, project, (ser.entity_type, row.id))
         from cairn.entities import entity_title
 
         title = entity_title(ser.entity_type, row)
         verb = "created_in_file" if created else "edited_in_file"
         what = "Created" if created else "Edited"
         payload: dict[str, Any] = {"path": path}
+        if problems:  # values Cairn could not use: the item kept its last good state
+            payload["problems"] = [m for _k, m in problems][:20]
         if getattr(row, "stage", None) and isinstance(row.stage, str):
             payload["stage"] = row.stage
         _event(
@@ -1204,10 +1397,15 @@ def apply_comments(
     }
     keep: set[str] = set()
     problems: list = []
-    for v in rows:
+    by_index: dict[int, Any] = {}
+    for index, v in enumerate(rows):
         links = v.pop("_links", None)
         reactions = v.pop("_reactions", None)
         hand_made = v.pop("_hand_made", False)
+        reply_to = v.pop("_reply_to", None)
+        if reply_to is not None and reply_to in by_index:
+            above = by_index[reply_to]  # a reply to a comment typed by hand just above
+            v["parent_id"] = above.parent_id or above.id
         cid = v.get("id")
         row = existing.get(cid) or (db.get(Comment, cid) if cid else None)
         if row is None and hand_made:
@@ -1247,6 +1445,7 @@ def apply_comments(
             row.parent_id = parent if hit is not None and hit.project_id == project.id else None
         db.flush()
         keep.add(row.id)
+        by_index[index] = row
         sync_links(
             db, project, ("comment", row.id), _desired_links(db, project, links or {}, problems)
         )
@@ -1859,6 +2058,9 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         for path, err in sorted(problems.items()):
             db.add(VaultProblem(project_id=project.id, path=path, error=err[:2000]))
         db.flush()
+        # wikilinks typed in bodies (the live read path makes them; S.0.1)
+        add_text_mentions(db, project)
+        db.flush()
         # 8. search
         remove_project(db, project.id)
         for ser in registry.all_serializers():
@@ -1866,6 +2068,8 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
                 continue
             for row in db.scalars(select(ser.model).where(ser.model.project_id == project.id)):
                 index_row(db, project, ser, row)
+        # rows inside other files (posts, comments, notes, review points, ...): as the app does
+        index_children(db, project)
         for path in files:
             if kind_of(path)[0] == "free":
                 try:
@@ -2226,6 +2430,38 @@ def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
     finally:
         sp.rollback()
     return out
+
+
+def recheck_path(db: Session, project: Any, path: str) -> None:
+    """Check one item file again without changing any row, and set or clear its problem on
+    Vault health (used after Cairn wrote a file that had a problem)."""
+    kind, ser = kind_of(path)
+    if kind != "entity" or ser is None:
+        return
+    text = text_of(engine.project_dir(project.slug), path)
+    if text is None:
+        return
+    probs: list = []
+    error: str | None = None
+    sp = db.begin_nested()
+    try:
+        with engine.mode(db, "off"):
+            db.info["cairn_vault_current_path"] = path
+            fm, body = parse_file(text)
+            values = ser.from_file(db, project, fm, body)
+            probs = list((values or {}).get("_problems") or [])
+    except (ValueError, VaultParseError) as exc:
+        error = f"This file could not be read: {exc}"
+    finally:
+        db.info.pop("cairn_vault_current_path", None)
+        sp.rollback()
+    if error:
+        set_problem(db, project, path, error)
+    elif probs:
+        set_problem(db, project, path, describe(probs, text))
+    else:
+        clear_problem(db, project, path)
+        engine.set_bad_values(project.id, path, {})
 
 
 def problems_of(db: Session, project: Any) -> list[dict[str, Any]]:

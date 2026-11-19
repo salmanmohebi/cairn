@@ -386,7 +386,17 @@ def resolve_many(
             stmt = stmt.where(model.project_id == project.id)
         for row in db.scalars(stmt):
             out[(t, row.id)] = info_for(db, project.slug, t, row)
+    # a guest or share link: leave out items that are not shared (P9, no title leak)
+    vis = (db.info.get("cairn_visibility") or {}).get(project.id)
+    if vis is not None and not vis.full:
+        out = {k: v for k, v in out.items() if vis.allows(*k)}
     return out
+
+
+def visible(db: Session, project_id: str, entity_type: str, entity_id: str) -> bool:
+    """False only when the request's limited Visibility (guest, share link) hides the item."""
+    vis = (db.info.get("cairn_visibility") or {}).get(project_id)
+    return vis is None or vis.full or vis.allows(entity_type, entity_id)
 
 
 def exists(db: Session, project_id: str, entity_type: str, entity_id: str) -> bool:

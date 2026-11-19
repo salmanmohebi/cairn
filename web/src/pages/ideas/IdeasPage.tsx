@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { GitBranch, LayoutGrid, Lightbulb, List, MessageSquare, Microscope, Plus, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { useCanWrite, useMe, useProjectSlug } from "@/api/core";
+import { useCanContribute, useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import { IDEA_STATUSES, IDEA_STATUS_LABELS, useIdeaStats, useIdeas, type Idea, type IdeaSort } from "@/api/ideas";
 import { ActorBadge, Button, EmptyState, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { EffortBadge, NewIdeaModal, RiskBadge, TagChips, ThinkTabs, useOwnerOptions, VoteControl } from "./shared";
@@ -29,6 +29,7 @@ function readView(): View {
 export default function IdeasPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
+  const canVote = useCanContribute(slug);
   const navigate = useNavigate();
   const { data: me } = useMe();
   const [params, setParams] = useSearchParams();
@@ -204,11 +205,11 @@ export default function IdeasPage() {
       ) : view === "cards" ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {ideas.map((i) => (
-            <IdeaCard key={i.id} slug={slug} idea={i} canVote={canWrite} activeTag={tag} onTag={(t) => setParam("tag", t === tag ? "" : t)} />
+            <IdeaCard key={i.id} slug={slug} idea={i} canVote={canVote} activeTag={tag} onTag={(t) => setParam("tag", t === tag ? "" : t)} />
           ))}
         </div>
       ) : (
-        <IdeaTable slug={slug} ideas={ideas} canVote={canWrite} onOpen={(i) => navigate(`/p/${slug}/ideas/${i.number}`)} />
+        <IdeaTable slug={slug} ideas={ideas} canVote={canVote} onOpen={(i) => navigate(`/p/${slug}/ideas/${i.number}`)} />
       )}
       {data && data.total > ideas.length && <p className="mt-4 text-center text-xs text-muted">Showing {ideas.length} of {data.total} ideas. Use filters to narrow down.</p>}
 

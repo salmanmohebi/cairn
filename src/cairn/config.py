@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # S: also allow ssh, file:// and local path remotes. They push with the server's own ssh
     # keys or into its disk, so turn this on only when you trust every project owner.
     vault_local_remotes: bool = False
+    # S.5.16: Cairn refuses a vault folder inside iCloud Drive, Dropbox, OneDrive or Google
+    # Drive (sync tools and git in one folder break files). Set true only if you know why.
+    vault_allow_synced_dir: bool = False
     # K: background sync of connected GitHub repos, in minutes (0 = off; needs background_jobs).
     github_sync_minutes: float = 10.0
     # K: GitHub API base URL (change only for GitHub Enterprise).

@@ -215,3 +215,68 @@ def test_deck_figure_uses_the_path_in_the_folder(lab) -> None:  # noqa: ANN001
     assert "](../attachments/" in body and "/api/projects/" not in body
     att = next((engine.project_dir("lab") / "attachments").iterdir()).name
     assert f"../attachments/{att}" in body
+
+
+def test_refresh_presentation_from_data(lab) -> None:  # noqa: ANN001
+    c = lab["c"]
+    deck = c.post(f"{P}/presentations", json={"title": "Weekly"}).json()
+    full = engine.project_dir("lab") / deck["path"]
+    text = full.read_text()
+    assert "[//]: # (cairn:data models sha:" in text and "[//]: # (cairn:end)" in text
+    assert f"(cairn:data item:finding:{lab['finding']['id']} sha:" in text
+    # nothing changed: nothing to do
+    r = c.post(f"{P}/presentations/refresh", json={"deck": "weekly"})
+    assert r.status_code == 200, r.text
+    assert r.json()["diff"] == "", r.json()["diff"]
+    assert not r.json()["written"]
+    # new data, and a person edits the decisions list and the text outside blocks
+    c.post(f"{P}/runs", json={"name": "unet-best", "group": "unet", "metrics": {"rmse": 0.1}})
+    c.post(f"{P}/decisions", json={"title": "Use daily data", "status": "accepted"})
+    head, tail = text.split("## Decisions", 1)
+    tail = tail.replace("Use 1 km grid", "Use 1 km grid (agreed on Monday)", 1)
+    assert "(agreed on Monday)" in tail
+    edited = head + "## Decisions" + tail
+    edited = edited.replace("## Models", "## Models we tried")
+    full.write_text(edited)
+    dry = c.post(f"{P}/presentations/refresh", json={"deck": "weekly"}).json()
+    status = {b["key"]: b["status"] for b in dry["blocks"]}
+    assert status["models"] == "update" and status["decisions"] == "edited"
+    assert "unet-best" in dry["diff"] and not dry["written"]
+    assert full.read_text() == edited  # a dry run writes nothing
+    done = c.post(f"{P}/presentations/refresh", json={"deck": "weekly", "dry_run": False}).json()
+    assert done["written"]
+    after = full.read_text()
+    assert "unet-best" in after and "## Models we tried" in after
+    assert "(agreed on Monday)" in after and "Use daily data" not in after  # kept mine
+    taken = c.post(
+        f"{P}/presentations/refresh", json={"deck": "weekly", "dry_run": False, "take": ["decisions"]}
+    ).json()
+    assert taken["written"] and "Use daily data" in full.read_text()
+    assert lab["vic"].post(f"{P}/presentations/refresh", json={"deck": "weekly"}).status_code == 403
+    out = run_tool("refresh_presentation", lab["tok"].token, project="lab", deck="weekly")
+    assert out["written"] is False
+
+
+def test_status_deck_is_not_noisy(lab) -> None:  # noqa: ANN001
+    c = lab["c"]
+    welcome = c.post(
+        f"{P}/threads",
+        json={"title": "Welcome! How we work", "body": "Hi", "category": "announcement"},
+    )
+    assert welcome.status_code == 201, welcome.text
+    for i in range(7):
+        c.post(f"{P}/tasks", json={"title": f"Task {i}"})
+    c.post(
+        f"{P}/datasets",
+        json={
+            "name": "Alps DEM",
+            "card": {"spatial_coverage": {"bbox": [5.0, 43.5, 16.5, 48.5], "crs": "EPSG:4326"}},
+        },
+    )
+    st = c.get(f"{P}/status").json()
+    assert "Welcome! How we work" not in [i["title"] for i in st["questions"]["items"]]
+    assert all("43.5" not in (i.get("line") or "") for i in st["data"]["items"])
+    deck = c.post(f"{P}/presentations", json={"title": "Noise"}).json()
+    body = (engine.project_dir("lab") / deck["path"]).read_text()
+    nxt = body.split("## Next steps", 1)[1]
+    assert nxt.count("\n- ") <= 6 and "more on the Tasks page" in nxt

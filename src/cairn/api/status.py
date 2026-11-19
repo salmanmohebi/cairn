@@ -8,6 +8,7 @@ Routes (prefix /api/projects/{slug}):
   POST /presentations              {title, source: "status"|"refs"|"empty", refs}: make a draft
                                    deck ("empty": the title slide only)
   POST /presentations/slides       {deck, ref | markdown}: add a slide at the end of a deck
+  POST /presentations/refresh      {deck, dry_run, take}: refresh the data blocks from the data
 
 Curation lives in the project folder as `status.md` (a free Markdown file, easy to edit): front
 matter lists of pinned items per section (`data`, `models`, `results`, `decisions`) and the
@@ -410,6 +411,9 @@ def build_status(
         .order_by(Thread.last_activity_at.desc())
         .limit(20)
     ):
+        # a pinned or announcement thread ("Welcome! How we work") is not a question
+        if t.pinned or t.category == "announcement":
+            continue
         if visible("thread", t):
             questions.items.append(_item(db, project, "thread", t))
     for i in db.scalars(
@@ -497,7 +501,7 @@ def _line(t: str, row: Any) -> str:
             _plain(card.get("summary")) or _first_line(row.description, 100),
             _plain(card.get("resolution")),
             when or _plain(card.get("coverage") or card.get("time_range")),
-            _plain(card.get("spatial_coverage")),
+            _place(card.get("spatial_coverage")),
         ]
         return " · ".join(b for b in bits if b)
     if t == "run":
@@ -507,6 +511,18 @@ def _line(t: str, row: Any) -> str:
     if t == "decision":
         return _first_line(row.decision)
     return ""
+
+
+def _place(v: Any) -> str:
+    """Spatial coverage as words ("Alps"), never raw numbers such as a bounding box."""
+    if isinstance(v, dict):
+        for key in ("description", "region", "name", "area", "label"):
+            if isinstance(v.get(key), str) and v[key].strip():
+                return _first_line(v[key], 100)
+        return ""
+    if isinstance(v, list):
+        return ""  # a bounding box or a list of numbers
+    return _plain(v)
 
 
 def _plain(v: Any) -> str:
@@ -642,8 +658,11 @@ def count_slides(text: str) -> int:
     return len([s for s in re.split(r"(?m)^---\s*$", body) if s.strip()])
 
 
-def slide_for(db: Session, project: Project, actor: Actor, ref: str) -> str:
-    """One Marp slide (no separator) for an item: its title, main text, figure and numbers."""
+def slide_for(
+    db: Session, project: Project, actor: Actor, ref: str, *, blocks: bool = True
+) -> str:
+    """One Marp slide (no separator) for an item: its title, main text, figure and numbers.
+    With `blocks`, the generated part is a data block (see refresh_deck)."""
     from cairn.vault import context as vctx
 
     hit = vctx.parse_ref(db, project.id, ref)
@@ -659,7 +678,8 @@ def slide_for(db: Session, project: Project, actor: Actor, ref: str) -> str:
     if row is None or not vis.allows(t, row.id):
         raise HTTPException(404, "This item was not found.")
     title = entities.entity_title(t, row)
-    lines = [f"[//]: # (cairn:ref {t}:{row.id})", "", f"## {title}", ""]
+    head = [f"[//]: # (cairn:ref {t}:{row.id})", "", f"## {title}", ""]
+    lines: list[str] = []
     if t == "finding":
         if row.body:
             lines += [_first_line(row.body, 300), ""]
@@ -697,7 +717,164 @@ def slide_for(db: Session, project: Project, actor: Actor, ref: str) -> str:
                 break
         if text:
             lines += [text, ""]
-    return "\n".join(lines).rstrip() + "\n"
+    body = "\n".join(lines).strip("\n")
+    if blocks and body:
+        body = data_block(f"item:{t}:{row.id}", body)
+    return "\n".join(head) + "\n" + (body + "\n" if body else "")
+
+
+# --------------------------------------------------------------------------- data blocks
+#
+# Generated numbers and lists live in data blocks (SPEC-V2 P.2):
+#   [//]: # (cairn:data models sha:1a2b3c4d5e6f)
+#   | Group | Best run | ... |
+#   [//]: # (cairn:end)
+# The sha is of the text Cairn wrote. "Refresh from data" replaces a block only when its text
+# still has that sha (nobody edited it); an edited block is kept unless the person picks "take
+# new". Text outside blocks, notes and the slide order are never touched.
+
+DATA_BLOCK = re.compile(
+    r"(?m)^\[//\]: # \(cairn:data (?P<key>[^\s)]+) sha:(?P<sha>[0-9a-f]{6,64})\)[ \t]*\n"
+    r"(?P<body>(?:.*\n)*?)"
+    r"\[//\]: # \(cairn:end\)[ \t]*$"
+)
+NEXT_STEPS_ON_A_SLIDE = 5
+
+
+def _block_sha(body: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(body.strip("\n").encode("utf-8")).hexdigest()[:12]
+
+
+def data_block(key: str, body: str) -> str:
+    body = body.strip("\n")
+    return f"[//]: # (cairn:data {key} sha:{_block_sha(body)})\n{body}\n[//]: # (cairn:end)"
+
+
+def _status_block(st: StatusOut, key: str) -> str | None:
+    """The generated text of one status block (None = nothing to show now)."""
+    if key == "data":
+        if not st.data.items:
+            return None
+        return "\n".join(
+            f"- **{i.title}**" + (f" — {i.line}" if i.line else "") for i in st.data.items[:8]
+        )
+    if key == "models":
+        groups = [g for g in st.models.groups if g.best is not None]
+        if not groups:
+            return None
+        m = st.models.metric or "metric"
+        rows = [f"| Group | Best run | {m} | Baseline | {m} |", "|---|---|---|---|---|"]
+        for g in groups[:8]:
+            best = next((x["best"] for x in g.metrics if x["name"] == m), None)
+            base = next((x["baseline"] for x in g.metrics if x["name"] == m), None)
+            rows.append(
+                f"| {g.group} | {g.best.title if g.best else ''} | "
+                f"{'' if best is None else f'{best:g}'} | "
+                f"{g.baseline.title if g.baseline else ''} | "
+                f"{'' if base is None else f'{base:g}'} |"
+            )
+        return "\n".join(rows)
+    if key == "decisions":
+        return "\n".join(f"- {i.title}" for i in st.decisions.items[:8]) or None
+    if key == "questions":
+        return "\n".join(f"- {i.title}" for i in st.questions.items[:8]) or None
+    if key == "next":
+        items = st.next_steps.items[:NEXT_STEPS_ON_A_SLIDE]
+        if not items:
+            return None
+        more = len(st.next_steps.items) + st.next_steps.hidden - len(items)
+        tail = [f"- … and {more} more on the Tasks page"] if more > 0 else []
+        return "\n".join([f"- {i.title}" for i in items] + tail)
+    return None
+
+
+def _item_block(db: Session, project: Project, actor: Actor, key: str) -> str | None:
+    """The generated body of an item slide (key "item:<type>:<id>")."""
+    ref = key.removeprefix("item:")
+    try:
+        slide = slide_for(db, project, actor, ref, blocks=False)
+    except HTTPException:
+        return None
+    parts = slide.split("\n\n", 2)  # marker line, "## title", body
+    return parts[2].strip("\n") if len(parts) > 2 else ""
+
+
+class RefreshIn(BaseModel):
+    deck: str = Field(min_length=1, max_length=300, description="deck path or slug")
+    dry_run: bool = True  # only show what would change
+    take: list[str] = Field(default_factory=list, max_length=200)  # edited blocks: take new
+
+
+class BlockChange(BaseModel):
+    key: str
+    # same: no change; update: new data, the block was not edited; edited: the person changed
+    # the block (kept unless in `take`); take: edited, but the new data was taken; gone: the
+    # item or section has no data now (the block is kept)
+    status: str
+    old: str
+    new: str | None = None
+
+
+class RefreshOut(BaseModel):
+    path: str
+    blocks: list[BlockChange]
+    diff: str  # unified diff of the file (what a refresh writes)
+    written: bool
+
+
+def refresh_deck(
+    db: Session, project: Project, actor: Actor, deck: str, *, dry_run: bool, take: list[str]
+) -> RefreshOut:
+    import difflib
+
+    path = _deck_path(project, deck)
+    full = engine.project_dir(project.slug) / path
+    if not full.is_file():
+        raise HTTPException(404, "This presentation does not exist.")
+    text = full.read_text("utf-8")
+    st: StatusOut | None = None
+    changes: list[BlockChange] = []
+    pieces: list[str] = []
+    pos = 0
+    for m in DATA_BLOCK.finditer(text):
+        key, sha, body = m.group("key"), m.group("sha"), m.group("body").strip("\n")
+        if key.startswith("item:"):
+            new = _item_block(db, project, actor, key)
+        else:
+            if st is None:
+                st = build_status(db, project, actor)
+            new = _status_block(st, key)
+        edited = _block_sha(body) != sha
+        if new is None:
+            status, out = "gone", m.group(0)
+        elif new.strip("\n") == body and not edited:
+            status, out = "same", m.group(0)
+        elif not edited:
+            status, out = "update", data_block(key, new)
+        elif key in take:
+            status, out = "take", data_block(key, new)
+        else:
+            status, out = "edited", m.group(0)
+        changes.append(BlockChange(key=key, status=status, old=body, new=new))
+        pieces += [text[pos : m.start()], out]
+        pos = m.end()
+    pieces.append(text[pos:])
+    new_text = "".join(pieces)
+    diff = "".join(
+        difflib.unified_diff(
+            text.splitlines(keepends=True),
+            new_text.splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+        )
+    )
+    written = False
+    if not dry_run and new_text != text:
+        _save(db, project, actor, path, new_text)  # one edit: one event, one git commit
+        written = True
+    return RefreshOut(path=path, blocks=changes, diff=diff, written=written)
 
 
 def make_deck(
@@ -715,36 +892,19 @@ def make_deck(
         st = build_status(db, project, actor)
         if st.goal:
             slides.append(f"## Goal\n\n{st.goal}\n")
-        if st.data.items:
-            body = "\n".join(
-                f"- **{i.title}**" + (f" — {i.line}" if i.line else "") for i in st.data.items[:8]
-            )
-            slides.append(f"## Data now\n\n{body}\n")
-        groups = [g for g in st.models.groups if g.best is not None]
-        if groups:
-            m = st.models.metric or "metric"
-            rows = [f"| Group | Best run | {m} | Baseline | {m} |", "|---|---|---|---|---|"]
-            for g in groups[:8]:
-                best = next((x["best"] for x in g.metrics if x["name"] == m), None)
-                base = next((x["baseline"] for x in g.metrics if x["name"] == m), None)
-                rows.append(
-                    f"| {g.group} | {g.best.title if g.best else ''} | "
-                    f"{'' if best is None else f'{best:g}'} | "
-                    f"{g.baseline.title if g.baseline else ''} | "
-                    f"{'' if base is None else f'{base:g}'} |"
-                )
-            slides.append("## Models\n\n" + "\n".join(rows) + "\n")
+
+        def section(heading: str, key: str) -> None:
+            body = _status_block(st, key)
+            if body is not None:
+                slides.append(f"## {heading}\n\n{data_block(key, body)}\n")
+
+        section("Data now", "data")
+        section("Models", "models")
         for r in st.results.items[:8]:
             slides.append(slide_for(db, project, actor, f"finding:{r.id}"))
-        if st.decisions.items:
-            body = "\n".join(f"- {i.title}" for i in st.decisions.items[:8])
-            slides.append(f"## Decisions\n\n{body}\n")
-        if st.questions.items:
-            body = "\n".join(f"- {i.title}" for i in st.questions.items[:8])
-            slides.append(f"## Open questions\n\n{body}\n")
-        if st.next_steps.items:
-            body = "\n".join(f"- {i.title}" for i in st.next_steps.items[:8])
-            slides.append(f"## Next steps\n\n{body}\n")
+        section("Decisions", "decisions")
+        section("Open questions", "questions")
+        section("Next steps", "next")
     elif source == "refs":
         if not refs:
             raise HTTPException(422, "Pick at least one item for the slides.")
@@ -841,7 +1001,9 @@ def presentations(
     slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> list[DeckOut]:
     project = require_project_role(db, slug, actor, "viewer", section="files")
-    return list_decks(project)
+    vis = visibility_for(db, project, actor)
+    # a guest sees only decks shared with them by name (decks quote items of every section)
+    return [d for d in list_decks(project) if vis.allows("file", d.path)]
 
 
 @router.post("/presentations", response_model=DeckOut, status_code=201)
@@ -850,6 +1012,16 @@ def new_presentation(
 ) -> DeckOut:
     project = require_project_role(db, slug, actor, "editor", section="files")
     return make_deck(db, project, actor, body.title, body.source, body.refs)
+
+
+@router.post("/presentations/refresh", response_model=RefreshOut)
+def refresh_presentation(
+    slug: str, body: RefreshIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> RefreshOut:
+    """Refresh the data blocks of a deck from the current data. dry_run=true (the default)
+    shows the changes and a diff; edited blocks are kept unless listed in `take`."""
+    project = require_project_role(db, slug, actor, "editor", section="files")
+    return refresh_deck(db, project, actor, body.deck, dry_run=body.dry_run, take=body.take)
 
 
 @router.post("/presentations/slides", response_model=DeckOut)

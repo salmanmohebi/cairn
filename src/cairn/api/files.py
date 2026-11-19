@@ -30,6 +30,7 @@ from cairn.db import get_db
 from cairn.events import record_event
 from cairn.permissions import (
     can,
+    generated_file,
     project_role,
     require_project_role,
     section_for_entity,
@@ -137,6 +138,8 @@ def guest_file_ok(db: Session, project: Any, vis: Any, rel: str) -> bool:
             and row.project_id == project.id
             and bool(vis.allows(row.target_type, row.target_id))
         )
+    if generated_file(rel):  # decks, status.md: only when that exact file is shared
+        return bool(vis.allows("file", rel))
     return bool(vis.section("files") or vis.allows("file", rel))
 
 
@@ -485,14 +488,26 @@ def history(
     pdir = engine.project_dir(project.slug)
     git_ok = gitops.available() and gitops.is_repo(pdir)
     items = gitops.log_file(pdir, rel, limit) if git_ok else []
+    # One commit bundles all writes of one author in a short time, so its message may name
+    # items this viewer cannot see. Limited viewers (guests) get a neutral message.
+    limited = not visibility_for(db, project, actor).full
     return HistoryOut(
         path=rel,
         git=git_ok,
         items=[
-            Commit(sha=i["sha"], author=i["author"], date=i["date"], message=i["message"])
+            Commit(
+                sha=i["sha"],
+                author=i["author"],
+                date=i["date"],
+                message=LIMITED_COMMIT_MESSAGE if limited else i["message"],
+            )
             for i in items
         ],
     )
+
+
+# The commit message limited viewers see (the real one may name hidden items).
+LIMITED_COMMIT_MESSAGE = "Update"
 
 
 def _at(project: Any, rel: str, sha: str) -> str:

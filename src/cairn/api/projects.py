@@ -14,7 +14,7 @@ from cairn import search
 from cairn.attachments import delete_file
 from cairn.auth import Actor, current_actor, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
-from cairn.enums import Role
+from cairn.enums import ROLE_RANK, Role
 from cairn.events import record_event
 from cairn.models.core import Attachment, Membership, Project, User
 from cairn.models.sharing import ProjectPin
@@ -56,6 +56,9 @@ class ProjectOutV2(ProjectOut):
 
     pinned: bool = False
     can_comment: bool = False
+    # may vote on ideas and add or vote on brainstorm notes: commenter or higher, a write-capable
+    # session, the project not archived (the rule of the "commenter" routes)
+    can_contribute: bool = False
     # for guests: the sections and refs they may see (empty for other roles)
     my_scopes: list[str] = Field(default_factory=list)
 
@@ -67,6 +70,13 @@ def project_out(db: Session, project: Project, actor: Actor) -> ProjectOutV2:
     out.my_role = role
     out.can_write = role in ("owner", "editor") and actor.can_write and project.archived_at is None
     out.can_comment = can(actor, project, "comment", "project", db=db)
+    out.can_contribute = (
+        role is not None
+        and ROLE_RANK.get(role, 0) >= ROLE_RANK["commenter"]
+        and not actor.is_anonymous
+        and "write" in actor.scopes
+        and project.archived_at is None
+    )
     out.member_count = (
         db.scalar(
             select(func.count()).select_from(Membership).where(Membership.project_id == project.id)
@@ -95,6 +105,9 @@ class MemberOutV2(MemberOut):
 
     scopes: list[str] = Field(default_factory=list)
     handle: str | None = None
+    # False for a guest in a public project: everyone can read all of it, so the scopes do
+    # not limit what this person reads (the UI says so)
+    scopes_apply: bool = True
 
 
 class MemberInV2(BaseModel):
@@ -109,6 +122,11 @@ class MemberPatchV2(BaseModel):
 
 
 def _member_out(m: Membership, show_email: bool = True) -> MemberOutV2:
+    from sqlalchemy.orm import object_session
+
+    sess = object_session(m)
+    project = sess.get(Project, m.project_id) if sess is not None else None
+    public = bool(project is not None and project.visibility == "public")
     return MemberOutV2(
         user=UserRef(id=m.user.id, name=m.user.name),
         email=m.user.email if show_email else "",
@@ -116,6 +134,7 @@ def _member_out(m: Membership, show_email: bool = True) -> MemberOutV2:
         created_at=m.created_at,
         scopes=list(m.scopes or []) if m.role == "guest" else [],
         handle=m.handle,
+        scopes_apply=not (m.role == "guest" and public),
     )
 
 

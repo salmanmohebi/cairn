@@ -1,6 +1,6 @@
 """MCP tools of module P (SPEC-V2 P): the status of the project and presentations.
 
-Tools: get_status, make_presentation, add_slide.
+Tools: get_status, make_presentation, add_slide, refresh_presentation.
 """
 
 from __future__ import annotations
@@ -63,6 +63,23 @@ def add_slide(
     p = project_for(db, actor, project, "editor", section="files")
     out = status_service.add_slide(db, p, actor, deck, ref, markdown)
     return {**out.model_dump(), "url": absolute_url(out.url)}
+
+
+@tool(write=lambda **kw: not kw.get("dry_run", True), title="Refresh a presentation")
+def refresh_presentation(
+    db: Session,
+    actor: Actor,
+    project: str,
+    deck: str,
+    dry_run: bool = True,
+    take: list[str] | None = None,
+) -> dict[str, Any]:
+    """Refresh the generated tables and lists (data blocks) of a deck from the current data.
+    dry_run=true (the default) only shows what would change and a diff. A block that a person
+    edited is kept, unless its key is in `take`. Text outside blocks is never changed."""
+    p = project_for(db, actor, project, "editor", section="files")
+    out = status_service.refresh_deck(db, p, actor, deck, dry_run=dry_run, take=take or [])
+    return out.model_dump()
 
 
 def register(mcp: Any) -> None:
