@@ -75,6 +75,9 @@ class BoardNote(ProjectScopedMixin, Base):
     promoted_idea_id: Mapped[str | None] = mapped_column(
         ForeignKey("ideas.id", ondelete="SET NULL")
     )
+    # The id of the note's node in the Obsidian Canvas file when a person made it there (e.g.
+    # "handnode01"). Cairn keeps that id in the file; None = the node id is the note id.
+    node_id: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
 Note = BoardNote  # SPEC name

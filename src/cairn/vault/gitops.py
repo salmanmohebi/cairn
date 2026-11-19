@@ -127,6 +127,41 @@ def run(
     return proc
 
 
+def first_added(pdir: Path) -> dict[str, int]:
+    """{path: unix time of the commit that first added it} for every file in the history (one
+    git call). Empty when git is off or the folder is not a repository. Used to decide which of
+    two files with the same id or number is the older one (SPEC-V2 S.5.14)."""
+    if not available() or not is_repo(pdir):
+        return {}
+    try:
+        proc = run(
+            pdir,
+            "log",
+            "--reverse",
+            "--diff-filter=A",
+            "--name-only",
+            "--no-renames",
+            "--format=%x00%at",
+            check=False,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out: dict[str, int] = {}
+    stamp = 0
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("\x00"):
+            try:
+                stamp = int(line[1:].strip() or 0)
+            except ValueError:
+                stamp = 0
+            continue
+        line = line.strip()
+        if line and line not in out:
+            out[line] = stamp
+    return out
+
+
 def is_repo(pdir: Path) -> bool:
     return (pdir / ".git").exists()
 
@@ -351,10 +386,11 @@ def commit(
             wanted = _porcelain_paths(st.stdout)
         else:
             wanted = sorted(p for p in set(paths) if _safe_rel(p))
-            if (pdir / ".cairn").is_dir():
-                st = run(
-                    pdir, "status", "--porcelain", "-z", "--untracked-files=all", "--", ".cairn"
-                )
+            # Cairn's own folder files: .cairn/, and .gitignore / .gitattributes (written when
+            # the folder was made; they were never staged before)
+            own = [x for x in (".cairn", ".gitignore", ".gitattributes") if (pdir / x).exists()]
+            if own:
+                st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", "--", *own)
                 wanted += _porcelain_paths(st.stdout)
         wanted = [p for p in dict.fromkeys(wanted) if _safe_rel(p)]
         secret = _secret_files(pdir, wanted)

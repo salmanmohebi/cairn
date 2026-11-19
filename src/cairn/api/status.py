@@ -50,6 +50,7 @@ from cairn.models import (
 from cairn.permissions import PROJECT_WIDE, require_project_role, visibility_for
 from cairn.vault import engine
 from cairn.vault.fmt import parse_file, slugify
+from cairn.vault.serializers_v1 import attachment_file
 
 router = APIRouter(tags=["status"])
 
@@ -555,6 +556,9 @@ def _figure(db: Session, project: Project, f: Finding) -> dict[str, Any]:
             "id": a.id,
             "caption": a.caption or a.filename,
             "url": f"/api/projects/{project.slug}/attachments/{a.id}/download",
+            # the path in the project folder, relative to presentations/ (works in Obsidian
+            # and Marp CLI too; the app maps it to the download URL)
+            "file": "../" + attachment_file(a),
         }
     }
 
@@ -661,7 +665,7 @@ def slide_for(db: Session, project: Project, actor: Actor, ref: str) -> str:
             lines += [_first_line(row.body, 300), ""]
         fig = _figure(db, project, row).get("figure")
         if fig:
-            lines += [f"![w:700]({fig['url']})", ""]
+            lines += [f"![w:700]({fig.get('file') or fig['url']})", ""]
         ev = db.scalars(
             select(Link).where(
                 Link.project_id == project.id,

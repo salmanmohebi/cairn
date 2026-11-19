@@ -1804,6 +1804,15 @@ def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
         ts = last.get(("thread", th.id))
         if ts is not None:
             db.execute(update(Thread).where(Thread.id == th.id).values(last_activity_at=ts))
+    # a decision accepted when it was made got today's date: move it with its history
+    from cairn.models.tasks import Decision
+
+    for d in db.scalars(select(Decision).where(Decision.project_id == project_id)):
+        created = first.get(("decision", d.id))
+        if created is not None and d.decided_on is not None and d.decided_on > created.date():
+            db.execute(
+                update(Decision).where(Decision.id == d.id).values(decided_on=created.date())
+            )
     for model in (Step, Run):
         for row in db.scalars(select(model).where(model.project_id == project_id)):
             created = first.get(("step" if model is Step else "run", row.id))
@@ -1837,6 +1846,11 @@ def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
             .where(Project.id == project_id)
             .values(created_at=stamps[0], updated_at=end)
         )
+        # the made-up times go into the event log of the project folder too
+        from cairn.vault import engine as vault_engine
+
+        db.flush()
+        vault_engine.replace_events_file(db, project)
 
 
 # --------------------------------------------------------------------------- figures (stdlib PNG)

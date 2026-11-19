@@ -453,6 +453,12 @@ class _Item:
     def is_open(self) -> bool:
         return (self.status or "") in _OPEN.get(self.type, set())
 
+    @property
+    def firm(self) -> bool:
+        """The stage is the item's own (or its chapter's), not guessed from the time: only
+        such items move a stage's status and the "you are here" marker."""
+        return bool(self.chapters) or (self.own_stage is not None and self.type in AUTO_TYPES)
+
 
 @dataclass
 class _Data:
@@ -518,8 +524,6 @@ def _collect(db: Session, project: Project, visible: Visible) -> _Data:
     for item_type in ITEM_TYPES:
         model = _MODELS[item_type]
         for row in db.scalars(select(model).where(model.project_id == project.id)):
-            if not visible(item_type, row.id):
-                continue
             items.append(
                 _Item(
                     type=item_type,
@@ -531,8 +535,15 @@ def _collect(db: Session, project: Project, visible: Visible) -> _Data:
             )
     items.sort(key=lambda i: (i.when, i.type, i.id))
 
-    # infer the stage of items without one: the stage the project was in at that time
-    anchors = [(i.when, i.own_stage) for i in items if i.own_stage]
+    # infer the stage of items without one: the stage the project was in at that time. Only
+    # the log (steps, runs, results, issues) and items in chapters say that; a task or an idea
+    # with a stage is a plan, not where the work was. Stages are inferred from every item, so a
+    # shared view (which hides some items) shows the same stages as the team's view.
+    anchors = [
+        (i.when, i.own_stage)
+        for i in items
+        if i.own_stage and (i.type in AUTO_TYPES or i.chapters)
+    ]
     times = [a[0] for a in anchors]
     for i in items:
         if i.own_stage:
@@ -558,6 +569,11 @@ def _collect(db: Session, project: Project, visible: Visible) -> _Data:
     for i in items:
         if i.chapters:
             i.stage = chapter_stage[i.chapters[0]]
+    items = [i for i in items if visible(i.type, i.id)]
+    by_chapter = defaultdict(list)
+    for i in items:
+        for cid in i.chapters:
+            by_chapter[cid].append(i)
     return _Data(project, chapters, chapter_stage, items, by_chapter)
 
 
@@ -715,13 +731,19 @@ def _stage_out(
         start = min([start, *dates]) if start else min(dates)
         end = max([end, *dates]) if end else max(dates)
     last = items[-1].when if items else None
+    firm = [i.when for i in items if i.firm]
+    # status: from the items whose stage is sure (a decision dated today does not make an old
+    # stage active again); a stage with only guessed items uses those
+    last_firm = max(firm) if firm else last
     if last is None and chapters:
         active_starts = [c.start_date for c in chapters if c.status == "active" and c.start_date]
         last = _at(max(active_starts)) if active_starts else None
 
     has_open = any(i.is_open for i in items)
-    recent = last is not None and (now - last) <= timedelta(days=RECENT_DAYS)
-    moved_on = last is not None and later_start is not None and later_start > last
+    if last_firm is None:
+        last_firm = last
+    recent = last_firm is not None and (now - last_firm) <= timedelta(days=RECENT_DAYS)
+    moved_on = last_firm is not None and later_start is not None and later_start > last_firm
     if chapters and any(c.status == "active" for c in chapters):
         status = "active"
     elif chapters and all(c.status == "done" for c in chapters):
@@ -769,7 +791,7 @@ def _later_starts(data: _Data) -> dict[str, datetime | None]:
     """stage -> the latest item time of any later stage on the path (None if none)."""
     last: dict[str, datetime] = {}
     for i in data.items:  # in time order
-        if i.chapters or i.type in AUTO_TYPES:
+        if i.firm:
             last[i.stage] = i.when
     out: dict[str, datetime | None] = {}
     for k, stage in enumerate(PATH_STAGES):
@@ -779,21 +801,97 @@ def _later_starts(data: _Data) -> dict[str, datetime | None]:
     return out
 
 
+# How far a paper submission is (module O): its status puts it on the path.
+_SUBMISSION_PHASE = {
+    "submitted": "submit",
+    "withdrawn": "submit",
+    "under_review": "review",
+    "rebuttal": "review",
+    "accepted": "review",
+    "rejected": "review",
+    "camera_ready": "release",
+    "published": "release",
+}
+_SUBMISSION_OPEN = {"submitted", "under_review", "rebuttal", "camera_ready"}
+_SUBMISSION_WORDS = {
+    "submitted": "submitted",
+    "withdrawn": "withdrawn",
+    "under_review": "under review",
+    "rebuttal": "in rebuttal",
+    "accepted": "accepted",
+    "rejected": "rejected",
+    "camera_ready": "camera-ready",
+    "published": "published",
+}
+
+
+def _firm_last(data: _Data) -> dict[str, datetime]:
+    out: dict[str, datetime] = {}
+    for i in data.items:  # in time order
+        if i.firm and (i.chapters or i.type in AUTO_TYPES):
+            out[i.stage] = i.when
+    return out
+
+
+def _submission_marks(data: _Data, by: dict[str, StageOut]) -> str | None:
+    """Paper submissions say where a project is at the end of the path: a paper in rebuttal
+    means the project is in Review, and Submit is done. Returns the stage of the furthest open
+    submission (the "you are here" stage), or None."""
+    here: str | None = None
+    for i in data.items:
+        if i.type != "submission":
+            continue
+        status = i.status or ""
+        phase = _SUBMISSION_PHASE.get(status)
+        if phase is None or phase not in by:
+            continue
+        k = PATH_STAGES.index(phase)
+        for earlier in ("submit", "review"):
+            st = by.get(earlier)
+            if st is not None and PATH_STAGES.index(earlier) < k and st.status == "not_started":
+                st.status = "done"
+                if st.abstract_auto and not st.counts.total:
+                    st.abstract = f"Done: {i.row.title}"
+        st = by[phase]
+        if status in _SUBMISSION_OPEN:
+            st.status = "active"
+            if here is None or PATH_STAGES.index(phase) > PATH_STAGES.index(here):
+                here = phase
+        elif st.status == "not_started":
+            st.status = "done"
+        if st.abstract_auto and (not st.counts.total or st.stage != "write"):
+            word = _SUBMISSION_WORDS.get(status, status)
+            st.abstract = f"{i.row.title}: {word}"
+    return here
+
+
 def _stages(data: _Data) -> list[StageOut]:
     now = utcnow()
     later = _later_starts(data)
     stages = [_stage_out(data, s, now, later[s]) for s in ALL_STAGES]
     stages = [s for s in stages if s.stage != "other" or s.counts.total or s.chapters]
-    with_activity = [s for s in stages if s.last_activity is not None]
-    # the stage with the latest activity is active unless its chapters say it is done
+    by = {s.stage: s for s in stages}
+    firm_last = _firm_last(data)
+    with_activity = [s for s in stages if s.stage in firm_last]
+    # the stage with the latest sure activity is active unless its chapters say it is done
     if with_activity:
-        latest = max(with_activity, key=lambda s: (s.last_activity, ALL_STAGES.index(s.stage)))
+        latest = max(with_activity, key=lambda s: (firm_last[s.stage], ALL_STAGES.index(s.stage)))
         if latest.status == "done" and not latest.chapters:
             latest.status = "active"
+    sub_here = _submission_marks(data, by)
+    if sub_here is not None:
+        by[sub_here].here = True
+        return stages
     active = [s for s in stages if s.status == "active"]
     if active:
         epoch = datetime.min.replace(tzinfo=UTC)
-        here = max(active, key=lambda s: (s.last_activity or epoch, ALL_STAGES.index(s.stage)))
+        here = max(
+            active,
+            key=lambda s: (
+                firm_last.get(s.stage) or s.last_activity or epoch,
+                ALL_STAGES.index(s.stage),
+            ),
+        )
         here.here = True
     return stages
 
@@ -1378,7 +1476,8 @@ def get_item_chapters(
 
 @router.get("/chapters", response_model=list[ChapterOut])
 def get_chapters(ctx: ProjectContext = Depends(_READ)) -> list[ChapterOut]:
-    return list_chapters(ctx.db, ctx.project)
+    visible = _visible(ctx)
+    return [c for c in list_chapters(ctx.db, ctx.project) if visible("chapter", c.id)]
 
 
 def _get_chapter(db: Session, project: Project, key: str) -> Chapter:
@@ -1397,7 +1496,10 @@ def post_chapter(body: ChapterIn, ctx: ProjectContext = Depends(_WRITE)) -> Chap
 
 @router.get("/chapters/{key}", response_model=ChapterOut)
 def get_chapter(key: str, ctx: ProjectContext = Depends(_READ)) -> ChapterOut:
-    return chapter_out(ctx.db, ctx.project, _get_chapter(ctx.db, ctx.project, key))
+    c = _get_chapter(ctx.db, ctx.project, key)
+    if not _visible(ctx)("chapter", c.id):
+        raise HTTPException(404, "Chapter not found")
+    return chapter_out(ctx.db, ctx.project, c)
 
 
 @router.patch("/chapters/{key}", response_model=ChapterOut)

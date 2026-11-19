@@ -26,7 +26,7 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from cairn.vault import context as vctx
-from cairn.vault import engine, registry
+from cairn.vault import engine, gitops, registry
 from cairn.vault.fmt import (
     VaultParseError,
     parse_datetime,
@@ -44,8 +44,16 @@ _SYSTEM_FILES = {engine.README, engine.GITIGNORE, "project.md"}
 # --------------------------------------------------------------------------- path helpers
 
 
+# Top folders that Cairn never reads or serves. `shares/` held share-link settings in early v2
+# folders; share links live only in the database now (SPEC-V2 S.5.10: permissions never come
+# from files), so an old `shares/` folder is left alone and ignored.
+RESERVED_DIRS = frozenset({"shares"})
+
+
 def walk(pdir: Path) -> list[str]:
-    """All files of a project folder (POSIX paths), without ignored folders and temp files."""
+    """All files of a project folder (POSIX paths), without ignored folders and temp files
+    (the same rule as `ignored`, used by the watcher: editor lock files like `.#x.md` are not
+    items). Cairn's own `.gitignore` is kept."""
     out: list[str] = []
     for root, dirs, files in os.walk(pdir):
         dirs[:] = sorted(d for d in dirs if d not in engine.IGNORED_DIRS and not d.startswith("."))
@@ -54,15 +62,22 @@ def walk(pdir: Path) -> list[str]:
             if f.startswith(".cairn-") or f == ".DS_Store":
                 continue
             rel = (rel_root / f).as_posix()
-            out.append(rel[2:] if rel.startswith("./") else rel)
+            rel = rel[2:] if rel.startswith("./") else rel
+            if ignored(rel) and rel not in _SYSTEM_FILES:
+                continue
+            out.append(rel)
     return out
 
 
 def ignored(path: str) -> bool:
     parts = path.split("/")
-    return any(
-        p in engine.IGNORED_DIRS or (p.startswith(".") and p != ".") for p in parts[:-1]
-    ) or parts[-1].startswith(".")
+    return (
+        any(p in engine.IGNORED_DIRS or (p.startswith(".") and p != ".") for p in parts[:-1])
+        or parts[-1].startswith(".")
+        or parts[-1].startswith("~")
+        or parts[-1].endswith(("~", ".swp", ".swx", ".tmp"))
+        or (len(parts) > 1 and parts[0] in RESERVED_DIRS)
+    )
 
 
 def kind_of(path: str) -> tuple[str, Any]:
@@ -609,15 +624,66 @@ def _ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
             db, project, path, sha, (vf.entity_type, vf.entity_id) if vf else (None, None)
         )
         return None
+    if kind == "entity" and vf is None and ser is not None:
+        _follow_rename(db, project, pdir, path, sha, ser)
     if kind == "canvas":
         md = path[: -len(".canvas")] + ".md"
         engine._record(db, project, path, sha, (None, None))
+        # the canvas is the source here: Cairn does not write it back while reading it
+        db.info.setdefault(engine.SKIP_KEY, set()).add((project.id, path))
         if (pdir / md).exists():
             return _ingest_text(
                 db, project, md, (pdir / md).read_bytes(), "entity", ser, force=True
             )
         return None
     return _ingest_text(db, project, path, data, kind, ser)
+
+
+def _merge_waiting_write(db: Session, project: Any, ser: Any, path: str, text: str) -> str:
+    """The person saved the file again while an app change to it waited for the quiet window
+    (S.0.6). Their editor did not see the app change (a vote, the id, the number), so a key
+    missing in their save is not a deletion: merge per key with their previous save as the base
+    (engine.three_way). Returns the text to read."""
+    base = engine.hand_base(project.id, path)
+    if base is None or engine.deferred_for(project.id, path) is None:
+        return text
+    ref = vctx.ref_of_path(db, project.id, path)
+    if not ref or ref[0] != ser.entity_type or not ref[1] or ser.model is None:
+        return text
+    row = db.get(ser.model, ref[1])
+    if row is None:
+        return text
+    base_parts, disk_parts = engine._parts(base), engine._parts(text)
+    if base_parts is None or disk_parts is None:
+        return text
+    try:
+        fm_s, body = ser.to_file(db, row)
+        new = engine._parts(engine.render_file(engine.assemble(db, ser, row, fm_s), body))
+    except Exception:  # noqa: BLE001 - read the file as it is
+        log.exception("vault: could not merge %s", path)
+        return text
+    if new is None:
+        return text
+    out_fm, out_body, _took, _conflicts = engine.three_way(base_parts, disk_parts, new)
+    return engine.render_file(out_fm, out_body)
+
+
+def _follow_rename(db: Session, project: Any, pdir: Path, path: str, sha: str, ser: Any) -> None:
+    """A new file with the same content as a file that is gone (a rename or move in Obsidian of
+    a hand-made file that has no `id:` yet): the same item (SPEC-V2 S.0.6)."""
+    from cairn.models import VaultFile
+
+    for vf in db.scalars(
+        select(VaultFile).where(
+            VaultFile.project_id == project.id,
+            VaultFile.sha256 == sha,
+            VaultFile.entity_type == ser.entity_type,
+            VaultFile.path != path,
+        )
+    ):
+        if vf.entity_id and not (pdir / vf.path).exists():
+            vctx.remember_path(db, project.id, path, vf.entity_type, vf.entity_id)
+            return
 
 
 def _ingest_text(
@@ -636,6 +702,8 @@ def _ingest_text(
     except UnicodeDecodeError:
         set_problem(db, project, path, "This file is not UTF-8 text.")
         return {"action": "problem", "path": path}
+    if kind == "entity" and ser is not None:
+        text = _merge_waiting_write(db, project, ser, path, text)
     skip = {(project.id, path)}
     try:
         with db.begin_nested(), engine.mode(db, "ingest", skip):
@@ -664,7 +732,7 @@ def _apply_text(
 
     if kind == "project":
         fm, body = parse_file(text)
-        apply_project(db, project, fm, body, update_only=True)
+        drift = apply_project(db, project, fm, body, update_only=True)
         _event(
             db,
             project,
@@ -674,7 +742,12 @@ def _apply_text(
             "Edited the project file project.md",
             {"path": path},
         )
-        return {"action": "edited", "path": path, "_entity": ("project", project.id)}
+        return {
+            "action": "edited",
+            "path": path,
+            "_entity": ("project", project.id),
+            "problems": drift,
+        }
     if kind == "radar":
         n = apply_radar(db, project, text)
         _event(
@@ -715,6 +788,8 @@ def _apply_text(
         fm, body = parse_file(text)
         row, problems, created = apply_entity(db, project, ser, path, fm, body)
         sync_text_mentions(db, project, ser.entity_type, row)
+        if created:
+            restore_inbound_links(db, project, ser.entity_type, row.id)
         index_row(db, project, ser, row)
         from cairn.entities import entity_title
 
@@ -789,6 +864,7 @@ def _ingest_deleted(
             vctx.forget_path(db, project.id, path)
             vctx.remember_path(db, project.id, now, vf.entity_type, vf.entity_id)
             db.flush()
+            _move_comments_file(db, project, pdir, path, now)
             return {"action": "moved", "path": path, "to": now}
     skip = {(project.id, path)}
     with engine.mode(db, "ingest", skip):
@@ -796,6 +872,9 @@ def _ingest_deleted(
             row = db.get(ser.model, vf.entity_id)
             if row is not None and row.project_id == project.id:
                 title = entity_title(ser.entity_type, row)
+                # links that other files have to this item: kept in the event, so they come
+                # back when the file comes back (an undo, Obsidian's .trash, a git checkout)
+                inbound = _inbound_links(db, project, ser.entity_type, row.id)
                 remove_links_of(db, (ser.entity_type, row.id))
                 remove_entity(db, ser.entity_type, row.id)
                 db.delete(row)
@@ -807,7 +886,7 @@ def _ingest_deleted(
                     ser.entity_type,
                     vf.entity_id,
                     f'Deleted "{title}": its file {path} was removed',
-                    {"path": path},
+                    {"path": path, **({"inbound_links": inbound} if inbound else {})},
                 )
                 result.update({"type": ser.entity_type, "id": vf.entity_id})
         elif kind == "free":
@@ -823,6 +902,87 @@ def _ingest_deleted(
     return result
 
 
+def _move_comments_file(db: Session, project: Any, pdir: Path, old: str, new: str) -> None:
+    """The comments of an item live in `comments/<same path>.md`: when the item's file is
+    renamed or moved, its comments file moves with it (else a rebuild could not tell whose
+    comments they are, and the next comment would make a second file)."""
+    old_c, new_c = f"comments/{old}", f"comments/{new}"
+    src, dest = pdir / old_c, pdir / new_c
+    if not src.is_file() or dest.exists():
+        return
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dest)
+    except OSError:
+        log.exception("vault: could not move %s to %s", old_c, new_c)
+        return
+    row = vctx.vf_row(db, project.id, old_c)
+    if row is not None:
+        db.delete(row)
+    vctx.drop_vf_row(db, project.id, old_c)
+    vctx.forget_path(db, project.id, old_c)
+    clear_problem(db, project, old_c)
+    engine.touch(db, project.id, old_c)
+    db.flush()
+    ingest_path(db, project, new_c)
+
+
+def _inbound_links(db: Session, project: Any, etype: str, eid: str) -> list[list[str]]:
+    """[[src_type, src_id, rel, note]] of the links from other items to this one."""
+    from cairn.models import Link
+
+    return [
+        [lk.src_type, lk.src_id, lk.rel, lk.note or ""]
+        for lk in db.scalars(
+            select(Link)
+            .where(
+                Link.project_id == project.id,
+                Link.dst_type == etype,
+                Link.dst_id == eid,
+            )
+            .order_by(Link.created_at, Link.id)
+        )
+        if (lk.src_type, lk.src_id) != (etype, eid)
+    ]
+
+
+def restore_inbound_links(db: Session, project: Any, etype: str, eid: str) -> int:
+    """An item whose file came back (same id): add again the links other items had to it when
+    its file was removed (from the last `<type>.deleted_in_file` event). The files of those
+    items are written again with the links. Returns how many came back."""
+    from cairn import entities
+    from cairn.links import LinkError, add_link
+    from cairn.models import Event
+
+    ev = db.scalar(
+        select(Event)
+        .where(
+            Event.project_id == project.id,
+            Event.kind == f"{etype}.deleted_in_file",
+            Event.entity_id == eid,
+        )
+        .order_by(Event.seq.desc())
+        .limit(1)
+    )
+    if ev is None:
+        return 0
+    n = 0
+    for item in (ev.payload or {}).get("inbound_links") or []:
+        try:
+            st, sid, rel, note = (str(x) for x in item)
+        except (TypeError, ValueError):
+            continue
+        if entities.get_entity(db, project.id, st, sid) is None:
+            continue
+        try:
+            add_link(db, project.id, None, (st, sid), rel, (etype, eid), note, record=False)
+            n += 1
+        except LinkError:
+            continue
+    db.flush()
+    return n
+
+
 def _comments_owner(
     db: Session, project: Any, path: str, fm: dict[str, Any]
 ) -> tuple[str, str] | None:
@@ -836,6 +996,24 @@ def _comments_owner(
     if (engine.project_dir(project.slug) / inner).exists() and kind_of(inner)[0] == "free":
         return "file", inner
     hit = vctx.parse_ref(db, project.id, fm.get("target")) if fm.get("target") else None
+    if hit is None:
+        # an old comments file left behind by a rename: its comments still know their item
+        from cairn.models import Comment
+
+        for e in fm.get("comments") or []:
+            if not isinstance(e, dict) or not e.get("id") or e.get("on"):
+                continue
+            c = db.get(Comment, str(e["id"]))
+            if c is None or c.project_id != project.id:
+                continue
+            own = engine.owner_of(db, project.id, c.target_type, c.target_id)
+            if own is None:
+                continue
+            # only when the item has no comments file of its own (else two files would fight)
+            current = engine.comments_path(db, project, own)
+            if current != path and (engine.project_dir(project.slug) / current).exists():
+                return None
+            return own
     return hit
 
 
@@ -843,23 +1021,42 @@ def _comments_owner(
 
 
 def apply_project(
-    db: Session, project: Any, fm: dict[str, Any], body: str, *, update_only: bool
-) -> None:
+    db: Session,
+    project: Any,
+    fm: dict[str, Any],
+    body: str,
+    *,
+    update_only: bool,
+    restore_access: bool = False,
+) -> list[tuple[str | None, str]]:
+    """Apply project.md. Returns soft problems (for Vault health).
+
+    Permissions never come from an edited file (SPEC-V2 L, S.5.10): members, visibility,
+    archiving, the git remote and the sharing settings change only in the app. The members list
+    in project.md is a read-only mirror. Only `restore_access=True` (a rebuild that has to
+    create the project because the database does not have it: a restore or an import by an
+    admin) takes them from the folder, as a starting point."""
     from cairn.models import Membership, User
     from cairn.vault.serializers_v1 import project_from_file
 
     values = project_from_file(fm, body)
     if values["id"] != project.id:
         raise ValueError("project.md has the id of another project.")
-    # Permissions never come from an edited file (SPEC-V2 L, S.5.10): members, visibility,
-    # archiving, the git remote and the sharing settings change only in the app. A rebuild
-    # (update_only=False) restores them from the folder.
-    keys = ("name", "description", "start_here")
-    if not update_only:
+    keys: tuple[str, ...] = ("name", "description", "start_here")
+    if restore_access:
         keys += ("visibility", "archived_at", "vault_remote", "settings")
     for key in keys:
         if getattr(project, key) != values[key]:
             setattr(project, key, values[key])
+    if not restore_access:
+        # handles of past contributors (not members) only help to read authors: keep them
+        people = (values.get("settings") or {}).get(vctx.PEOPLE_SETTING) or {}
+        have = dict((project.settings or {}).get(vctx.PEOPLE_SETTING) or {})
+        extra = {k: v for k, v in people.items() if k not in have}
+        if extra and not update_only:
+            settings = dict(project.settings or {})
+            settings[vctx.PEOPLE_SETTING] = {**have, **extra}
+            project.settings = settings
     if values.get("created_at") and not update_only:
         project.created_at = values["created_at"]
     if values.get("created_by") and not update_only:
@@ -874,8 +1071,10 @@ def apply_project(
         if uid and db.get(User, uid) is not None:
             project.created_by_user_id = uid
     members = values["members"]
-    if update_only or not members:
-        return  # members change only in the app; never remove every member
+    if not restore_access:
+        return _access_drift(db, project, values)
+    if not members:
+        return []  # never remove every member
     if not any(m["role"] == "owner" for m in members):
         raise ValueError("project.md must list at least one owner.")
     existing = {
@@ -894,13 +1093,46 @@ def apply_project(
         for key in ("role", "handle", "scopes", "prefs"):
             if getattr(row, key) != m[key]:
                 setattr(row, key, m[key])
-        if m.get("created_at") and not update_only:
+        if m.get("created_at"):
             row.created_at = m["created_at"]
     for uid, row in existing.items():
         if uid not in wanted:
             db.delete(row)
     db.flush()
     vctx.drop_cache(db)
+    return []
+
+
+def _access_drift(db: Session, project: Any, values: dict[str, Any]) -> list[tuple[str | None, str]]:
+    """Where project.md says something else than the app about who may see the project: a
+    note for Vault health (the app's value counts; nothing is changed)."""
+    from cairn.models import Membership
+
+    out: list[tuple[str | None, str]] = []
+    if values["visibility"] != project.visibility:
+        out.append(
+            (
+                "visibility",
+                f"visibility '{values['visibility']}' in this file is ignored: the project is "
+                f"{project.visibility}. Change it in Settings",
+            )
+        )
+    roles = {
+        m.user_id: m.role
+        for m in db.scalars(select(Membership).where(Membership.project_id == project.id))
+    }
+    for m in values["members"]:
+        have = roles.get(m["user_id"])
+        if have is not None and have != m["role"]:
+            who = m["handle"] or m["user_id"]
+            out.append(
+                (
+                    "members",
+                    f"role '{m['role']}' of {who} in this file is ignored: their role is "
+                    f"{have}. Change roles in Settings → Members",
+                )
+            )
+    return out
 
 
 def apply_radar(db: Session, project: Any, text: str) -> int:
@@ -1307,6 +1539,76 @@ def read_project_md(pdir: Path) -> tuple[dict[str, Any], str]:
     return parse_file(text)
 
 
+PLACEHOLDER_DOMAIN = "restored.cairn.local"
+_AGENT_ACTOR = re.compile(r"^(?P<agent>.+?) \(for (?P<user>[^()]*)\)$")
+
+
+def restore_people(db: Session, pdir: Path, fm: dict[str, Any]) -> dict[str, int]:
+    """People live only in the database (SPEC-V2 S.1). A folder read into a database that does
+    not know them (a lost database, a folder from another server) would lose every author,
+    member, vote and reaction, and the next write would erase them from the files too.
+
+    So for each person and agent the folder names by id (project.md members and people, and the
+    actors of .cairn/events.jsonl) that this database does not have, Cairn makes a placeholder
+    account with the same id and name. It cannot log in (no password; email
+    `<id>@restored.cairn.local`). An admin can give it a real email and password later
+    (`python -m cairn.manage set-email` and `set-password`). Returns {"people", "agents"}."""
+    from cairn.models import Agent, User
+
+    names: dict[str, str] = {}
+    for key in ("members", "people"):
+        for e in fm.get(key) or []:
+            if isinstance(e, dict) and e.get("user_id"):
+                uid = str(e["user_id"])
+                names.setdefault(uid, str(e.get("name") or e.get("handle") or "Someone"))
+    agents: dict[str, tuple[str, str]] = {}
+    path = pdir / engine.EVENTS_FILE
+    if path.exists():
+        for line in path.read_text("utf-8", errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            uid, aid, actor = d.get("actor_user_id"), d.get("actor_agent_id"), d.get("actor")
+            actor = str(actor or "")
+            if aid and uid:
+                m = _AGENT_ACTOR.match(actor)
+                agent_name = m.group("agent") if m else (actor or "agent")
+                user_name = m.group("user") if m and m.group("user") != "?" else ""
+                agents.setdefault(str(aid), (str(uid), agent_name))
+                if user_name:
+                    names.setdefault(str(uid), user_name)
+                else:
+                    names.setdefault(str(uid), "Someone")
+            elif uid:
+                names.setdefault(str(uid), actor or "Someone")
+    made = {"people": 0, "agents": 0}
+    for uid, name in sorted(names.items()):
+        if not uid or db.get(User, uid) is not None:
+            continue
+        db.add(
+            User(
+                id=uid,
+                email=f"{uid.lower()}@{PLACEHOLDER_DOMAIN}",
+                name=(name or "Someone")[:200],
+                password_hash="!",  # no password can match: the account cannot log in
+                is_admin=False,
+            )
+        )
+        made["people"] += 1
+    db.flush()
+    for aid, (uid, name) in sorted(agents.items()):
+        if db.get(Agent, aid) is not None or db.get(User, uid) is None:
+            continue
+        kind = name if name in ("claude-code", "codex", "cursor") else "custom"
+        db.add(Agent(id=aid, owner_user_id=uid, name=name[:200], kind=kind))
+        made["agents"] += 1
+    db.flush()
+    return made
+
+
 def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, Any]:
     """Make the DB match a project folder. Creates the project when it does not exist yet
     (import). Returns a report {project, entities, files, problems, events: {...}}."""
@@ -1328,6 +1630,7 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         raise ValueError("project.md has no id.")
     if project is None:
         project = db.get(Project, pid)
+    fresh = project is None  # a restore or an import: access comes from the folder this once
     if project is None:
         slug = str(fm.get("slug") or pdir.name)
         if db.scalar(select(Project.id).where(Project.slug == slug)) is not None:
@@ -1339,7 +1642,9 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         raise ValueError("project.md has the id of another project.")
     report: dict[str, Any] = {"project": project.slug, "entities": 0, "files": 0, "problems": []}
     with engine.mode(db, "off"):
-        apply_project(db, project, fm, body, update_only=False)
+        if fresh:
+            report["placeholders"] = restore_people(db, pdir, fm)
+        drift = apply_project(db, project, fm, body, update_only=False, restore_access=fresh)
         vctx.drop_cache(db)
         files = walk(pdir)
         parsed: dict[str, tuple[Any, dict[str, Any], str, str]] = {}
@@ -1355,6 +1660,8 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         db.execute(delete(VaultProblem).where(VaultProblem.project_id == project.id))
         db.flush()
         vctx.drop_cache(db)
+        if drift:
+            problems["project.md"] = describe(drift, (pdir / "project.md").read_text("utf-8"))
         pending_ids: set[tuple[str, str]] = set()
         shas: dict[str, str] = {}
         for path in files:
@@ -1370,14 +1677,48 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
                 problems[path] = f"This file could not be read: {exc}"
                 continue
             parsed[path] = (ser, efm, ebody, text)
+        # Who keeps an id or a number that two files claim? The OLDER file (SPEC-V2 S.5.14):
+        # first added in git, else the older modification time; never the file-name order.
+        added = gitops.first_added(pdir)
+
+        def age(path: str) -> tuple[float, str]:
+            if path in added:
+                return float(added[path]), path
+            try:
+                return (pdir / path).stat().st_mtime, path
+            except OSError:
+                return float("inf"), path
+
+        by_age = sorted(parsed, key=age)
+        claimed_ids: dict[tuple[str, str], str] = {}
+        claimed_numbers: dict[tuple[str, int], str] = {}
+        renumber: dict[str, str] = {}  # path -> the file that keeps its number
+        copies: dict[str, str] = {}  # path -> the older file that keeps the id
+        for path in by_age:
+            ser, efm, ebody, text = parsed[path]
             eid = str(efm.get("id") or "") or None
+            if eid is not None and (ser.entity_type, eid) in claimed_ids:
+                copies[path] = claimed_ids[(ser.entity_type, eid)]
+                eid = None  # a copy of an older file: it gets an id of its own
             if eid is None and ser.model is not None:
                 et, old_id = known.get(path) or (None, None)
-                if et == ser.entity_type and old_id and db.get(ser.model, old_id) is not None:
+                if (
+                    et == ser.entity_type
+                    and old_id
+                    and (ser.entity_type, old_id) not in claimed_ids
+                    and db.get(ser.model, old_id) is not None
+                ):
                     eid = old_id
             vctx.remember_path(db, project.id, path, ser.entity_type, eid)
             if eid:
+                claimed_ids[(ser.entity_type, eid)] = path
                 pending_ids.add((ser.entity_type, eid))
+            num = efm.get("number") if ser.options.get("numbered") else None
+            if isinstance(num, int) and not isinstance(num, bool):
+                if (ser.entity_type, num) in claimed_numbers:
+                    renumber[path] = claimed_numbers[(ser.entity_type, num)]
+                else:
+                    claimed_numbers[(ser.entity_type, num)] = path
         db.info["cairn_vault_pending_ids"] = pending_ids
         # 2. events
         report["events"] = load_events(db, project, pdir)
@@ -1393,13 +1734,41 @@ def rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, A
         seen: dict[Any, set[str]] = {}
         order = {s.entity_type: n for n, s in enumerate(registry.all_serializers())}
         entity_of: dict[str, tuple[str, str]] = {}
-        for path in sorted(parsed, key=lambda p: (order.get(parsed[p][0].entity_type, 99), p)):
+        rank = {path: n for n, path in enumerate(by_age)}
+
+        def phase(path: str) -> int:
+            # files with a number of their own first, so a file without one (or with a number
+            # an older file has) never takes the number of another item
+            efm = parsed[path][1]
+            has_number = isinstance(efm.get("number"), int) and path not in renumber
+            return 0 if has_number or not parsed[path][0].options.get("numbered") else 1
+
+        for path in sorted(
+            parsed,
+            key=lambda p: (order.get(parsed[p][0].entity_type, 99), phase(p), rank[p]),
+        ):
             ser, efm, ebody, text = parsed[path]
+            extra_probs: list[tuple[str | None, str]] = []
+            if path in copies:
+                efm = {k: v for k, v in efm.items() if k != "id"}
+                extra_probs.append(
+                    ("id", f"this file is a copy of {copies[path]}; it got a new id")
+                )
+            if path in renumber:
+                efm = {k: v for k, v in efm.items() if k != "number"}
+                extra_probs.append(
+                    (
+                        "number",
+                        f"number {parsed[path][1].get('number')} is already used by the older "
+                        f"file {renumber[path]}; this item got a new number",
+                    )
+                )
             try:
                 with db.begin_nested():
                     row, probs, _created = apply_entity(
                         db, project, ser, path, efm, ebody, deferred=deferred
                     )
+                    probs = extra_probs + probs
             except Exception as exc:  # noqa: BLE001 - one bad file never blocks the others
                 if not isinstance(exc, ValueError):
                     log.exception("vault: rebuild could not read %s", path)

@@ -64,6 +64,9 @@ def safe_path(project: Any, raw: str | None, *, for_write: bool = False) -> tupl
         raise HTTPException(400, "Paths with '..' are not allowed.")
     if any(x == ".git" for x in parts):
         raise HTTPException(400, "The .git folder is not available here.")
+    if len(parts) > 1 and parts[0] in reader.RESERVED_DIRS:
+        # an old shares/ folder (share links are not in files any more, SPEC-V2 S.5.10)
+        raise HTTPException(404, "File not found")
     if for_write and any(x.startswith(".") for x in parts):
         raise HTTPException(400, "Files in hidden folders cannot be edited here.")
     rel = "/".join(parts)

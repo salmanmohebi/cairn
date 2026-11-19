@@ -204,3 +204,14 @@ def test_dataset_line_is_plain_text(lab) -> None:  # noqa: ANN001
     line = r.json()["data"]["items"][0]["line"]
     assert "{" not in line, line
     assert "25 km, daily" in line and "2015-01-01 to 2022-12-31" in line and "The Alps" in line
+
+
+def test_deck_figure_uses_the_path_in_the_folder(lab) -> None:  # noqa: ANN001
+    """Regression (audit round 2): the figure of a result slide is a relative path in the
+    project folder, so the deck works in Obsidian and Marp CLI too (not an app API URL)."""
+    c = lab["c"]
+    deck = c.post(f"{P}/presentations", json={"title": "Figures"}).json()
+    body = (engine.project_dir("lab") / deck["path"]).read_text()
+    assert "](../attachments/" in body and "/api/projects/" not in body
+    att = next((engine.project_dir("lab") / "attachments").iterdir()).name
+    assert f"../attachments/{att}" in body

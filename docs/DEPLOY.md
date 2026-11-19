@@ -127,7 +127,12 @@ With sign-up closed, create accounts on the server:
 docker compose exec cairn python -m cairn.manage add-user ada@example.org --name "Ada Lovelace"
 # asks for the password; then a project owner adds ada@example.org in Settings > Members
 docker compose exec cairn python -m cairn.manage set-password ada@example.org   # reset a password
+docker compose exec cairn python -m cairn.manage set-email old@example.org new@example.org
 ```
+
+`set-email` also gives a placeholder account back to its person: after a rebuild into a new
+database, people who were not on the server get accounts with the email
+`<id>@restored.cairn.local` (see docs/VAULT.md).
 
 ## 5. Literature radar
 

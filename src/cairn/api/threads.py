@@ -474,7 +474,14 @@ def list_threads(
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> ThreadListOut:
-    project = require_project_role(db, slug, actor, "viewer", section="discussions")
+    try:
+        project = require_project_role(db, slug, actor, "viewer", section="discussions")
+    except HTTPException as exc:
+        # A guest who sees an item but not the discussions: the item page asks for its
+        # discussions; answer with the ones they may see (usually none), not "not shared".
+        if exc.status_code != 404 or not (target_type and target_id):
+            raise
+        return _guest_item_threads(db, slug, actor, target_type, target_id, exc)
     base = select(Thread).where(Thread.project_id == project.id)
     if target_type:
         base = base.where(Thread.target_type == target_type)
@@ -517,6 +524,38 @@ def list_threads(
     return ThreadListOut(
         items=threads_out(db, project, rows), total=total, categories=by_cat, statuses=by_status
     )
+
+
+def _guest_item_threads(
+    db: Session, slug: str, actor: Actor, target_type: str, target_id: str, exc: HTTPException
+) -> ThreadListOut:
+    from cairn.permissions import project_role, section_for_entity, visibility_for
+
+    try:
+        section = section_for_entity(target_type)
+    except (KeyError, ValueError):
+        raise exc from None
+    project = require_project_role(db, slug, actor, "viewer", section=section)
+    if project_role(db, project, actor) != "guest":
+        raise exc
+    row = entities.get_entity(db, project.id, target_type, target_id)
+    vis = visibility_for(db, project, actor)
+    if row is None or not vis.allows(target_type, row.id):
+        raise exc
+    rows = [
+        t
+        for t in db.scalars(
+            select(Thread)
+            .where(
+                Thread.project_id == project.id,
+                Thread.target_type == target_type,
+                Thread.target_id == row.id,
+            )
+            .order_by(Thread.pinned.desc(), Thread.last_activity_at.desc(), Thread.id.desc())
+        )
+        if vis.allows("thread", t.id)
+    ]
+    return ThreadListOut(items=threads_out(db, project, rows), total=len(rows))
 
 
 @router.get("/{key}", response_model=ThreadDetailOut)

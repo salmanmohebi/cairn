@@ -113,6 +113,15 @@ def _report(slug: str, report: dict) -> bool:
         f"{slug}: {report['entities']} items from {report['files']} files; "
         f"{ev.get('count', 0)} events (hash chain {chain}); {len(report['problems'])} problems"
     )
+    made = report.get("placeholders") or {}
+    if made.get("people") or made.get("agents"):
+        typer.echo(
+            f"  {made.get('people', 0)} people and {made.get('agents', 0)} agents of this project "
+            "were not on this server (people live only in the database). Cairn made placeholder "
+            "accounts with their ids and names, so authors, members and votes stay in the files. "
+            "They cannot log in: give one a real email and password with "
+            "'python -m cairn.manage set-email' and 'set-password'."
+        )
     if ev.get("missing_people") or ev.get("missing_agents"):
         typer.echo(
             f"  {ev.get('missing_people', 0)} people and {ev.get('missing_agents', 0)} agents of "
@@ -145,7 +154,10 @@ def import_folder(
         raise typer.Exit(1) from exc
     typer.echo(f"Imported {report['project']}" + (" (in place)" if report.get("in_place") else ""))
     _report(report["project"], report)
-    typer.echo("Members are taken from project.md; people unknown on this server are skipped.")
+    typer.echo(
+        "Members are taken from project.md; people unknown on this server get placeholder "
+        "accounts that cannot log in."
+    )
 
 
 @vault_app.command("status")

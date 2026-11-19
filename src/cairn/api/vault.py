@@ -256,7 +256,11 @@ def _zip_files(pdir: Path) -> list[str]:
     out = []
     root = pdir.resolve()
     for base, dirs, files in os.walk(pdir):
-        dirs[:] = sorted(d for d in dirs if d != ".git")
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d != ".git" and not (Path(base) == pdir and d in reader.RESERVED_DIRS)
+        )
         for f in sorted(files):
             full = Path(base) / f
             if full.is_symlink():

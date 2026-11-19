@@ -3,7 +3,7 @@ import { ChevronsLeft, ChevronsRight, Eye, EyeOff, History, MessageSquare, Messa
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
-import { useMe } from "@/api/core";
+import { useIsGuest, useMe } from "@/api/core";
 import { fileUrl } from "@/api/files";
 import { Button, ButtonLink } from "./Button";
 import { anchorFromSelection, caretAt, findAnchor, highlightsSupported, indexText, linkToHere, rangeFor, type Anchor } from "./docview/anchors";
@@ -129,6 +129,7 @@ export function DocumentView(props: DocumentViewProps) {
   const commentsOn = !!ref && (comments ?? true);
   const pageComments = props.pageComments ?? !!shareToken;
   const { data: me } = useMe();
+  const isGuest = useIsGuest(projectSlug);
   const ctxQ = useDocContext(projectSlug, ref?.type ?? "", ref?.id ?? "", { field, enabled: !!ref && !shareToken });
   const ctx = ctxQ.data;
   const commentsQ = useDocComments(projectSlug, ref?.type ?? "", ref?.id ?? "", { shareToken, enabled: commentsOn });
@@ -493,8 +494,9 @@ export function DocumentView(props: DocumentViewProps) {
   };
 
   // ---------------------------------------------------------------- render
+  // guests get no file history of an item: the file can name items they may not see (raw file is 404 for them)
   const historyLink =
-    historyHref === null
+    historyHref === null || (isGuest && !!target && !("path" in target))
       ? null
       : (historyHref ?? (ctx?.path && !shareToken ? fileUrl(projectSlug, ctx.path, "history") : null));
   const detached = roots.filter((c) => !hits.has(c.id) && (!c.resolved || showResolved));

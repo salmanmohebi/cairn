@@ -1,12 +1,12 @@
 /**
  * "Discussions about this" for the side column of every entity page (module J owns this file).
  * Props: { projectSlug, targetType, targetId }. Rendered by EntityPageShell.
- * Lists threads with this target and offers "Start a discussion" about it.
+ * Lists threads with this target and offers "Start a discussion" about it (not to guests).
  */
 import { MessagesSquare, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { useEntity } from "@/api/core";
+import { useEntity, useIsGuest } from "@/api/core";
 import { useThreads } from "@/api/talk";
 import { Spinner } from "@/components/Spinner";
 import { TimeAgo } from "@/components/TimeAgo";
@@ -16,13 +16,16 @@ export type DiscussionsAboutProps = { projectSlug: string; targetType: string; t
 
 export function DiscussionsAbout({ projectSlug, targetType, targetId }: DiscussionsAboutProps) {
   const perms = useTalkPerms(projectSlug);
+  // guests only see threads they were given; they do not start a new discussion about an item
+  const isGuest = useIsGuest(projectSlug);
+  const canStart = perms.canTalk && !isGuest;
   const [open, setOpen] = useState(false);
   const enabled = !!targetId && targetType !== "thread" && targetType !== "post";
   const { data, isLoading, error } = useThreads(projectSlug, { target_type: targetType, target_id: targetId, limit: 10 }, enabled);
   const { data: info } = useEntity(projectSlug, targetType, open ? targetId : "");
   if (!enabled) return null;
   const items = data?.items ?? [];
-  if (!isLoading && !error && items.length === 0 && !perms.canTalk) return null;
+  if (!isLoading && !error && items.length === 0 && !canStart) return null;
 
   return (
     <section aria-label="Discussions about this" className="space-y-2">
@@ -58,7 +61,7 @@ export function DiscussionsAbout({ projectSlug, targetType, targetId }: Discussi
           See all discussions
         </Link>
       )}
-      {perms.canTalk && (
+      {canStart && (
         <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 px-2 text-sm font-medium text-accent hover:underline">
           <Plus size={14} /> Start a discussion
         </button>

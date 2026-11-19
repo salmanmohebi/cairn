@@ -73,6 +73,7 @@ from cairn.models.data import Annotation, Dataset, Issue, Location, Pointer
 from cairn.permissions import (
     ProjectContext,
     project_dep,
+    visibility_for,
 )
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
 from cairn.schemas.data import (
@@ -939,6 +940,13 @@ def list_pointers(
     if kinds := _split(kind):
         stmt = stmt.where(Pointer.kind.in_(kinds))
     stmt = apply_text_filter(stmt, page.q, Pointer.path, Pointer.note)
+    vis = visibility_for(db, ctx.project, ctx.actor)
+    if not vis.full:
+        # a guest: only pointers of items shared with them
+        rows = [r for r in db.scalars(stmt.order_by(Pointer.path)) if vis.allows("pointer", r.id)]
+        return Page(
+            items=pointers_out(db, rows[page.offset : page.offset + page.limit]), total=len(rows)
+        )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(Pointer.path).limit(page.limit).offset(page.offset)))
     return Page(items=pointers_out(db, rows), total=total)
@@ -1758,6 +1766,18 @@ def list_annotations(
     elif target_type:
         stmt = stmt.where(Annotation.target_type == target_type)
     stmt = apply_text_filter(stmt, page.q, Annotation.label, Annotation.body)
+    vis = visibility_for(db, ctx.project, ctx.actor)
+    if not vis.full:
+        # a guest: only notes on items shared with them
+        rows = [
+            r
+            for r in db.scalars(stmt.order_by(Annotation.created_at.desc()))
+            if vis.allows("annotation", r.id)
+        ]
+        return Page(
+            items=annotations_out(db, ctx.project, rows[page.offset : page.offset + page.limit]),
+            total=len(rows),
+        )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(
         db.scalars(

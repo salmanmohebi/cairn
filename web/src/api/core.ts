@@ -208,6 +208,12 @@ export function useProject(slug: string | undefined) {
   });
 }
 
+/** Am I a guest of this project (my_role "guest")? Guests do not get file paths, file history or new threads. */
+export function useIsGuest(slug: string | undefined): boolean {
+  const { data } = useProject(slug);
+  return data?.my_role === "guest";
+}
+
 /** Can the current actor write in this project? (editor/owner and a write-capable session) */
 export function useCanWrite(slug: string | undefined): boolean {
   const { data } = useProject(slug);

@@ -105,5 +105,31 @@ def set_password(
     typer.echo(f"Changed the password of {user.email}.")
 
 
+@app.command("set-email")
+def set_email(
+    old: Annotated[str, typer.Argument(help="Current email of the user")],
+    new: Annotated[str, typer.Argument(help="New email")],
+) -> None:
+    """Change the email of a user. Use it for a placeholder account that a rebuild made for a
+    person who was not on this server (`<id>@restored.cairn.local`), then `set-password`."""
+    from cairn.models.core import User
+
+    new_email = new.strip().lower()
+    if "@" not in new_email or len(new_email) > 320:
+        typer.secho("Give a valid email.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    _prepare()
+    with session_scope(write=True) as db:
+        user = db.scalar(select(User).where(User.email == old.strip().lower()))
+        if user is None:
+            typer.secho(f"No user with email {old}.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+        if db.scalar(select(User.id).where(User.email == new_email)) is not None:
+            typer.secho(f"A user with email {new_email} exists.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+        user.email = new_email
+    typer.echo(f"Changed the email to {new_email}.")
+
+
 if __name__ == "__main__":
     app()

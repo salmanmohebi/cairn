@@ -1182,8 +1182,12 @@ def _coord(v: float) -> int | float:
     return int(v) if v.is_integer() else v
 
 
-def board_canvas(db: Session, board: Board) -> str:
-    """JSON Canvas 1.0 text of a board: text nodes = notes, group nodes = clusters."""
+def board_canvas(db: Session, board: Board, existing: str | None = None) -> str:
+    """JSON Canvas 1.0 text of a board: text nodes = notes, group nodes = clusters.
+
+    `existing`: the canvas file as it is now. The layout belongs to the person (S.5.9): a note's
+    node keeps the id, size and extra keys it has there, and nodes of other kinds (files, links)
+    and edges that a person drew stay."""
     notes = _notes_of(db, board.id)
     groups: dict[str, list[BoardNote]] = {}
     for n in notes:
@@ -1216,7 +1220,7 @@ def board_canvas(db: Session, board: Board) -> str:
         )
     for n in notes:
         node: dict[str, Any] = {
-            "id": n.id,
+            "id": n.node_id or n.id,
             "type": "text",
             "text": n.text or "",
             "x": _coord(n.x),
@@ -1227,7 +1231,48 @@ def board_canvas(db: Session, board: Board) -> str:
         color = CANVAS_COLORS.get(n.color or "")
         node["color"] = color if color else (n.color or "")
         nodes.append(node)
-    return json.dumps({"nodes": nodes, "edges": []}, indent=2, ensure_ascii=False) + "\n"
+    out: dict[str, Any] = {"nodes": nodes, "edges": []}
+    old = _canvas_json(existing)
+    if old is not None:
+        before = {str(x.get("id")): x for x in old["nodes"] if isinstance(x, dict)}
+        for node in nodes:
+            prev = before.get(node["id"])
+            if node["type"] != "text" or not isinstance(prev, dict) or prev.get("type") != "text":
+                continue
+            for k in ("width", "height"):
+                if isinstance(prev.get(k), (int, float)) and not isinstance(prev.get(k), bool):
+                    node[k] = prev[k]
+            for k, v in prev.items():
+                node.setdefault(k, v)  # the person's own keys
+        nodes += [
+            x
+            for x in old["nodes"]
+            if isinstance(x, dict) and x.get("type") not in ("text", "group")
+        ]
+        ids = {str(x.get("id")) for x in nodes}
+        out["edges"] = [
+            e
+            for e in old.get("edges") or []
+            if isinstance(e, dict)
+            and str(e.get("fromNode")) in ids
+            and str(e.get("toNode")) in ids
+        ]
+        for k, v in old.items():
+            if k not in out:
+                out[k] = v
+    return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+
+
+def _canvas_json(text: str | None) -> dict[str, Any] | None:
+    if not text or not text.strip():
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
+        return None
+    return data
 
 
 def _board_write(db: Session, obj: Board, fm: dict[str, Any], body: str) -> str:
@@ -1242,14 +1287,17 @@ def _board_write(db: Session, obj: Board, fm: dict[str, Any], body: str) -> str:
         if n.promoted_idea_id:
             e["promoted"] = vctx.ref_link(db, obj.project_id, "idea", n.promoted_idea_id)
         e.update(child_social(db, n.project_id, "note", n.id))
-        meta[n.id] = e
+        if n.node_id:
+            e["id"] = n.id  # the note's id in Cairn; the key is the node id of the canvas
+        key = n.node_id or n.id
+        meta[key] = e
         nv: dict[str, int] = {}
         for uid, count in sorted((n.votes or {}).items()):
             h = vctx.person(db, obj.project_id, uid)
             if h and int(count or 0):
                 nv[h] = int(count)
         if nv:
-            votes[n.id] = nv
+            votes[key] = nv
     if meta:
         fm["notes"] = meta
     if votes:
@@ -1335,14 +1383,40 @@ def _board_read(db: Session, project: Any, fm: dict[str, Any], body: str, values
                 else None
             )
             v["promoted_idea_id"] = promoted[1] if promoted else None
-            if n["id"] and (n["id"] in meta or len(n["id"]) == 26):
-                m = {**m, "id": n["id"]}
+            nid = n["id"]
+            real = str(m.get("id") or "") if isinstance(m.get("id"), str) else ""
+            if not real and nid and (nid in meta or len(nid) == 26):
+                real = nid
+            if not real and nid:
+                # a node a person made in Obsidian: the note Cairn made for it before
+                real = _note_of_node(db, project, fm, nid) or ""
+            # the person's node id stays in the canvas (S.0.4: Obsidian keeps its own ids)
+            v["node_id"] = nid if nid and nid != real else None
+            if real:
+                m = {**m, "id": real}
             _entry_common(db, project, m, v)
             rows.append(v)
     values[CHILDREN] = {"notes": rows, "has_canvas": canvas is not None}
     if not problems:
         values.pop(PROBLEMS)
     return body
+
+
+def _note_of_node(db: Session, project: Any, fm: dict[str, Any], node_id: str) -> str | None:
+    board_id = str(fm.get("id") or "")
+    if not board_id:
+        path = current_path(db)
+        ref = vctx.ref_of_path(db, project.id, path) if path else None
+        board_id = ref[1] if ref and ref[0] == "board" and ref[1] else ""
+    if not board_id:
+        return None
+    return db.scalar(
+        select(BoardNote.id).where(
+            BoardNote.project_id == project.id,
+            BoardNote.board_id == board_id,
+            BoardNote.node_id == node_id,
+        )
+    )
 
 
 def _board_apply(db: Session, project: Any, obj: Board, payload: dict[str, Any]) -> None:
@@ -1398,10 +1472,30 @@ def _posts_of(db: Session, thread_id: str) -> list[Post]:
     )
 
 
+_MARKER_LINE = re.compile(r"^<!-- (?:post|comment):[A-Za-z0-9_-]+ -->[ \t]*$")
+
+
+def defuse(text: str, head: re.Pattern[str]) -> str:
+    """A body as Cairn writes it into a discussion or comments file: a line that looks like the
+    start of another entry (a reply heading "### ana · 2026-11-18 10:32", a comment line
+    "**ana** · 2026-11-18 10:32: ...", or a hidden marker line) gets a backslash in front, so it
+    can never be read back as an entry by someone else. The real body is then kept in the front
+    matter (it differs from the text), so nothing is lost."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    changed = False
+    for k, line in enumerate(lines):
+        if head.match(line) or _MARKER_LINE.match(line):
+            lines[k] = "\\" + line
+            changed = True
+    return "\n".join(lines) if changed else text
+
+
 def render_posts(db: Session, project_id: str, posts: list[Post]) -> str:
     parts = []
     for i, p in enumerate(posts):
-        text = p.body or ""
+        text = defuse(p.body or "", _REPLY_HEAD)
         if i == 0:
             parts.append(f"{marker('post', p.id)}\n\n{text}")
         else:
@@ -1520,8 +1614,12 @@ def _thread_read(db: Session, project: Any, fm: dict[str, Any], body: str, value
         # replies typed by hand (a "### who · date" heading without a marker) are new posts
         split: list[tuple[str | None, str, dict[str, Any]]] = []
         for pid, text in texts:
-            parts = split_new_replies(text)
-            split.append((pid, parts[0][0], {}))
+            # a post whose real body is in the front matter: its own text is never read as
+            # replies by other people (only what a person added after it)
+            own = (by_id.get(pid or "") or {}).get("body")
+            skip = len(own) if isinstance(own, str) and own and text.startswith(own) else 0
+            parts = split_new_replies(text[skip:])
+            split.append((pid, text[:skip] + parts[0][0], {}))
             split += [(None, t, extra) for t, extra in parts[1:]]
     else:
         split = [(pid, text, {}) for pid, text in texts]
@@ -1826,7 +1924,7 @@ def render_comment_body(db: Session, rows: list[Comment]) -> str:
             seg += (
                 "\n".join("> " + line if line else ">" for line in str(quote).split("\n")) + "\n\n"
             )
-        seg += _comment_header(db, c) + (c.body or "")
+        seg += _comment_header(db, c) + defuse(c.body or "", _NEW_COMMENT)
         parts.append(seg)
     return "\n\n".join(parts)
 
@@ -1849,9 +1947,12 @@ def _new_comment_starts(seg: str, offset: int) -> list[re.Match[str]]:
     ]
 
 
-def parse_new_comments(body: str) -> list[dict[str, Any]]:
+def parse_new_comments(body: str, own: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Comments a person typed by hand (no marker): [{by, created, body, reply, after}] where
-    `after` is the id of the comment above (a reply belongs to its thread)."""
+    `after` is the id of the comment above (a reply belongs to its thread). `own`: {id: body}
+    of marked comments whose real body is in the front matter; their text is never read as
+    comments by other people."""
+    own = own or {}
     marks = find_markers(body, "comment")
     out: list[dict[str, Any]] = []
     segments = [(None, 0, marks[0][1] if marks else len(body))]
@@ -1863,6 +1964,9 @@ def parse_new_comments(body: str) -> list[dict[str, Any]]:
         # the first header after a marker belongs to that marked comment
         first = _HEADER.search(seg) if cid else None
         offset = first.end() if first else 0
+        mine = own.get(cid or "")
+        if mine and seg[offset:].startswith(mine):
+            offset += len(mine)
         news = _new_comment_starts(seg, offset)
         for j, m in enumerate(news):
             end = news[j + 1].start() if j + 1 < len(news) else len(seg)
@@ -1995,7 +2099,12 @@ def comments_from_file(
         for e in fm.get("comments") or []
         if isinstance(e, dict) and e.get("id")
     }
-    for n in parse_new_comments(body):
+    own = {
+        str(e["id"]): e["body"]
+        for e in fm.get("comments") or []
+        if isinstance(e, dict) and e.get("id") and isinstance(e.get("body"), str)
+    }
+    for n in parse_new_comments(body, own):
         if not n["body"].strip():
             continue
         above = n["after"]

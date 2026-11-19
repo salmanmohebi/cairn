@@ -448,39 +448,67 @@ def test_project_list_pins_archived_roles(lab, make_project) -> None:
 # --------------------------------------------------------------------------- vault file
 
 
-def test_share_vault_round_trip(lab, db) -> None:
+def test_share_links_are_not_in_files(lab, db, vault_dir) -> None:
+    """S.5.10: share links live only in the database (no shares/ folder)."""
     from cairn.vault import registry
-    from cairn.vault.serializers_l import share_from_file, share_to_file
 
     registry.load_serializers()
-    assert registry.get_serializer("share").folder == "shares"
+    assert registry.get_serializer("share") is None
     s = _share(
         lab["owner"],
         title="Panel",
         target={"kind": "section", "section": "results"},
-        allow_comments=True,
-        expires_in_days=10,
         password="pass-word",
     )
-    row = db.get(Share, s["id"])
-    fm, body = share_to_file(db, row)
-    text = str(fm) + body
-    assert s["token"] not in text and row.token_hash not in text
-    assert row.password_hash not in text and "argon" not in text
-    # people are written by handle (S.0.2), or by name when no handle is set
-    assert fm["password"] is True and fm["created_by"] in ("ana", "Ana")
-    values = share_from_file(db, lab["p"], fm, body)
-    for key in ("title", "target", "allow_comments", "expires_at", "revoked_at", "id"):
-        expected = getattr(row, key)
-        if key.endswith("_at") and expected is not None:
-            expected = expected.replace(tzinfo=values[key].tzinfo)
-        assert values[key] == expected, key
-    assert "token_hash" not in values  # the row exists: its secret stays
-    # into an empty database: a new unknown token, and a password link stays closed
-    db.delete(row)
+    assert not (vault_dir / "lab" / "shares").exists()
+    assert s["token"] not in "".join(
+        p.read_text("utf-8", "ignore") for p in (vault_dir / "lab").rglob("*.md")
+    )
+
+
+def test_old_share_file_cannot_reopen_a_link(lab, db, vault_dir, anon_client) -> None:
+    """Regression: editing shares/<id>.md (in-app editor, Obsidian, git) re-enabled a revoked
+    link, widened its target and removed its password and expiry."""
+    from cairn.vault import reader
+
+    o = lab["owner"]
+    assert o.patch("/api/projects/lab/sharing", json={"editors_can_share": False}).status_code == 200
+    s = _share(
+        o,
+        target={"kind": "entity", "refs": [f"doc:{lab['doc']['id']}"]},
+        expires_in_days=1,
+        password="pass-word",
+    )
+    assert o.post(f"/api/projects/lab/shares/{s['id']}/revoke").status_code == 200
+    assert anon_client.get(f"/api/share/{s['token']}").status_code == 404
+    forged = (
+        "---\n"
+        f"id: {s['id']}\n"
+        "allow_comments: true\npassword: false\nexpires: null\nrevoked: null\n"
+        "target:\n  kind: section\n  section: docs\ncairn_type: share\n---\n"
+    )
+    ed = lab["editor"]
+    # the Files API neither serves nor saves the old shares/ folder
+    r = ed.put(
+        "/api/projects/lab/files/raw",
+        json={"path": f"shares/{s['id']}.md", "content": forged},
+    )
+    assert r.status_code in (400, 403, 404), r.text
+    assert o.get(f"/api/projects/lab/files/raw?path=shares/{s['id']}.md").status_code in (400, 404)
+    # a file written on disk (Obsidian, git pull) is ignored by the watcher and by a rebuild
+    (vault_dir / "lab" / "shares").mkdir(parents=True, exist_ok=True)
+    (vault_dir / "lab" / "shares" / f"{s['id']}.md").write_text(forged, "utf-8")
+    assert reader.ingest_path(db, lab["p"], f"shares/{s['id']}.md") is None
     db.commit()
-    fresh = share_from_file(db, lab["p"], fm, body)
-    assert len(fresh["token_hash"]) == 64 and fresh["revoked_at"] is not None
+    reader.rebuild_project(db, vault_dir / "lab", lab["p"])
+    db.commit()
+    db.expire_all()
+    row = db.get(Share, s["id"])
+    assert row is not None and row.revoked_at is not None and row.password_hash is not None
+    assert row.target["kind"] == "entity"
+    assert anon_client.get(f"/api/share/{s['token']}").status_code == 404
+    tree = o.get("/api/projects/lab/files/tree").json()["items"]
+    assert not any(it["path"].startswith("shares") for it in tree)
 
 
 # --------------------------------------------------------------------------- MCP
@@ -522,16 +550,14 @@ def test_membership_scopes_are_kept_after_accept(lab, db, new_client, make_user,
     assert m.role == "guest" and m.scopes == ["story", "comment"]
 
 
-def test_share_file_is_written_without_secrets(lab, db, vault_dir) -> None:
+def test_share_secrets_are_never_written(lab, db, vault_dir) -> None:
+    """Share links are not in files (S.5.10); their secrets never reach the folder."""
     s = _share(lab["owner"], target={"kind": "section", "section": "results"}, password="pass-word")
-    path = vault_dir / "lab" / "shares" / f"{s['id']}.md"
-    assert path.is_file()
-    text = path.read_text()
     row = db.get(Share, s["id"])
-    assert "cairn_type: share" in text and "section: results" in text
-    assert s["token"] not in text and row.token_hash not in text
-    assert row.password_hash not in text
-    # a view does not touch the file (no churn in git)
-    before = path.read_text()
+    assert not (vault_dir / "lab" / "shares").exists()
     lab["viewer"].get(f"/api/share/{s['token']}")
-    assert path.read_text() == before
+    for path in (vault_dir / "lab").rglob("*"):
+        if path.is_file() and ".git" not in path.parts:
+            text = path.read_text("utf-8", "ignore")
+            assert s["token"] not in text and row.token_hash not in text
+            assert row.password_hash not in text

@@ -168,7 +168,8 @@ Migrations: `0001_initial_schema.py` (v1), `0002_v2_foundation.py` (all v2 table
 then one empty slot per v2 module, in a fixed chain: `0003_v2_s_vault`, `0004_v2_k_github`,
 `0005_v2_l_sharing`, `0006_v2_m_story`, `0007_v2_n_document_view`, `0008_v2_o_extras`, and
 `0009_v2_integration` (links.src_id / dst_id hold 200 characters, for keys like
-`github_issue:owner/name#12`). A module that changes its own tables writes those ops by hand in
+`github_issue:owner/name#12`), `0010_v2_canvas_node_ids` (`notes.node_id`: the Obsidian Canvas
+node id of a note made by hand; `app.LATE_COLUMNS` lets a create_all database get it too). A module that changes its own tables writes those ops by hand in
 its own slot. `tests/test_migrations.py` also upgrades a database made by the v1 migration (with
 content) to head and starts the app on it. Otherwise, when models change, add
 a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`
@@ -255,6 +256,19 @@ people is in [VAULT.md](VAULT.md).
   read, items whose file is gone are deleted (unless many files are gone at once: then a problem
   is shown and nothing is deleted). Events in `.cairn/events.jsonl` that are newer than the
   database (a restored backup) are added back first, so numbers and the hash chain go on.
+- **Quiet window.** A file the watcher saw a person save is not written by Cairn for 30 s
+  (`engine.HAND_QUIET_SECONDS`): the write waits (`engine.defer_write`) and the watcher writes it
+  later (`engine.flush_deferred`, every second). A second hand save in that time is merged per
+  key with the first save as the base. Hand-made item files get `id:`/`number:` this way.
+- **Deletes.** The watcher applies a removed file after 2 s (`watcher.DELETE_DELAY`) and holds
+  deletes when more than 20 files (or 10%) go in 2 minutes, like reconcile. A delete event keeps
+  the links other items had to the item (`payload.inbound_links`); they come back with the file.
+- **Rebuild.** Files are applied by age (git first-add time, else mtime): explicit ids and
+  numbers first, so the older file keeps a duplicated one; files without a number come last.
+  An existing project never takes members, visibility or settings from `project.md`; a project
+  that is not in the database does, and unknown people and agents get placeholder accounts
+  (`reader.restore_people`). The event log is only appended to (`engine._rewrite_events` keeps
+  every old line as it is).
 - **Read path (files → DB).** `vault/watcher.py` (watchfiles, `CAIRN_VAULT_WATCH`) sees edits from
   Obsidian or any editor and calls `vault/reader.ingest_path`. It skips Cairn's own writes by
   sha256, updates the rows, records `<type>.edited_in_file` (actor "files", or the person who

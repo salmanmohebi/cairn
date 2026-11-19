@@ -71,7 +71,7 @@ OwnerFn = Callable[[Session, Any], list[tuple[str, str]]]
 SERIALIZER_MODULES: tuple[str, ...] = (
     "cairn.vault.serializers_v1",  # S: all v1 entity types
     "cairn.vault.serializers_k",  # K: repos
-    "cairn.vault.serializers_l",  # L: shares (settings only, never the secret)
+    "cairn.vault.serializers_l",  # L: nothing (share links are never in files, S.5.10)
     "cairn.vault.serializers_m",  # M: story chapters
     "cairn.vault.serializers_o",  # O: submissions + review points
 )

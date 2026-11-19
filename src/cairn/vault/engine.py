@@ -25,6 +25,8 @@ import json
 import logging
 import re
 import shutil
+import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
@@ -762,9 +764,107 @@ def managed_keys(ser: registry.Serializer, fm: dict[str, Any]) -> set[str]:
     return keys | seen
 
 
+# --------------------------------------------------------------------------- quiet window
+#
+# SPEC-V2 S.0.6: Cairn does not write a file that a person saved in the last 30 s (they may
+# still be typing, and their editor would save its own copy over Cairn's). Such a write waits;
+# the watcher writes it when the file has been quiet for HAND_QUIET_SECONDS. If the person
+# saves again in the meantime, their change is merged with the app's change (three_way, with
+# the person's previous save as the base), so neither is lost.
+
+HAND_QUIET_SECONDS = 30.0
+_quiet_lock = threading.Lock()
+_hand_saves: dict[tuple[str, str], tuple[float, str]] = {}  # (project id, path) -> (time, text)
+_deferred: dict[tuple[str, str], tuple[str, str]] = {}  # (project id, path) -> (type, id)
+
+
+def _clock(now: float | None = None) -> float:
+    return time.monotonic() if now is None else now
+
+
+def note_hand_save(project_id: str, path: str, text: str, now: float | None = None) -> None:
+    """A person saved this file outside Cairn (the watcher saw it)."""
+    with _quiet_lock:
+        _hand_saves[(project_id, path)] = (_clock(now), text)
+
+
+def hand_base(project_id: str, path: str, now: float | None = None) -> str | None:
+    """The text of the person's last save when it is less than HAND_QUIET_SECONDS old."""
+    with _quiet_lock:
+        hit = _hand_saves.get((project_id, path))
+    if hit is None or _clock(now) - hit[0] >= HAND_QUIET_SECONDS:
+        return None
+    return hit[1]
+
+
+def defer_write(project_id: str, path: str, entity_type: str, entity_id: str) -> None:
+    """Write this item's file later, when the person has not saved it for a while."""
+    with _quiet_lock:
+        _deferred[(project_id, path)] = (entity_type, entity_id)
+
+
+def deferred_for(project_id: str, path: str) -> tuple[str, str] | None:
+    with _quiet_lock:
+        return _deferred.get((project_id, path))
+
+
+def reset_quiet() -> None:
+    """Forget hand saves and waiting writes (tests)."""
+    with _quiet_lock:
+        _hand_saves.clear()
+        _deferred.clear()
+
+
+def flush_deferred(now: float | None = None, *, force: bool = False) -> int:
+    """Write the files that waited for a quiet window (or all of them with force=True).
+    Returns how many items were written."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+
+    t = _clock(now)
+    with _quiet_lock:
+        due = []
+        for key, unit in list(_deferred.items()):
+            hit = _hand_saves.get(key)
+            if force or hit is None or t - hit[0] >= HAND_QUIET_SECONDS:
+                due.append((key, unit))
+                _deferred.pop(key, None)
+                _hand_saves.pop(key, None)
+        for key, hit in list(_hand_saves.items()):
+            if t - hit[0] >= HAND_QUIET_SECONDS:
+                _hand_saves.pop(key, None)
+    n = 0
+    for (pid, _path), (etype, eid) in due:
+        try:
+            with session_scope(write=True) as db:
+                project = db.get(Project, pid)
+                if project is None:
+                    continue
+                _state(db).pending.append(("e", pid, etype, eid))
+                db.flush()
+                n += 1
+        except Exception:  # noqa: BLE001 - the next write of the item tries again
+            log.exception("vault: could not write %s:%s after the quiet window", etype, eid)
+    return n
+
+
 def write_entity(
     session: Session, project: Any, ser: registry.Serializer, row: Any, path: str, st: _State | None
 ) -> None:
+    skip = session.info.get(SKIP_KEY) or set()
+    own = [path]
+    if ser.entity_type == "board":
+        from cairn.vault.serializers_v1 import canvas_path as _cp
+
+        own.append(_cp(path))
+    if (
+        (project.id, path) not in skip
+        and not session.info.get(FORCE_KEY)
+        and any(hand_base(project.id, p) is not None for p in own)
+    ):
+        # a person saved this file a moment ago: write it when they stopped (S.0.6)
+        defer_write(project.id, path, ser.entity_type, row.id)
+        return
     fm_s, body = ser.to_file(session, row)
     fm = assemble(session, ser, row, fm_s)
     write_md(
@@ -780,7 +880,13 @@ def write_entity(
     if ser.entity_type == "board":
         from cairn.vault.serializers_v1 import board_canvas, canvas_path
 
-        write_raw(session, project, canvas_path(path), board_canvas(session, row), st)
+        cpath = canvas_path(path)
+        full = project_dir(project.slug) / cpath
+        try:
+            existing = full.read_text("utf-8") if full.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            existing = None
+        write_raw(session, project, cpath, board_canvas(session, row, existing), st)
 
 
 def write_md(
@@ -815,6 +921,11 @@ def write_md(
             _write_guarded(session, project, path, full, old, fm, body, managed, st, entity)
             return
         if old != data:
+            kept = _keep_unknown_people(session, project, old, fm)
+            if kept is not fm:
+                fm = kept
+                data = render_file(fm, body).encode("utf-8")
+        if old != data:
             merged = _merge(old.decode("utf-8", errors="replace"), fm, body, managed)
             if merged is not None:
                 data = merged.encode("utf-8")
@@ -824,6 +935,40 @@ def write_md(
     atomic_write(full, data)
     _record(session, project, path, sha256_bytes(data), entity)
     _changed(st, project.id, path)
+
+
+# Keys that name one person (a handle). A handle that this server does not know (a person typed
+# a name that is not a member, or the people of a restored folder are missing) stays in the
+# file as it is: Cairn never erases what it could not read.
+PERSON_KEYS = ("owner", "assignee", "decided_by", "created_by", "connected_by")
+
+
+def _keep_unknown_people(
+    session: Session, project: Any, old: bytes, fm: dict[str, Any]
+) -> dict[str, Any]:
+    if not any(k not in fm or fm.get(k) in (None, "") for k in PERSON_KEYS):
+        return fm
+    parts = _parts(old.decode("utf-8", errors="replace"))
+    if parts is None:
+        return fm
+    old_fm = parts[0]
+    out = fm
+    for k in PERSON_KEYS:
+        v = old_fm.get(k)
+        if not isinstance(v, str) or not v.strip() or (k in fm and fm.get(k) not in (None, "")):
+            continue
+        if vctx.known_person(session, project.id, v):
+            continue  # a known person was removed in the app: the key goes
+        if out is fm:
+            out = dict(fm)
+        if k in out:
+            out[k] = v
+        else:  # keep the key where the person had it: before the machine keys
+            items = list(out.items())
+            pos = next((n for n, (key, _v) in enumerate(items) if key in ("id", "cairn_type")), len(items))
+            items.insert(pos, (k, v))
+            out = dict(items)
+    return out
 
 
 FORCE_KEY = "cairn_vault_force"  # session.info flag: write the DB's version (cairn vault export)
@@ -1180,7 +1325,9 @@ def sync_events_file(session: Session, project: Any) -> None:
             row = session.scalar(
                 select(Event).where(Event.project_id == project.id, Event.seq == last_seq)
             )
-            if row is None or row.hash != d.get("hash"):
+            # the same event (by id) is enough: after a rebuild the database may have made the
+            # hash chain again; the lines in the file are history and stay as they are
+            if row is None or row.id != d.get("id"):
                 _rewrite_events(session, project, path)
                 return
         except (ValueError, TypeError):
@@ -1205,39 +1352,63 @@ DROPPED_EVENTS_FILE = ".cairn/events-dropped.jsonl"
 
 
 def _rewrite_events(session: Session, project: Any, path: Path) -> None:
-    """Write the event log again from the database. Lines of the old file that the database
-    does not have (a rolled-back write, or events after a restored backup that could not be
-    read back) are kept in .cairn/events-dropped.jsonl, so no history is lost."""
+    """Repair the event log after its end no longer fits the database (a write that rolled
+    back). History is never written again (SPEC-V2 S.3): every line of an event the database
+    has stays exactly as it is (its actor and hashes too, also when a rebuild made the chain
+    again in the database). Lines of events the database does not have (a rolled-back write)
+    move to .cairn/events-dropped.jsonl, so nothing is lost. Then the events that are missing
+    in the file are appended."""
     from cairn.models import Event
 
+    ids = set(session.scalars(select(Event.id).where(Event.project_id == project.id)))
+    kept: list[str] = []
+    written: set[str] = set()
+    dropped: list[str] = []
     if path.exists():
-        have = {
-            (seq, h, i)
-            for seq, h, i in session.execute(
-                select(Event.seq, Event.hash, Event.id).where(Event.project_id == project.id)
-            )
-        }
-        ids = {i for _seq, _h, i in have}
-        dropped = []
         for line in path.read_text("utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
             try:
-                d = json.loads(line)
-                key = (int(d.get("seq") or 0), d.get("hash"), d.get("id"))
+                eid = json.loads(line).get("id")
             except (ValueError, TypeError, AttributeError):
-                key = None
-            # an event the database has (also with a new hash after a rebuild) is not dropped
-            if line.strip() and key not in have and (key is None or key[2] not in ids):
+                eid = None
+            if eid in ids and eid not in written:
+                kept.append(line + "\n")
+                written.add(eid)
+            else:
                 dropped.append(line)
         if dropped:
             extra = project_dir(project.slug) / DROPPED_EVENTS_FILE
+            extra.parent.mkdir(parents=True, exist_ok=True)
             with extra.open("a", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(dropped) + "\n")
+    lines = kept + [
+        _dump_line(event_line(ev))
+        for ev in session.scalars(
+            select(Event).where(Event.project_id == project.id).order_by(Event.seq)
+        )
+        if ev.id not in written
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(path, "".join(lines).encode("utf-8"))
+
+
+def replace_events_file(session: Session, project: Any) -> None:
+    """Write the whole event log from the database. Only for made-up history (the demo seed
+    spreads its events over two weeks); real history is never written again."""
+    from cairn.models import Event
+
+    pdir = project_dir(project.slug)
+    if not pdir.is_dir():
+        return
+    path = pdir / EVENTS_FILE
     lines = [
         _dump_line(event_line(ev))
         for ev in session.scalars(
             select(Event).where(Event.project_id == project.id).order_by(Event.seq)
         )
     ]
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, "".join(lines).encode("utf-8"))
 
 
@@ -1445,4 +1616,8 @@ async def lifespan(settings: Settings) -> AsyncIterator[None]:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+        try:
+            await run_in_threadpool(lambda: flush_deferred(force=True))
+        except Exception:  # noqa: BLE001
+            log.exception("vault: could not write the waiting files")
         await run_in_threadpool(gitops.flush, None)

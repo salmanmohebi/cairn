@@ -112,8 +112,8 @@ def init_database(settings: Settings) -> None:
         run_migrations(settings.database_url)
         create_all(engine)
     elif settings.db_init == "create_all":
-        if _is_v1_schema(engine):
-            run_migrations(settings.database_url)  # adds the v2 columns create_all cannot add
+        if _is_v1_schema(engine) or _lacks_late_columns(engine):
+            run_migrations(settings.database_url)  # adds the columns create_all cannot add
         create_all(engine)
 
 
@@ -125,6 +125,23 @@ def _is_v1_schema(engine: Any) -> bool:
     if "projects" not in insp.get_table_names():
         return False
     return "vault_remote" not in {c["name"] for c in insp.get_columns("projects")}
+
+
+# Columns added by migrations after 0009: (table, column, the last revision without it).
+LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (("notes", "node_id", "0009"),)
+
+
+def _lacks_late_columns(engine: Any) -> str | None:
+    """The revision to stamp for a database made by create_all before a late column was added
+    (else None)."""
+    from sqlalchemy import inspect
+
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+    for table, column, before in LATE_COLUMNS:
+        if table in tables and column not in {c["name"] for c in insp.get_columns(table)}:
+            return before
+    return None
 
 
 def run_migrations(database_url: str) -> None:
@@ -142,7 +159,10 @@ def run_migrations(database_url: str) -> None:
     tables = set(inspect(get_engine()).get_table_names())
     if "projects" in tables and "alembic_version" not in tables:
         # Made by create_all earlier. A v1 database must still get the v2 migrations.
-        command.stamp(cfg, "0001" if _is_v1_schema(get_engine()) else "head")
+        if _is_v1_schema(get_engine()):
+            command.stamp(cfg, "0001")
+        else:
+            command.stamp(cfg, _lacks_late_columns(get_engine()) or "head")
     command.upgrade(cfg, "head")
 
 

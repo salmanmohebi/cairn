@@ -30,16 +30,22 @@ literature/papers/  literature/suggestions/  literature/radar.yaml
 story/01-get-the-data-ready.md  story chapters (numbered)
 repos/<owner>__<name>.md         connected GitHub repos (the link only, never the GitHub cache)
 submissions/<slug>.md            paper submissions with their review points
-shares/<id>.md                   share link settings (never the link itself or its password)
 comments/<same path as the item>.md   all comments on one item
 attachments/<id>-<name>.png      figures
-.cairn/events.jsonl              the event log (hash chain; do not edit)
+.cairn/events.jsonl              the event log (hash chain; do not edit; Cairn only adds lines)
 .cairn/versions/<doc id>.jsonl   old versions of docs
 .cairn/links.yaml                links of things that have no file of their own (review points)
 ```
 
 You may add your own Markdown files anywhere else (for example `notes/field-trip.md`). They show
 in Files, can be commented on, and are found by search, but they are not items.
+
+Share links are not in the folder: they live only in the database, like invites. Older folders
+may have a `shares/` folder; Cairn ignores it (it never reads it, shows it or saves it), and you
+may delete it.
+
+Cairn skips files whose name starts with `.` or `~` or ends with `~`, `.swp` or `.tmp` (editor
+lock and backup files such as `.#0001-idea.md`).
 
 ## One item = one file
 
@@ -121,7 +127,21 @@ More layers, same data.
 ```
 
 Cairn makes it an idea with the next number and default values. It does not change your file
-while you write; the `id` is added the next time Cairn itself writes the file.
+while you write: Cairn waits until nobody saved the file for 30 seconds, then adds `id:` and
+`number:` (and anything the app changed in the meantime, for example a vote). If you save again
+during those 30 seconds, your change and the app's change are merged; neither is lost.
+
+- **Rename or move** a file freely. A file with `id:` stays the same item. A new file without
+  `id:` that has the same content as a file that just disappeared is the same item too. Its
+  comments file (`comments/<path>.md`) moves with it.
+- **Copies:** when two files have the same `id` or `number`, the older file keeps them (first
+  added in git, else the older modification time); the copy gets a new id and number, and Vault
+  health says so.
+- **Deleting files:** Cairn waits 2 seconds before it deletes the item of a removed file. When
+  many files go away in a short time (more than 20, or more than 10% of the folder), Cairn
+  deletes nothing and shows a problem on Vault health: put the files back, or use **Rebuild
+  index** if you really want to delete them. When a removed file comes back (undo, Obsidian's
+  `.trash`, `git checkout`), the links other items had to it come back too.
 
 ## Discussions, comments and boards
 
@@ -137,7 +157,12 @@ while you write; the `id` is added the next time Cairn itself writes the file.
   to the comment above.
 - A brainstorm board is `boards/<slug>.canvas` (open it in Obsidian Canvas: notes are text cards,
   clusters are groups; move a card into another group to change its cluster) plus
-  `boards/<slug>.md` for the question, status and dot votes.
+  `boards/<slug>.md` for the question, status and dot votes. A card you add in Obsidian keeps
+  its id, size, extra keys and edges; when its id is not Cairn's, `boards/<slug>.md` lists it
+  under that id with Cairn's id inside (`notes: {handnode01: {id: 01J...}}`).
+- A line in a comment or post that looks like the start of another entry (`**ana** · ...:` or
+  `### ana · ...`) is written with a `\` in front, so nobody can add an entry in someone
+  else's name by typing it into a comment.
 
 ## Story chapters, repos and submissions
 
@@ -243,13 +268,44 @@ Restore) and **Settings → Project folder** (git remote and Push now, Rebuild i
 ## What is not in the files
 
 Users, passwords and sessions, API tokens, agents (their names are copied into events),
-notifications, follows, the search index, encrypted secrets (GitHub and W&B tokens), share and
-invite secrets, share view counts, the GitHub cache and presence. Permissions never come from
-files: the members list in `project.md` is for reading. They live only in the database: back up
-the database too.
+notifications, follows, the search index, encrypted secrets (GitHub and W&B tokens), share
+links, invites, the GitHub cache and presence. They live only in the database: back up the
+database too.
 
-So the database can be built again from the folders (`cairn vault rebuild`), but people are not in
-the files. In a new, empty database the items come back without their authors, members,
-assignees, votes and reactions (the rebuild lists them as problems), and the hash chain of the
-events is made again in the database. To keep all of that, restore the `users` and `agents`
-tables from a backup first, then run the rebuild.
+**Permissions never come from files.** The `members` list and `visibility` in `project.md` are a
+copy for reading. When you change them in the file, nothing changes in the app (also not with
+**Rebuild index**), and Vault health says that the file and the app differ. Change members and
+visibility in Settings. Only when the project is not in the database at all (a lost database, or
+`cairn vault import` of a folder from another server) does Cairn take members and visibility from
+`project.md`, as a start.
+
+So the database can be built again from the folders (`cairn vault rebuild`). People are not in
+the files, so in a new, empty database Cairn makes a **placeholder account** for each person and
+agent that the folder names (members and the authors of events): same id and name, no password,
+email `<id>@restored.cairn.local`. Authors, members, assignees, votes and reactions stay, and
+the files do not change: `cairn vault export` after the rebuild writes nothing. A placeholder
+cannot log in. To give it back to the person, an admin sets a real email and a password:
+
+```bash
+python -m cairn.manage set-email <id>@restored.cairn.local lena@example.org
+python -m cairn.manage set-password lena@example.org
+```
+
+You can also restore the `users` and `agents` tables from a backup first, then run the rebuild.
+
+The event log `.cairn/events.jsonl` is history: Cairn only adds lines to it, and never writes old
+lines again. A line of a write that was rolled back moves to `.cairn/events-dropped.jsonl`.
+
+## How far the format follows SPEC-V2 S.5
+
+SPEC-V2 S.5 ("frozen file format decisions") describes a newer format. Cairn does not write it
+yet. Done: no `shares/` folder; permissions and members are never read from files (only in a
+restore); the 30-second wait; the mass-delete guard and the delete delay; the older file keeps a
+duplicated id or number; Cairn's own `.gitignore` is committed. Not yet: files still have
+`cairn_type:` and `id:` keys, `created_by:` (not `by:`/`via:`), `created:` with a UTC time,
+votes and reactions as maps (`votes: {lena: 1}`, `reactions: {like: [...]}`), one
+`.cairn/events.jsonl` with the hash chain (not `.cairn/events/YYYY-MM.jsonl`), step names with
+an id suffix, `literature/radar.yaml` and `literature/suggestions/`, attachments named
+`<id>-<name>`, `user_id` in the members of `project.md`, link notes inside the wikilink text,
+times in UTC (not the project time zone), and no `.gitattributes` or `.obsidian/` on init. This
+page describes the format Cairn writes today.

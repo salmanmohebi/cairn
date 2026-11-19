@@ -339,25 +339,60 @@ def install_request_context(app: Any) -> Any:
     return app
 
 
-# Routes ("/api/projects/{slug}/<segment>...") whose query parameters `type/id`,
-# `target_type/target_id` or `owner_type/owner_id` name the item the route reads. Only these may
-# use query refs to let a guest in; any other route ignores such parameters, so a ref in the query
-# would open a whole list ("/docs?type=doc&id=<shared doc>").
+# Routes ("/api/projects/{slug}/<segment>[/<sub>]") whose query parameters name the item the
+# route reads, and which parameters. Only these query refs may let a guest in; any other route
+# ignores them, so a ref in the query would open a whole list ("/pointers?type=dataset&id=<x>"
+# lists every pointer). Key: (segment, sub path or ""). Value: (type param, id param) pairs;
+# "target" is the presence form "type:key", and an id param "ids" is a comma-separated list.
+QUERY_TARGET_PARAMS: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
+    ("comments", ""): (("target_type", "target_id"),),
+    ("comments", "context"): (("target_type", "target_id"),),
+    ("comments", "counts"): (("target_type", "ids"),),
+    ("attachments", ""): (("target_type", "target_id"),),
+    ("reactions", ""): (("target_type", "target_id"),),
+    ("follows", ""): (("target_type", "target_id"),),
+    ("links", ""): (("type", "id"),),
+    ("presence", ""): (("target", "target"),),
+    ("presence", "beat"): (("target", "target"),),
+    ("annotations", ""): (("target_type", "target_id"),),
+    ("pointers", ""): (("owner_type", "owner_id"),),
+    ("github", "tracked"): (("type", "id"),),
+    ("github", "draft"): (("type", "id"),),
+    ("story", "item"): (("type", "id"),),
+}
+# (kept for callers that only need the segment names)
 QUERY_TARGET_SEGMENTS: frozenset[str] = frozenset(
-    {
-        "comments",
-        "attachments",
-        "reactions",
-        "follows",
-        "links",
-        "presence",
-        "annotations",
-        "pointers",
-        "files",
-        "github",
-        "story",
-    }
+    {seg for seg, _sub in QUERY_TARGET_PARAMS} | {"files"}
 )
+
+_ALL_QUERY_PAIRS = (("target_type", "target_id"), ("type", "id"), ("owner_type", "owner_id"))
+
+
+def _query_refs(query: dict[str, list[str]], pairs: tuple[tuple[str, str], ...]) -> list:
+    """Every ref the query names with these parameter pairs. A repeated parameter names one ref
+    per value AND the last values together (FastAPI hands the route the LAST value), so a check
+    that needs all of them visible cannot be fooled by `?id=<shared>&id=<secret>`."""
+    refs: list[tuple[str, str]] = []
+    for t_key, i_key in pairs:
+        if t_key == "target" and i_key == "target":
+            for v in query.get("target", []):
+                t, _sep, k = v.partition(":")
+                refs.append((t.strip(), k.strip()))
+            continue
+        types, ids = query.get(t_key, []), query.get(i_key, [])
+        if not types or not ids:
+            continue
+        if i_key == "ids":
+            for raw in ids:
+                for i in raw.split(","):
+                    if i.strip():
+                        for t in types:
+                            refs.append((t, i.strip()))
+            continue
+        for t in types:
+            for i in ids:
+                refs.append((t, i))
+    return refs
 
 
 def request_refs(slug: str, *, granting: bool = False) -> list[tuple[str, str]] | None:
@@ -365,25 +400,24 @@ def request_refs(slug: str, *, granting: bool = False) -> list[tuple[str, str]] 
     is not known (no RequestContextMiddleware, or not an HTTP request).
 
     `granting=True`: only refs that the route really reads (the path of the project's API, and
-    query refs only for QUERY_TARGET_SEGMENTS), because these refs may let a guest in."""
+    query refs only for the routes and parameters in QUERY_TARGET_PARAMS), because these refs
+    may let a guest in."""
     ctx = _request_ctx.get()
     if ctx is None:
         return None
     path, query = ctx
     prefix = f"/api/projects/{slug}/"
     refs: list[tuple[str, str]] = []
-    if granting:
-        if not path.startswith(prefix):
-            return refs
-        first = unquote(path[len(prefix) :].split("/", 1)[0])
-        if first not in QUERY_TARGET_SEGMENTS:
-            query = {}
+    if granting and not path.startswith(prefix):
+        return refs
+    segs = [unquote(s) for s in path[len(prefix) :].split("/") if s] if path.startswith(prefix) else []
     if path.startswith(prefix):
-        segs = [unquote(s) for s in path[len(prefix) :].split("/") if s]
         if len(segs) >= 2 and segs[0] in COLLECTION_TYPES:
             etype = COLLECTION_TYPES[segs[0]]
             key = f"{segs[1]}/{segs[2]}" if etype == "repo" and len(segs) >= 3 else segs[1]
             refs.append((etype, key))
+        if len(segs) >= 3 and segs[0] == "story" and segs[1] == "chapters":
+            refs.append(("chapter", segs[2]))
         # (entity lookups "/entities/<type>/<key>" answer "private item" themselves)
         if len(segs) >= 3 and segs[0] == "impact":
             refs.append((segs[1], "/".join(segs[2:])))
@@ -392,9 +426,12 @@ def request_refs(slug: str, *, granting: bool = False) -> list[tuple[str, str]] 
                 refs.append(("file", p))
             if len(segs) >= 2 and segs[1] not in ("raw", "tree", "history", "at", "diff"):
                 refs.append(("file", "/".join(segs[1:])))
-    for t_key, i_key in (("target_type", "target_id"), ("type", "id"), ("owner_type", "owner_id")):
-        for t, i in zip(query.get(t_key, []), query.get(i_key, []), strict=False):
-            refs.append((t, i))
+    if granting:
+        key = (segs[0], "/".join(segs[1:])) if segs else ("", "")
+        pairs = QUERY_TARGET_PARAMS.get(key, ())
+        refs.extend(_query_refs(query, pairs))
+    else:
+        refs.extend(_query_refs(query, _ALL_QUERY_PAIRS))
     return refs
 
 
@@ -445,16 +482,24 @@ def _check_section(
                 raise HTTPException(404, NOT_SHARED_MESSAGE)
         return
     if section is not None and named:
+        opens = False
         for t, key in named:
-            ref = _resolve_ref(db, project, t, key)
+            try:
+                ref = _resolve_ref(db, project, t, key)
+            except Exception:  # noqa: BLE001 - an unknown type names nothing
+                ref = None
             if ref is None:
                 continue
+            # EVERY named item must be visible (a route may read any of them, e.g. the last
+            # value of a repeated parameter)
+            if not vis.allows(*ref):
+                raise HTTPException(404, NOT_SHARED_MESSAGE)
             # a child row (comment, post, attachment, ...) counts only for the section of the
             # item it belongs to: a visible comment on a doc never opens the ideas list
-            if _top_section(vis, ref) != section:
-                continue
-            if vis.allows(*ref):
-                return
+            if _top_section(vis, ref) == section:
+                opens = True
+        if opens:
+            return
     raise HTTPException(404, NOT_SHARED_MESSAGE)
 
 
