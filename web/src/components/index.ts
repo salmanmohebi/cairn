@@ -29,6 +29,6 @@ export { Tabs, useTabParam, type TabItem } from "./Tabs";
 export { Textarea } from "./Textarea";
 export { TimeAgo, formatDate } from "./TimeAgo";
 export { Menu, type MenuItem } from "./Menu";
-export { FixedIssueBadge, FixedIssuesAlert, IssueBadge, IssuesAlert, uniqueIssues } from "./IssueWarning";
+export { FixedIssueBadge, FixedIssuesAlert, IssueBadge, IssuesAlert, uniqueIssues, WarningChip, warningList } from "./IssueWarning";
 export { FilterBar } from "./FilterBar";
 export { PropertiesPanel } from "./PropertiesPanel";

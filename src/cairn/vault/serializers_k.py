@@ -153,6 +153,11 @@ register_serializer(
     from_file=from_file,
     model=Repo,
     options={
+        # a file without these keys reads back the same (the engine does not add them to a
+        # hand-made file): branch main, and the url (it is not read from the file)
+        "implicit": lambda key, value, path: (
+            key == "url" or (key == "default_branch" and value == "main")
+        ),
         "keys": {
             "title",
             "default_branch",
@@ -161,6 +166,6 @@ register_serializer(
             "settings",
             "url",
             "id",
-        }
+        },
     },
 )

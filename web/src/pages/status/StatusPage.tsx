@@ -50,7 +50,7 @@ import {
   type StatusSection,
   type StatusSectionKey,
 } from "@/api/status";
-import { Badge, Button, Card, ErrorBox, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, StatusBadge, Textarea, formatDate, type MenuItem } from "@/components";
+import { Badge, Button, Card, ErrorBox, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, StatusBadge, Textarea, WarningChip, formatDate, type MenuItem } from "@/components";
 import { NewDeckModal } from "../presentations/PresentationsPage";
 
 type Ctx = { slug: string; st: ProjectStatus; canEdit: boolean };
@@ -447,19 +447,9 @@ const GOAL_LABEL: Record<Goal, string> = { min: "lower is better", max: "higher 
 const GOAL_ASK: Record<Goal, string> = { min: "Lower is better?", max: "Higher is better?", zero: "Closest to 0?" };
 
 /** Warnings of a Status item (`extra.warnings`): open issues in its lineage, made before a fix,
- * needs a new check, not checked by a teammate. Shown as one chip; the full list is the tooltip. */
+ * needs a new check, not checked by a teammate. One chip that wraps on narrow screens. */
 function Warnings({ it, className }: { it: StatusItem; className?: string }) {
-  const warns = ((it.extra as { warnings?: unknown }).warnings ?? []) as unknown[];
-  const list = Array.isArray(warns) ? warns.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
-  if (list.length === 0) return null;
-  const text = list.length === 1 ? list[0] : `${list[0]} (+${list.length - 1} more)`;
-  return (
-    <span className={clsx("inline-flex max-w-full items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-xs text-warn", className)} title={list.join("\n")}>
-      <AlertTriangle size={12} aria-hidden className="shrink-0" />
-      <span className="truncate">{text}</span>
-      <span className="sr-only">{list.length > 1 ? `Warnings: ${list.join(". ")}` : ""}</span>
-    </span>
-  );
+  return <WarningChip warnings={(it.extra as { warnings?: unknown }).warnings} className={className} />;
 }
 
 function Models({ ctx, failed, onFailed, metric, onMetric }: { ctx: Ctx; failed: boolean; onFailed: (v: boolean) => void; metric?: string; onMetric: (m?: string) => void }) {
@@ -581,7 +571,7 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
               <tr className="text-left text-xs text-muted">
                 <th className="py-1 pr-3 font-medium">Run</th>
                 <th className="py-1 pr-3 font-medium">Status</th>
-                <th className="py-1 pr-3 text-right font-medium text-fg">
+                <th className="py-1 pr-3 text-right font-medium whitespace-nowrap text-fg">
                   {metric} {arrow}
                 </th>
                 {others.map((x) => (
@@ -602,7 +592,7 @@ function GroupBlock({ ctx, g }: { ctx: Ctx; g: ModelGroup }) {
                     <Warnings it={it} className="mt-1 flex w-fit" />
                   </td>
                   <td className="py-1.5 pr-3">{it.status && <StatusBadge status={it.status} />}</td>
-                  <td className="py-1.5 pr-3 text-right font-medium text-fg tabular-nums">{fmt(val(kind))}</td>
+                  <td className="py-1.5 pr-3 text-right font-medium whitespace-nowrap text-fg tabular-nums">{fmt(val(kind))}</td>
                   {others.map((x) => (
                     <td key={x.name} className="hidden py-1.5 pr-3 text-right text-muted tabular-nums sm:table-cell">
                       {fmt(x[kind])}
@@ -672,7 +662,7 @@ function Results({ ctx, drafts, onDrafts, onFull }: { ctx: Ctx; drafts: boolean;
       {sec.items.length === 0 ? (
         <Empty>{drafts ? "No results yet." : "No checked results yet. Results with the status checked or published show here."}</Empty>
       ) : (
-        <ul className="grid gap-px bg-line sm:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-px bg-line sm:grid-cols-2">
           {sec.items.map((it, i) => (
             <ResultTile key={it.id} ctx={ctx} it={it} wide={i === sec.items.length - 1 && sec.items.length % 2 === 1} />
           ))}
@@ -696,7 +686,7 @@ function plainLine(s: string): string {
 function ResultTile({ ctx, it, wide }: { ctx: Ctx; it: StatusItem; wide?: boolean }) {
   const e = it.extra as { figure?: { url: string; caption: string }; evidence?: { type: string; id: string; title: string; url: string }[] };
   return (
-    <li className={clsx("flex gap-3 bg-surface p-4", it.pinned && "bg-accent-soft/20", wide && "sm:col-span-2")}>
+    <li className={clsx("flex min-w-0 gap-3 bg-surface p-4", it.pinned && "bg-accent-soft/20", wide && "sm:col-span-2")}>
       {e.figure && <img src={e.figure.url} alt={e.figure.caption || it.title} className="h-16 w-20 shrink-0 rounded border border-line object-cover" loading="lazy" />}
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-1">

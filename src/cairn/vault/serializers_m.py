@@ -175,6 +175,13 @@ register_serializer(
     options={
         "numbered": True,
         "body_field": "summary",
+        # a file without these keys reads back the same (the engine does not add them to a
+        # hand-made file): status planned, no stage or dates, and the position is kept
+        "implicit": lambda key, value, path: (
+            key == "position"
+            or (key == "status" and value == "planned")
+            or (key in ("stage", "start", "end") and value in (None, ""))
+        ),
         "keys": {
             "title",
             "status",

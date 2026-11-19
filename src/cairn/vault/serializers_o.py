@@ -423,6 +423,27 @@ def apply_points(db: Session, project: Any, sub: Submission, points: list[dict[s
             engine.note_child_social(db, project, "review_point", row.id, data["_links"], None)
 
 
+# key -> the value a submission file without that key reads as (from_file); the engine does not
+# add such a key to a hand-made file that does not have it (one changed field = one changed line)
+IMPLICIT = {
+    "status": "drafting",
+    "venue": "",
+    "track": "",
+    "deadline": None,
+    "decision_date": None,
+    "paper": None,
+    "arxiv_url": "",
+    "openreview_url": "",
+    "point_links": {},
+}
+
+
+def implicit(key: str, value: Any, path: str | None) -> bool:
+    if key == "slug":  # a file without `slug:` keeps the item's slug (the file name)
+        return bool(path) and value == path.rsplit("/", 1)[-1].removesuffix(".md")
+    return key in IMPLICIT and value == IMPLICIT[key]
+
+
 register_serializer(
     "submission",
     FOLDER,
@@ -434,6 +455,7 @@ register_serializer(
         "children": "points",
         "apply": apply_points,
         "keys": set(FM_KEYS) | {"point_links"},
+        "implicit": implicit,
         "child_refs": lambda db, row: [("review_point", p.id) for p in sorted_points(db, row)],
         "search": lambda row: (
             row.title,

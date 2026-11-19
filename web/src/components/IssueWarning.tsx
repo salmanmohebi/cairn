@@ -6,6 +6,7 @@
  * Also warnings for fixed issues (`fixed_issues: IssueHit[]`): the entity was made before the
  * issue was fixed, with the buggy data or code, so it may need a re-run.
  */
+import clsx from "clsx";
 import { AlertTriangle, History } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
@@ -87,6 +88,36 @@ export function IssuesAlert({ hits, noun, lead, className }: { hits: IssueHit[] 
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Keep only non-empty strings (the server sends `extra.warnings` as a list of short sentences). */
+export function warningList(warnings: unknown): string[] {
+  return Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+}
+
+/**
+ * One warning chip for a list of short warning sentences (Status items: open issues in the
+ * lineage, made before a fix, needs a new check, …). Shows the first one and "(+N more)"; the
+ * full list is the tooltip and is read by screen readers.
+ *
+ * The text WRAPS on narrow screens instead of keeping one long line: a no-wrap chip makes its
+ * card (a grid or table cell) at least as wide as the chip, and that made the page scroll sideways
+ * at 390 px. `min-w-0 max-w-full` lets it shrink inside flex rows. Renders nothing when empty.
+ */
+export function WarningChip({ warnings, className }: { warnings: unknown; className?: string }) {
+  const list = warningList(warnings);
+  if (list.length === 0) return null;
+  const text = list.length === 1 ? list[0] : `${list[0]} (+${list.length - 1} more)`;
+  return (
+    <span
+      className={clsx("inline-flex max-w-full min-w-0 items-start gap-1 rounded-control bg-warn-soft px-2 py-0.5 text-xs leading-snug text-warn", className)}
+      title={list.join("\n")}
+    >
+      <AlertTriangle size={12} aria-hidden className="mt-[0.15em] shrink-0" />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+      {list.length > 1 && <span className="sr-only">{`All warnings: ${list.join(". ")}`}</span>}
+    </span>
   );
 }
 

@@ -44,6 +44,9 @@ Options (all optional):
 - "child_refs": fn     (db, row) -> [(type, id)] of child things in the same file (their comments
                        and attachments live with this file).
 - "search": fn         row -> (title, body) for the search index after a rebuild.
+- "implicit": fn       (key, value, path) -> True when a file without `key` reads back to
+                       `value` (a default or empty value). The engine does not add such a key to
+                       a hand-made file that does not have it (one changed field = one line).
 
 Helpers for serializers (people by handle, wikilinks to other files): see
 cairn.vault.context (person, parse_person, ref_link, parse_ref) and cairn.vault.fmt

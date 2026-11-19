@@ -78,6 +78,10 @@ IGNORED_DIRS = {".obsidian", ".trash", ".git", ".cairn"}
 # writes the file again (`cairn vault migrate-format` does that for a whole folder).
 OLD_STANDARD_KEYS = {"created_by", "reactions", "cairn_type"}
 STANDARD_KEYS = {"created", "by", "via", "attachments", "id"} | OLD_STANDARD_KEYS
+# Standard keys that a hand-made file may leave out: the reader keeps the item's value when the
+# key is missing, so Cairn does not add them to a file that does not have them (S.0.5: one
+# changed field = one changed line).
+KEEP_IF_MISSING_KEYS = frozenset({"created", "by", "via"})
 
 
 def reaction_keys() -> set[str]:
@@ -1503,7 +1507,9 @@ def write_md(
                 fm = kept
                 data = render_file(fm, body).encode("utf-8")
         if old != data:
-            merged = _merge(old.decode("utf-8", errors="replace"), fm, body, managed)
+            merged = _merge(
+                old.decode("utf-8", errors="replace"), fm, body, managed, entity[0], path
+            )
             if merged is not None:
                 data = merged.encode("utf-8")
         data = restyle(data, style)
@@ -1735,7 +1741,7 @@ def _write_guarded(
         out_fm, out_body, took, conflicts = three_way(base, disk, (fm, body))
     else:  # no known base: keep Cairn's version, keep the person's version as a copy
         out_fm, out_body, took, conflicts = fm, body, [], ["(the whole file)"]
-    merged = _merge(old_text, out_fm, out_body, managed)
+    merged = _merge(old_text, out_fm, out_body, managed, entity[0], path)
     data = (merged if merged is not None else render_file(out_fm, out_body)).encode("utf-8")
     data = restyle(data, style)
     if conflicts:
@@ -1789,7 +1795,45 @@ def restyle(data: bytes, style: tuple[bool, bool]) -> bytes:
     return data
 
 
-def _merge(old_text: str, fm: dict[str, Any], body: str, managed: set[str]) -> str | None:
+def implicit_keys(
+    entity_type: str | None, path: str | None, old_fm: dict[Any, Any], fm: dict[str, Any]
+) -> set[str]:
+    """Keys of `fm` that the file on disk does not have and that Cairn need not add: a file
+    without them reads back to the same item (a default or empty value, `created`, `by`, the
+    board `position`). A person who wrote a 3-line file keeps a short file: an app change adds
+    or changes only the keys whose value changed (S.0.5, docs/VAULT.md)."""
+    if not entity_type:
+        return set()
+    ser = registry.get_serializer(entity_type)
+    if ser is None:
+        return set()
+    implicit = ser.options.get("implicit")
+    have = {str(k) for k in old_fm}
+    old_style = bool(have & OLD_STANDARD_KEYS)  # `created_by:` becomes `by:` (migrate-format)
+    out: set[str] = set()
+    for k, v in fm.items():
+        if k in have or k in ("id", "number", "title"):
+            continue
+        if k in KEEP_IF_MISSING_KEYS:
+            if not old_style:
+                out.add(k)
+        elif implicit is not None:
+            try:
+                if implicit(k, v, path):
+                    out.add(k)
+            except Exception:  # noqa: BLE001 - when in doubt, write the key
+                log.exception("vault: implicit check failed for %s", k)
+    return out
+
+
+def _merge(
+    old_text: str,
+    fm: dict[str, Any],
+    body: str,
+    managed: set[str],
+    entity_type: str | None = None,
+    path: str | None = None,
+) -> str | None:
     try:
         fm_text, old_body, _ = split_front_matter(old_text)
     except ValueError:
@@ -1802,8 +1846,11 @@ def _merge(old_text: str, fm: dict[str, Any], body: str, managed: set[str]) -> s
         return None
     if not isinstance(old_fm, dict):
         return None
+    omit = implicit_keys(entity_type, path, old_fm, fm)
+    if omit:
+        fm = {k: v for k, v in fm.items() if k not in omit}
     extra = [k for k in old_fm if str(k) not in managed]
-    if not extra and "#" not in fm_text:
+    if not extra and not omit and "#" not in fm_text and _is_canonical(fm_text, old_fm):
         return None  # nothing of the person's to keep: write the canonical text
     try:
         new_fm_text = merge_front_matter(fm_text, fm, managed)
@@ -1812,6 +1859,15 @@ def _merge(old_text: str, fm: dict[str, Any], body: str, managed: set[str]) -> s
         return None
     new_body = old_body if old_body.strip() == body.strip() else body
     return "---\n" + new_fm_text + "---\n" + ("\n" + new_body + "\n" if new_body else "")
+
+
+def _is_canonical(fm_text: str, old_fm: dict[Any, Any]) -> bool:
+    """The front matter on disk is what Cairn writes for these values (key order, quoting,
+    list style). Otherwise a person wrote it: Cairn changes only the changed keys."""
+    try:
+        return dump_yaml(old_fm) == fm_text
+    except Exception:  # noqa: BLE001 - a value Cairn does not write: keep the person's form
+        return False
 
 
 def write_raw(

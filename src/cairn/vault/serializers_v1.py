@@ -92,6 +92,9 @@ class F:
     agent_col: str | None = None  # actor: the agent column
     always: bool = False  # write even when the value is the default
     default: Any = MISSING
+    # a file without this key keeps the item's value (the board `position`): Cairn does not add
+    # the key to a hand-made file that does not have it
+    keep: bool = False
 
 
 def _col_default(model: Any, col: str) -> Any:
@@ -331,6 +334,8 @@ def _from_file(spec: Spec) -> Callable[[Session, Any, dict[str, Any], str], dict
                     v = missing_value(spec.model, f)
             elif f.kind == "dt" and _dynamic_default(spec.model, f.col):
                 continue  # no "now" from a missing key (a rebuild would set the rebuild time)
+            elif f.keep:
+                continue  # a hand-made file without the key keeps the item's value
             else:
                 v = missing_value(spec.model, f)
             if f.kind == "actor":
@@ -363,6 +368,27 @@ def _from_file(spec: Spec) -> Callable[[Session, Any, dict[str, Any], str], dict
         return values
 
     return from_file
+
+
+def _implicit(spec: Spec) -> Callable[[str, Any, str | None], bool]:
+    """(key, value, path) -> True when a file without `key` reads back to this value: the
+    engine then does not add the key to a hand-made file that does not have it."""
+    fields = {f.key: f for f in spec.fields}
+    sections = {col for _h, col in spec.sections}
+
+    def implicit(key: str, value: Any, path: str | None) -> bool:
+        f = fields.get(key)
+        if f is None:
+            # a "## Field" kept in front matter, or a child list (votes, pointers, posts):
+            # a missing key reads as empty
+            return key not in sections and value in (None, "", [], {})
+        if f.keep:
+            return True
+        if f.kind == "dt" and _dynamic_default(spec.model, f.col):
+            return value is None
+        return _is_empty_like(value, missing_value(spec.model, f))
+
+    return implicit
 
 
 def _apply(spec: Spec) -> Callable[[Session, Any, Any, Any], None]:
@@ -402,6 +428,7 @@ def register(spec: Spec) -> None:
             "child_refs": spec.child_refs,
             "search": _search(spec),
             "title_col": spec.title_col,
+            "implicit": _implicit(spec),
         },
     )
 
@@ -984,7 +1011,7 @@ register(
             F("due", "due_date", "date"),
             F("meeting", "source_meeting_id", "ref", to=("meeting",)),
             F("number", "number", "int", always=True),
-            F("position", "position", "float", always=True),
+            F("position", "position", "float", always=True, keep=True),
         ],
         body="body",
         numbered=True,

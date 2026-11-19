@@ -880,6 +880,11 @@ note** there makes a free Markdown file (for example `notes/field-trip.md`).
 **Cairn changes only what changed.** When Cairn writes a file that a person edited, it changes
 only the keys whose value changed (one changed field = one changed line). Your key order, YAML
 comments, quotes, list style (`- a` or `  - a`), your own keys and the links you typed stay.
+A short file stays short: when the app changes an item whose file you wrote by hand, Cairn adds
+or changes only the keys whose value changed. It does not add keys with a default or empty value
+(`priority: normal`, `track: ""`, `deadline: null`), and not `created:`, `by:` or a task's
+`position:` (the app keeps the board order). Changing `timezone:` in `project.md` or an export
+does not touch such a file either.
 
 **New items by hand.** Create `ideas/my-idea.md` with only a title (or only a `# Heading`).
 Cairn makes it an idea with the next number and default values. It does not change your file
