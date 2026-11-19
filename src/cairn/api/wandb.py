@@ -170,7 +170,8 @@ def _check_key(db: Session, api_key: str) -> dict[str, str]:
             with WandbClient(api_key) as client:
                 return client.viewer()
         except WandbError as e:
-            raise HTTPException(422, e.message) from None
+            # 422: W&B said the key is wrong; 502: W&B cannot be reached (not the user's fault)
+            raise HTTPException(_error_status(e), e.message) from None
 
 
 @router.put("/me/wandb", response_model=KeyOut)

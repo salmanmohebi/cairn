@@ -1,10 +1,10 @@
 import clsx from "clsx";
-import { ArrowLeft, Check, Copy, Download, FileText, FolderTree } from "lucide-react";
-import { useState } from "react";
-import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
-import { useProjectSlug } from "@/api/core";
-import { exportZipUrl, fileUrl, useFileTree } from "@/api/files";
-import { buttonClass, EmptyState, ErrorBox, PageHeader, PageSpinner } from "@/components";
+import { ArrowLeft, Check, Copy, Download, FilePlus, FileText, FolderTree } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { useCanWrite, useProjectSlug } from "@/api/core";
+import { exportZipUrl, fileUrl, useFileTree, useSaveFile } from "@/api/files";
+import { Button, buttonClass, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner } from "@/components";
 import { FileTree } from "./FileTree";
 import { FileView } from "./FileView";
 
@@ -17,6 +17,8 @@ export default function FilesPage() {
   const tree = useFileTree(slug);
   const [search] = useSearchParams();
   const location = useLocation();
+  const canWrite = useCanWrite(slug);
+  const [creating, setCreating] = useState(false);
   // old form /files?path=<path>&tab=history (links from the document view): go to /files/<path>
   const queryPath = search.get("path");
   if (!path && queryPath) {
@@ -30,12 +32,20 @@ export default function FilesPage() {
         title="All files"
         description="Every item of this project is a plain Markdown file. You can also open the folder in Obsidian or any editor."
         actions={
-          <a href={exportZipUrl(slug)} className={buttonClass("secondary", "md")} download>
-            <Download size={16} aria-hidden />
-            Download .zip
-          </a>
+          <>
+            {canWrite && (
+              <Button icon={<FilePlus size={16} />} onClick={() => setCreating(true)}>
+                New note
+              </Button>
+            )}
+            <a href={exportZipUrl(slug)} className={buttonClass("secondary", "md")} download>
+              <Download size={16} aria-hidden />
+              Download .zip
+            </a>
+          </>
         }
       />
+      {creating && <NewNoteModal slug={slug} onClose={() => setCreating(false)} />}
       {tree.isLoading ? (
         <PageSpinner />
       ) : tree.error ? (
@@ -70,6 +80,55 @@ export default function FilesPage() {
         </div>
       )}
     </div>
+  );
+}
+
+/** "Field trip, 12 May" -> "field-trip-12-may" */
+function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "note"
+  );
+}
+
+/** A free Markdown note (not an item): notes/<name>.md, with the title as its first heading. */
+function NewNoteModal({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const save = useSaveFile(slug);
+  const navigate = useNavigate();
+  const [title, setTitle] = useState("");
+  const [path, setPath] = useState("");
+  const auto = `notes/${slugify(title)}.md`;
+  const target = (path.trim() || auto).replace(/^\/+/, "");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const file = target.endsWith(".md") ? target : `${target}.md`;
+    save.mutate({ path: file, content: `# ${title.trim() || "New note"}\n\n`, base_sha: null }, { onSuccess: () => navigate(fileUrl(slug, file)) });
+  };
+  return (
+    <Modal open onClose={onClose} title="New note" size="md">
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm text-muted">
+          A free Markdown file in the project folder, for notes that are not an idea, task or doc. It shows here, people can comment on it, and
+          search finds it.
+        </p>
+        <Input label="Title" required autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Field trip notes" />
+        <Input label="File" value={path} onChange={(e) => setPath(e.target.value)} placeholder={auto} hint="Path inside the project folder. Leave empty to use the one shown." />
+        <ErrorBox error={save.error} />
+        <div className="flex justify-end gap-2">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={save.isPending}>
+            Create
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

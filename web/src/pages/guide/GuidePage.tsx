@@ -106,6 +106,7 @@ const WORDS: [string, string][] = [
   ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). The folder is the truth; Cairn reads and writes it."],
   ["Share link", "A link that people without an account can open. It shows only what you chose: one item, one part, or items you picked."],
   ["Guest", "A member who sees only some parts or items of a project."],
+  ["Handle", "A short name for a person in the project files, for example lena. Use it in files and in meeting notes (“lena: rerun eval”)."],
   ["Submission", "A paper sent to a venue, with its deadline, status, review points and your answers."],
 ];
 
@@ -118,8 +119,8 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     text: (
       <>
         The stages from data to release on one path, with “you are here”. Click a stage to see its chapters, and a chapter to
-        see every step. It works without any setup; you can group items into chapters later. <b>Map</b> shows how things are
-        linked, <b>Numbers</b> shows progress by stage.
+        see every step. It works without any setup; later you can group items into chapters with a short summary (or ask your
+        agent to write it). <b>Map</b> shows how things are linked, <b>Numbers</b> shows progress by stage.
       </>
     ),
   },
@@ -153,8 +154,9 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     text: (
       <>
         Every idea, task, result and doc is a plain Markdown file in the project folder. Open the folder in <b>Obsidian</b> or
-        VS Code and edit it: Cairn picks the change up. Each file has a <b>History</b> with a side-by-side diff and{" "}
-        <b>Restore</b>. <b>Download .zip</b> gives you the whole folder.
+        VS Code and edit it: Cairn picks the change up in a few seconds. Every change is saved in git with who made it, so each
+        file has a <b>History</b> with a side-by-side diff and <b>Restore</b>. <b>New note</b> adds a free page; <b>Download .zip</b>{" "}
+        gives you the whole folder.
       </>
     ),
   },
@@ -187,8 +189,9 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     where: "Settings → Members and sharing",
     text: (
       <>
-        Send an invite link. Roles: <b>owner</b>, <b>editor</b>, <b>commenter</b> (can comment and vote, not edit),{" "}
-        <b>viewer</b>, and <b>guest</b> (sees only the parts or single items you choose).
+        Send an invite link to people who should join the project; it works even when sign-up is closed. Roles: <b>owner</b>,{" "}
+        <b>editor</b>, <b>commenter</b> (can comment and vote, not edit), <b>viewer</b>, and <b>guest</b> (sees only the parts or
+        single items you choose, in a private project).
       </>
     ),
   },
@@ -198,9 +201,9 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
     where: "Share button, or Settings → Members and sharing",
     text: (
       <>
-        Share one item, one part of the project (for example Results or Story), or items you pick by hand, with people who have
-        no account. You can allow comments, set an end date and a password. Links to things you did not share show as
-        “private item”.
+        For people outside the team, with no account: share one item, one part of the project (for example Results or Story), or
+        items you pick by hand. You can allow comments, set an end date and a password, and see how often it was opened. Links
+        to things you did not share show as “private item”.
       </>
     ),
   },

@@ -24,15 +24,26 @@ Edit `.env`. The important settings:
 | Variable | Set it to | Why |
 |---|---|---|
 | `CAIRN_BASE_URL` | `https://cairn.example.org` | Public URL. Used for links in agent (MCP) results and the Connect page. With `https://`, login cookies are marked Secure. |
-| `CAIRN_SECRET_KEY` | a long random string (`openssl rand -hex 32`) | Reserved for signing; set it now so you do not have to later. |
+| `CAIRN_SECRET_KEY` | a long random string (`openssl rand -hex 32`) | Encrypts the GitHub and W&B tokens that people save. **Keep it and back it up**: with a new key, saved tokens cannot be read and people must paste them again. |
 | `CAIRN_ALLOW_SIGNUP` | `true` at first, then `false` | See "First admin" and "Close sign-up" below. |
 | `CAIRN_RADAR_ENABLED` | `true` or `false` | Literature radar on a schedule (see below). |
 | `CAIRN_MAX_ATTACHMENT_MB` | `10` (default) | Largest figure or PDF people can attach. |
 | `CAIRN_ATTACHMENTS_ENABLED` | `true` (default) | `false` turns off figure uploads. |
 | `CAIRN_CORS` | empty | Only needed if another web site must call the API from a browser. |
 
-Do not change `CAIRN_DATABASE_URL` and `CAIRN_ATTACHMENTS_DIR` in `.env` for Docker:
-`docker-compose.yml` sets them to the `/data` volume. For Postgres instead of SQLite, set
+Settings for v2 features (all optional):
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CAIRN_VAULT_GIT` | `true` | Keep each project folder in git (History, Restore, Push now). The image has git. |
+| `CAIRN_VAULT_GIT_COMMIT_SECONDS` | `3` | Cairn waits this long after a change and makes one commit for a burst of changes (at most 60 s). |
+| `CAIRN_VAULT_WATCH` | `true` | Read edits that people make in the folder outside Cairn (useful when the folder is shared, for example over a git remote or a mounted disk). |
+| `CAIRN_GITHUB_SYNC_MINUTES` | `10` | How often connected GitHub repos are synced in the background (`0` = only "Sync now"). Needs `CAIRN_BACKGROUND_JOBS=true` and outgoing access to `api.github.com`. |
+| `CAIRN_GITHUB_API_URL` | `https://api.github.com` | Change only for GitHub Enterprise. |
+| `CAIRN_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM`, `_TLS` | empty | E-mail for invites and the weekly digest. With an empty host Cairn sends no e-mail: people copy invite links by hand, and the digest is only in the app. |
+
+Do not change `CAIRN_DATABASE_URL`, `CAIRN_ATTACHMENTS_DIR` and `CAIRN_VAULT_DIR` in `.env` for
+Docker: `docker-compose.yml` sets them to the `/data` volume. For Postgres instead of SQLite, set
 `CAIRN_DATABASE_URL=postgresql+psycopg://user:password@host/cairn` in the `environment:` section
 of `docker-compose.yml` (the image does not include a Postgres driver yet; see the roadmap).
 
@@ -149,7 +160,19 @@ Then `docker compose up -d`. Each radar query has its own interval in days (set 
 Radar page under Literature). The server needs outgoing internet access to `export.arxiv.org`
 and `api.openalex.org`. **Run now** on the Radar page works even when the schedule is off.
 
-## 6. Backups
+## 6. Project folders, git and backups
+
+Each project is a folder of Markdown files in `/data/vault/<project-slug>/`, and each folder is a
+git repository. Cairn commits every change with the person (or agent) as the author. People can
+read the history in the app (**History** on any file). An owner can also add a **git remote**
+(for example a private GitHub repo) in **Settings → Project folder** and press **Push now**;
+pushes use the owner's GitHub token. Auto-push is off.
+
+To read or edit the files of a server by hand, use a remote: clone it on your laptop, edit,
+push, and on the server pull into the folder (Cairn reads the change). Do not put
+`/data/vault` in a sync tool (Dropbox, iCloud, OneDrive): Cairn refuses to start there.
+
+### Backups
 
 Everything is in the `cairn-data` volume:
 
@@ -159,8 +182,14 @@ Everything is in the `cairn-data` volume:
   index of the folders),
 - the figures in `/data/attachments`.
 
-Back up all three. The database runs in WAL mode, so **do not just copy the file** while Cairn
-runs. Use SQLite's online backup instead:
+Back up **all three**, and keep your `.env` (with `CAIRN_SECRET_KEY`) in a safe place too. The
+folders hold the project content; the database holds what is not in the folders: accounts and
+passwords, API tokens of agents, invites and share links, notifications, and the encrypted
+GitHub and W&B tokens. With only the folders you can rebuild the content, but people need new
+accounts (see "Restore from the folders only" below).
+
+The database runs in WAL mode, so **do not just copy the file** while Cairn runs. Use SQLite's
+online backup instead:
 
 ```sh
 mkdir -p backups
@@ -198,6 +227,18 @@ added back to the database. If many files are missing at once, Cairn does not de
 Settings → Vault shows a problem instead. To make the database match a folder completely, run
 `cairn vault rebuild --project <slug>` (with the server stopped).
 
+**Restore from the folders only** (the database is lost): start Cairn with an empty database
+and the folders in `/data/vault`, then run, with the server stopped:
+
+```sh
+docker compose run --rm cairn cairn vault rebuild
+```
+
+It reads every folder, also the ones whose project is not in the database. People are not in the
+files, so Cairn makes a placeholder account for each person the folders name. An admin gives each
+one back to its person with `python -m cairn.manage set-email` and `set-password` (see
+docs/VAULT.md). Share links, invites and agent tokens must be made again.
+
 The event log is hash-chained. To check a restored project, open
 `https://cairn.example.org/api/projects/<slug>/events/verify` while logged in: it checks the
 whole chain of that project.
@@ -227,5 +268,8 @@ The project folders are on the `/data` volume (`CAIRN_VAULT_DIR=/data/vault` in 
 - [ ] `CAIRN_ALLOW_SIGNUP=false` (unless you want open sign-up)
 - [ ] nightly backup of the database, the attachments and the project folders (`/data/vault`),
       copied off the server
+- [ ] `CAIRN_SECRET_KEY` is set to a random value and saved outside the server
 - [ ] the radar is on or off on purpose
+- [ ] e-mail (`CAIRN_SMTP_*`) is set, or you know that invite links are copied by hand
+- [ ] optional: a private git remote per project folder, pushed with **Push now**
 - [ ] agents connect with `https://cairn.example.org/mcp` (see the Connect page)

@@ -6,8 +6,35 @@ works together.
 with figures and linked runs. **Work**: tasks, meetings, decisions, docs.
 **Trace**: underneath it all, a clear trail of what was done, why and how, from the first data
 download to the paper rebuttal. Cairn stores metadata and pointers only. Your data stays where it is.
+The content of each project is a folder of plain Markdown files that you can read and edit with
+any editor.
 
 A cairn is a pile of stones that hikers leave to mark the trail for the next people.
+
+## What is new in v2
+
+- **Plain Markdown files.** Every project is a folder of `.md` files in a git repository. The
+  files are the truth; the database is an index that Cairn can build again from them. Open the
+  folder in Obsidian or VS Code, edit a file, and Cairn picks up the change. Every change is a git
+  commit, with a side-by-side diff and Restore in **History**. See [docs/VAULT.md](docs/VAULT.md).
+- **Story.** The path from data to release (data, design, code, train, eval, write, submit,
+  review, release) with "you are here". Zoom in from a stage to its chapters, and from a chapter
+  to every step. It works with no setup; you can name chapters later.
+- **Document view.** Docs, meeting notes and files read like a page, with comments in the right
+  margin. Select text to comment, suggest an edit (accept or reject it), or copy a link to it.
+  Edit in place with a live-preview editor.
+- **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a
+  guest sees only the parts or items you choose). **Share links** show one item, one part or a
+  hand-picked set to people with no account, with optional comments, password and end date.
+- **GitHub.** Connect several repos per project: issues, pull requests, commits and README in
+  Cairn. Create a GitHub issue from a Cairn item, or import a GitHub issue.
+- **Submissions.** Track papers: venue, deadline, status, review points per reviewer, your
+  answers, and "Export rebuttal as Markdown".
+- **This week.** A digest of any period: results, decisions, issues, ideas, steps and who did
+  what. Optional weekly e-mail.
+- **Status and presentations.** One page with the current situation (data in use, best runs,
+  checked results, open questions), and slide decks as Markdown (Marp) files.
+- Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
 
 ## Quick start (local)
 
@@ -30,7 +57,8 @@ cp .env.example .env    # then edit it (see docs/DEPLOY.md)
 docker compose up -d --build
 ```
 
-Cairn runs on http://localhost:8000. The database and figures are in the `cairn-data` volume.
+Cairn runs on http://localhost:8000. The project folders, the database and the figures are in
+the `cairn-data` volume.
 Demo data: `docker compose exec cairn python -m cairn.demo`.
 
 For a real server with a domain, HTTPS, backups and closed sign-up, read
@@ -76,12 +104,16 @@ All commands: [docs/cli.md](docs/cli.md).
 
 ## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md): what Cairn is and does (the contract)
+- [docs/SPEC.md](docs/SPEC.md) and [docs/SPEC-V2.md](docs/SPEC-V2.md): what Cairn is and does
+  (the contract; v2 wins where they differ)
+- [docs/VAULT.md](docs/VAULT.md): the project folders: file format, safe hand edits, rebuild
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organized
-- [docs/DEPLOY.md](docs/DEPLOY.md): run Cairn on a server with a domain
-- [docs/AGENTS.md](docs/AGENTS.md): how agents should log their work
+- [docs/DEPLOY.md](docs/DEPLOY.md): run Cairn on a server with a domain, backups
+- [docs/AGENTS.md](docs/AGENTS.md): how agents should log their work, and the MCP tools
 - [docs/cli.md](docs/cli.md): the `cairn` CLI, importers and the data checker
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
-- [docs/ROADMAP.md](docs/ROADMAP.md): what is not in v1 yet
+- [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
+
+The in-app guide (**How Cairn works**, at `/guide`) explains the features for new team members.
 
 Settings are environment variables with the `CAIRN_` prefix; see [.env.example](.env.example).

@@ -102,8 +102,23 @@ _MD_NOISE = re.compile(
 )
 
 
+_WIKILINK = re.compile(r"\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
+_NUMBERED_REF = re.compile(r"^(issue|task|idea|thread|decision|chapter):(\d+)$")
+
+
+def _wikilink_label(m: re.Match[str]) -> str:
+    """[[run:x|baseline]] -> "baseline", [[issue:3]] -> "#3", [[run:x]] -> "x"."""
+    target, label = m.group(1).strip(), m.group(2)
+    if label:
+        return label.strip()
+    num = _NUMBERED_REF.match(target)
+    if num:
+        return f"#{num.group(2)}"
+    return target.split(":", 1)[1] if ":" in target else target.rsplit("/", 1)[-1]
+
+
 def excerpt(text: str | None, n: int = 220) -> str:
-    plain = " ".join(_MD_NOISE.sub(" ", text or "").split())
+    plain = " ".join(_MD_NOISE.sub(" ", _WIKILINK.sub(_wikilink_label, text or "")).split())
     return plain if len(plain) <= n else plain[: n - 1].rstrip() + "…"
 
 

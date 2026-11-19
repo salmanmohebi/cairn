@@ -201,6 +201,18 @@ export function visibleNav(project: ProjectLike): NavGroup[] {
   })).filter((g) => g.items.length > 0);
 }
 
+/** For a limited guest: is this page (relative path, e.g. "status" or "ideas") a list page of a
+ * part that is not shared with them? Single item pages ("ideas/3") are not checked here: an item
+ * can be shared alone. */
+export function guestBlocked(project: ProjectLike, rel: string): boolean {
+  if (!isLimitedGuest(project)) return false;
+  const sections = scopeSections(project.my_scopes);
+  const pages = [...PROJECT_NAV.flatMap((g) => g.items.flatMap((it) => [it, ...(it.tabs ?? [])])), ...FOOTER_NAV];
+  const hits = pages.filter((p) => p.path === rel);
+  if (hits.length === 0) return false;
+  return !hits.some((p) => (p.section ? sections.has(p.section) : !p.members));
+}
+
 export function visibleFooter(project: ProjectLike): NavItem[] {
   return isLimitedGuest(project) ? [] : FOOTER_NAV;
 }

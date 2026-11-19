@@ -6,7 +6,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCanContribute, useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import { IDEA_STATUSES, IDEA_STATUS_LABELS, useIdeaStats, useIdeas, type Idea, type IdeaSort } from "@/api/ideas";
 import { ActorBadge, Button, EmptyState, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
-import { EffortBadge, NewIdeaModal, RiskBadge, TagChips, ThinkTabs, useOwnerOptions, VoteControl } from "./shared";
+import { EffortBadge, NewIdeaModal, RiskBadge, TagChips, useOwnerOptions, VoteControl } from "./shared";
 
 const SORTS: { value: IdeaSort; label: string }[] = [
   { value: "score", label: "Top voted" },
@@ -79,7 +79,6 @@ export default function IdeasPage() {
 
   return (
     <div>
-      <ThinkTabs slug={slug} active="ideas" />
       <PageHeader
         title="Ideas"
         description="Write ideas down early. Vote, discuss, then test the best ones with a task or a run."

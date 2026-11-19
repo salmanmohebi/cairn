@@ -30,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import {
   STAGE_STATUS_LABEL,
@@ -291,9 +291,20 @@ function AllChapters({
   );
 }
 
+/** "[[run:x|baseline]]" -> "baseline", "[[issue:3]]" -> "#3", "[[run:x]]" -> "x". */
+function wikilinkLabel(_m: string, target: string, label?: string): string {
+  if (label) return label.trim();
+  const num = /^(issue|task|idea|thread|decision|chapter):(\d+)$/.exec(target.trim());
+  if (num) return `#${num[2]}`;
+  return target.includes(":") ? target.slice(target.indexOf(":") + 1) : target.split("/").pop() ?? target;
+}
+
 function firstLine(md: string): string {
   const line = md.split("\n").find((l) => l.trim()) ?? "";
-  return line.replace(/[#*_`>[\]]/g, "").trim();
+  return line
+    .replace(/\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g, wikilinkLabel)
+    .replace(/[#*_`>[\]]/g, "")
+    .trim();
 }
 
 // ---------------------------------------------------------------- level 2: a stage
@@ -566,7 +577,7 @@ function GroupCard({
               <Markdown projectSlug={projectSlug}>{g.summary}</Markdown>
             </div>
           )}
-          <GroupItems projectSlug={projectSlug} groupKey={g.key} canWrite={canWrite} inChapter={isChapter ? g.number : null} stage={g.stage} />
+          <GroupItems projectSlug={projectSlug} groupKey={g.key} groupTitle={g.title} canWrite={canWrite} inChapter={isChapter ? g.number : null} stage={g.stage} />
         </div>
       )}
     </div>
@@ -603,8 +614,33 @@ function KeyChip({ item }: { item: StoryItem }) {
 
 // ---------------------------------------------------------------- level 3: the items
 
-function GroupItems({ projectSlug, groupKey, canWrite, inChapter, stage }: { projectSlug: string; groupKey: string; canWrite: boolean; inChapter: number | null; stage: string }) {
+/** The zoom path of the story (Story › stage › chapter), given to the entity page through the
+ * link state, so its breadcrumb keeps the story context (SPEC-V2 M, level 4). */
+export type StoryTrail = { label: string; to: string }[];
+
+function GroupItems({
+  projectSlug,
+  groupKey,
+  groupTitle,
+  canWrite,
+  inChapter,
+  stage,
+}: {
+  projectSlug: string;
+  groupKey: string;
+  groupTitle: string;
+  canWrite: boolean;
+  inChapter: number | null;
+  stage: string;
+}) {
   const q = useStoryGroup(projectSlug, groupKey);
+  const location = useLocation();
+  const base = `/p/${projectSlug}`;
+  const trail: StoryTrail = [
+    { label: "Story", to: `${base}/story` },
+    { label: stageLabel(stage), to: `${base}/story?stage=${encodeURIComponent(stage)}` },
+    { label: groupTitle, to: `${location.pathname}${location.search}` },
+  ];
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [picking, setPicking] = useState(false);
   const items = q.data?.items ?? [];
@@ -663,6 +699,7 @@ function GroupItems({ projectSlug, groupKey, canWrite, inChapter, stage }: { pro
                 <ItemRow
                   key={it.ref}
                   item={it}
+                  trail={trail}
                   canWrite={canWrite}
                   checked={selected.has(it.ref)}
                   onCheck={() => toggle(it.ref)}
@@ -687,7 +724,7 @@ function GroupItems({ projectSlug, groupKey, canWrite, inChapter, stage }: { pro
   );
 }
 
-function ItemRow({ item, canWrite, checked, onCheck, dragRefs }: { item: StoryItem; canWrite: boolean; checked: boolean; onCheck: () => void; dragRefs: () => string[] }) {
+function ItemRow({ item, trail, canWrite, checked, onCheck, dragRefs }: { item: StoryItem; trail: StoryTrail; canWrite: boolean; checked: boolean; onCheck: () => void; dragRefs: () => string[] }) {
   const style = item.key ? KEY_STYLE[item.type] : undefined;
   const time = item.type === "step" || item.type === "run" ? format(new Date(item.when), "HH:mm") : null;
   return (
@@ -718,7 +755,7 @@ function ItemRow({ item, canWrite, checked, onCheck, dragRefs }: { item: StoryIt
       ) : (
         <StepDot status={item.status} type={item.type} />
       )}
-      <Link to={item.url} className={clsx("min-w-0 flex-1 truncate text-sm hover:text-accent", style ? "font-medium text-fg" : "text-fg")} title={item.title}>
+      <Link to={item.url} state={{ storyTrail: trail }} className={clsx("min-w-0 flex-1 truncate text-sm hover:text-accent", style ? "font-medium text-fg" : "text-fg")} title={item.title}>
         {!style && item.type !== "step" && <span className="mr-1 text-xs text-muted">{typeLabel(item.type)}:</span>}
         {item.title}
       </Link>

@@ -17,6 +17,7 @@ import {
   type ShareView,
 } from "@/api/sharing";
 import { Badge, Button, DocumentView, EmptyState, ErrorBox, Input, PageSpinner, Textarea, TimeAgo } from "@/components";
+import { formatDate } from "@/components/TimeAgo";
 import { CairnMark } from "@/layout/Logo";
 import { DECK_CSS, PresentMode, SlideFrame, deckSlides } from "../status/deck";
 import { SharedStory } from "./SharedStory";
@@ -94,7 +95,7 @@ export default function SharedViewPage() {
         {view.expires_at && (
           <>
             {" "}
-            This link works until <TimeAgo date={view.expires_at} />.
+            This link works until {formatDate(view.expires_at)} (<TimeAgo date={view.expires_at} />).
           </>
         )}
       </footer>
@@ -111,12 +112,13 @@ function Header({ view }: { view: ShareView }) {
         <h1 className="text-xl font-semibold text-fg sm:text-2xl">{view.title}</h1>
         <div className="mt-1 flex flex-wrap gap-1.5">
           {view.kind === "section" && view.section && <Badge>{SECTION_LABELS[view.section] ?? view.section}</Badge>}
-          {view.allow_comments && (
+          {view.allow_comments ? (
             <Badge tone="info" icon={<MessageSquare size={11} />}>
-              you can comment
+              you can read and comment
             </Badge>
+          ) : (
+            <Badge>read only</Badge>
           )}
-          <Badge>read only</Badge>
         </div>
       </div>
     </header>

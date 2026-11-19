@@ -14,7 +14,7 @@ import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
 import { LogStepHost } from "./LogStepHost";
 import { ReportIssueHost } from "./ReportIssueHost";
-import { currentTabs, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
+import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -150,6 +150,14 @@ function SectionTabs({ project, pathname }: { project: ProjectV2; pathname: stri
 function GuestGate({ project, pathname, children }: { project: ProjectV2; pathname: string; children: React.ReactNode }) {
   const base = `/p/${project.slug}`;
   const atHome = pathname === base || pathname === `${base}/`;
+  if (!atHome && guestBlocked(project, relPath(pathname, base))) {
+    // one clear state instead of empty cards and failing requests (an empty card would look like "nothing here")
+    return (
+      <EmptyState title="This part is not shared with you">
+        Use the sidebar to open the parts that are shared with you. Ask an owner if you need more.
+      </EmptyState>
+    );
+  }
   if (!atHome || !isLimitedGuest(project) || scopeSections(project.my_scopes).has("home")) return <>{children}</>;
   const first = visibleNav(project)
     .flatMap((g) => g.items)

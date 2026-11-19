@@ -63,7 +63,9 @@ def safe_path(project: Any, raw: str | None, *, for_write: bool = False) -> tupl
         raise HTTPException(400, "Give a file path.")
     if any(x == ".." for x in parts):
         raise HTTPException(400, "Paths with '..' are not allowed.")
-    if any(x == ".git" for x in parts):
+    # case-insensitive: on macOS (APFS) and Windows (NTFS) ".GIT/config" opens the real .git folder;
+    # Windows also drops trailing dots and spaces (".git." is ".git")
+    if any(x.rstrip(". ").lower() == ".git" for x in parts):
         raise HTTPException(400, "The .git folder is not available here.")
     if len(parts) > 1 and parts[0] in reader.RESERVED_DIRS:
         # an old shares/ folder (share links are not in files any more, SPEC-V2 S.5.10)
@@ -79,6 +81,8 @@ def safe_path(project: Any, raw: str | None, *, for_write: bool = False) -> tupl
         raise HTTPException(400, "This path is not allowed.") from exc
     if resolved != pdir and pdir not in resolved.parents:
         raise HTTPException(400, "This path leads out of the project folder.")
+    if any(x.lower() == ".git" for x in resolved.relative_to(pdir).parts):
+        raise HTTPException(400, "The .git folder is not available here.")
     return rel, full
 
 

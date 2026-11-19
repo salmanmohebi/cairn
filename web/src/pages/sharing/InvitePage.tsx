@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import { useMe } from "@/api/core";
 import { ROLE_INFO, useAcceptInvite, useInviteInfo, useRegisterWithInvite } from "@/api/sharing";
 import { Badge, Button, ButtonLink, ErrorBox, Input, PageSpinner, TimeAgo } from "@/components";
+import { formatDate } from "@/components/TimeAgo";
 import { CairnMark } from "@/layout/Logo";
 
 /** /invite/:token: see what the invite is for, log in or make an account, then join. */
@@ -41,7 +42,7 @@ export default function InvitePage() {
         {info.project_description && <p className="mt-2 line-clamp-3 text-xs text-muted">{info.project_description}</p>}
         {info.expires_at && info.valid && (
           <p className="mt-2 text-xs text-muted">
-            The link works until <TimeAgo date={info.expires_at} />.
+            The link works until {formatDate(info.expires_at)} (<TimeAgo date={info.expires_at} />).
           </p>
         )}
       </div>

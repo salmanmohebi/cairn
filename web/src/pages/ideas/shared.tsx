@@ -2,7 +2,6 @@
 import clsx from "clsx";
 import { ChevronDown, ChevronUp, Gauge, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
 import { errorMessage } from "@/api/client";
 import { useMembers, useMe } from "@/api/core";
 import {
@@ -253,25 +252,6 @@ export const NOTE_STYLES: Record<NoteColor, { card: string; dot: string; label: 
   orange: { card: "bg-orange-100 border-orange-300 text-orange-950 dark:bg-orange-950/70 dark:border-orange-800 dark:text-orange-50", dot: "bg-orange-300 dark:bg-orange-600", label: "Orange" },
   gray: { card: "bg-stone-100 border-stone-300 text-stone-900 dark:bg-stone-800 dark:border-stone-600 dark:text-stone-100", dot: "bg-stone-300 dark:bg-stone-500", label: "Gray" },
 };
-
-/** Small segmented links between the Ideas and Brainstorm pages. */
-export function ThinkTabs({ slug, active }: { slug: string; active: "ideas" | "boards" }) {
-  const item = (id: "ideas" | "boards", label: string) => (
-    <Link
-      to={`/p/${slug}/${id}`}
-      aria-current={active === id ? "page" : undefined}
-      className={clsx("rounded px-3 py-1 text-sm", active === id ? "bg-surface font-medium text-fg shadow-xs" : "text-muted hover:text-fg")}
-    >
-      {label}
-    </Link>
-  );
-  return (
-    <div className="mb-4 inline-flex rounded-md border border-line bg-subtle p-0.5">
-      {item("ideas", "Ideas")}
-      {item("boards", "Brainstorm boards")}
-    </div>
-  );
-}
 
 export function isIdeaStatus(s: string): s is IdeaStatus {
   return (IDEA_STATUSES as readonly string[]).includes(s);

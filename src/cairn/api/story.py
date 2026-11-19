@@ -744,10 +744,29 @@ def _stage_out(
         last_firm = last
     recent = last_firm is not None and (now - last_firm) <= timedelta(days=RECENT_DAYS)
     moved_on = last_firm is not None and later_start is not None and later_start > last_firm
+    started = [c for c in chapters if c.status != "planned"]
     if chapters and any(c.status == "active" for c in chapters):
         status = "active"
-    elif chapters and all(c.status == "done" for c in chapters):
-        status = "active" if has_open else "done"
+    elif started and all(c.status == "done" for c in started):
+        # done chapters: only an open issue (a known problem) keeps the stage active, not
+        # left-over tasks; items outside the chapters still count as usual
+        open_issue = any(i.is_open and (i.type == "issue" or not i.chapters) for i in items)
+        status = "active" if open_issue else "done"
+    elif chapters and not started:
+        # only planned chapters: the stage has not started, unless items outside them say so
+        loose = [i for i in items if not i.chapters]
+        loose_firm = [i.when for i in loose if i.firm]
+        loose_last = max(loose_firm) if loose_firm else None
+        if loose_last is None:
+            status = "not_started"
+        elif any(i.is_open for i in loose):
+            status = "active"
+        elif later_start is not None and later_start > loose_last:
+            status = "done"
+        elif (now - loose_last) <= timedelta(days=RECENT_DAYS):
+            status = "active"
+        else:
+            status = "done"
     elif not items:
         status = "not_started"
     elif has_open:
@@ -826,8 +845,13 @@ _SUBMISSION_WORDS = {
 
 
 def _firm_last(data: _Data) -> dict[str, datetime]:
+    """stage -> time of its latest sure item. Items that are only in planned chapters do not
+    count: a plan is not activity."""
+    planned = {c.id for c in data.chapters if c.status == "planned"}
     out: dict[str, datetime] = {}
     for i in data.items:  # in time order
+        if i.chapters and all(cid in planned for cid in i.chapters):
+            continue
         if i.firm and (i.chapters or i.type in AUTO_TYPES):
             out[i.stage] = i.when
     return out
@@ -1135,7 +1159,10 @@ def create_chapter(
             "chapter.created",
             "chapter",
             c.id,
-            f'Started chapter {c.number} "{c.title}"',
+            {
+                "active": f'Started chapter {c.number} "{c.title}"',
+                "done": f'Added done chapter {c.number} "{c.title}"',
+            }.get(c.status, f'Planned chapter {c.number} "{c.title}"'),
             {"stage": c.stage, "number": c.number, "title": c.title, "status": c.status},
             stage=c.stage,
         )
@@ -1323,17 +1350,30 @@ def assign_items(
 # --------------------------------------------------------------------------- suggestions
 
 
+def _short(title: str, n: int = 80) -> str:
+    return title if len(title) <= n else title[: n - 1].rstrip() + "…"
+
+
 def _suggest_title(stage: str, items: list[_Item], start: date, end: date) -> str:
-    for t in ("finding", "decision"):
-        picks = [i for i in items if i.type == t]
-        if picks:
-            title = " ".join(entity_title(t, picks[-1].row).split())
-            if t == "decision":
-                title = re.sub(r"^D\d+\s+", "", title)
-            return title if len(title) <= 80 else title[:79].rstrip() + "…"
+    """A result or decision names the group, but only when it can stand for it: in a long run
+    of steps with one late decision (common after a git import), that decision says little
+    about the other steps, so the title says the stage and time instead."""
+    steps = [i for i in items if i.type == "step"]
+    key = [i for i in items if i.type in ("finding", "decision")]
+    if key and len(steps) <= 3 * len(key):
+        for t in ("finding", "decision"):
+            picks = [i for i in items if i.type == t]
+            if picks:
+                title = " ".join(entity_title(t, picks[-1].row).split())
+                if t == "decision":
+                    title = re.sub(r"^D\d+\s+", "", title)
+                return _short(title)
     a, b = _month_label(start), _month_label(end)
     when = a if a == b else f"{a} to {b}"
-    return f"{stage.capitalize()} work, {when}"
+    title = f"{stage.capitalize()} work, {when}"
+    if len(steps) > 1:
+        title += f" ({len(steps)} steps)"
+    return _short(title)
 
 
 def _clusters(data: _Data) -> list[tuple[str, list[_Item]]]:

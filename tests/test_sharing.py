@@ -248,7 +248,9 @@ def test_share_one_doc(lab, anon_client, db) -> None:
         assert anon_client.get(f"/api/share/{s['token']}/{path}").status_code == 404
     look = anon_client.get(f"/api/share/{s['token']}/entities/doc/Plan B").json()
     assert look["found"] is False and look["title"] == "private item"
-    # views are counted
+    # views are counted; a refetch of the same open page (count=false) is not a new view
+    assert lab["owner"].get(f"/api/projects/lab/shares/{s['id']}").json()["views"] == 1
+    assert anon_client.get(f"/api/share/{s['token']}?count=false").status_code == 200
     assert lab["owner"].get(f"/api/projects/lab/shares/{s['id']}").json()["views"] == 1
     # the project API is still closed to this visitor
     assert anon_client.get("/api/projects/lab/docs").status_code == 404

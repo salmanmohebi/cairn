@@ -48,6 +48,31 @@ break?" (the Impact view of an issue). A ref is `type:key`, for example `dataset
   `add_slide(deck, ref=...)` or `add_slide(deck, markdown=...)`. Decks are Marp Markdown files in
   `presentations/`.
 
+## Tools added in v2
+
+Every tool takes `project` (the project's short name). Read tools never change anything. A
+guest's agent sees only the parts that are shared with that guest.
+
+| Area | Tools | Use them to |
+|---|---|---|
+| Story | `get_story(level, stage?, chapter?)`, `suggest_chapters`, `create_chapter`, `update_chapter`, `assign_to_chapter(refs, chapter)` | read the big picture (level 1 = the path of stages, 2 = chapters of a stage, 3 = items of a chapter), group work into chapters, and write a short summary per chapter |
+| Comments in the margin | `list_comments(target)`, `add_anchored_comment(target, quote, body)`, `suggest_edit(target, quote, replacement)`, `resolve_comment` | comment on one passage of a doc, meeting note, result or file, or propose new text for it. A person accepts or rejects a suggestion |
+| Project files | `list_files(folder?)`, `read_file(path)`, `file_history(path)`, `write_file(path, content, base_sha?)`, `vault_status` | read and write the Markdown files of the project folder. `write_file` refuses a broken item file; pass `base_sha` from `read_file` so you do not overwrite someone's change |
+| GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (it uses the token of the person you act for), or bring a GitHub issue into Cairn |
+| Submissions | `list_submissions`, `get_submission`, `add_review_point`, `draft_response`, `update_review_point` | track a paper and its reviews; draft answers to review points for a person to check |
+| This week | `get_digest(since?, until?, days?)`, `save_digest_as_doc` | read what happened in a period (made from the log), write a short story of the week, and save it as a doc |
+| Members and sharing | `list_members`, `list_invites`, `list_share_links`, `create_invite` | see who is in the project and what is shared. Owners decide on access; create an invite only when the person asks for it |
+| Status and talks | `get_status`, `make_presentation`, `add_slide`, `refresh_presentation` | see where the project is now, and draft slides |
+
+Tips:
+- Before you summarize a stage, call `get_story(level=3, chapter=...)` and read the items. Do not
+  invent dates or results.
+- Write chapter summaries in two or three plain sentences: what was done, what was learned, what
+  is open. Link items with `[[issue:12]]` or `[[run:baseline]]`.
+- Prefer a suggestion (`suggest_edit`) over editing someone's text directly.
+- Every file change is saved in git with you as the author ("claude-code (for Sara)"), so people
+  can see and undo it in **History**.
+
 From a terminal or a script, `cairn run -m "why" --stage data --in ... --out ... -- <command>`
 does the same and also records git, exit code and duration (see [cli.md](cli.md)).
 

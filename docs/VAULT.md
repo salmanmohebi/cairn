@@ -126,6 +126,172 @@ Allowed values (Cairn tells you when a value is unknown):
 | paper | to_read, reading, read, relevant, used, not_relevant | |
 | discussion | open, answered, resolved, closed | category: question, proposal, result, announcement, general, review |
 
+## Each type at a glance
+
+Only `title` is required in a new file; Cairn fills in the rest. The examples come from the
+fictional demo project (`make demo`). Machine keys (`id`, `number`, `cairn_type`, `created`,
+`created_by`) are left out below unless they matter.
+
+**Task** (`tasks/0001-<slug>.md`): `status`, `priority`, `assignee` (a handle), `due` (a date).
+The text is the task description.
+
+```markdown
+---
+title: Ask the data provider about the cloud flag
+status: todo          # backlog, todo, doing, review, done
+priority: high        # low, normal, high
+assignee: tom
+---
+
+They should say if cloudy pixels are 0 or missing in 2019-2021.
+```
+
+**Decision** (`decisions/0001-<slug>.md`): the text is the decision; `## Context` and
+`## Alternatives` are optional sections.
+
+```markdown
+---
+title: Treat cloudy pixels as missing, never as no-snow.
+status: accepted      # proposed, accepted, superseded, rejected
+decided_on: 2026-11-11
+meeting: "[[2026-11-13-weekly-sync]]"
+---
+
+Treat cloudy pixels as missing, never as no-snow.
+
+## Context
+
+Clouds were stored as 0 in the satellite maps.
+```
+
+**Issue** (`issues/0001-<slug>.md`): `affects` lists what the problem breaks (the Impact view
+follows it); `## Workaround` is optional.
+
+```markdown
+---
+title: Cloudy pixels are stored as 'no snow' in the satellite maps
+status: confirmed     # open, confirmed, fixed, wontfix, closed
+severity: high
+kind: data_bug
+stage: data
+affects:
+  - "[[satellite-snow]]"
+---
+
+In the 2019-2021 files the snow value under a cloud is 0, not missing.
+
+## Workaround
+
+Use the `cloud` band and treat cloudy pixels as missing.
+```
+
+**Result** (`results/<slug>.md`): the claim is the title, the text explains it, `evidence`
+lists the runs or datasets behind it, `attachments` lists figures (Cairn writes this list when
+you upload a figure in the app).
+
+```markdown
+---
+title: The cloud mask cuts test RMSE by 17%
+status: checked       # draft, checked, published, retracted
+stage: eval
+evidence:
+  - "[[unet-cloudmask]]"
+  - "[[unet-baseline]]"
+---
+
+Test year 2021: RMSE 0.181 with the mask, 0.219 without.
+```
+
+**Step** (`steps/<YYYY-MM>/<date>-<slug>-<id8>.md`): what was done. The text is the **why**,
+`## How` is the method. Steps are usually written by `cairn run` or an agent, with `command`,
+`git_commit` and `inputs` / `outputs`.
+
+```markdown
+---
+title: Choose the 1 km target grid
+status: done          # planned, running, done, failed, abandoned
+stage: design
+---
+
+All inputs must be put on one grid before we cut tiles.
+
+## How
+
+Compared three grids by area error and file size. EPSG:3035 at 1 km wins.
+```
+
+**Run** (`runs/<slug>.md`): one training or evaluation job. The text is the intent (why the run
+exists); `config` and `metrics` are maps you may edit.
+
+```markdown
+---
+title: unet-baseline
+status: done          # planned, running, done, failed, discarded
+group: unet
+config:
+  optim:
+    lr: 0.001
+    epochs: 40
+metrics:
+  test_rmse: 0.219
+derived_from:
+  - "[[training-tiles]]"
+---
+
+The reference model: plain U-Net on the coarse fields only.
+```
+
+**Meeting** (`meetings/<date>-<slug>.md`): plain Markdown notes. Lines under `## Action items`
+become tasks and lines that start with `Decision:` become decisions when someone presses
+**Extract items** (`- [ ] tom: ...`, `- [ ] Tom Berger: ...` and `@tom` all name the owner).
+
+```markdown
+---
+title: Weekly sync
+date: 2026-11-13
+attendees:
+  - Lena Novak
+  - Tom Berger
+---
+
+## Action items
+- [ ] tom: ask the data provider about the cloud flag by 2026-11-24
+
+## Decisions
+Decision: Treat cloudy pixels as missing, never as no-snow.
+```
+
+**Doc** (`docs/<slug>.md`): plain Markdown. `kind` is one of note, report, paper, rebuttal,
+readme, other.
+
+**Dataset** (`datasets/<slug>.md`): `status` (active, legacy, deprecated), `role`, `version`,
+`license`, a `card:` map (summary, variables, coverage, resolution, format, size, known
+limitations) and `pointers:` (where the files are: location, path, kind). The text is the
+description. Edit the card freely; let Cairn or `cairn check` keep the pointers.
+
+**project.md**: the project name, description and "Start here" text (the body). The `members`
+list is a copy for reading (see "What is not in the files").
+
+**Relations** are lists of wikilinks under these keys: `derived_from`, `produced_by`,
+`evidence`, `affects`, `fixes`, `part_of` (story chapter), `relates`, `tracks` (a GitHub
+issue), and `mentions`. Cairn writes `mentions` itself from the links in the text; you do
+not need to edit it.
+
+## Edit files safely: a short checklist
+
+1. Keep the two `---` lines and the `id:` line. Everything else in the header may change.
+2. Use the allowed values (table above). A wrong value is not lost: the app keeps the last good
+   value and **Settings → Project folder** shows the line to fix.
+3. Write people as handles (`lena`), as listed in `project.md`.
+4. To link, type `[[file-name]]` (Obsidian completes it) or `[[issue:12]]`.
+5. Save. Cairn reads the file within a few seconds and commits it in git. The author is you when
+   you edit in the app, and "Cairn" when you edit outside it. Undo any change from **History**
+   (Restore).
+6. Do not edit `.cairn/` or `README.md`; Cairn writes them.
+
+You can also edit in the app: **Open file** on any item page, or **Docs → All files**. **New
+note** there makes a free Markdown file (for example `notes/field-trip.md`).
+
 ## New items by hand
 
 Create `ideas/my-idea.md` with only a title (or only a `# Heading`):
@@ -317,6 +483,19 @@ python -m cairn.manage set-password lena@example.org
 ```
 
 You can also restore the `users` and `agents` tables from a backup first, then run the rebuild.
+
+**Recover after losing the database**, step by step:
+
+1. Stop Cairn. Keep the project folders as they are (make a copy first if you want to be safe).
+2. Restore the database from a backup if you have one ([DEPLOY.md](DEPLOY.md), section 6).
+   Then start Cairn: it reads the files that changed after the backup by itself. Done.
+3. No backup: point `CAIRN_DATABASE_URL` to a new, empty database and run
+   `cairn vault rebuild`. It reads every folder in `CAIRN_VAULT_DIR` and prints one line per
+   project (and the files with problems).
+4. Start Cairn, log in with an admin account (the first account you make, or
+   `python -m cairn.manage add-user`), and give the placeholder accounts back to their people
+   with `set-email` and `set-password`.
+5. Make share links, invites and agent tokens again: they were only in the database.
 
 The event log `.cairn/events.jsonl` is history: Cairn only adds lines to it, and never writes old
 lines again. A line of a write that was rolled back moves to `.cairn/events-dropped.jsonl`.

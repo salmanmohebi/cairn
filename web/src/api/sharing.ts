@@ -445,10 +445,18 @@ async function shareFetch<T>(token: string, key: string, path: string, init: Req
   return data as T;
 }
 
+/** Share links already counted as a view in this page load: a refetch (after a comment, on focus) is not a new view. */
+const countedViews = new Set<string>();
+
 export function useShareView(token: string, key: string) {
   return useQuery({
     queryKey: sk.shareView(token, key),
-    queryFn: () => shareFetch<ShareView>(token, key, ""),
+    queryFn: async () => {
+      const first = !countedViews.has(token);
+      const view = await shareFetch<ShareView>(token, key, first ? "" : "?count=false");
+      if (!view.locked) countedViews.add(token);
+      return view;
+    },
     retry: false,
     staleTime: 60_000,
   });

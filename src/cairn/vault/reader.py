@@ -481,28 +481,40 @@ def apply_entity(
             values["created_by_user_id"] = None
     if not created and values.get("number") is None and getattr(row, "number", None) is not None:
         values.pop("number", None)  # a hand-made file without a number keeps the item's number
-    set_values(db, row, values, deferred, problems)
+    old_number = None if created else getattr(row, "number", None)
+    with db.no_autoflush:  # the new number is checked below, before the row is flushed
+        set_values(db, row, values, deferred, problems)
     if ser.options.get("numbered") and hasattr(row, "number"):
         num = getattr(row, "number", None)
         clash = None
         if num is not None:
-            clash = (
-                db.scalar(
-                    select(model.id).where(
-                        model.project_id == project.id, model.number == num, model.id != row.id
+            with db.no_autoflush:
+                clash = (
+                    db.scalar(
+                        select(model.id).where(
+                            model.project_id == project.id,
+                            model.number == num,
+                            model.id != row.id,
+                        )
+                    )
+                    if row.id
+                    else db.scalar(
+                        select(model.id).where(model.project_id == project.id, model.number == num)
                     )
                 )
-                if row.id
-                else db.scalar(
-                    select(model.id).where(model.project_id == project.id, model.number == num)
-                )
+        if clash is not None and old_number is not None and old_number != num:
+            # a person changed the number by hand to one in use: the item keeps its number
+            problems.append(
+                ("number", f"number {num} is already used; this item keeps number {old_number}")
             )
-        if num is None or clash is not None:
+            row.number = old_number
+        elif num is None or clash is not None:
             if clash is not None:
                 problems.append(
                     ("number", f"number {num} is already used; this item got a new number")
                 )
-            row.number = next_number(db, model, project.id)
+            with db.no_autoflush:
+                row.number = next_number(db, model, project.id)
     if created:
         db.add(row)
     db.flush()

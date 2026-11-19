@@ -140,7 +140,10 @@ export function DocumentView(props: DocumentViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const marginRef = useRef<HTMLDivElement>(null);
   const width = useWidth(containerRef);
-  const mode: Mode = width >= 1040 ? "full" : width >= 700 ? "margin" : "compact";
+  // "full" (with the outline) from 960 px, so the outline shows on a 1280 px laptop with the sidebar open.
+  const mode: Mode = width >= 960 ? "full" : width >= 700 ? "margin" : "compact";
+  /** Between 960 and 1120 px the outline and the margin are a bit narrower, so the page keeps its room. */
+  const narrowFull = width < 1120;
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const showMargin = commentsOn && mode !== "compact" && !collapsed;
 
@@ -729,7 +732,9 @@ export function DocumentView(props: DocumentViewProps) {
 
   const grid =
     mode === "full"
-      ? clsx("grid gap-6", commentsOn ? (collapsed ? "grid-cols-[11rem_minmax(0,1fr)_2.25rem]" : "grid-cols-[11rem_minmax(0,1fr)_17.5rem]") : "grid-cols-[11rem_minmax(0,1fr)_11rem]")
+      ? narrowFull
+        ? clsx("grid gap-5", commentsOn ? (collapsed ? "grid-cols-[9rem_minmax(0,1fr)_2.25rem]" : "grid-cols-[9rem_minmax(0,1fr)_15.5rem]") : "grid-cols-[9rem_minmax(0,1fr)_9rem]")
+        : clsx("grid gap-6", commentsOn ? (collapsed ? "grid-cols-[11rem_minmax(0,1fr)_2.25rem]" : "grid-cols-[11rem_minmax(0,1fr)_17.5rem]") : "grid-cols-[11rem_minmax(0,1fr)_11rem]")
       : mode === "margin" && commentsOn
         ? clsx("grid gap-5", collapsed ? "grid-cols-[minmax(0,1fr)_2.25rem]" : "grid-cols-[minmax(0,1fr)_15.5rem]")
         : "block";

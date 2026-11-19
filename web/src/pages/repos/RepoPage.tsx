@@ -206,17 +206,19 @@ function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: 
             const st = ghStateInfo(it.state, it.kind);
             return (
               <li key={it.id}>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onOpen(it.number)}
-                  onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(it.number))}
-                  className="flex cursor-pointer gap-3 px-4 py-3 hover:bg-subtle focus-visible:bg-subtle focus-visible:outline-none"
-                >
+                {/* the title is the one button that opens the item; it covers the row (after:inset-0),
+                    and the label and Import buttons sit above it, so no control is inside another */}
+                <div className="relative flex gap-3 px-4 py-3 focus-within:bg-subtle hover:bg-subtle">
                   <st.Icon size={16} className={clsx("mt-0.5 shrink-0", ICON_COLOR[st.tone])} aria-label={st.label} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
-                      <span className="min-w-0 font-medium text-fg">{it.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => onOpen(it.number)}
+                        className="min-w-0 text-left font-medium text-fg after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+                      >
+                        {it.title}
+                      </button>
                       {it.labels.map((l) => (
                         <button
                           key={l}
@@ -225,7 +227,7 @@ function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: 
                             e.stopPropagation();
                             setLabel(l);
                           }}
-                          className="rounded-full border border-line px-1.5 text-[11px] text-muted hover:border-line-strong hover:text-fg"
+                          className="relative z-10 rounded-full border border-line px-1.5 text-[11px] text-muted hover:border-line-strong hover:text-fg"
                         >
                           {l}
                         </button>
@@ -244,10 +246,16 @@ function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: 
                           <MessageSquare size={11} aria-hidden /> {it.comments}
                         </span>
                       )}
-                      <TrackedChips items={it.tracked_by} />
+                      <span className="relative z-10">
+                        <TrackedChips items={it.tracked_by} />
+                      </span>
                     </div>
                   </div>
-                  {canWrite && <ImportMenu slug={slug} repo={repo} item={it} />}
+                  {canWrite && (
+                    <div className="relative z-10">
+                      <ImportMenu slug={slug} repo={repo} item={it} />
+                    </div>
+                  )}
                 </div>
               </li>
             );

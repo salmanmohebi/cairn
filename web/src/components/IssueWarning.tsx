@@ -24,6 +24,15 @@ export function uniqueIssues(hits: IssueHit[] | undefined): IssueHit[] {
   return [...best.values()].sort((a, b) => a.depth - b.depth);
 }
 
+/** "#12 Title". The server title may already start with "#12 " (entity resolver), so add it only once. */
+function issueText(h: IssueHit): string {
+  const n = h.issue.number;
+  const t = h.issue.title ?? "";
+  if (!n) return t;
+  const prefix = `#${n} `;
+  return t.startsWith(prefix) ? t : prefix + t;
+}
+
 function issueLabel(n: number): string {
   return n === 1 ? "1 open issue" : `${n} open issues`;
 }
@@ -32,7 +41,7 @@ function issueLabel(n: number): string {
 export function IssueBadge({ hits, className }: { hits: IssueHit[] | undefined; className?: string }) {
   const list = uniqueIssues(hits);
   if (list.length === 0) return null;
-  const title = list.map((h) => `${h.issue.number ? `#${h.issue.number} ` : ""}${h.issue.title}`).join("\n");
+  const title = list.map((h) => issueText(h)).join("\n");
   return (
     <Badge tone="warn" icon={<AlertTriangle size={11} />} className={className} title={`May be affected by:\n${title}`}>
       {issueLabel(list.length)}
@@ -59,8 +68,7 @@ export function IssuesAlert({ hits, noun, lead, className }: { hits: IssueHit[] 
         {list.map((h) => (
           <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
             <Link to={h.issue.url} className="font-medium text-accent hover:underline">
-              {h.issue.number ? `#${h.issue.number} ` : ""}
-              {h.issue.title}
+              {issueText(h)}
             </Link>
             {h.issue.status && <StatusBadge status={h.issue.status} />}
             <span className="text-muted">
@@ -91,7 +99,7 @@ function fixedOn(h: IssueHit): string {
 export function FixedIssueBadge({ hits, className }: { hits: IssueHit[] | undefined; className?: string }) {
   const list = uniqueIssues(hits);
   if (list.length === 0) return null;
-  const title = list.map((h) => `${h.issue.number ? `#${h.issue.number} ` : ""}${h.issue.title}${fixedOn(h)}`).join("\n");
+  const title = list.map((h) => `${issueText(h)}${fixedOn(h)}`).join("\n");
   return (
     <Badge tone="warn" icon={<History size={11} />} className={className} title={`Made before these issues were fixed. A re-run may be needed:\n${title}`}>
       {list.length === 1 ? "made before a fix" : `made before ${list.length} fixes`}
@@ -114,7 +122,7 @@ export function FixedIssuesAlert({ hits, noun, className }: { hits: IssueHit[] |
           <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
             <span>Made before</span>
             <Link to={h.issue.url} className="font-medium text-accent hover:underline">
-              {h.issue.number ? `issue #${h.issue.number}` : "issue"} {h.issue.title}
+              issue {issueText(h)}
             </Link>
             <span>was fixed{h.fixed_at ? ` (${formatDate(h.fixed_at)})` : ""}.</span>
             {h.depth > 0 && (

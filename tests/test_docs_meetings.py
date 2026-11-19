@@ -203,3 +203,16 @@ def test_permissions_private_public_and_agent(
     assert t.created_by_agent_id == h.agent_id and t.created_by_user_id == setup["ana"].id
     ev = db.scalar(select(Event).where(Event.kind == "meeting.extracted"))
     assert ev.actor_agent_id == h.agent_id
+
+
+def test_extract_matches_a_lowercase_handle(client, login, setup):
+    """People are written by handle in the project files ("ben: ..."); that is an owner too."""
+    login(client, setup["ana"])
+    notes = "## Action items\n- ben: rerun eval\n- note: this is not a person\n"
+    m = client.post("/api/projects/priv/meetings", json={"notes": notes}).json()
+    dry = client.post(
+        f"/api/projects/priv/meetings/{m['id']}/extract", params={"dry_run": True}
+    ).json()
+    by_title = {i["title"]: i for i in dry["items"]}
+    assert by_title["Rerun eval"]["assignee"]["name"] == "Ben Weber"
+    assert by_title["Note: this is not a person"]["assignee"] is None

@@ -591,3 +591,48 @@ def test_stage_is_done_when_a_later_stage_started(client, login, lab, db, actor_
     assert stages["code"]["status"] == "done"
     assert stages["design"]["status"] == "active"
     assert stages["write"]["status"] == "active"
+
+
+def test_planned_chapter_does_not_start_a_stage(client, login, lab, db, actor_for):
+    """A stage whose only chapter is planned is "not started", also when the chapter holds an
+    open task; done chapters stay done with left-over tasks (only open issues keep them active)."""
+    who = actor_for(lab["ana"]).creator_fields()
+    p = lab["p"]
+    plan = Task(project_id=p.id, number=1, title="Write the report", status="todo", **who)
+    left = Task(project_id=p.id, number=2, title="Tidy the data code", status="todo", **who)
+    db.add_all([plan, left])
+    db.commit()
+    login(client, lab["eve"])
+    client.post(f"{URL}/chapters", json={"title": "Report", "stage": "write"})
+    r = client.post(f"{URL}/assign", json={"refs": ["task:1"], "chapter": "1"})
+    assert r.status_code == 200, r.text
+    s = lab["steps"]
+    client.post(f"{URL}/chapters", json={"title": "Inputs", "stage": "data", "status": "done"})
+    refs = [f"step:{s[k].id}" for k in ("d1", "d2", "d3", "d4")] + ["task:2"]
+    assert client.post(f"{URL}/assign", json={"refs": refs, "chapter": "2"}).status_code == 200
+    story = client.get(URL).json()
+    stages = {x["stage"]: x for x in story["stages"]}
+    assert stages["write"]["status"] == "not_started"
+    assert stages["data"]["status"] == "done"
+    assert story["here"] != "write"
+
+
+def test_suggestion_title_for_a_long_run_of_steps(client, login, lab, db, actor_for):
+    """One result at the end of many steps does not name the whole group (after a git import
+    most steps are in one stage); the title says the stage, the time and the step count."""
+    who = actor_for(lab["ana"]).creator_fields()
+    p = lab["p"]
+    for k in range(8):
+        db.add(
+            Step(project_id=p.id, title=f"Scaffold part {k}", stage="code",
+                 started_at=_ago(30 - k * 0.1), **who)
+        )
+    db.add(
+        Finding(project_id=p.id, title="Loss with stations works", stage="code",
+                created_at=_ago(29), **who)
+    )
+    db.commit()
+    login(client, lab["eve"])
+    code = [s for s in client.get(f"{URL}/suggestions").json() if s["stage"] == "code"]
+    assert len(code) == 1
+    assert code[0]["title"].startswith("Code work, ") and code[0]["title"].endswith("(8 steps)")

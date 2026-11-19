@@ -599,8 +599,12 @@ def _chapter_items(acc: ShareAccess, token: str, chapter_id: str) -> str:
 
 
 @router.get("", response_model=ShareViewOut)
-def open_share(token: str, request: Request, db: Session = Depends(get_db)) -> ShareViewOut:
-    """What the link shows. With a password and no valid key: locked (no title, no items)."""
+def open_share(
+    token: str, request: Request, count: bool = True, db: Session = Depends(get_db)
+) -> ShareViewOut:
+    """What the link shows. With a password and no valid key: locked (no title, no items).
+
+    `count=false`: a refetch by the same open page (after a comment, on focus), not a new view."""
     share = share_by_token(db, token)
     project = db.get(Project, share.project_id)
     if project is None:
@@ -631,7 +635,8 @@ def open_share(token: str, request: Request, db: Session = Depends(get_db)) -> S
         expires_at=share.expires_at,
         items=items,
     )
-    _count_view(share.id)
+    if count:
+        _count_view(share.id)
     return out
 
 

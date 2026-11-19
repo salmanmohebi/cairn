@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useLocation } from "react-router";
 import { OpenFileLink } from "@/pages/files/OpenFileLink";
 import { DiscussionsAbout } from "@/pages/talk/DiscussionsAbout";
 import { AttachmentUploader } from "./AttachmentUploader";
@@ -67,10 +68,13 @@ export function EntityPageShell({
   showComments = true,
 }: EntityPageShellProps) {
   const target = { projectSlug, targetType, targetId };
+  // opened from the Story (level 3 -> 4): keep the zoom path "Story › stage › chapter" as the breadcrumb
+  const location = useLocation();
+  const storyTrail = storyTrailOf(location.state);
   return (
     <div>
       <PageHeader
-        breadcrumbs={breadcrumbs}
+        breadcrumbs={storyTrail ?? breadcrumbs}
         title={title}
         badges={badges}
         description={subtitle}
@@ -123,4 +127,12 @@ export function SideProp({ label, children }: { label: ReactNode; children: Reac
       <span className="min-w-0 text-right">{children}</span>
     </div>
   );
+}
+
+/** The story zoom path from the link state (set by the Story page), or null. */
+function storyTrailOf(state: unknown): Crumb[] | null {
+  const trail = state && typeof state === "object" ? (state as { storyTrail?: unknown }).storyTrail : null;
+  if (!Array.isArray(trail) || trail.length === 0) return null;
+  const ok = trail.every((c) => c && typeof c === "object" && typeof (c as Crumb).label === "string" && typeof (c as Crumb).to === "string");
+  return ok ? (trail as Crumb[]) : null;
 }

@@ -109,7 +109,7 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
           <span className="line-clamp-3 min-w-0 break-words text-fg italic">{root.anchor.quote}</span>
         </div>
       )}
-      {(detached || moved) && (
+      {(detached || moved) && !(sugg && !open) && (
         <p className="mb-2 flex items-center gap-1 text-xs text-muted">
           <Unlink size={12} aria-hidden />
           {detached ? "The text this was about is gone." : "The text changed a little since this was written."}

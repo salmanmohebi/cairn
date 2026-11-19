@@ -108,7 +108,12 @@ export default function DigestPage() {
     setTimeout(() => setNote(""), 3000);
   };
 
-  const title = since === addDays(todayIso(), -6) && until === todayIso() ? "This week" : `${nice(since)} – ${nice(until, true)}`;
+  // the range itself, always with its dates: "Last 7 days" spans two calendar weeks, "Last week" is Monday to Sunday
+  const preset = PRESETS.find((p) => {
+    const r = p.range();
+    return r.since === since && r.until === until;
+  });
+  const title = preset ? `${preset.label} · ${nice(since)} – ${nice(until, true)}` : `${nice(since)} – ${nice(until, true)}`;
 
   return (
     <div>

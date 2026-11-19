@@ -177,6 +177,22 @@ def test_key_lifecycle(client, login, team, db, fake, anon_client):
     assert client.post("/api/me/wandb/test").status_code == 404
 
 
+def test_key_save_when_wandb_is_down_is_502(client, login, team):
+    """W&B cannot be reached: nothing is saved, and the answer is 502 (not the user's fault)."""
+
+    def down(_request):
+        raise httpx.ConnectError("no network")
+
+    wandb_client.set_transport(httpx.MockTransport(down))
+    try:
+        login(client, team["ana"])
+        r = client.put("/api/me/wandb", json={"api_key": GOOD_KEY})
+        assert r.status_code == 502 and "Cannot reach W&B" in r.json()["detail"]
+        assert client.get("/api/me/wandb").json()["connected"] is False
+    finally:
+        wandb_client.set_transport(None)
+
+
 # --------------------------------------------------------------------------- fetch
 
 

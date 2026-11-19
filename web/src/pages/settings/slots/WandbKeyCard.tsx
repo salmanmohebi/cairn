@@ -91,7 +91,7 @@ export function WandbKeyCard(_props: Record<string, never>) {
                     <a href="https://wandb.ai/authorize" target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">
                       wandb.ai/authorize
                     </a>
-                    . Cairn checks it with W&amp;B before saving.
+                    . Cairn checks it with W&amp;B before saving. When W&amp;B cannot be reached, nothing is saved: try again later.
                   </>
                 }
               />

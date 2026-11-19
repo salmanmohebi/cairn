@@ -47,6 +47,7 @@ export default function RegisterPage() {
           Sign-up is turned off on this server. Have an invite link? Open it to join.
         </p>
       )}
+      {signupOpen && (
       <form onSubmit={submit} className="space-y-4 rounded-xl border border-line bg-surface p-6 shadow-sm">
         <Input label="Name" autoComplete="name" required value={form.name} onChange={set("name")} />
         <Input label="Email" type="email" autoComplete="email" required value={form.email} onChange={set("email")} />
@@ -56,6 +57,7 @@ export default function RegisterPage() {
           Sign up
         </Button>
       </form>
+      )}
       <p className="mt-4 text-center text-sm text-muted">
         Already have an account?{" "}
         <Link to="/login" className="font-medium text-accent hover:underline">

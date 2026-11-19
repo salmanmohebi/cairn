@@ -119,6 +119,8 @@ _OWNER_PATTERNS: list[tuple[re.Pattern[str], bool]] = [
     (re.compile(rf"^({_NAME})\s*:\s*(.+)$"), True),
     (re.compile(rf"^({_NAME})\s+[-–—]\s+(.+)$"), False),
     (re.compile(rf"^({_NAME})\s+(?:to|will|should|must|needs to|can)\s+(.+)$"), False),
+    # "lena: rerun eval": a handle as written in the project files (only a known name or handle)
+    (re.compile(r"^([a-z][\w.-]{1,30})\s*:\s*(.+)$"), False),
 ]
 _TRAILING_OWNER: list[tuple[re.Pattern[str], bool]] = [
     (re.compile(rf"^(.+?)\s*[(\[]\s*(?:owner\s*:\s*)?@?({_NAME})\s*[)\]]\s*$"), True),
@@ -633,12 +635,28 @@ def create_meeting(
     return m
 
 
+def _member_handles(db: Session, project_id: str, members: list[User]) -> dict[str, User]:
+    """handle (lowercase, as in the project files, e.g. "lena") -> member."""
+    from cairn.vault.context import handle_of
+
+    out: dict[str, User] = {}
+    for u in members:
+        try:
+            h = handle_of(db, project_id, u.id)
+        except Exception:  # noqa: BLE001 - a handle is a nice extra, never a reason to fail
+            h = None
+        if h:
+            out[h.lower()] = u
+    return out
+
+
 def extract_meeting(
     db: Session, project: Project, actor: Actor | None, m: Meeting, *, dry_run: bool = False
 ) -> ExtractOut:
     """Turn action items into tasks and "Decision:" lines into decisions (no duplicates)."""
     members = _members(db, project.id)
-    known = [u.name for u in members] + list(m.attendees or [])
+    handles = _member_handles(db, project.id, members)
+    known = [u.name for u in members] + list(m.attendees or []) + list(handles)
     text = m.notes if (m.notes or "").strip() else m.raw
     parsed = parse_minutes(text or "", known)
     existing_tasks = {
@@ -660,6 +678,8 @@ def extract_meeting(
         )
         seen.add(key)
         member = match_member(it.owner_guess, members) if it.type == "task" else None
+        if member is None and it.type == "task" and it.owner_guess:
+            member = handles.get(it.owner_guess.lstrip("@").lower())
         items.append(
             ParsedItemOut(
                 type=it.type,
@@ -872,10 +892,13 @@ def parse(
     """Preview what Cairn reads from pasted minutes. Nothing is saved."""
     project = require_project_role(db, slug, actor, "viewer", section="meetings")
     members = _members(db, project.id) if not actor.is_anonymous else []
-    parsed = parse_minutes(body.raw, [u.name for u in members])
+    handles = _member_handles(db, project.id, members)
+    parsed = parse_minutes(body.raw, [u.name for u in members] + list(handles))
     items = []
     for it in parsed.items:
         member = match_member(it.owner_guess, members) if it.type == "task" else None
+        if member is None and it.type == "task" and it.owner_guess:
+            member = handles.get(it.owner_guess.lstrip("@").lower())
         items.append(
             ParsedItemOut(
                 type=it.type,

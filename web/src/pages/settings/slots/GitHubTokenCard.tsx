@@ -48,7 +48,7 @@ export function GitHubTokenCard(_props: Record<string, never>) {
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">
               GitHub <ExternalLink size={11} aria-hidden />
             </a>{" "}
-            with read access to your repos, and "Issues: read and write" to create issues from Cairn. Cairn checks it with GitHub before it saves it.
+            with read access to your repos, and "Issues: read and write" to create issues from Cairn. Cairn checks it with GitHub. When GitHub cannot be reached, Cairn saves it and says it is not checked yet.
           </>
         }
       />

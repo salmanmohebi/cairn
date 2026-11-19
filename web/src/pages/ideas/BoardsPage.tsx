@@ -7,7 +7,6 @@ import { errorMessage } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useBoards, useCreateBoard, type Board, type BoardStatus } from "@/api/ideas";
 import { ActorBadge, Button, EmptyState, ErrorBox, Input, Modal, PageHeader, Spinner, StatusBadge, Tabs, TimeAgo, useTabParam } from "@/components";
-import { ThinkTabs } from "./shared";
 import { BoardForm, type BoardFormValues, boardFormToInput } from "./BoardForm";
 
 export default function BoardsPage() {
@@ -26,7 +25,6 @@ export default function BoardsPage() {
 
   return (
     <div>
-      <ThinkTabs slug={slug} active="boards" />
       <PageHeader
         title="Brainstorm boards"
         description="Ask one question, collect many short notes, group them, vote with dots, and promote the best to ideas."

@@ -46,6 +46,28 @@ def path_for(repo: Repo) -> str:
     return f"{FOLDER}/{repo.owner}__{repo.name}.md"
 
 
+def _kept_url(db: Session, repo: Repo) -> str | None:
+    """The `url:` already in the file, when it points to this repo. The url is only for people
+    (ignored on read); keeping it means a change of CAIRN_GITHUB_API_URL does not rewrite every
+    repo file (no churn, SPEC-V2 S.5.11)."""
+    from cairn.models import Project
+    from cairn.vault import engine
+    from cairn.vault.fmt import parse_file
+
+    project = db.get(Project, repo.project_id) if repo.project_id else None
+    if project is None:
+        return None
+    try:
+        text = (engine.project_dir(project.slug) / path_for(repo)).read_text("utf-8")
+        fm, _body = parse_file(text)
+    except Exception:  # noqa: BLE001 - no file yet, or one Cairn cannot read: write a new url
+        return None
+    url = fm.get("url") if isinstance(fm, dict) else None
+    if isinstance(url, str) and url.rstrip("/").lower().endswith(f"/{repo.owner}/{repo.name}".lower()):
+        return url
+    return None
+
+
 def to_file(db: Session, repo: Repo) -> tuple[dict[str, Any], str]:
     fm: dict[str, Any] = {"title": f"{repo.owner}/{repo.name}"}
     fm["default_branch"] = repo.default_branch or "main"
@@ -58,7 +80,7 @@ def to_file(db: Session, repo: Repo) -> tuple[dict[str, Any], str]:
         fm["auto_import_label"] = label
     if settings:
         fm["settings"] = {k: settings[k] for k in sorted(settings)}
-    fm["url"] = repo_html_url(repo.owner, repo.name)
+    fm["url"] = _kept_url(db, repo) or repo_html_url(repo.owner, repo.name)
     if repo.created_at is not None:
         fm["created"] = trunc_seconds(repo.created_at)  # exact (round-trip, SPEC-V2 S.3)
     creator = person(db, repo.project_id, repo.created_by_user_id, repo.created_by_agent_id)

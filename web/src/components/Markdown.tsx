@@ -299,6 +299,16 @@ function EntityChip({ projectSlug, type, id, label }: { projectSlug: string; typ
   const { data, isError } = useEntity(projectSlug, type, id);
   const typeLabel = ENTITY_LABELS[type as EntityType] ?? type;
   const missing = isError || data?.found === false;
+  // the resolver answers a hidden item with found=false, an empty id and the title "private item"
+  // (a ref that does not exist keeps its key as the id)
+  if (data && data.found === false && !data.id && data.title === "private item") {
+    // P9: an item that exists but is not shared with this guest; no title, not "broken"
+    return (
+      <ChipShell muted icon={<Lock size={11} className="shrink-0 self-center" aria-hidden />} title="This item is not shared with you">
+        private item
+      </ChipShell>
+    );
+  }
   if (!data || missing || !data.url) {
     return (
       <span className={clsx("text-muted", missing && "line-through")} title={missing ? "Not found in this project" : undefined}>
