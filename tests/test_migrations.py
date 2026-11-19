@@ -142,3 +142,73 @@ def test_v1_create_all_database_gets_the_v2_migrations(tmp_path: Path) -> None:
         assert "vault_remote" in cols, mode
         mcols = {c["name"] for c in inspect(get_engine()).get_columns("memberships")}
         assert {"scopes", "handle", "prefs"} <= mcols, mode
+
+
+def test_v2_database_gets_the_final_round_migration(tmp_path: Path) -> None:
+    """A v2 database (revision 0010, with content) upgrades to 0011 in both startup modes, with
+    and without alembic_version (a create_all install), and keeps its rows."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    root = Path(__file__).resolve().parents[1]
+    now = "2026-11-01 10:00:00.000000"
+    for mode, drop_version in (("migrate", False), ("create_all", True), ("migrate", True)):
+        name = f"v2-{mode}-{int(drop_version)}"
+        url = f"sqlite:///{tmp_path / f'{name}.db'}"
+        cfg = Config(str(root / "alembic.ini"))
+        cfg.set_main_option("script_location", str(root / "migrations"))
+        cfg.set_main_option("sqlalchemy.url", url)
+        cfg.attributes["configure_logger"] = False
+        init_engine(url)
+        command.upgrade(cfg, "0010")
+        with get_engine().begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, email, name, password_hash, is_admin, created_at, "
+                    "updated_at) VALUES ('u1', 'v2@example.org', 'V2 User', 'x', 1, :t, :t)"
+                ),
+                {"t": now},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO projects (id, slug, name, description, visibility, start_here, "
+                    "created_at, updated_at, created_by_user_id, settings) VALUES ('p1', "
+                    "'v2-project', 'V2 project', '', 'private', '', :t, :t, 'u1', '{}')"
+                ),
+                {"t": now},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO findings (id, project_id, title, body, status, created_at, "
+                    "updated_at, created_by_user_id) VALUES ('f1', 'p1', 'A result', '', "
+                    "'draft', :t, :t, 'u1')"
+                ),
+                {"t": now},
+            )
+            if drop_version:
+                conn.execute(text("DROP TABLE alembic_version"))
+        settings = Settings(
+            database_url=url,
+            secret_key="test",
+            db_init=mode,
+            background_jobs=False,
+            web_dist=str(tmp_path / "no-dist"),
+            attachments_dir=str(tmp_path / "att"),
+            vault_dir=str(tmp_path / f"vault-{name}"),
+            vault_watch=False,
+        )
+        with TestClient(create_app(settings)) as client:
+            assert client.get("/api/health").json()["status"] == "ok"
+        insp = inspect(get_engine())
+        assert "disabled_at" in {c["name"] for c in insp.get_columns("users")}, name
+        assert {"calendar_feeds", "presentations"} <= set(insp.get_table_names()), name
+        with get_engine().connect() as conn:
+            row = conn.execute(
+                text("SELECT title, check_note, client_key FROM findings WHERE id = 'f1'")
+            ).one()
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert tuple(row) == ("A result", "", None), name
+        from alembic.script import ScriptDirectory
+
+        assert version == ScriptDirectory.from_config(cfg).get_current_head(), name

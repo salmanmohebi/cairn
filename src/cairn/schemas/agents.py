@@ -68,6 +68,7 @@ class AgentOut(ORMModel):
     event_count: int = 0  # events this agent recorded (all projects)
     last_active_at: datetime | None = None
     archived_at: datetime | None = None
+    paused_at: datetime | None = None  # final round: a paused agent's tokens are refused
 
 
 class AgentDetailOut(AgentOut):
@@ -86,6 +87,11 @@ class TokenIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     agent_id: str | None = None  # None = a personal token (CLI, scripts)
     scopes: list[Scope] = Field(default_factory=lambda: ["read", "write"], min_length=1)
+    # final round (L0): limit the token to these projects (slugs or ids; the API stores ids).
+    # None = all the user's projects.
+    projects: list[str] | None = Field(None, max_length=200)
+    # final round (L0): the token stops working at this time. None = never.
+    expires_at: datetime | None = None
 
     @field_validator("name")
     @classmethod
@@ -103,6 +109,9 @@ class TokenOut(BaseModel):
     last_used_at: datetime | None
     revoked_at: datetime | None
     active: bool
+    # final round (L0): the projects (slugs) it is limited to (None = all), and when it expires
+    projects: list[str] | None = None
+    expires_at: datetime | None = None
 
 
 class TokenCreatedOut(TokenOut):

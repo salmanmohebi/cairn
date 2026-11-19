@@ -9,7 +9,7 @@ from sqlalchemy import JSON, Boolean, Date, ForeignKey, Integer, String, Text, U
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, IdTimestampMixin, UTCDateTime
-from cairn.models.core import ProjectScopedMixin
+from cairn.models.core import ClientKeyMixin, ProjectScopedMixin, client_key_index
 
 
 class Doc(ProjectScopedMixin, Base):
@@ -49,8 +49,9 @@ class Meeting(ProjectScopedMixin, Base):
     raw: Mapped[str] = mapped_column(Text, default="")
 
 
-class Comment(ProjectScopedMixin, Base):
+class Comment(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "comments"
+    __table_args__ = (client_key_index("comments"),)
 
     target_type: Mapped[str] = mapped_column(String(32))
     target_id: Mapped[str] = mapped_column(String(64), index=True)

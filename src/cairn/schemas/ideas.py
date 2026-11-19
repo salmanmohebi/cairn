@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from cairn.enums import BoardStatus, Effort, IdeaSource, IdeaStatus, Priority, Risk, Stage
-from cairn.schemas.core import EntityInfoOut, EntityOut, UserRef
+from cairn.schemas.core import ClientKey, EntityInfoOut, EntityOut, UserRef
 
 NoteColor = Literal["yellow", "blue", "green", "pink", "purple", "orange", "gray"]
 NOTE_COLORS: tuple[str, ...] = ("yellow", "blue", "green", "pink", "purple", "orange", "gray")
@@ -55,6 +55,7 @@ class IdeaIn(BaseModel):
     parent: str | None = None  # number or id of the parent idea (makes this a sub-idea)
     source: IdeaSource | None = None  # default: "agent" for agents, "web" for people
     source_meeting_id: str | None = None
+    client_key: ClientKey = None
 
     @field_validator("title")
     @classmethod
@@ -129,6 +130,7 @@ class IdeaOut(EntityOut):
     sub_idea_count: int = 0
     comment_count: int = 0
     evidence_count: int = 0
+    client_key: str | None = None
 
 
 class EvidenceItem(BaseModel):

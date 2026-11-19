@@ -29,6 +29,9 @@ class User(IdTimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200))
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Final round (L0): set when an admin disables the account. A disabled user cannot log in,
+    # and their sessions and tokens stop working. Null = active.
+    disabled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class UserSession(IdTimestampMixin, Base):
@@ -36,7 +39,8 @@ class UserSession(IdTimestampMixin, Base):
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # indexed: expired sessions are cleaned up by expires_at
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
 
     user: Mapped[User] = relationship(lazy="joined")
 
@@ -55,6 +59,9 @@ class Agent(IdTimestampMixin, Base):
     # Set when the owner "deletes" an agent that has history: it is kept for the record (events
     # point to it and are hash-chained), hidden from lists and can get no new tokens.
     archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Final round (L0): set when the owner pauses the agent. A paused agent's tokens are refused
+    # until it is resumed (null = running). Unlike archived_at, nothing is hidden.
+    paused_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     owner: Mapped[User] = relationship(lazy="joined")
 
@@ -67,9 +74,15 @@ class ApiToken(IdTimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     prefix: Mapped[str] = mapped_column(String(32))
+    # "read", "write", and (final round, PLAN D6) "log": add steps, runs, draft results,
+    # comments, ideas, issues and notes, but no status changes, closing or overwriting.
     scopes: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["read", "write"])
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Final round (L0): the projects (ids) this token may use. Null = all the user's projects.
+    project_ids: Mapped[list[str] | None] = mapped_column(JSON)
+    # Final round (L0): the token stops working after this time. Null = never expires.
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     user: Mapped[User] = relationship(lazy="joined")
     agent: Mapped[Agent | None] = relationship(lazy="joined")
@@ -94,6 +107,11 @@ class Project(IdTimestampMixin, Base):
     settings: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default=text("'{}'")
     )
+    # Final round (L0, PLAN C2): "Rules for agents" (Markdown), shown to every agent at the start
+    # of a session (MCP `briefing`) and on the Connect page. Editable in project settings.
+    agent_rules: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    # Final round (L0, PLAN C1): when the owner hid the "first steps" checklist on Home.
+    checklist_dismissed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class Membership(IdTimestampMixin, Base):
@@ -113,6 +131,9 @@ class Membership(IdTimestampMixin, Base):
     handle: Mapped[str | None] = mapped_column(String(64))
     # v2: per-member options, e.g. {"digest_email": true} (module O weekly digest opt-in)
     prefs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'"))
+    # Final round (L0, PLAN C1): the member's last visit of the project Home, for
+    # "since your last visit". Null = never visited.
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     user: Mapped[User] = relationship(lazy="joined")
 
@@ -162,6 +183,22 @@ class ProjectScopedMixin(IdTimestampMixin):
         return actor_dict(self.created_by_user, self.created_by_agent)
 
 
+class ClientKeyMixin:
+    """`client_key`: an optional key the client (usually an agent) sends with a create call, so a
+    retried call does not make a second row (final round, L0). Unique per (project, creating
+    agent) when set; add `client_key_index("<table>")` to the table's __table_args__."""
+
+    client_key: Mapped[str | None] = mapped_column(String(100))
+
+
+def client_key_index(table: str) -> Index:
+    """The unique index on (project_id, created_by_agent_id, client_key). SQL NULLs never collide,
+    so rows without a client_key (or made by a person) are not limited."""
+    return Index(
+        f"uq_{table}_client_key", "project_id", "created_by_agent_id", "client_key", unique=True
+    )
+
+
 class Event(IdTimestampMixin, Base):
     """Append-only, hash-chained log row. Only events.record_event() writes these."""
 
@@ -200,7 +237,12 @@ class Link(ProjectScopedMixin, Base):
     """Typed edge between two entity refs. See SPEC section 3 for the meaning of each rel."""
 
     __tablename__ = "links"
-    __table_args__ = (UniqueConstraint("src_type", "src_id", "rel", "dst_type", "dst_id"),)
+    __table_args__ = (
+        UniqueConstraint("src_type", "src_id", "rel", "dst_type", "dst_id"),
+        # final round (L0): the impact walk and backlinks look links up by one end + rel
+        Index("ix_links_dst_rel", "dst_type", "dst_id", "rel"),
+        Index("ix_links_src_rel", "src_type", "src_id", "rel"),
+    )
 
     src_type: Mapped[str] = mapped_column(String(32))
     src_id: Mapped[str] = mapped_column(String(200), index=True)

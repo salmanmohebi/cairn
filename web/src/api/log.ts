@@ -5,7 +5,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, apiUrl, type QueryParams } from "./client";
-import type { ActorRef, CairnEvent, EntityBase, EntityInfo, EntityType, IssueHit, Page, Stage } from "./core";
+import type { ActorRef, CairnEvent, EntityBase, EntityInfo, EntityType, IssueHit, Page, Stage, UserRef } from "./core";
 
 // ---------------------------------------------------------------- constants
 
@@ -45,6 +45,11 @@ export type Step = EntityBase & {
   exit_code: number | null;
   run_id: string | null;
   source: string;
+  /** final round: what came out of the step (Markdown) */
+  outcome?: string;
+  /** final round: the day the work was done (YYYY-MM-DD), when not the day it was logged */
+  done_on?: string | null;
+  client_key?: string | null;
   duration_s: number | null;
   run: EntityInfo | null;
   inputs: EntityInfo[];
@@ -72,7 +77,24 @@ export type StepInput = {
   run_id?: string | null;
   inputs?: RefInput[];
   outputs?: RefInput[];
+  outcome?: string;
+  done_on?: string | null;
 };
+
+/** final round (PLAN C4): the reproducible trail of a run. Extra keys are kept. */
+export type RunCode = { repo?: string; commit?: string; branch?: string; dirty?: boolean; diff_sha256?: string; [key: string]: unknown };
+export type RunEnvironment = {
+  python?: string;
+  lockfile?: { name?: string; sha256?: string };
+  container_image?: string;
+  uenv?: string;
+  cuda?: string;
+  gpu?: string;
+  host?: string;
+  slurm_job_id?: string;
+  [key: string]: unknown;
+};
+export type RunCompute = { gpu_hours?: number; nodes?: number; wall_s?: number; [key: string]: unknown };
 
 export type Run = EntityBase & {
   name: string;
@@ -86,6 +108,11 @@ export type Run = EntityBase & {
   metrics: Record<string, unknown>;
   compare_to: string[];
   tracker_url: string;
+  code?: RunCode | null;
+  environment?: RunEnvironment | null;
+  seed?: number | number[] | null;
+  compute?: RunCompute | null;
+  client_key?: string | null;
   duration_s: number | null;
   /** Open or confirmed issues that may affect this run. */
   open_issues?: IssueHit[];
@@ -117,6 +144,10 @@ export type RunInput = {
   compare_to?: string[];
   tracker_url?: string;
   inputs?: RefInput[];
+  code?: RunCode | null;
+  environment?: RunEnvironment | null;
+  seed?: number | number[] | null;
+  compute?: RunCompute | null;
 };
 
 export type GroupCount = { group: string; count: number };
@@ -132,6 +163,14 @@ export type Result = EntityBase & {
   stage: Stage | null;
   evidence: Evidence[];
   figures: Figure[];
+  /** final round (PLAN C3): who checked it (not the author), when, and the check note */
+  checked_by_user_id?: string | null;
+  checked_by?: UserRef | null;
+  checked_at?: string | null;
+  check_note?: string;
+  /** true when an issue about its evidence was opened or fixed after it was checked */
+  needs_recheck?: boolean;
+  client_key?: string | null;
   /** Open or confirmed issues that may affect this result (through its evidence). */
   open_issues?: IssueHit[];
   /** Fixed issues that affected this result when it was made: it may need a re-run. */

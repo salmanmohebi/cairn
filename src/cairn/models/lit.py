@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, UTCDateTime
@@ -13,6 +13,8 @@ from cairn.models.core import ProjectScopedMixin
 
 class Paper(ProjectScopedMixin, Base):
     __tablename__ = "papers"
+    # citekey is unique per project when set (SQL NULLs never collide)
+    __table_args__ = (Index("uq_papers_citekey", "project_id", "citekey", unique=True),)
 
     title: Mapped[str] = mapped_column(Text)
     authors: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -26,6 +28,9 @@ class Paper(ProjectScopedMixin, Base):
     status: Mapped[str] = mapped_column(String(16), default="to_read")
     why: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    # Final round (L0, PLAN C5): BibTeX key, e.g. "smith2024deep" (author + year + first word).
+    # Editable; null until generated.
+    citekey: Mapped[str | None] = mapped_column(String(200))
 
 
 class RadarQuery(ProjectScopedMixin, Base):

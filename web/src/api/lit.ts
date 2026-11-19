@@ -36,6 +36,8 @@ export type Paper = EntityBase &
     status: PaperStatus;
     why: string;
     notes: string;
+    /** final round: BibTeX key, e.g. "smith2024deep" */
+    citekey?: string | null;
   };
 
 export type Backlink = { rel: string; direction: "incoming" | "outgoing"; link_id: string; entity: EntityInfo };

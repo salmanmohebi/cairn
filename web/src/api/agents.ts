@@ -31,13 +31,16 @@ export type Agent = {
   last_used_at: string | null;
   event_count: number;
   last_active_at: string | null;
+  /** final round: set while the agent is paused (its tokens are refused) */
+  paused_at?: string | null;
 };
 
 export type AgentProject = { slug: string; name: string; event_count: number; last_active_at: string | null };
 export type ProjectEvent = CairnEvent & { project_slug: string };
 export type AgentDetail = Agent & { projects: AgentProject[]; recent_events: ProjectEvent[] };
 
-export type Scope = "read" | "write";
+/** "log" (final round, PLAN D6): add work (steps, runs, draft results, comments...) but no status changes or closing. */
+export type Scope = "read" | "write" | "log";
 
 export type ApiToken = {
   id: string;
@@ -49,6 +52,10 @@ export type ApiToken = {
   last_used_at: string | null;
   revoked_at: string | null;
   active: boolean;
+  /** final round: the project slugs the token is limited to (null = all) */
+  projects?: string[] | null;
+  /** final round: when the token stops working (null = never) */
+  expires_at?: string | null;
 };
 /** Returned once, when the token is created. */
 export type ApiTokenCreated = ApiToken & { token: string };
@@ -69,7 +76,7 @@ export type McpTool = { name: string; title: string; description: string; read_o
 export type ConnectInfo = { base_url: string; mcp_url: string; server_name: string; tools: McpTool[] };
 
 export type AgentInput = { name: string; kind: AgentKind; description?: string; create_token?: boolean };
-export type TokenInput = { name: string; agent_id?: string | null; scopes: Scope[] };
+export type TokenInput = { name: string; agent_id?: string | null; scopes: Scope[]; projects?: string[] | null; expires_at?: string | null };
 
 // ---------------------------------------------------------------- query keys
 

@@ -6,10 +6,17 @@ Entity refs in request bodies can be given as {"type": "dataset", "id": "era5"} 
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from cairn.enums import (
     ENTITY_TYPES,
@@ -22,12 +29,17 @@ from cairn.enums import (
 )
 from cairn.schemas.core import (
     ActorOut,
+    ClientKey,
     EntityInfoOut,
     EntityOut,
     EventOut,
     HttpUrlStr,
     IssueHit,
+    UserRef,
 )
+
+OUTCOME_HELP = "What came out of the step: the result, numbers, what changed (Markdown)"
+DONE_ON_HELP = "The day the work was done, when it is not the day it is logged (YYYY-MM-DD)"
 
 # --------------------------------------------------------------------------- refs
 
@@ -71,6 +83,9 @@ class StepIn(BaseModel):
     source: StepSource | None = None
     inputs: list[RefIn] = Field(default_factory=list, description="derived_from links")
     outputs: list[RefIn] = Field(default_factory=list, description="produced_by links")
+    outcome: str = Field("", max_length=50_000, description=OUTCOME_HELP)
+    done_on: date | None = Field(None, description=DONE_ON_HELP)
+    client_key: ClientKey = None
 
 
 class StepStartIn(BaseModel):
@@ -90,6 +105,8 @@ class StepStartIn(BaseModel):
     source: StepSource | None = None
     inputs: list[RefIn] = Field(default_factory=list)
     outputs: list[RefIn] = Field(default_factory=list)
+    done_on: date | None = Field(None, description=DONE_ON_HELP)
+    client_key: ClientKey = None
 
 
 class StepFinishIn(BaseModel):
@@ -99,6 +116,7 @@ class StepFinishIn(BaseModel):
     ended_at: datetime | None = None
     how: str | None = None
     outputs: list[RefIn] = Field(default_factory=list, description="added as produced_by links")
+    outcome: str | None = Field(None, max_length=50_000, description=OUTCOME_HELP)
 
 
 class StepPatch(BaseModel):
@@ -119,6 +137,14 @@ class StepPatch(BaseModel):
     # when given, the step's input/output links are replaced by these
     inputs: list[RefIn] | None = None
     outputs: list[RefIn] | None = None
+    # null clears the outcome (it becomes "")
+    outcome: str | None = Field(None, max_length=50_000, description=OUTCOME_HELP)
+    done_on: date | None = Field(None, description=DONE_ON_HELP)
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome(cls, v: str | None) -> str:
+        return v or ""
 
 
 class StepOut(EntityOut):
@@ -137,6 +163,9 @@ class StepOut(EntityOut):
     exit_code: int | None
     run_id: str | None
     source: str
+    outcome: str = ""
+    done_on: date | None = None
+    client_key: str | None = None
     duration_s: float | None = None
     run: EntityInfoOut | None = None
     inputs: list[EntityInfoOut] = []
@@ -150,7 +179,63 @@ class StepOut(EntityOut):
 # --------------------------------------------------------------------------- runs
 
 
-class RunIn(BaseModel):
+class RunCode(BaseModel):
+    """The code a run used (final round, PLAN C4). Extra keys are kept."""
+
+    model_config = ConfigDict(extra="allow")
+
+    repo: str | None = Field(None, max_length=2000, description="Git remote URL or repo name")
+    commit: str | None = Field(None, max_length=64, description="Full git commit hash")
+    branch: str | None = Field(None, max_length=300)
+    dirty: bool | None = Field(None, description="True when the work tree had uncommitted changes")
+    diff_sha256: str | None = Field(None, max_length=64, description="sha256 of `git diff HEAD`")
+
+
+class RunLockfile(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = Field(None, max_length=300, examples=["uv.lock"])
+    sha256: str | None = Field(None, max_length=64)
+
+
+class RunEnvironment(BaseModel):
+    """Where and with what software a run ran (final round, PLAN C4). Extra keys are kept."""
+
+    model_config = ConfigDict(extra="allow")
+
+    python: str | None = Field(None, max_length=100, examples=["3.12.7"])
+    lockfile: RunLockfile | None = None
+    container_image: str | None = Field(None, max_length=1000)
+    uenv: str | None = Field(None, max_length=300)
+    cuda: str | None = Field(None, max_length=100)
+    gpu: str | None = Field(None, max_length=300, examples=["NVIDIA GH200 120GB"])
+    host: str | None = Field(None, max_length=300)
+    slurm_job_id: str | None = Field(None, max_length=100)
+
+
+class RunCompute(BaseModel):
+    """How much compute a run used (final round, PLAN C4). Extra keys are kept."""
+
+    model_config = ConfigDict(extra="allow")
+
+    gpu_hours: float | None = Field(None, ge=0)
+    nodes: int | None = Field(None, ge=0)
+    wall_s: float | None = Field(None, ge=0, description="Wall-clock time in seconds")
+
+
+# seed: one int, or a list of ints (one per repeat)
+RunSeed = int | list[int]
+
+
+class _RunTrail(BaseModel):
+    """code / environment / compute are stored as plain JSON without the empty keys."""
+
+    @field_serializer("code", "environment", "compute", check_fields=False)
+    def _trail(self, v: BaseModel | None) -> dict[str, Any] | None:
+        return None if v is None else v.model_dump(exclude_none=True)
+
+
+class RunIn(_RunTrail):
     name: str = Field(min_length=1, max_length=300)
     group: str = Field("", max_length=200)
     intent: str = ""
@@ -163,9 +248,14 @@ class RunIn(BaseModel):
     compare_to: list[str] = Field(default_factory=list)
     tracker_url: HttpUrlStr = ""
     inputs: list[RefIn] = Field(default_factory=list, description="derived_from links")
+    code: RunCode | None = None
+    environment: RunEnvironment | None = None
+    seed: RunSeed | None = None
+    compute: RunCompute | None = None
+    client_key: ClientKey = None
 
 
-class RunPatch(BaseModel):
+class RunPatch(_RunTrail):
     name: str | None = Field(None, min_length=1, max_length=300)
     group: str | None = Field(None, max_length=200)
     intent: str | None = None
@@ -178,6 +268,11 @@ class RunPatch(BaseModel):
     compare_to: list[str] | None = None
     tracker_url: HttpUrlStr | None = None
     inputs: list[RefIn] | None = None
+    # sent as null: the value is cleared
+    code: RunCode | None = None
+    environment: RunEnvironment | None = None
+    seed: RunSeed | None = None
+    compute: RunCompute | None = None
 
 
 class MetricsIn(BaseModel):
@@ -198,6 +293,11 @@ class RunOut(EntityOut):
     metrics: dict[str, Any]
     compare_to: list[str]
     tracker_url: str
+    code: dict[str, Any] | None = None
+    environment: dict[str, Any] | None = None
+    seed: int | list[int] | None = None
+    compute: dict[str, Any] | None = None
+    client_key: str | None = None
     duration_s: float | None = None
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []
@@ -242,6 +342,7 @@ class FindingIn(BaseModel):
     status: FindingStatus = "draft"
     stage: Stage | None = None
     evidence: list[RefIn] = Field(default_factory=list)
+    client_key: ClientKey = None
 
 
 class FindingPatch(BaseModel):
@@ -251,6 +352,14 @@ class FindingPatch(BaseModel):
     stage: Stage | None = None
     # when given, the evidence links are replaced by these
     evidence: list[RefIn] | None = None
+    # final round (PLAN C3): the note of the person who checks the result; needed with
+    # status "checked" (the API sets checked_by and checked_at). Null clears it ("").
+    check_note: str | None = Field(None, max_length=5000)
+
+    @field_validator("check_note")
+    @classmethod
+    def _check_note(cls, v: str | None) -> str:
+        return v or ""
 
 
 class FigureOut(BaseModel):
@@ -271,6 +380,14 @@ class FindingOut(EntityOut):
     body: str
     status: str
     stage: str | None
+    # final round (PLAN C3): who checked it (a person other than the author), when, and how
+    checked_by_user_id: str | None = None
+    checked_by: UserRef | None = None
+    checked_at: datetime | None = None
+    check_note: str = ""
+    # true when an issue about its evidence was opened or fixed after checked_at
+    needs_recheck: bool = False
+    client_key: str | None = None
     evidence: list[EvidenceOut] = []
     figures: list[FigureOut] = []
     # unresolved issues that may affect it (directly or through its inputs/evidence)

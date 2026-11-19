@@ -9,7 +9,7 @@ from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text, Uniq
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, UTCDateTime
-from cairn.models.core import ProjectScopedMixin
+from cairn.models.core import ClientKeyMixin, ProjectScopedMixin, client_key_index
 
 
 class Location(ProjectScopedMixin, Base):
@@ -55,9 +55,9 @@ class Pointer(ProjectScopedMixin, Base):
     note: Mapped[str] = mapped_column(Text, default="")
 
 
-class Issue(ProjectScopedMixin, Base):
+class Issue(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "issues"
-    __table_args__ = (UniqueConstraint("project_id", "number"),)
+    __table_args__ = (UniqueConstraint("project_id", "number"), client_key_index("issues"))
 
     number: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(String(500))

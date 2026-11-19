@@ -6,6 +6,7 @@ from contextvars import ContextVar, Token
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +15,27 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/cairn.db"
     secret_key: str = "dev-secret-change-me"
-    allow_signup: bool = True
+    # Final round (PLAN D1): "dev" or "production". Production turns on the safe defaults
+    # (sign-up closed unless set) and the startup checks (e.g. a strong secret_key).
+    env: Literal["dev", "production"] = "dev"
+    # Who may create an account: "open" (anyone) or "closed" (only with an invite link; the
+    # first user can always register). Not set = "closed" in production, "open" in dev.
+    # Read `signup_open` instead of these fields.
+    signup_mode: Literal["closed", "open"] | None = None
+    # Old name (v1/v2): CAIRN_ALLOW_SIGNUP=false is the same as CAIRN_SIGNUP_MODE=closed. Used only
+    # when signup_mode is not set; after startup it always matches signup_mode.
+    allow_signup: bool | None = None
+    # The previous secret key, while you change keys: sessions and links signed with it still
+    # work until they expire. Empty = none.
+    secret_key_previous: str = ""
+    # The first admin: when no user exists yet, the account with this e-mail becomes admin.
+    admin_email: str = ""
+    # Storage quotas for attachments and project folders, in MB (0 = no limit).
+    max_project_storage_mb: float = 500.0
+    max_user_storage_mb: float = 2000.0
+    # Text of the /privacy and /terms pages (Markdown). Empty = a plain default text.
+    privacy_md: str = ""
+    terms_md: str = ""
     # Public URL of this server, used for links in MCP tool results and the "Connect your agent"
     # page, and https here turns on secure cookies. Empty (the default) = take it from each
     # request (scheme and Host header; behind a proxy, uvicorn --proxy-headers gives the scheme).
@@ -75,6 +96,27 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_tls: bool = True
+
+    @model_validator(mode="after")
+    def _resolve_signup(self) -> Settings:
+        """Fill signup_mode from the old allow_signup or from env, and keep both in step."""
+        if self.signup_mode is None:
+            if self.allow_signup is not None:
+                self.signup_mode = "open" if self.allow_signup else "closed"
+            else:
+                self.signup_mode = "closed" if self.env == "production" else "open"
+        self.allow_signup = self.signup_mode == "open"
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+    @property
+    def signup_open(self) -> bool:
+        """True when anyone may register (the first user may always register). Both fields
+        must say "open", so code or tests that set either one to closed close sign-up."""
+        return self.signup_mode == "open" and bool(self.allow_signup)
 
     @property
     def cors_origins(self) -> list[str]:

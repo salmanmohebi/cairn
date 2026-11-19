@@ -8,7 +8,7 @@ from datetime import date
 from pydantic import BaseModel, Field, field_validator
 
 from cairn.enums import DecisionStatus, Priority, Stage, TaskStatus
-from cairn.schemas.core import ActorOut, AgentRef, EntityOut, UserRef
+from cairn.schemas.core import ActorOut, AgentRef, ClientKey, EntityOut, UserRef
 
 # --------------------------------------------------------------------------- tasks
 
@@ -37,6 +37,7 @@ class TaskIn(BaseModel):
     assignee_agent_id: str | None = None
     source_meeting_id: str | None = None
     position: float | None = None  # default: end of the status column
+    client_key: ClientKey = None
 
     @field_validator("title")
     @classmethod
@@ -124,6 +125,7 @@ class TaskOut(EntityOut):
     source_meeting_id: str | None
     source_meeting: MeetingRef | None = None
     comment_count: int = 0
+    client_key: str | None = None
 
 
 class AssigneeAgent(AgentRef):
@@ -157,6 +159,7 @@ class DecisionIn(BaseModel):
     source_meeting_id: str | None = None
     # id or number of an older decision that this one replaces (it becomes "superseded")
     supersedes: str | None = None
+    client_key: ClientKey = None
 
     @field_validator("title")
     @classmethod
@@ -215,6 +218,7 @@ class DecisionOut(EntityOut):
     superseded_by: DecisionRef | None = None
     supersedes: list[DecisionRef] = []
     comment_count: int = 0
+    client_key: str | None = None
 
 
 class DecisionDetailOut(DecisionOut):

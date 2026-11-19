@@ -9,14 +9,14 @@ from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text, UniqueCon
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, IdTimestampMixin, UTCDateTime
-from cairn.models.core import ProjectScopedMixin
+from cairn.models.core import ClientKeyMixin, ProjectScopedMixin, client_key_index
 
 
-class Idea(ProjectScopedMixin, Base):
+class Idea(ClientKeyMixin, ProjectScopedMixin, Base):
     """An idea. Tested by runs/steps/tasks through links (`relates` / `evidence`)."""
 
     __tablename__ = "ideas"
-    __table_args__ = (UniqueConstraint("project_id", "number"),)
+    __table_args__ = (UniqueConstraint("project_id", "number"), client_key_index("ideas"))
 
     number: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(String(500))

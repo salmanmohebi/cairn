@@ -99,8 +99,10 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.digest", "/api/projects/{slug}/digest"),
     ("cairn.api.templates", "/api/templates"),
     ("cairn.api.wandb", "/api"),
-    # P status page and presentations
+    # P status page and presentations (decks: list/make/add slide/refresh in cairn.api.status;
+    # the final-round deck routes in cairn.api.presentations)
     ("cairn.api.status", "/api/projects/{slug}"),
+    ("cairn.api.presentations", "/api/projects/{slug}"),
 ]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -128,7 +130,11 @@ def _is_v1_schema(engine: Any) -> bool:
 
 
 # Columns added by migrations after 0009: (table, column, the last revision without it).
-LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (("notes", "node_id", "0009"),)
+# Oldest first: the first missing column decides the revision to stamp.
+LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("notes", "node_id", "0009"),
+    ("users", "disabled_at", "0010"),  # 0011: the final-round hardening migration
+)
 
 
 def _lacks_late_columns(engine: Any) -> str | None:

@@ -61,6 +61,7 @@ class UserOut(ORMModel):
     name: str
     is_admin: bool
     created_at: datetime
+    disabled_at: datetime | None = None  # final round: set = the account is disabled
 
 
 class MeOut(BaseModel):
@@ -125,6 +126,14 @@ class ProjectPatch(BaseModel):
     start_here: str | None = None
 
 
+class AgentRulesIn(BaseModel):
+    """Final round (PLAN C2): set the project's "Rules for agents" (Markdown). Not part of
+    ProjectPatch on purpose: the endpoint that takes it must allow owners only, and never an
+    agent token (an agent must not change its own rules)."""
+
+    agent_rules: str = Field("", max_length=20_000)
+
+
 class ProjectOut(ORMModel):
     id: str
     slug: str
@@ -138,6 +147,9 @@ class ProjectOut(ORMModel):
     can_write: bool = False
     member_count: int = 0
     archived_at: datetime | None = None  # archived projects are read-only
+    # final round (PLAN C1, C2): "Rules for agents" (Markdown) and the hidden first-steps checklist
+    agent_rules: str = ""
+    checklist_dismissed_at: datetime | None = None
 
 
 class MemberIn(BaseModel):
@@ -358,4 +370,24 @@ def check_safe_source(v: str) -> str:
 
 
 HttpUrlStr = Annotated[str, AfterValidator(check_http_url)]
+
+
+def _clean_client_key(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value or None
+
+
+# Final round (L0): an optional key a client (usually an agent) sends with a create call, so a
+# retried call returns the row made the first time instead of making a second one. Unique per
+# (project, agent). Empty = none.
+ClientKey = Annotated[
+    str | None,
+    Field(
+        max_length=100,
+        description="Optional key of this create call; a retry with the same key makes no "
+        "second item",
+        examples=["claude-2026-11-19-regrid-1"],
+    ),
+    AfterValidator(_clean_client_key),
+]
 SafeSource = Annotated[str, AfterValidator(check_safe_source)]

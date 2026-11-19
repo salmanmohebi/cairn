@@ -9,14 +9,21 @@ from sqlalchemy import JSON, Date, Float, ForeignKey, Integer, String, Text, Uni
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from cairn.db import Base
-from cairn.models.core import Agent, ProjectScopedMixin, User, actor_dict
+from cairn.models.core import (
+    Agent,
+    ClientKeyMixin,
+    ProjectScopedMixin,
+    User,
+    actor_dict,
+    client_key_index,
+)
 
 
-class Task(ProjectScopedMixin, Base):
+class Task(ClientKeyMixin, ProjectScopedMixin, Base):
     """A unit of work. The assignee is an actor: a user, or an agent acting for its user."""
 
     __tablename__ = "tasks"
-    __table_args__ = (UniqueConstraint("project_id", "number"),)
+    __table_args__ = (UniqueConstraint("project_id", "number"), client_key_index("tasks"))
 
     number: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(String(500))
@@ -51,11 +58,11 @@ class Task(ProjectScopedMixin, Base):
         return actor_dict(self.assignee_user, self.assignee_agent)
 
 
-class Decision(ProjectScopedMixin, Base):
+class Decision(ClientKeyMixin, ProjectScopedMixin, Base):
     """An ADR-style decision. `superseded_by_id` points to the newer decision that replaced it."""
 
     __tablename__ = "decisions"
-    __table_args__ = (UniqueConstraint("project_id", "number"),)
+    __table_args__ = (UniqueConstraint("project_id", "number"), client_key_index("decisions"))
 
     number: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(String(500))

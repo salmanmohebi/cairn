@@ -169,7 +169,10 @@ then one empty slot per v2 module, in a fixed chain: `0003_v2_s_vault`, `0004_v2
 `0005_v2_l_sharing`, `0006_v2_m_story`, `0007_v2_n_document_view`, `0008_v2_o_extras`, and
 `0009_v2_integration` (links.src_id / dst_id hold 200 characters, for keys like
 `github_issue:owner/name#12`), `0010_v2_canvas_node_ids` (`notes.node_id`: the Obsidian Canvas
-node id of a note made by hand; `app.LATE_COLUMNS` lets a create_all database get it too). A module that changes its own tables writes those ops by hand in
+node id of a note made by hand; `app.LATE_COLUMNS` lets a create_all database get it too),
+`0011_hardening` (the final round: account, token, agent, trail, result-check, citekey and
+`client_key` columns, link indexes, and the `calendar_feeds` and `presentations` tables; the
+docstring lists them all). A module that changes its own tables writes those ops by hand in
 its own slot. `tests/test_migrations.py` also upgrades a database made by the v1 migration (with
 content) to head and starts the app on it. Otherwise, when models change, add
 a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`

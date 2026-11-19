@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from cairn.enums import DocKind, EntityType
-from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, ORMModel
+from cairn.schemas.core import ActorOut, ClientKey, EntityInfoOut, EntityOut, ORMModel
 
 # --------------------------------------------------------------------------- docs
 
@@ -197,6 +197,7 @@ class CommentIn(BaseModel):
     body: str = Field(min_length=1, max_length=20000)
     parent_id: str | None = None
     anchor: Anchor | None = None
+    client_key: ClientKey = None
 
     @field_validator("body")
     @classmethod
@@ -220,6 +221,7 @@ class CommentOut(EntityOut):
     resolved_at: dt.datetime | None = None
     edited_at: dt.datetime | None = None
     reply_count: int = 0
+    client_key: str | None = None
 
 
 class CommentCountsOut(BaseModel):

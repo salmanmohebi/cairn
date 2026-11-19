@@ -58,7 +58,9 @@ Rel = Literal[
 # A guest reads (and maybe comments on) only the sections/refs in Membership.scopes.
 Role = Literal["owner", "editor", "commenter", "viewer", "guest"]
 Visibility = Literal["private", "public"]
-Scope = Literal["read", "write"]
+# "log" (final round, PLAN D6): add work (steps, runs, draft results, comments, ideas, issues,
+# notes), but no status changes, closing, accepting decisions or overwriting others' text.
+Scope = Literal["read", "write", "log"]
 
 # data
 LocationKind = Literal["hpc", "s3", "hf", "http", "share", "git", "local", "other"]

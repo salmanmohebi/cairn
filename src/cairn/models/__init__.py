@@ -3,12 +3,15 @@
 This file is a shared registry (foundation). Module agents add columns or tables inside their own
 models/<module>.py; a new class must also be imported here (ask the integrator).
 v2 (SPEC-V2) modules: github (K), sharing (L), story (M), submissions (O), vault (S).
+Final round: account (calendar feeds), presentations (P, an index of the deck files).
 """
 
+from cairn.models.account import CalendarFeed  # noqa: F401
 from cairn.models.core import (  # noqa: F401
     Agent,
     ApiToken,
     Attachment,
+    ClientKeyMixin,
     Event,
     Follow,
     Link,
@@ -26,6 +29,7 @@ from cairn.models.github import GhCommit, GhItem, Repo, UserSecret  # noqa: F401
 from cairn.models.ideas import Board, BoardNote, Idea, IdeaVote, Note  # noqa: F401
 from cairn.models.lit import Paper, RadarQuery, Suggestion  # noqa: F401
 from cairn.models.log import Finding, Run, Step  # noqa: F401
+from cairn.models.presentations import Presentation  # noqa: F401
 from cairn.models.sharing import Invite, ProjectPin, Share  # noqa: F401
 from cairn.models.story import Chapter  # noqa: F401
 from cairn.models.submissions import ReviewPoint, Submission  # noqa: F401

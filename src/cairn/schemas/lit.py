@@ -35,6 +35,10 @@ def clean_authors(authors: list[str] | str | None) -> list[str]:
     return [" ".join(str(a).split())[:200] for a in (authors or []) if str(a).strip()][:200]
 
 
+# BibTeX keys: letters, digits and _ : . - + / (no spaces, braces or commas)
+CITEKEY_PATTERN = r"^[A-Za-z0-9_:.\-+/]+$"
+
+
 class _PaperFields(BaseModel):
     """Bibliographic fields shared by papers and suggestions."""
 
@@ -90,6 +94,8 @@ class PaperPatch(BaseModel):
     status: PaperStatus | None = None
     why: str | None = Field(None, max_length=50_000)
     notes: str | None = Field(None, max_length=200_000)
+    # final round (PLAN C5): the BibTeX key; unique per project. Null = no change.
+    citekey: str | None = Field(None, min_length=1, max_length=200, pattern=CITEKEY_PATTERN)
 
     @field_validator("authors", mode="before")
     @classmethod
@@ -125,6 +131,7 @@ class PaperOut(EntityOut):
     status: str
     why: str
     notes: str
+    citekey: str | None = None  # final round (PLAN C5): BibTeX key, e.g. "smith2024deep"
 
 
 class Backlink(BaseModel):

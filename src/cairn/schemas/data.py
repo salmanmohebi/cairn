@@ -24,7 +24,7 @@ from cairn.enums import (
     Severity,
     Stage,
 )
-from cairn.schemas.core import EntityInfoOut, EntityOut, IssueHit, SafeSource, UserRef
+from cairn.schemas.core import ClientKey, EntityInfoOut, EntityOut, IssueHit, SafeSource, UserRef
 
 # Annotations can be put on these entity types (SPEC section 6.A).
 AnnotationTarget = Literal["dataset", "pointer", "run"]
@@ -260,6 +260,7 @@ class IssueIn(BaseModel):
     assignee_user_id: str | None = None
     workaround: str = ""
     affects: list[RefIn] = []
+    client_key: ClientKey = None
 
 
 class IssuePatch(BaseModel):
@@ -296,6 +297,7 @@ class IssueOut(EntityOut):
     workaround: str
     affects: list[AffectsOut] = []
     fixed_by: list[EntityInfoOut] = []
+    client_key: str | None = None
 
 
 class SimilarIssueOut(BaseModel):

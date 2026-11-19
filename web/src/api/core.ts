@@ -53,7 +53,7 @@ export type Rel = (typeof RELS)[number];
 export const REACTION_KINDS = ["like", "idea", "question", "agree", "disagree", "celebrate"] as const;
 export type ReactionKind = (typeof REACTION_KINDS)[number];
 
-export type User = { id: string; email: string; name: string; is_admin: boolean; created_at: string };
+export type User = { id: string; email: string; name: string; is_admin: boolean; created_at: string; disabled_at?: string | null };
 export type Me = { user: User | null; agent: AgentRef | null; scopes: string[] };
 
 /** Role ladder (v2): guest < viewer < commenter < editor < owner. A guest sees only its scopes. */
@@ -77,6 +77,10 @@ export type Project = {
   member_count: number;
   /** set when the project is archived (read-only) */
   archived_at?: string | null;
+  /** final round: "Rules for agents" (Markdown) */
+  agent_rules?: string;
+  /** final round: when the first-steps checklist on Home was hidden */
+  checklist_dismissed_at?: string | null;
 };
 export type Member = { user: UserRef; email: string; role: Role; created_at: string };
 
