@@ -15,7 +15,6 @@ import {
   ErrorBox,
   Input,
   DocumentView,
-  Markdown,
   MentionTextarea,
   Modal,
   PageSpinner,
@@ -25,7 +24,8 @@ import {
   type MenuItem,
 } from "@/components";
 import { DECISION_STATUS_HELP, decisionStatusOptions, NewDecisionModal } from "./decisionShared";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { EntityHistory } from "./shared";
 
 export default function DecisionPage() {
@@ -63,10 +63,13 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
   const [replacing, setReplacing] = useState(false);
   const [linking, setLinking] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [lite] = useLite();
   const save = (patch: DecisionPatch) => update.mutate(patch);
+  // notes on the whole page go with the first section that has text (Lite)
+  const firstText = SECTIONS.find((s) => d[s.key].trim())?.key;
 
   const menu: MenuItem[] = [
-    { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    ...(lite ? [] : [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
     { label: "Replace with a new decision", icon: <Replace size={14} />, onClick: () => setReplacing(true) },
     { label: "Mark as replaced by…", icon: <ArrowRight size={14} />, onClick: () => setLinking(true) },
     ...(isOwner ? ([{ divider: true }, { label: "Delete decision", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
@@ -121,7 +124,21 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
         )
       }
       moreItems={canWrite ? menu : undefined}
-      side={<DecisionSide slug={slug} d={d} canWrite={canWrite} onSave={save} />}
+      liteActions={
+        canWrite &&
+        !editing && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      properties={decisionProperties(slug, d, canWrite, save)}
+      side={
+        <>
+          <DecisionSide slug={slug} d={d} />
+          {lite && <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />}
+        </>
+      }
     >
       {d.superseded_by && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn-soft px-4 py-3 text-sm text-warn">
@@ -136,25 +153,33 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
       {editing ? (
         <EditDecision slug={slug} d={d} onDone={() => setEditing(false)} />
       ) : (
-        <div className="space-y-6">
+        <div className={lite ? "space-y-8" : "space-y-6"}>
           {SECTIONS.map((s) => (
             <section key={s.key}>
-              <h2 className={clsx("mb-2 text-sm font-semibold tracking-wide uppercase", s.key === "decision" ? "text-accent" : "text-muted")}>{s.title}</h2>
+              <h2
+                className={clsx(
+                  lite ? "mb-2 text-sm font-semibold text-muted" : "mb-2 text-sm font-semibold tracking-wide uppercase",
+                  !lite && (s.key === "decision" ? "text-accent" : "text-muted"),
+                )}
+              >
+                {s.title}
+              </h2>
               {d[s.key].trim() ? (
-                <div className={clsx(s.key === "decision" && "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2")}>
-                  {s.key === "decision" ? (
-                    <DocumentView
-                      projectSlug={slug}
-                      markdown={d.decision}
-                      target={{ type: "decision", id: d.id }}
-                      variant="plain"
-                      editable={canWrite}
-                      onEdit={(decision) => update.mutateAsync({ decision })}
-                      showEdit={false}
-                    />
-                  ) : (
-                    <Markdown projectSlug={slug}>{d[s.key]}</Markdown>
-                  )}
+                <div className={clsx(s.key === "decision" && (lite ? "border-l-2 border-accent pl-4" : "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2"))}>
+                  {/* every section is a document view: notes in the margin on any part (SPEC Lite) */}
+                  <DocumentView
+                    projectSlug={slug}
+                    markdown={d[s.key]}
+                    target={{ type: "decision", id: d.id }}
+                    field={s.key === "decision" ? undefined : s.key}
+                    variant="plain"
+                    editable={canWrite}
+                    onEdit={(text) => update.mutateAsync({ [s.key]: text })}
+                    showEdit={false}
+                    historyHref={s.key === "decision" ? undefined : null}
+                    lite={lite}
+                    pageNotes={lite && s.key === firstText}
+                  />
                 </div>
               ) : (
                 <p className="text-sm text-muted">
@@ -170,9 +195,11 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
           ))}
         </div>
       )}
-      <div className="border-t border-line pt-6">
-        <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />
-      </div>
+      {!lite && (
+        <div className="border-t border-line pt-6">
+          <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />
+        </div>
+      )}
 
       <NewDecisionModal open={replacing} onClose={() => setReplacing(false)} projectSlug={slug} supersedes={{ number: d.number, title: d.title }} initial={{ title: d.title, context: d.context, alternatives: d.alternatives }} />
       <SupersedeModal slug={slug} d={d} open={linking} onClose={() => setLinking(false)} />
@@ -214,35 +241,40 @@ function EditDecision({ slug, d, onDone }: { slug: string; d: DecisionDetail; on
   );
 }
 
-function DecisionSide({ slug, d, canWrite, onSave }: { slug: string; d: DecisionDetail; canWrite: boolean; onSave: (p: DecisionPatch) => void }) {
+/** The properties box (Full: side column; Lite: status in the header, the date under the title). */
+function decisionProperties(slug: string, d: DecisionDetail, canWrite: boolean, onSave: (p: DecisionPatch) => void): PropertiesPanelProps {
   const statusOpts = d.status === "superseded" ? [...decisionStatusOptions, { value: "superseded", label: "Superseded" }] : decisionStatusOptions;
+  return {
+    title: "Decision properties",
+    canEdit: canWrite,
+    rows: [
+      { label: "Status", value: <StatusBadge status={d.status} />, edit: { type: "select", value: d.status, options: statusOpts, onChange: (v) => onSave({ status: v as DecisionStatus }) } },
+      {
+        label: "Decided on",
+        value: d.decided_on ? formatDate(d.decided_on + "T00:00:00") : undefined,
+        edit: { type: "date", value: d.decided_on ?? "", onChange: (v) => onSave({ decided_on: v || null }) },
+        inline: true,
+      },
+    ],
+    footer: (
+      <>
+        <p>{DECISION_STATUS_HELP[d.status]}</p>
+        {d.source_meeting && (
+          <p className="flex items-center gap-1">
+            <CalendarDays size={12} aria-hidden /> From meeting{" "}
+            <Link to={`/p/${slug}/meetings/${d.source_meeting.id}`} className="font-medium text-accent hover:underline">
+              {d.source_meeting.title}
+            </Link>
+          </p>
+        )}
+      </>
+    ),
+  };
+}
+
+function DecisionSide({ slug, d }: { slug: string; d: DecisionDetail }) {
   return (
     <>
-      <PropertiesPanel
-        title="Decision properties"
-        canEdit={canWrite}
-        rows={[
-          { label: "Status", value: <StatusBadge status={d.status} />, edit: { type: "select", value: d.status, options: statusOpts, onChange: (v) => onSave({ status: v as DecisionStatus }) } },
-          {
-            label: "Decided on",
-            value: d.decided_on ? formatDate(d.decided_on + "T00:00:00") : undefined,
-            edit: { type: "date", value: d.decided_on ?? "", onChange: (v) => onSave({ decided_on: v || null }) },
-          },
-        ]}
-        footer={
-          <>
-            <p>{DECISION_STATUS_HELP[d.status]}</p>
-            {d.source_meeting && (
-              <p className="flex items-center gap-1">
-                <CalendarDays size={12} aria-hidden /> From meeting{" "}
-                <Link to={`/p/${slug}/meetings/${d.source_meeting.id}`} className="font-medium text-accent hover:underline">
-                  {d.source_meeting.title}
-                </Link>
-              </p>
-            )}
-          </>
-        }
-      />
       {d.chain.length > 1 && (
         <section aria-label="Decision history chain">
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Supersede chain</h3>

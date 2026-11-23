@@ -45,7 +45,8 @@ import {
   TimeAgo,
   typeLabel,
  } from "@/components";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { effortOptions, NewIdeaModal, parseTags, riskOptions, statusOptions, TagChips, useOwnerOptions, VoteControl } from "./shared";
 
 export default function IdeaPage() {
@@ -81,6 +82,16 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = (patch: IdeaPatch) => update.mutate(patch);
   const next = IDEA_NEXT[idea.status];
+  const [lite] = useLite();
+  const properties = useIdeaProperties(slug, idea, canWrite, save, update.isPending);
+  // every text part is a document view (notes in the margin); the page notes go with the first one with text
+  const parts = [
+    { field: "body", title: "The idea", text: idea.body },
+    { field: "motivation", title: "Motivation", text: idea.motivation, empty: "Why is this worth trying?" },
+    { field: "hypothesis", title: "Hypothesis", text: idea.hypothesis, empty: "What do we expect to be true?" },
+    { field: "expected_outcome", title: "Expected outcome", text: idea.expected_outcome, empty: "What would success look like?" },
+  ] as const;
+  const firstText = parts.find((p) => p.text.trim())?.field;
 
   return (
     <EntityPageShell
@@ -132,18 +143,34 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       moreItems={
         canWrite
           ? [
-              { label: "Edit the idea", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+              ...(lite ? [] : [{ label: "Edit the idea", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
               { label: "Add a sub-idea", icon: <GitBranch size={14} />, onClick: () => setSubIdea(true) },
               { divider: true },
               { label: "Delete idea", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
       }
-      side={<IdeaProps slug={slug} idea={idea} canWrite={canWrite} onSave={save} saving={update.isPending} />}
+      liteActions={
+        canWrite &&
+        !editing && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={
+        canWrite
+          ? [
+              { label: "Test this idea", icon: <FlaskConical size={14} />, onClick: () => setTesting(true) },
+              ...next.map((st) => ({ label: `Move to “${IDEA_STATUS_LABELS[st]}”`, icon: <ArrowRight size={14} />, onClick: () => save({ status: st }) })),
+            ]
+          : undefined
+      }
+      properties={properties}
     >
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
 
-      {canWrite && next.length > 0 && !editing && (
+      {canWrite && next.length > 0 && !editing && !lite && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-subtle/60 px-3 py-2 text-sm">
           <span className="text-muted">Next step:</span>
           {next.map((s) => (
@@ -157,31 +184,38 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       {editing ? (
         <EditIdea slug={slug} idea={idea} onDone={() => setEditing(false)} />
       ) : (
-        <div className="space-y-6">
-          <section>
-            <h2 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">The idea</h2>
-            <DocumentView
-              projectSlug={slug}
-              markdown={idea.body}
-              target={{ type: "idea", id: idea.id }}
-              variant="plain"
-              editable={canWrite}
-              onEdit={(body) => update.mutateAsync({ body })}
-              showEdit={false}
-              empty={
-                canWrite ? (
-                  <button type="button" onClick={() => setEditing(true)} className="text-sm text-muted italic hover:text-accent">
-                    No description yet. <span className="not-italic underline">Add</span>
-                  </button>
-                ) : (
-                  <p className="text-sm text-muted italic">Not written yet.</p>
-                )
-              }
-            />
-          </section>
-          <Section title="Motivation" body={idea.motivation} slug={slug} empty="Why is this worth trying?" canWrite={canWrite} onEdit={() => setEditing(true)} />
-          <Section title="Hypothesis" body={idea.hypothesis} slug={slug} empty="What do we expect to be true?" canWrite={canWrite} onEdit={() => setEditing(true)} />
-          <Section title="Expected outcome" body={idea.expected_outcome} slug={slug} empty="What would success look like?" canWrite={canWrite} onEdit={() => setEditing(true)} />
+        <div className={lite ? "space-y-8" : "space-y-6"}>
+          {parts.map((part) =>
+            part.field === "body" || part.text.trim() ? (
+              <section key={part.field}>
+                <h2 className={lite ? "mb-1.5 text-sm font-semibold text-muted" : "mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase"}>{part.title}</h2>
+                <DocumentView
+                  projectSlug={slug}
+                  markdown={part.text}
+                  target={{ type: "idea", id: idea.id }}
+                  field={part.field === "body" ? undefined : part.field}
+                  variant="plain"
+                  editable={canWrite}
+                  onEdit={(text) => update.mutateAsync({ [part.field]: text })}
+                  showEdit={false}
+                  historyHref={part.field === "body" ? undefined : null}
+                  lite={lite}
+                  pageNotes={lite && part.field === firstText}
+                  empty={
+                    canWrite ? (
+                      <button type="button" onClick={() => setEditing(true)} className="text-sm text-muted italic hover:text-accent">
+                        No description yet. <span className="not-italic underline">Add</span>
+                      </button>
+                    ) : (
+                      <p className="text-sm text-muted italic">Not written yet.</p>
+                    )
+                  }
+                />
+              </section>
+            ) : (
+              <Section key={part.field} title={part.title} body={part.text} slug={slug} empty={"empty" in part ? part.empty : ""} canWrite={canWrite} onEdit={() => setEditing(true)} lite={lite} />
+            ),
+          )}
         </div>
       )}
 
@@ -196,10 +230,12 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
   );
 }
 
-function Section({ title, body, slug, empty, canWrite, onEdit }: { title: string; body: string; slug: string; empty: string; canWrite: boolean; onEdit: () => void }) {
+/** An empty text part: "Add" opens the edit form. (Parts with text are document views.) */
+function Section({ title, body, slug, empty, canWrite, onEdit, lite }: { title: string; body: string; slug: string; empty: string; canWrite: boolean; onEdit: () => void; lite?: boolean }) {
+  if (lite && !canWrite && !body.trim()) return null;
   return (
     <section>
-      <h2 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">{title}</h2>
+      <h2 className={lite ? "mb-1.5 text-sm font-semibold text-muted" : "mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase"}>{title}</h2>
       {body.trim() ? (
         <Markdown projectSlug={slug}>{body}</Markdown>
       ) : canWrite ? (
@@ -256,14 +292,14 @@ function EditIdea({ slug, idea, onDone }: { slug: string; idea: IdeaDetail; onDo
 
 // ---------------------------------------------------------------- side properties
 
-function IdeaProps({ slug, idea, canWrite, onSave, saving }: { slug: string; idea: IdeaDetail; canWrite: boolean; onSave: (p: IdeaPatch) => void; saving: boolean }) {
+/** The properties box (Full: side column; Lite: status in the header, votes, owner, effort and risk under the title). */
+function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, onSave: (p: IdeaPatch) => void, saving: boolean): PropertiesPanelProps {
   const owners = useOwnerOptions(slug);
-  return (
-    <PropertiesPanel
-      title="Idea properties"
-      canEdit={canWrite}
-      saving={saving}
-      rows={[
+  return {
+      title: "Idea properties",
+      canEdit: canWrite,
+      saving,
+      rows: [
         { label: "Status", value: <StatusBadge status={idea.status} />, edit: { type: "select", value: idea.status, options: statusOptions, onChange: (v) => onSave({ status: v as IdeaStatus }) } },
         {
           label: "Votes",
@@ -312,10 +348,9 @@ function IdeaProps({ slug, idea, canWrite, onSave, saving }: { slug: string; ide
         },
         { label: "Source", value: SOURCE_LABELS[idea.source] ?? idea.source },
         { label: "Updated", value: <TimeAgo date={idea.updated_at} /> },
-      ]}
-      footer={<p>{IDEA_STATUS_HELP[idea.status]}</p>}
-    />
-  );
+      ],
+      footer: <p>{IDEA_STATUS_HELP[idea.status]}</p>,
+  };
 }
 
 // ---------------------------------------------------------------- evidence and tests

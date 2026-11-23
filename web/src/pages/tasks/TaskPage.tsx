@@ -10,11 +10,11 @@ import {
   ActorBadge,
   Button,
   ButtonLink,
+  DocumentView,
   EmptyState,
   EntityPageShell,
   ErrorBox,
   Input,
-  Markdown,
   MentionTextarea,
   Menu,
   Modal,
@@ -25,7 +25,8 @@ import {
   formatDate,
   type MenuItem,
 } from "@/components";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { assigneeFields, assigneeOptions, assigneeValue, DueDate, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
 export default function TaskPage() {
@@ -53,7 +54,12 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
   const update = useUpdateTask(slug, key);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lite] = useLite();
+  const { data: me } = useMe();
+  const claim = useClaimTask(slug, key);
   const save = (patch: TaskPatch) => update.mutate(patch);
+  const properties = useTaskProperties(slug, task, canWrite, save, update.isPending);
+  const mine = !!me?.user && task.assignee_user_id === me.user.id && !task.assignee_agent_id;
 
   return (
     <EntityPageShell
@@ -99,23 +105,51 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
       moreItems={
         canWrite
           ? [
-              { label: "Edit title and details", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
-              { divider: true },
+              ...(lite ? [] : [{ label: "Edit title and details", icon: <Pencil size={14} />, onClick: () => setEditing(true) }, { divider: true as const }]),
               { label: "Delete task", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
       }
-      side={<TaskProps slug={slug} task={task} canWrite={canWrite} onSave={save} saving={update.isPending} />}
+      liteActions={
+        canWrite &&
+        !editing && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={
+        canWrite
+          ? [
+              task.status !== "done"
+                ? { label: "Mark done", icon: <Check size={14} />, onClick: () => save({ status: "done" }) }
+                : { label: "Reopen", icon: <Check size={14} />, onClick: () => save({ status: "todo" }) },
+              ...(me?.user && !mine ? [{ label: "Assign to me", icon: <UserRound size={14} />, onClick: () => claim.mutate({}) }] : []),
+            ]
+          : undefined
+      }
+      properties={properties}
+      side={lite ? <EntityHistory projectSlug={slug} entityType="task" entityId={task.id} /> : undefined}
     >
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
+      {claim.error && <ErrorBox error={errorMessage(claim.error)} />}
       {editing ? (
         <EditTask slug={slug} task={task} onDone={() => setEditing(false)} />
       ) : (
         <section className="group relative">
           {task.body.trim() ? (
-            <Markdown projectSlug={slug}>{task.body}</Markdown>
+            <DocumentView
+              projectSlug={slug}
+              markdown={task.body}
+              target={{ type: "task", id: task.id }}
+              variant="plain"
+              editable={canWrite}
+              onEdit={(body) => update.mutateAsync({ body })}
+              showEdit={false}
+              lite={lite}
+            />
           ) : (
-            <div className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
+            <div className={lite ? "text-sm text-muted" : "rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-muted"}>
               No details yet.
               {canWrite && (
                 <>
@@ -127,16 +161,18 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
               )}
             </div>
           )}
-          {canWrite && task.body.trim() && (
+          {canWrite && task.body.trim() && !lite && (
             <Button size="sm" variant="ghost" icon={<Pencil size={13} />} className="mt-2" onClick={() => setEditing(true)}>
               Edit
             </Button>
           )}
         </section>
       )}
-      <div className="border-t border-line pt-6">
-        <EntityHistory projectSlug={slug} entityType="task" entityId={task.id} />
-      </div>
+      {!lite && (
+        <div className="border-t border-line pt-6">
+          <EntityHistory projectSlug={slug} entityType="task" entityId={task.id} />
+        </div>
+      )}
       <DeleteTaskModal slug={slug} task={task} open={confirmDelete} onClose={() => setConfirmDelete(false)} />
     </EntityPageShell>
   );
@@ -214,21 +250,22 @@ function ClaimButton({ slug, task }: { slug: string; task: Task }) {
   );
 }
 
-function TaskProps({ slug, task, canWrite, onSave, saving }: { slug: string; task: Task; canWrite: boolean; onSave: (p: TaskPatch) => void; saving: boolean }) {
+/** The properties box (Full: side column; Lite: status in the header, assignee, priority and due date under the title). */
+function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: (p: TaskPatch) => void, saving: boolean): PropertiesPanelProps {
   const { data: assignees } = useAssignees(slug);
-  return (
-    <PropertiesPanel
-      title="Task properties"
-      canEdit={canWrite}
-      saving={saving}
-      rows={[
+  return {
+      title: "Task properties",
+      canEdit: canWrite,
+      saving,
+      rows: [
         { label: "Status", value: <StatusBadge status={task.status} />, edit: { type: "select", value: task.status, options: statusOptions, onChange: (v) => onSave({ status: v as TaskStatus }) } },
         {
           label: "Assignee",
+          inline: true,
           value: task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>,
           edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
         },
-        { label: "Priority", value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
+        { label: "Priority", inline: true, value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
         {
           label: "Stage",
           value: task.stage ? <StageBadge stage={task.stage} /> : <span className="text-muted">No stage</span>,
@@ -236,6 +273,7 @@ function TaskProps({ slug, task, canWrite, onSave, saving }: { slug: string; tas
         },
         {
           label: "Due date",
+          inline: true,
           value: task.due_date ? <span className={isOverdue(task) ? "text-danger" : undefined}>{formatDate(task.due_date + "T00:00:00")}</span> : undefined,
           edit: { type: "date", value: task.due_date ?? "", onChange: (v) => onSave({ due_date: v || null }) },
         },
@@ -252,8 +290,8 @@ function TaskProps({ slug, task, canWrite, onSave, saving }: { slug: string; tas
             },
           },
         },
-      ]}
-      footer={
+      ],
+      footer: (
         <>
           {task.source_meeting && (
             <p className="flex items-center gap-1">
@@ -267,9 +305,8 @@ function TaskProps({ slug, task, canWrite, onSave, saving }: { slug: string; tas
             Updated <TimeAgo date={task.updated_at} /> · in {TASK_STATUS_LABELS[task.status].toLowerCase()}
           </p>
         </>
-      }
-    />
-  );
+      ),
+  };
 }
 
 function DeleteTaskModal({ slug, task, open, onClose }: { slug: string; task: Task; open: boolean; onClose: () => void }) {

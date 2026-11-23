@@ -4,6 +4,8 @@
  * (see layout/palette.ts). Inside a project it searches that project and lists its pages;
  * elsewhere it searches all your projects. In a project you can write to, it also offers
  * "create" actions: log a step, share a result, new idea, start a discussion, report an issue.
+ * In Cairn Lite (layout/lite.ts) it lists only the Lite pages, and "create" offers the "+ New"
+ * items (idea, question, task, meeting notes, decision, dataset, doc); item search is the same.
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
@@ -15,7 +17,9 @@ import { useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
 import { useSearch } from "@/api/overview";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
-import { navPages } from "@/layout/nav";
+import { useLite } from "@/layout/lite";
+import { liteNavPages, navPages } from "@/layout/nav";
+import { NEW_ITEMS, QUESTION_ITEM, openNewItem } from "@/layout/newItem";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { typeLabel } from "./EntityLink";
 import { useFocusTrap } from "./focusTrap";
@@ -102,6 +106,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   const { data: me } = useMe();
   const loggedIn = !!me?.user;
   const canWrite = useCanWrite(slug);
+  const [lite] = useLite();
   const { data: projects } = useProjects(loggedIn ? "all" : "public");
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -138,7 +143,18 @@ function Palette({ onClose }: { onClose: () => void }) {
   // the last 3 places opened from the palette (in this project, or anywhere outside projects)
   const recent = useMemo(() => (query.trim() ? [] : readRecent().filter((r) => (slug ? r.slug === slug : !r.slug)).slice(0, 3)), [query, slug]);
 
-  const createActions: Action[] =
+  const liteCreates: Action[] =
+    slug && canWrite
+      ? [...NEW_ITEMS.slice(0, 1), QUESTION_ITEM, ...NEW_ITEMS.slice(1)].map((it) => ({
+          id: `c:new:${it.kind}`,
+          label: `New ${it.label.toLowerCase()}`,
+          icon: it.icon,
+          to: "",
+          run: () => openNewItem(it.kind),
+          keywords: ["new", "create", "add", ...it.keywords],
+        }))
+      : [];
+  const fullCreates: Action[] =
     slug && canWrite
       ? [
           {
@@ -164,10 +180,11 @@ function Palette({ onClose }: { onClose: () => void }) {
           },
         ]
       : [];
+  const createActions = lite ? liteCreates : fullCreates;
 
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
-    return navPages().map((i) => ({
+    return (lite ? liteNavPages() : navPages()).map((i) => ({
       id: i.id,
       label: i.label,
       icon: i.icon,
@@ -175,7 +192,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       keywords: i.keywords,
       hint: i.group,
     }));
-  }, [slug]);
+  }, [slug, lite]);
 
   const globalActions: Action[] = [
     ...(loggedIn

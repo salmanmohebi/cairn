@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Database,
   FileText,
+  FlaskConical,
   FolderGit2,
   House,
   Lightbulb,
@@ -152,6 +153,39 @@ export const PROJECT_NAV: NavGroup[] = [
     ],
   },
 ];
+
+/**
+ * Cairn Lite navigation (layout/lite.ts): 8 flat rows, no group titles, no tabs. The other pages
+ * (Story, Map, Numbers, Boards, Discussions, Literature, Submissions, Presentations, Code, Log,
+ * Live, Stages, This week, Status) stay reachable by URL and in Full mode. `also`: the pages a row
+ * holds in Lite (Ideas shows the open discussions, Data the open issues, Experiments the results
+ * and runs, Docs the files), so the row stays active on them. `sections`: a guest sees the row
+ * when any of these sections is shared.
+ */
+export type LiteNavItem = NavItem & { sections?: string[] };
+
+export const LITE_NAV: LiteNavItem[] = [
+  { label: "Home", path: "", icon: House, end: true, section: "home", also: ["digest", "status"], keywords: ["home", "news", "status", "where we stand"] },
+  { label: "Ideas", path: "ideas", icon: Lightbulb, section: "ideas", sections: ["ideas", "discussions"], also: ["discussions", "boards"], keywords: ["questions", "discussions", "brainstorm"] },
+  { label: "Tasks", path: "tasks", icon: SquareKanban, section: "tasks", keywords: ["kanban", "todo"] },
+  { label: "Meetings", path: "meetings", icon: CalendarDays, section: "meetings", keywords: ["minutes", "notes"] },
+  { label: "Decisions", path: "decisions", icon: Scale, section: "decisions" },
+  { label: "Data", path: "datasets", icon: Database, section: "data", sections: ["data", "issues"], also: ["locations", "issues"], keywords: ["datasets", "pointers", "issues", "bugs"] },
+  { label: "Experiments", path: "experiments", icon: FlaskConical, section: "results", sections: ["results", "runs", "steps"], also: ["results", "runs", "steps"], keywords: ["results", "findings", "runs", "steps"] },
+  { label: "Docs", path: "docs", icon: FileText, section: "docs", sections: ["docs", "files"], also: ["files", "presentations"], keywords: ["files", "folder", "markdown", "notes"] },
+];
+
+/** The Lite rows a person sees (guests of private projects: only rows with a shared section). */
+export function visibleLiteNav(project: ProjectLike): LiteNavItem[] {
+  if (!isLimitedGuest(project)) return LITE_NAV;
+  const sections = scopeSections(project.my_scopes);
+  return LITE_NAV.filter((it) => (it.sections ?? (it.section ? [it.section] : [])).some((s) => sections.has(s)));
+}
+
+/** Pages of the Lite navigation, flat (for the command palette in Lite). */
+export function liteNavPages(): { id: string; label: string; path: string; view?: string; icon: LucideIcon; group?: string; keywords: string[] }[] {
+  return [...LITE_NAV, ...FOOTER_NAV].map((it) => ({ id: `nav:${it.path}:`, label: it.label, path: it.path, icon: it.icon, keywords: [it.path, ...(it.keywords ?? [])] }));
+}
 
 /** Icons at the bottom of the sidebar. */
 export const FOOTER_NAV: NavItem[] = [

@@ -7,6 +7,8 @@ import { qk, useMe, useProjects } from "@/api/core";
 import { FollowButton } from "@/components/FollowButton";
 import { useUpdateMe } from "@/api/overview";
 import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Spinner, TimeAgo, formatDate, typeLabel } from "@/components";
+import { useLite } from "@/layout/lite";
+import { SwitchTrack } from "@/layout/LiteSwitch";
 import { CopyButton } from "@/pages/agents/shared";
 import { GitHubTokenCard } from "./slots/GitHubTokenCard";
 import { WandbKeyCard } from "./slots/WandbKeyCard";
@@ -33,6 +35,7 @@ export default function UserSettingsPage() {
       {me.agent && (
         <ErrorBox error={`You are signed in as the agent ${me.agent.name}. Agents cannot change the account.`} />
       )}
+      <LiteCard />
       <NameCard name={user.name} />
       <PasswordCard />
       {!me.agent && <SessionsCard />}
@@ -59,6 +62,35 @@ export default function UserSettingsPage() {
         </Link>
       </p>
     </div>
+  );
+}
+
+/** The "Cairn Lite" switch (layout/lite.ts), the same as in the sidebar and the account menu. */
+function LiteCard() {
+  const [lite, setLite] = useLite();
+  return (
+    <Card title="View">
+      <div className="flex items-start justify-between gap-4">
+        <div id="lite-desc" className="min-w-0 text-sm text-muted">
+          <p className="font-medium text-fg">Cairn Lite</p>
+          <p className="mt-0.5">
+            A simple view with the main parts only: Home, Ideas, Tasks, Meetings, Decisions, Data, Experiments and Docs, and notes next to the text. Turn it off to see every part of Cairn. Your data is
+            the same in both views. Saved in this browser.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={lite}
+          aria-label="Cairn Lite"
+          aria-describedby="lite-desc"
+          onClick={() => setLite(!lite)}
+          className="mt-1 shrink-0 rounded-full p-1"
+        >
+          <SwitchTrack on={lite} decorative className="scale-125" />
+        </button>
+      </div>
+    </Card>
   );
 }
 

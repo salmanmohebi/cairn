@@ -73,6 +73,7 @@ import {
   type MenuItem,
   typeLabel,
  } from "@/components";
+import { useLite } from "@/layout/lite";
 import { EntityPicker } from "@/pages/data/EntityPicker";
 import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { DeadlineChip, PointStatusBadge, ProgressBar, statusOptions, SubmissionFormModal, SubmissionStatusBadge } from "./shared";
@@ -324,6 +325,7 @@ function LinkedList({ items, onRemove, empty }: { items: LinkedRef[]; onRemove?:
 
 function NotesTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
   const update = useUpdateSubmission(slug, s.id);
+  const [lite] = useLite();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(s.notes);
   useEffect(() => setText(s.notes), [s.notes]);
@@ -366,7 +368,7 @@ function NotesTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; ca
           </Button>
         </div>
       )}
-      <DocumentView projectSlug={slug} markdown={s.notes} target={{ type: "submission", id: s.id }} editable={canWrite} onEdit={(md) => update.mutateAsync({ notes: md })} />
+      <DocumentView projectSlug={slug} markdown={s.notes} target={{ type: "submission", id: s.id }} editable={canWrite} onEdit={(md) => update.mutateAsync({ notes: md })} lite={lite} />
     </div>
   );
 }

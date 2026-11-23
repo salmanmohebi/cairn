@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, Inbox, LogOut, Settings } from "lucide-react";
+import { BookOpen, Bot, Feather, Inbox, LogOut, Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe } from "@/api/core";
@@ -7,6 +7,8 @@ import { Avatar } from "@/components/ActorBadge";
 import { ButtonLink } from "@/components/Button";
 import { Menu } from "@/components/Menu";
 import { useInstance } from "./instance";
+import { useLite } from "./lite";
+import { SwitchTrack } from "./LiteSwitch";
 import { useTheme } from "./theme";
 import { NEXT_THEME, THEME_ICON, THEME_LABEL } from "./ThemeToggle";
 
@@ -15,6 +17,7 @@ export function UserMenu() {
   // "Sign up" only when the server says sign-up is open (hidden while loading; PLAN A5)
   const { signupOpen } = useInstance();
   const [theme, setTheme] = useTheme();
+  const [lite, setLite] = useLite();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const user = data?.user;
@@ -52,6 +55,17 @@ export function UserMenu() {
         { label: "Account settings", icon: <Settings size={15} />, to: "/settings" },
         { label: "How Cairn works", icon: <BookOpen size={15} />, to: "/guide" },
         { label: `${THEME_LABEL[theme]} (change)`, icon: <ThemeIcon size={15} />, onClick: () => setTheme(NEXT_THEME[theme]) },
+        {
+          // the same switch as in the sidebar footer and Account settings (layout/LiteSwitch.tsx)
+          label: (
+            <>
+              Cairn Lite <SwitchTrack on={lite} decorative className="ml-3 align-[-3px]" />
+              <span className="sr-only">{lite ? " (on, click to show Full Cairn)" : " (off, click to turn on)"}</span>
+            </>
+          ),
+          icon: <Feather size={15} />,
+          onClick: () => setLite(!lite),
+        },
         { divider: true },
         { label: "Log out", icon: <LogOut size={15} />, onClick: logout },
       ]}

@@ -2,16 +2,18 @@
  * Sub-pages of the sidebar row "Data" (SPEC-V2 U.3: Data = Datasets / Locations), as underline tabs.
  * It replaces the "Locations" button in the page header (U.2: one way to each place). When the
  * project layout already shows tabs for the Data row (`tabs` in layout/nav.ts), this renders
- * nothing, so the tabs never show twice.
+ * nothing, so the tabs never show twice. Cairn Lite has no tabs (the Data page links to Locations).
  */
 import clsx from "clsx";
 import { Link } from "react-router";
+import { useLite } from "@/layout/lite";
 import { PROJECT_NAV } from "@/layout/nav";
 
 const layoutHasDataTabs = PROJECT_NAV.some((g) => g.items.some((it) => it.path === "datasets" && (it.tabs?.length ?? 0) > 0));
 
 export function DataTabs({ slug, active }: { slug: string; active: "datasets" | "locations" }) {
-  if (layoutHasDataTabs) return null;
+  const [lite] = useLite();
+  if (layoutHasDataTabs || lite) return null;
   const tabs = [
     { id: "datasets", label: "Datasets" },
     { id: "locations", label: "Locations" },

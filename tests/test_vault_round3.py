@@ -6,6 +6,7 @@ git authors and secrets in the event log, and the folder checks on startup."""
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -299,10 +300,12 @@ def test_hand_reply_attaches_to_the_comment_above(lab) -> None:  # noqa: ANN001
     )
     cpath = lab["dir"] / "comments" / "docs" / "data-pipeline.comments.md"
     assert cpath.is_file()
+    # written by hand after the app comment (the file keeps comments in date order)
+    day = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
     cpath.write_text(
         cpath.read_text().rstrip("\n")
-        + "\n\n**lena** · 2026-11-19 11:00: A hand-written comment.\n"
-        + "**tom** · 2026-11-19 11:05 (reply): And a hand reply.\n"
+        + f"\n\n**lena** · {day} 11:00: A hand-written comment.\n"
+        + f"**tom** · {day} 11:05 (reply): And a hand reply.\n"
     )
     _ingest(lab, "comments/docs/data-pipeline.comments.md")
     db = lab["db"]

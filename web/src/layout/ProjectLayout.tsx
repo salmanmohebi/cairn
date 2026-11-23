@@ -12,9 +12,11 @@ import { COLLAPSE_KEYS, isTyping, useCollapsed } from "@/components/collapse";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
+import { useLite } from "./lite";
 import { LogStepHost } from "./LogStepHost";
+import { NewItemHost } from "./NewItemHost";
 import { ReportIssueHost } from "./ReportIssueHost";
-import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleNav } from "./nav";
+import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleLiteNav, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { MAIN_ID, SkipLink } from "./SkipLink";
 import { useFocusTrap } from "@/components/focusTrap";
@@ -101,6 +103,7 @@ export function ProjectLayout() {
               </Suspense>
               <LogStepHost slug={project.slug} />
               <ReportIssueHost slug={project.slug} />
+              <NewItemHost slug={project.slug} />
             </div>
           </main>
         </div>
@@ -110,12 +113,14 @@ export function ProjectLayout() {
 }
 
 /** Tabs of a sidebar row with several pages (SPEC-V2 U.3: Home = Feed / This week, Story = Path /
- * Map / Numbers, ...). Shown only on those pages, not on the item pages below them. */
+ * Map / Numbers, ...). Shown only on those pages, not on the item pages below them. Cairn Lite has
+ * no tabs: its pages link to the few other pages they need. */
 function SectionTabs({ project, pathname }: { project: ProjectV2; pathname: string }) {
   const [params] = useSearchParams();
+  const [lite] = useLite();
   const base = `/p/${project.slug}`;
   const hit = currentTabs(visibleNav(project), relPath(pathname, base), params.get("view"));
-  if (!hit) return null;
+  if (!hit || lite) return null;
   return (
     <nav aria-label={hit.item.label} className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
       {hit.item.tabs!.map((t) => {
@@ -143,6 +148,7 @@ function SectionTabs({ project, pathname }: { project: ProjectV2; pathname: stri
  * short list of those items. */
 function GuestGate({ project, pathname, children }: { project: ProjectV2; pathname: string; children: React.ReactNode }) {
   const base = `/p/${project.slug}`;
+  const [lite] = useLite();
   const atHome = pathname === base || pathname === `${base}/`;
   if (!atHome && guestBlocked(project, relPath(pathname, base))) {
     // one clear state instead of empty cards and failing requests (an empty card would look like "nothing here")
@@ -153,9 +159,8 @@ function GuestGate({ project, pathname, children }: { project: ProjectV2; pathna
     );
   }
   if (!atHome || !isLimitedGuest(project) || scopeSections(project.my_scopes).has("home")) return <>{children}</>;
-  const first = visibleNav(project)
-    .flatMap((g) => g.items)
-    .find((it) => it.section);
+  // in Lite, the first shared row of the Lite sidebar (a guest must land on a page they can see there)
+  const first = (lite ? visibleLiteNav(project) : visibleNav(project).flatMap((g) => g.items)).find((it) => it.section);
   if (first) return <Navigate replace to={`${base}/${first.path}`} />;
   const refs = scopeRefs(project.my_scopes);
   return (

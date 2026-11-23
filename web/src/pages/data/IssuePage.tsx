@@ -16,7 +16,6 @@ import {
   EntityPageShell,
   ErrorBox,
   DocumentView,
-  Markdown,
   Modal,
   PageSpinner,
   StageBadge,
@@ -28,7 +27,7 @@ import {
   typeLabel,
  } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { IssueFormModal } from "./IssueForm";
 import { SeverityBadge } from "./IssuesPage";
 
@@ -305,6 +304,7 @@ export default function IssuePage() {
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<"" | "fix" | "add">("");
   const { data: members } = useMembers(slug);
+  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !issue)
@@ -389,13 +389,21 @@ export default function IssuePage() {
         )
       }
       moreItems={canWrite ? moreItems : undefined}
-      side={
-        <>
-          <PropertiesPanel
-            title="Issue properties"
-            canEdit={canWrite}
-            saving={update.isPending}
-            rows={[
+      liteActions={
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={
+        canWrite && main ? [{ label: main.label, icon: main.icon, onClick: () => (main.to === "fixed" ? setFixing("fix") : update.mutate({ status: main.to })) }] : undefined
+      }
+      properties={{
+            title: "Issue properties",
+            canEdit: canWrite,
+            saving: update.isPending,
+            rows: [
               {
                 label: "Status",
                 value: <StatusBadge status={issue.status} />,
@@ -406,7 +414,7 @@ export default function IssuePage() {
                   onChange: (v) => (v === "fixed" ? setFixing("fix") : update.mutate({ status: v as IssueStatus })),
                 },
               },
-              { label: "Severity", value: <SeverityBadge severity={issue.severity} />, edit: { type: "select", value: issue.severity, options: SEVERITIES.map((sv) => ({ value: sv, label: sv })), onChange: (v) => update.mutate({ severity: v as Severity }) } },
+              { label: "Severity", inline: true, value: <SeverityBadge severity={issue.severity} />, edit: { type: "select", value: issue.severity, options: SEVERITIES.map((sv) => ({ value: sv, label: sv })), onChange: (v) => update.mutate({ severity: v as Severity }) } },
               { label: "Kind", edit: { type: "select", value: issue.kind, options: ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] })), onChange: (v) => update.mutate({ kind: v as IssueKind }) }, value: ISSUE_KIND_LABELS[issue.kind] },
               {
                 label: "Stage",
@@ -415,16 +423,16 @@ export default function IssuePage() {
               },
               {
                 label: "Assignee",
+                inline: true,
                 value: issue.assignee ? issue.assignee.name : <span className="text-muted">Nobody</span>,
                 edit: { type: "select", value: issue.assignee_user_id ?? "", options: assigneeOpts, placeholder: "Nobody", onChange: (v) => update.mutate({ assignee_user_id: v || null }) },
               },
               { label: "Updated", value: <TimeAgo date={issue.updated_at} /> },
-            ]}
-          />
-          {(update.error || del.error) && <ErrorBox error={update.error ?? del.error} className="mt-2" />}
-        </>
-      }
+            ],
+      }}
+      side={(update.error || del.error) && !lite ? <ErrorBox error={update.error ?? del.error} className="mt-2" /> : undefined}
     >
+      {lite && (update.error || del.error) && <ErrorBox error={update.error ?? del.error} />}
       <Tabs
         tabs={[
           { id: "details", label: "Details", icon: <Bug size={14} /> },
@@ -445,17 +453,28 @@ export default function IssuePage() {
             editable={canWrite}
             onEdit={(body) => update.mutateAsync({ body })}
             showEdit={false}
+            lite={lite}
             empty={<p className="text-sm text-muted italic">No description.</p>}
           />
           {issue.workaround ? (
-            <div className="rounded-lg border border-ok/40 bg-ok-soft p-4">
+            <div className={lite ? "border-l-2 border-ok pl-4" : "rounded-lg border border-ok/40 bg-ok-soft p-4"}>
               <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ok">
                 <LifeBuoy size={15} aria-hidden /> Workaround
               </p>
               <div className="text-fg">
-                <Markdown projectSlug={slug} compact>
-                  {issue.workaround}
-                </Markdown>
+                <DocumentView
+                  projectSlug={slug}
+                  markdown={issue.workaround}
+                  target={{ type: "issue", id: issue.id }}
+                  field="workaround"
+                  variant="plain"
+                  editable={canWrite}
+                  onEdit={(workaround) => update.mutateAsync({ workaround })}
+                  showEdit={false}
+                  historyHref={null}
+                  lite={lite}
+                  pageNotes={false}
+                />
               </div>
             </div>
           ) : (

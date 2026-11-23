@@ -1,10 +1,12 @@
-import { CalendarDays, CheckSquare, ClipboardPaste, Gavel, Plus, Search, Users } from "lucide-react";
+import { CalendarDays, CheckSquare, ClipboardPaste, Gavel, MoreHorizontal, Plus, Search, Users } from "lucide-react";
 import { useDeferredValue, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, errorMessage } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { parseMinutes, useCreateMeeting, useMeetings, type ParsedMinutes } from "@/api/docs";
-import { Badge, Button, EmptyState, ErrorBox, Input, Modal, PageHeader, Spinner, Textarea } from "@/components";
+import { Badge, Button, EmptyState, ErrorBox, Input, Menu, Modal, PageHeader, Spinner, Textarea } from "@/components";
+import { useLite } from "@/layout/lite";
+import { LiteEmpty, LiteList, LiteRow, LiteSearch } from "@/layout/LiteParts";
 
 function today(): string {
   const d = new Date();
@@ -22,6 +24,92 @@ function dateParts(iso: string) {
 }
 
 export default function MeetingsPage() {
+  const [lite] = useLite();
+  return lite ? <LiteMeetingsPage /> : <FullMeetingsPage />;
+}
+
+/** Meetings in Cairn Lite (layout/lite.ts): one primary action ("New meeting"); pasting minutes
+ * is in the "…" menu. A calm list: date, title, who came, and what came out of it. */
+function LiteMeetingsPage() {
+  const slug = useProjectSlug();
+  const canWrite = useCanWrite(slug);
+  const [q, setQ] = useState("");
+  const { data, isLoading, error } = useMeetings(slug, q);
+  const [modal, setModal] = useState<"new" | "paste" | null>(null);
+  const thisYear = new Date().getFullYear();
+  const items = data?.items ?? [];
+  return (
+    <div className="mx-auto max-w-4xl">
+      <PageHeader
+        title="Meetings"
+        description="Meeting notes. Action items become tasks and “Decision:” lines become decisions."
+        actions={
+          canWrite && (
+            <>
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setModal("new")}>
+                New meeting
+              </Button>
+              <Menu
+                label="More actions"
+                trigger={
+                  <span className="flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-fg">
+                    <MoreHorizontal size={16} aria-hidden />
+                  </span>
+                }
+                items={[{ label: "Paste minutes you already have", icon: <ClipboardPaste size={15} />, onClick: () => setModal("paste") }]}
+              />
+            </>
+          )
+        }
+      />
+      <LiteSearch value={q} onChange={setQ} placeholder="Search meeting notes" className="mb-4 sm:max-w-xs" />
+      {error ? (
+        <ErrorBox error={error} />
+      ) : isLoading ? (
+        <div className="flex justify-center py-12">
+          <Spinner label="Loading meetings" />
+        </div>
+      ) : items.length === 0 ? (
+        <LiteEmpty>{q ? "No meetings match." : "No meetings yet. Start notes from the template, or paste minutes you already have."}</LiteEmpty>
+      ) : (
+        <LiteList>
+          {items.map((m) => {
+            const p = dateParts(m.date);
+            const outcome = [m.task_count > 0 && `${m.task_count} task${m.task_count === 1 ? "" : "s"}`, m.decision_count > 0 && `${m.decision_count} decision${m.decision_count === 1 ? "" : "s"}`].filter(Boolean);
+            return (
+              <LiteRow
+                key={m.id}
+                to={`/p/${slug}/meetings/${m.id}`}
+                leading={
+                  <span className="block w-12 text-meta leading-tight text-muted tabular-nums">
+                    <span className="block font-medium text-fg">
+                      {p.day} {p.month}
+                    </span>
+                    {p.year !== thisYear ? p.year : p.weekday}
+                  </span>
+                }
+                title={m.title || `Meeting on ${p.weekday} ${p.day} ${p.month}`}
+                meta={
+                  (m.attendees.length > 0 || outcome.length > 0) && (
+                    <>
+                      {m.attendees.length > 0 && <span className="truncate">{m.attendees.length <= 3 ? m.attendees.join(", ") : `${m.attendees.slice(0, 3).join(", ")} +${m.attendees.length - 3}`}</span>}
+                      {m.attendees.length > 0 && outcome.length > 0 && <span aria-hidden>·</span>}
+                      {outcome.length > 0 && <span>{outcome.join(", ")}</span>}
+                    </>
+                  )
+                }
+              />
+            );
+          })}
+        </LiteList>
+      )}
+      <NewMeetingModal open={modal === "new"} onClose={() => setModal(null)} slug={slug} />
+      {modal === "paste" && <PasteMinutesModal onClose={() => setModal(null)} slug={slug} />}
+    </div>
+  );
+}
+
+function FullMeetingsPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
   const [q, setQ] = useState("");
@@ -132,7 +220,7 @@ export default function MeetingsPage() {
   );
 }
 
-function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClose: () => void; slug: string }) {
+export function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClose: () => void; slug: string }) {
   const [date, setDate] = useState(today);
   const [title, setTitle] = useState("");
   const [attendees, setAttendees] = useState("");

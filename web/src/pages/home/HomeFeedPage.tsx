@@ -1,4 +1,4 @@
-/** Home: the project landing page, a feed of what is new (module J). */
+/** Home: the project landing page, a feed of what is new (module J). Cairn Lite: LiteHome. */
 import clsx from "clsx";
 import { ArrowUp, Newspaper } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -15,13 +15,20 @@ import { FollowButton } from "@/components/FollowButton";
 import { PageHeader } from "@/components/PageHeader";
 import { Select } from "@/components/Select";
 import { PageSpinner } from "@/components/Spinner";
+import { useLite } from "@/layout/lite";
 import { useTalkPerms } from "@/pages/talk/shared";
 import { Composer } from "./Composer";
 import { FEED_META, FeedCard } from "./FeedCard";
 import { markHomeSeen, useHomeSummary } from "./homeSummary";
 import { ActiveDiscussions, ChecklistCard, EmptyHomeActions, NeedsYouCard, NewMemberBanner, SinceCard, StartHereCard } from "./HomeSide";
+import LiteHome from "./LiteHome";
 
 export default function HomeFeedPage() {
+  const [lite] = useLite();
+  return lite ? <LiteHome /> : <FullHome />;
+}
+
+function FullHome() {
   const slug = useProjectSlug();
   const { data: project, error: projectError } = useProject(slug);
   const perms = useTalkPerms(slug);

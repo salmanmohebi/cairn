@@ -6,13 +6,17 @@ import { Link, useLocation } from "react-router";
 import { exportZipUrl } from "@/api/files";
 import type { ProjectV2 } from "@/api/sharing";
 import { Menu, type MenuItem } from "@/components/Menu";
-import { navItemActive, relPath, visibleFooter, visibleNav, type NavItem } from "./nav";
+import { useLite } from "./lite";
+import { LiteSwitch } from "./LiteSwitch";
+import { navItemActive, relPath, visibleFooter, visibleLiteNav, visibleNav, type NavItem } from "./nav";
 
 type Tip = { label: string; top: number; left: number } | null;
 
 /**
  * The project navigation (SPEC-V2 U.3). `collapsed` shows only icons (an icon rail, with
  * tooltips); `onToggle` shows the collapse button (wide screens only; phones use a drawer).
+ * Cairn Lite (layout/lite.ts): 8 flat rows (LITE_NAV) instead of the groups. The footer has the
+ * "Cairn Lite" switch in both modes.
  */
 export function Sidebar({
   project,
@@ -30,6 +34,7 @@ export function Sidebar({
 }) {
   const base = `/p/${project.slug}`;
   const rel = relPath(useLocation().pathname, base);
+  const [lite] = useLite();
   const [tip, setTip] = useState<Tip>(null);
   const showTip = (label: string) => (e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>) => {
     if (!collapsed) return;
@@ -122,7 +127,9 @@ export function Sidebar({
             checkMore();
           }}
         >
-          {visibleNav(project).map((group, gi) => (
+          {lite ? (
+            <ul className="space-y-0.5">{visibleLiteNav(project).map(row)}</ul>
+          ) : visibleNav(project).map((group, gi) => (
             <div key={gi}>
               {group.title &&
                 (collapsed ? (
@@ -136,34 +143,37 @@ export function Sidebar({
         </div>
         {more && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface to-transparent" aria-hidden />}
       </div>
-      {footer.length > 0 && (
-        <ul className={clsx("mt-2 flex border-t border-line pt-2", collapsed ? "flex-col items-center gap-0.5" : "gap-1 px-1")} aria-label="Project settings">
-          {footer.map((item) => {
-            const active = navItemActive(item, rel);
-            return (
-              <li key={item.label}>
-                <Link
-                  to={`${base}/${item.path}`}
-                  onClick={() => {
-                    hideTip();
-                    onNavigate?.();
-                  }}
-                  aria-current={active ? "page" : undefined}
-                  aria-label={item.label}
-                  title={collapsed ? undefined : item.label}
-                  {...tipProps(item.label)}
-                  className={clsx(
-                    "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
-                    active ? "bg-accent-soft text-accent" : "text-muted hover:bg-subtle hover:text-fg",
-                  )}
-                >
-                  <item.icon size={16} aria-hidden />
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <div className={clsx("mt-2 flex border-t border-line pt-2", collapsed ? "flex-col items-center gap-0.5" : "items-center gap-1 px-1")}>
+        {footer.length > 0 && (
+          <ul className={clsx("flex", collapsed ? "flex-col items-center gap-0.5" : "gap-1")} aria-label="Project settings">
+            {footer.map((item) => {
+              const active = navItemActive(item, rel);
+              return (
+                <li key={item.label}>
+                  <Link
+                    to={`${base}/${item.path}`}
+                    onClick={() => {
+                      hideTip();
+                      onNavigate?.();
+                    }}
+                    aria-current={active ? "page" : undefined}
+                    aria-label={item.label}
+                    title={collapsed ? undefined : item.label}
+                    {...tipProps(item.label)}
+                    className={clsx(
+                      "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
+                      active ? "bg-accent-soft text-accent" : "text-muted hover:bg-subtle hover:text-fg",
+                    )}
+                  >
+                    <item.icon size={16} aria-hidden />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <LiteSwitch compact={collapsed} className={collapsed ? undefined : "ml-auto"} />
+      </div>
       {tip &&
         createPortal(
           <div role="tooltip" className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md bg-fg px-2 py-1 text-xs font-medium whitespace-nowrap text-bg shadow-md" style={{ top: tip.top, left: tip.left }}>

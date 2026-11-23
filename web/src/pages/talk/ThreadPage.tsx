@@ -12,7 +12,6 @@ import { Button, ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { EntityLink } from "@/components/EntityLink";
 import { EntityPageShell } from "@/components/EntityPageShell";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { Markdown } from "@/components/Markdown";
@@ -141,25 +140,24 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       showComments={false}
       showDiscussions={false}
       showReactions={false}
-      side={
-        <PropertiesPanel
-          title="About this discussion"
-          canEdit={canManage}
-          saving={actions.update.isPending}
-          rows={[
+      status={<ThreadStatusBadge status={thread.status} />}
+      properties={{
+          title: "About this discussion",
+          canEdit: canManage,
+          saving: actions.update.isPending,
+          rows: [
             {
               label: "Kind",
               value: CATEGORY_LABELS[thread.category],
               edit: { type: "select", value: thread.category, options: THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })), onChange: (v) => actions.update.mutate({ category: v as ThreadCategory }) },
             },
-            { label: "Started by", value: <ActorBadge actor={thread.created_by} size="sm" /> },
+            { label: "Started by", inline: true, value: <ActorBadge actor={thread.created_by} size="sm" /> },
             { label: "Started", value: <TimeAgo date={thread.created_at} /> },
-            { label: "Last activity", value: <TimeAgo date={thread.last_activity_at} /> },
+            { label: "Last activity", inline: true, value: <TimeAgo date={thread.last_activity_at} /> },
             { label: "Replies", value: String(thread.reply_count) },
-            { label: "People", value: <Participants actors={thread.participants} max={6} /> },
-          ]}
-        />
-      }
+            { label: "People", inline: true, value: <Participants actors={thread.participants} max={6} /> },
+          ],
+      }}
     >
       <ErrorBox error={actionError} />
       {(thread.resolution || thread.resolved_decision) && (

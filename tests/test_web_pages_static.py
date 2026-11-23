@@ -80,8 +80,17 @@ def test_list_pages_use_the_filter_bar(rel):
 @pytest.mark.parametrize("rel", ENTITY_PAGES)
 def test_entity_pages_use_the_properties_panel(rel):
     text = src(rel)
-    assert "<PropertiesPanel" in text
+    # the panel itself, or its rows given to EntityPageShell (`properties`), which renders the
+    # panel in Full and the Lite layout (status in the header, key rows inline, rest in Details)
+    assert "<PropertiesPanel" in text or "properties={" in text
     assert "SideProp" not in text and "PropRow" not in text
+
+
+def test_entity_shell_renders_properties_in_both_modes():
+    shell = (COMPONENTS / "EntityPageShell.tsx").read_text(encoding="utf-8")
+    assert "{properties && <PropertiesPanel {...properties} />}" in shell  # Full: side column
+    assert 'variant="list"' in shell and "<details" in shell  # Lite: inline rows + Details
+    assert "useLite()" in shell
 
 
 def test_properties_panel_edits_in_place():
@@ -177,3 +186,23 @@ def test_storage_line_in_project_settings():
 def test_doc_excerpts_hide_link_syntax():
     text = src("docs/DocsPage.tsx")
     assert "plainLinks(d.excerpt)" in text
+
+
+def test_cairn_lite_is_the_default_with_eight_rows():
+    layout = PAGES.parent / "layout"
+    assert "useCollapsed(LITE_KEY, true)" in (layout / "lite.ts").read_text(encoding="utf-8")
+    nav = (layout / "nav.ts").read_text(encoding="utf-8")
+    block = nav[
+        nav.index("export const LITE_NAV") : nav.index("];", nav.index("export const LITE_NAV"))
+    ]
+    labels = re.findall(r'label: "([^"]+)"', block)
+    assert labels == [
+        "Home",
+        "Ideas",
+        "Tasks",
+        "Meetings",
+        "Decisions",
+        "Data",
+        "Experiments",
+        "Docs",
+    ]

@@ -33,6 +33,7 @@ import {
   formatDate,
   type MenuItem,
 } from "@/components";
+import { useLite } from "@/layout/lite";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { CheckModal, CheckPanel, useCheckBlocker } from "./ResultCheck";
@@ -195,6 +196,7 @@ export default function ResultPage() {
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const [lite] = useLite();
   if (isLoading) return <PageSpinner />;
   if (error || !result) return <ErrorBox error={error ?? "Result not found"} />;
 
@@ -243,7 +245,35 @@ export default function ResultPage() {
         )
       }
       moreItems={canWrite ? menu : undefined}
+      liteActions={
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      status={<StatusBadge status={result.status} />}
+      properties={
+        lite
+          ? {
+              title: "Result properties",
+              rows: [
+                { label: "Stage", hidden: !result.stage, value: result.stage ? <StageBadge stage={result.stage} /> : undefined },
+                { label: "Checked by", hidden: !result.checked_by, value: result.checked_by?.name },
+                { label: "Shared", value: formatDate(result.created_at) },
+              ],
+            }
+          : undefined
+      }
       side={
+        lite ? (
+          canWrite ? (
+            <div>
+              <div className="mb-1.5 text-sm text-muted">Change the status</div>
+              <StatusSwitch slug={slug} result={result} />
+            </div>
+          ) : undefined
+        ) : (
         <section className="space-y-2">
           {canWrite ? (
             <div>
@@ -263,6 +293,7 @@ export default function ResultPage() {
             </SideProp>
           )}
         </section>
+        )
       }
     >
       {result.status === "retracted" && (
@@ -274,7 +305,7 @@ export default function ResultPage() {
       <IssuesAlert hits={result.open_issues} noun="result" />
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
-      <ResultBody slug={slug} result={result} canWrite={canWrite} />
+      <ResultBody slug={slug} result={result} canWrite={canWrite} lite={lite} />
       <Evidence slug={slug} result={result} canWrite={canWrite} />
 
       <ResultFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} result={result} />
@@ -302,7 +333,7 @@ export default function ResultPage() {
 }
 
 /** The result's Markdown in the document view (margin comments, suggested edits). */
-function ResultBody({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
+function ResultBody({ slug, result, canWrite, lite }: { slug: string; result: Result; canWrite: boolean; lite: boolean }) {
   const update = useUpdateResult(slug, result.id);
   return (
     <DocumentView
@@ -313,6 +344,7 @@ function ResultBody({ slug, result, canWrite }: { slug: string; result: Result; 
       editable={canWrite}
       onEdit={(body) => update.mutateAsync({ body })}
       showEdit={false}
+      lite={lite}
       empty={<p className="text-sm text-muted">No details written.</p>}
     />
   );

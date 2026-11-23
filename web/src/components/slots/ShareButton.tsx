@@ -1,9 +1,10 @@
 import { Eye, Link2, Plus, Share2 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useProject } from "@/api/core";
 import { useSharingSettings, useShares, type ShareCreated } from "@/api/sharing";
 import { Button } from "../Button";
+import type { MenuItem } from "../Menu";
 import { Modal } from "../Modal";
 import { TimeAgo } from "../TimeAgo";
 import { CopyField, ItemsPicker, ShareForm, ShareStatusBadge } from "@/pages/sharing/parts";
@@ -31,6 +32,22 @@ export function ShareButton({ projectSlug, targetType, targetId }: EntitySlotPro
       {open && <ShareModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} />}
     </>
   );
+}
+
+/**
+ * The same action as a "…" menu item (Cairn Lite). `item` is null when you cannot share here;
+ * render `modal` somewhere.
+ */
+export function useShareAction({ projectSlug, targetType, targetId }: EntitySlotProps): { item: MenuItem | null; modal: ReactNode } {
+  const { data: project } = useProject(projectSlug);
+  const canTry = !!project && (project.my_role === "owner" || project.my_role === "editor") && SHAREABLE.has(targetType);
+  const { data: settings } = useSharingSettings(canTry ? projectSlug : undefined);
+  const [open, setOpen] = useState(false);
+  if (!canTry || !settings?.can_share) return { item: null, modal: null };
+  return {
+    item: { label: "Share with a link…", icon: <Share2 size={14} aria-hidden />, onClick: () => setOpen(true) },
+    modal: open ? <ShareModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} /> : null,
+  };
 }
 
 function ShareModal({ projectSlug, targetType, targetId, onClose }: EntitySlotProps & { onClose: () => void }) {

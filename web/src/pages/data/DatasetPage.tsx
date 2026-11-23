@@ -10,6 +10,7 @@ import {
   Button,
   ButtonLink,
   CommentsPanel,
+  DocumentView,
   EmptyState,
   EntityPageShell,
   IssuesAlert,
@@ -23,7 +24,7 @@ import {
 } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
 import { DatasetFormModal } from "./DatasetForm";
@@ -79,6 +80,7 @@ export default function DatasetPage() {
   const [tab, setTab] = useTabParam("card");
   const [editing, setEditing] = useState(false);
   const [editingCard, setEditingCard] = useState(false);
+  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !ds)
@@ -89,13 +91,14 @@ export default function DatasetPage() {
       </div>
     );
 
+  // Lite: the notes are in the margin of the description, so no "Comments" tab
   const tabs = [
-    { id: "card", label: "Card", icon: <ScrollText size={14} /> },
+    { id: "card", label: lite ? "Overview" : "Card", icon: <ScrollText size={14} /> },
     { id: "pointers", label: "Pointers", icon: <FileStack size={14} />, count: ds.pointer_count },
     { id: "pipeline", label: "Pipeline", icon: <Workflow size={14} /> },
     { id: "issues", label: "Issues", icon: <Bug size={14} />, count: ds.open_issue_count || undefined },
     { id: "annotations", label: "Annotations", icon: <StickyNote size={14} />, count: ds.annotation_count || undefined },
-    { id: "comments", label: "Comments", icon: <MessageSquare size={14} /> },
+    ...(lite ? [] : [{ id: "comments", label: "Comments", icon: <MessageSquare size={14} /> }]),
   ];
 
   return (
@@ -158,21 +161,28 @@ export default function DatasetPage() {
             ]
           : undefined
       }
-      showComments={false}
-      side={
-        <>
-          <PropertiesPanel
-            title="Dataset properties"
-            canEdit={canWrite}
-            saving={update.isPending}
-            rows={[
+      showComments={lite}
+      liteActions={
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={canWrite ? [{ label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "dataset", id: ds.id, title: ds.name }] }) }] : undefined}
+      properties={{
+            title: "Dataset properties",
+            canEdit: canWrite,
+            saving: update.isPending,
+            rows: [
               { label: "Short name", value: <code className="font-mono text-meta">{ds.slug}</code> },
-              { label: "Role", value: ds.role, edit: { type: "select", value: ds.role, options: DATASET_ROLES.map((r) => ({ value: r, label: r })), onChange: (v) => update.mutate({ role: v as DatasetRole }) } },
+              { label: "Role", inline: true, value: ds.role, edit: { type: "select", value: ds.role, options: DATASET_ROLES.map((r) => ({ value: r, label: r })), onChange: (v) => update.mutate({ role: v as DatasetRole }) } },
               { label: "Status", value: <StatusBadge status={ds.status} />, edit: { type: "select", value: ds.status, options: DATASET_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as DatasetStatus }) } },
               { label: "License", hidden: !ds.license && !canWrite, edit: { type: "text", value: ds.license, placeholder: "e.g. CC-BY-4.0", onChange: (v) => update.mutate({ license: v.trim() }) } },
-              { label: "Version", hidden: !ds.version && !canWrite, edit: { type: "text", value: ds.version, placeholder: "e.g. v2.1", onChange: (v) => update.mutate({ version: v.trim() }) } },
+              { label: "Version", inline: true, hidden: !ds.version && !canWrite, edit: { type: "text", value: ds.version, placeholder: "e.g. v2.1", onChange: (v) => update.mutate({ version: v.trim() }) } },
               {
                 label: "Source",
+                inline: true,
                 hidden: !ds.source_url,
                 value: /^https?:\/\//.test(ds.source_url) ? (
                   <a href={ds.source_url} target="_blank" rel="noreferrer noopener" className="inline-flex max-w-full items-center gap-1 text-accent hover:underline">
@@ -192,12 +202,11 @@ export default function DatasetPage() {
                 ),
               },
               { label: "Updated", value: <TimeAgo date={ds.updated_at} /> },
-            ]}
-          />
-          {(del.error || update.error) && <ErrorBox error={del.error ?? update.error} className="mt-2" />}
-        </>
-      }
+            ],
+      }}
+      side={(del.error || update.error) && !lite ? <ErrorBox error={del.error ?? update.error} className="mt-2" /> : undefined}
     >
+      {lite && (del.error || update.error) && <ErrorBox error={del.error ?? update.error} />}
       {ds.status === "deprecated" && (
         <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
           <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />
@@ -211,7 +220,22 @@ export default function DatasetPage() {
           (editingCard ? (
             <DatasetCardEditor dataset={ds} projectSlug={slug} onDone={() => setEditingCard(false)} />
           ) : (
-            <DatasetCardView dataset={ds} projectSlug={slug} canWrite={canWrite} onEdit={() => setEditingCard(true)} />
+            <div className="space-y-6">
+              {/* the description is a document view: notes in the margin */}
+              {ds.description.trim() && (
+                <DocumentView
+                  projectSlug={slug}
+                  markdown={ds.description}
+                  target={{ type: "dataset", id: ds.id }}
+                  variant="plain"
+                  editable={canWrite}
+                  onEdit={(description) => update.mutateAsync({ description })}
+                  showEdit={false}
+                  lite={lite}
+                />
+              )}
+              <DatasetCardView dataset={{ ...ds, description: "" }} projectSlug={slug} canWrite={canWrite} onEdit={() => setEditingCard(true)} />
+            </div>
           ))}
         {tab === "pointers" && <PointersPanel projectSlug={slug} ownerType="dataset" ownerId={ds.id} />}
         {tab === "pipeline" && (

@@ -49,10 +49,13 @@ export type CardProps = {
   onAccept?: (c: DocComment) => Promise<unknown>;
   style?: CSSProperties;
   className?: string;
+  /** Cairn Lite (like Google Docs): until the card is picked, hide the replies (a count instead)
+   * and show Reply / Resolve only on hover or keyboard focus. The card can take the focus. */
+  quiet?: boolean;
 };
 
 export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function CommentCard(
-  { projectSlug, targetType, targetId, shareToken, root, replies, can, active, hovered, detached, moved, showQuote, onActivate, onHover, onAccept, style, className },
+  { projectSlug, targetType, targetId, shareToken, root, replies, can, active, hovered, detached, moved, showQuote, onActivate, onHover, onAccept, style, className, quiet },
   ref,
 ) {
   const [replying, setReplying] = useState(false);
@@ -64,6 +67,7 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
   const canResolve = !can.guest && can.comment && (can.moderate || isAuthor);
   const sugg = root.suggestion !== null && root.suggestion !== undefined;
   const open = sugg && root.suggestion_status === "open";
+  const folded = !!quiet && !active;
   const hiddenReplies = !active && !showAll && replies.length > 2 ? replies.length - 2 : 0;
   const shownReplies = hiddenReplies ? replies.slice(-2) : replies;
 
@@ -92,12 +96,23 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
       style={style}
       role="group"
       aria-label={sugg ? "Suggested edit" : "Comment"}
-      tabIndex={-1}
+      tabIndex={quiet ? 0 : -1}
       onMouseEnter={() => onHover?.(root.id)}
       onMouseLeave={() => onHover?.(null)}
       onClick={() => onActivate?.(root.id)}
+      onKeyDown={
+        quiet
+          ? (e) => {
+              if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+                e.preventDefault();
+                onActivate?.(root.id);
+              }
+            }
+          : undefined
+      }
       className={clsx(
-        "docview-card rounded-lg border bg-surface p-3 text-sm shadow-sm transition-[box-shadow,border-color,transform,top] duration-150",
+        "docview-card group/card rounded-lg border bg-surface p-3 text-sm shadow-sm transition-[box-shadow,border-color,transform,top] duration-150",
+        quiet && "focus-visible:outline-2 focus-visible:outline-accent",
         active ? "border-accent shadow-md ring-2 ring-accent/20" : hovered ? "border-line-strong shadow" : "border-line",
         root.resolved && !active && "opacity-70",
         className,
@@ -156,7 +171,13 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
         </div>
       )}
 
-      {replies.length > 0 && (
+      {replies.length > 0 && folded && (
+        <p className="mt-1.5 flex items-center gap-1 text-xs text-muted">
+          <CornerDownRight size={12} aria-hidden />
+          {replies.length} {replies.length === 1 ? "reply" : "replies"}
+        </p>
+      )}
+      {replies.length > 0 && !folded && (
         <div className="mt-2.5 space-y-2.5 border-t border-line pt-2.5">
           {hiddenReplies > 0 && (
             <button
@@ -182,7 +203,10 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
         </div>
       ) : null}
 
-      <div className="docview-noprint mt-2 flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={clsx("docview-noprint mt-2 flex-wrap items-center gap-1", folded && !root.resolved && !hovered ? "hidden group-hover/card:flex group-focus-within/card:flex" : "flex")}
+        onClick={(e) => e.stopPropagation()}
+      >
         {root.resolved && (
           <Badge tone="ok" icon={<Check size={12} />}>
             {sugg && root.suggestion_status !== "open" ? "Done" : "Resolved"}

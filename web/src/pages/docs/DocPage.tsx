@@ -1,11 +1,12 @@
 import clsx from "clsx";
-import { ArrowLeft, ArrowUpRight, Copy, FilePen, FileText, History, Link2, MoreHorizontal, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Copy, FilePen, FileText, History, Link2, MoreHorizontal, Pencil, Plus, Printer, RotateCcw, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
 import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/api/core";
 import { conflictOf, useBacklinks, useDeleteDoc, useDoc, useDocVersion, useDocVersions, useSaveDoc, type Doc, type DocVersion } from "@/api/docs";
-import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, TimeAgo, useTabParam } from "@/components";
+import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, ErrorBox, Markdown, Menu, PageSpinner, SideProp, Spinner, TimeAgo, useTabParam, type MenuItem } from "@/components";
+import { useLite } from "@/layout/lite";
 import { EditorFallback } from "@/components/LazyMarkdownEditor";
 import { DocShell } from "./DocLayout";
 import { NewDocModal } from "./DocsPage";
@@ -46,6 +47,9 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
   const save = useSaveDoc(slug, doc.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [lite] = useLite();
+  // Lite: the header's Edit button opens the in-place editor of the document view
+  const [editing, setEditing] = useState(false);
   const target = useMemo(() => ({ type: "doc", id: doc.id }), [doc.id]);
 
   const copy = (text: string) => {
@@ -70,6 +74,18 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
     },
     [save, doc.version],
   );
+
+  const menuItems: MenuItem[] = [
+    { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
+    { label: "Copy page address", icon: <Copy size={14} />, onClick: () => copy(window.location.origin + `/p/${slug}/docs/${doc.id}`) },
+    ...(canWrite
+      ? [
+          { label: "Edit title, kind and text (source mode)", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
+          { divider: true as const },
+          { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+        ]
+      : []),
+  ];
 
   return (
     <DocShell
@@ -99,20 +115,26 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
               <MoreHorizontal size={16} />
             </span>
           }
-          items={[
-            { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
-            { label: "Copy page address", icon: <Copy size={14} />, onClick: () => copy(window.location.origin + `/p/${slug}/docs/${doc.id}`) },
-            ...(canWrite
-              ? [
-                  { label: "Edit title, kind and text (source mode)", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
-                  { divider: true as const },
-                  { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
-                ]
-              : []),
-          ]}
+          items={menuItems}
         />
       }
-      side={<DocSide doc={doc} slug={slug} canWrite={canWrite} />}
+      liteActions={
+        canWrite &&
+        tab === "read" &&
+        !editing && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={[
+        tab === "history"
+          ? { label: "Back to the document", icon: <ArrowLeft size={14} />, onClick: () => setTab("read") }
+          : { label: "History", icon: <History size={14} />, onClick: () => setTab("history") },
+        { label: "Print or save as PDF", icon: <Printer size={14} />, onClick: () => window.print() },
+        ...menuItems,
+      ]}
+      side={<DocSide doc={doc} slug={slug} canWrite={canWrite} lite={lite} />}
     >
       {tab === "history" ? (
         <>
@@ -136,6 +158,10 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
           title={doc.title}
           onSourceMode={() => setTab("edit")}
           onHistory={() => setTab("history")}
+          lite={lite}
+          showEdit={!lite}
+          editing={lite ? editing : undefined}
+          onEditingChange={setEditing}
           empty={
             <EmptyState icon={<FileText />} title="This doc is empty">
               {canWrite ? "Press Edit to start writing. " : ""}Write in Markdown. Link other docs with [[Title]] and other things with [[issue:12]] or [[run:name]].
@@ -160,14 +186,15 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
 
 // ---------------------------------------------------------------- side column
 
-function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: boolean }) {
+function DocSide({ doc, slug, canWrite, lite }: { doc: Doc; slug: string; canWrite: boolean; lite: boolean }) {
   const { data, isLoading } = useBacklinks(slug, doc.id);
   const [newTitle, setNewTitle] = useState<string | null>(null);
   const missing = (data?.outgoing ?? []).filter((o) => !o.resolved);
   return (
     <>
       <section>
-        <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>
+        {/* Lite: this is inside the shell's "Details" section already */}
+        {!lite && <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>}
         <SideProp label="Kind">{KIND_LABELS[doc.kind]}</SideProp>
         <SideProp label="Version">{doc.version}</SideProp>
         <SideProp label="Words">{doc.words.toLocaleString()}</SideProp>

@@ -78,6 +78,29 @@ list, for example). `typeLabel(type)` gives the name people see for an entity ty
   browser with `useCollapsed(COLLAPSE_KEYS.…)` from `components/collapse.ts`.
 - One obvious way to each destination: no page-header button that repeats a sidebar item.
 
+## Cairn Lite (the default mode)
+
+"Cairn Lite" is the simple mode and is on by default; "Full Cairn" shows every part. Only the UI
+changes between the two: API, agent (MCP) tools, Markdown files and data are the same. The switch
+is `useLite()` from `layout/lite.ts` (`[lite, setLite]`, remembered per browser); people find it in
+the sidebar footer, the avatar menu and Account settings › View.
+
+- Navigation: `LITE_NAV` in `layout/nav.ts` (8 flat rows, no group titles, no tabs). A row stays
+  active on the hidden pages it holds (`also`). Hidden pages stay reachable by URL and in Full.
+- Create: one "+ New" menu in the top bar. `openNewItem(kind)` from `layout/newItem.ts` opens a
+  create form from anywhere in a project (`layout/NewItemHost.tsx` shows it).
+- List pages: the parts in `layout/LiteParts.tsx` (`LiteSection`, `LiteList`, `LiteRow`,
+  `QuietStatus`, `Segmented`, `LiteSearch`). One primary action per page; the rest in a "…" menu.
+  Status is a colored dot plus a word, not a filled badge.
+- Item pages: `EntityPageShell` picks the Lite layout itself. Give it `properties` (mark the 3-5
+  most useful rows `inline`; the rest go into the closed "Details"), `liteActions` (the one main
+  action) and `liteMoreItems` (actions that are buttons in Full). No side column, no reactions row,
+  no comments thread at the bottom.
+- Notes in the margin: show the main text with `DocumentView` and pass `lite={lite}`. Give
+  `pageNotes` to one view per page (the first), so the notes on the whole page and the "Add a note"
+  button show once. Notes are the normal comments. If no view lists the page notes, the shell shows
+  them in a small "Notes" list (`docview/EntityNotes.tsx`), so no comment disappears.
+
 ## Accessibility
 
 - Dialogs: use `Modal` (or `useFocusTrap` from `components/focusTrap.ts` for a custom overlay).

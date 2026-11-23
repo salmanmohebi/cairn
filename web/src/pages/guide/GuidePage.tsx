@@ -301,10 +301,25 @@ export default function GuidePage() {
         }
       />
 
+      <section aria-labelledby="guide-lite">
+        <h2 id="guide-lite" className="mb-1 text-base font-semibold text-fg">
+          Cairn Lite and Full Cairn
+        </h2>
+        <p className="max-w-3xl text-sm text-muted">
+          Cairn starts in <b>Cairn Lite</b>: a simple view with eight places in the sidebar (Home, Ideas, Tasks, Meetings,
+          Decisions, Data, Experiments and Docs), a <b>+ New</b> button at the top, and calm item pages. On decisions, meeting
+          notes, datasets, docs and other items you can select text and add a <b>note</b> next to it, like comments in a shared
+          document; <b>Add a note</b> adds one for the whole page. Home shows where the project stands and what changed. To see
+          every part of Cairn (Story, Status, Literature, Submissions, Code, the Log and more), turn off the <b>Cairn Lite</b>{" "}
+          switch at the bottom of the sidebar, in your account menu, or in Account settings. Only the view changes: your data,
+          files and agent tools are the same in both. The choice is saved in this browser.
+        </p>
+      </section>
+
       <section>
         <h2 className="mb-1 text-base font-semibold text-fg">The four parts of a project</h2>
         <p className="mb-4 text-sm text-muted">
-          The left sidebar of every project has these four parts: the rows at the top (Share), then Think, Work and Trace. Some
+          In Full Cairn, the left sidebar of every project has these four parts: the rows at the top (Share), then Think, Work and Trace. Some
           rows have tabs, for example Story → Path, Map and Numbers. Press{" "}
           <kbd className="rounded border border-line px-1 text-meta">[</kbd> to make the sidebar small, and again to open it.
         </p>

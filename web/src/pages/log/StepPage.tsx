@@ -7,6 +7,7 @@ import {
   ActorBadge,
   Badge,
   Button,
+  DocumentView,
   EntityPageShell,
   FixedIssueBadge,
   FixedIssuesAlert,
@@ -26,7 +27,7 @@ import {
   type MenuItem,
   typeLabel,
  } from "@/components";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
+import { useLite } from "@/layout/lite";
 import { openLogStep } from "@/layout/logStep";
 import { FormFooter, isSubmitShortcut, MoreDetails } from "@/pages/data/MoreDetails";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -174,6 +175,7 @@ export default function StepPage() {
   const [editing, setEditing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !step) return <ErrorBox error={error ?? "Step not found"} />;
@@ -238,18 +240,36 @@ export default function StepPage() {
           </>
         )
       }
-      moreItems={canWrite ? menu : undefined}
-      side={
-        <>
-          <PropertiesPanel
-            title="Step properties"
-            canEdit={canWrite}
-            saving={update.isPending}
-            rows={[
-              { label: "Stage", value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
+      moreItems={canWrite ? (lite ? menu.slice(1) : menu) : undefined}
+      liteActions={
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={
+        canWrite
+          ? [
+              ...(step.status === "running" ? [{ label: "Finish this step", icon: <Square size={14} />, onClick: () => setFinishing(true) }] : []),
+              {
+                label: "Log the next step",
+                icon: <Footprints size={14} />,
+                onClick: () => openLogStep({ stage: step.stage, run_id: step.run_id ?? undefined, inputs: step.outputs.map((o) => ({ type: o.type, id: o.id, title: o.title })) }),
+              },
+            ]
+          : undefined
+      }
+      properties={{
+            title: "Step properties",
+            canEdit: canWrite,
+            saving: update.isPending,
+            rows: [
+              { label: "Stage", inline: true, value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
               { label: "Status", value: <StatusBadge status={step.status} />, edit: { type: "select", value: step.status, options: STEP_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as StepStatus }) } },
               {
                 label: "Done on",
+                inline: true,
                 hidden: !step.done_on && !canWrite,
                 value: step.done_on ? formatDate(step.done_on + "T00:00:00") : undefined,
                 edit: { type: "date", value: step.done_on ?? "", onChange: (v) => update.mutate({ done_on: v || null }) },
@@ -268,6 +288,7 @@ export default function StepPage() {
               },
               {
                 label: "Run",
+                inline: true,
                 hidden: !step.run,
                 value: step.run && (
                   <Link to={step.run.url} className="text-accent hover:underline">
@@ -276,12 +297,11 @@ export default function StepPage() {
                 ),
               },
               { label: "Logged from", value: step.source },
-            ]}
-          />
-          {update.error && <ErrorBox error={update.error} />}
-        </>
-      }
+            ],
+      }}
+      side={update.error && !lite ? <ErrorBox error={update.error} /> : undefined}
     >
+      {lite && update.error && <ErrorBox error={update.error} />}
       <IssuesAlert
         hits={step.open_issues}
         noun="step"
@@ -289,11 +309,36 @@ export default function StepPage() {
       />
       <FixedIssuesAlert hits={step.fixed_issues} noun="step" />
       <Section title="Why">
-        {step.why ? <Markdown projectSlug={slug}>{step.why}</Markdown> : <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>}
+        {step.why ? (
+          <DocumentView
+            projectSlug={slug}
+            markdown={step.why}
+            target={{ type: "step", id: step.id }}
+            variant="plain"
+            editable={canWrite}
+            onEdit={(why) => update.mutateAsync({ why })}
+            showEdit={false}
+            lite={lite}
+          />
+        ) : (
+          <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>
+        )}
       </Section>
       {step.how && (
         <Section title="How">
-          <Markdown projectSlug={slug}>{step.how}</Markdown>
+          <DocumentView
+            projectSlug={slug}
+            markdown={step.how}
+            target={{ type: "step", id: step.id }}
+            field="how"
+            variant="plain"
+            editable={canWrite}
+            onEdit={(how) => update.mutateAsync({ how })}
+            showEdit={false}
+            historyHref={null}
+            lite={lite}
+            pageNotes={lite && !step.why}
+          />
         </Section>
       )}
       {step.outcome && (

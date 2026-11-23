@@ -9,9 +9,10 @@ export { DocumentView, type DocumentTarget, type DocumentViewProps } from "./Doc
 export { EmptyState } from "./EmptyState";
 export { EntityLink, typeLabel } from "./EntityLink";
 export { EntityPageShell, SideProp } from "./EntityPageShell";
+export { EntityNotes } from "./docview/EntityNotes";
 export { ErrorBox } from "./ErrorBox";
 export { Field, controlClass } from "./Field";
-export { FollowButton } from "./FollowButton";
+export { FollowButton, useFollowAction } from "./FollowButton";
 export { Input } from "./Input";
 export { LinksPanel } from "./LinksPanel";
 export { Markdown } from "./Markdown";
@@ -31,4 +32,4 @@ export { TimeAgo, formatDate } from "./TimeAgo";
 export { Menu, type MenuItem } from "./Menu";
 export { FixedIssueBadge, FixedIssuesAlert, IssueBadge, IssuesAlert, uniqueIssues, WarningChip, warningList } from "./IssueWarning";
 export { FilterBar } from "./FilterBar";
-export { PropertiesPanel } from "./PropertiesPanel";
+export { PropertiesPanel, PropertyValue } from "./PropertiesPanel";

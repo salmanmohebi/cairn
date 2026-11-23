@@ -6,6 +6,7 @@
  * pages that keep their v1 URLs, so old links land on the right tab: /overview = Story › Numbers,
  * /graph = Story › Map, /digest = Home › This week, /boards = Ideas › Boards, /files = Docs ›
  * All files, /steps = Runs › Steps, /timeline and /activity = Log › By day and Live, /repos = Code.
+ * Cairn Lite (layout/nav.ts LITE_NAV) adds /experiments (results and runs on one page).
  */
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, type RouteObject } from "react-router";
@@ -55,6 +56,8 @@ export const projectRoutes: RouteObject[] = [
   // SHARE — results = findings (B)
   { path: "results", element: page(() => import("./pages/log/ResultsPage")) },
   { path: "results/:findingId", element: page(() => import("./pages/log/ResultPage")) },
+  // Cairn Lite row "Experiments": results first, then runs (also open in Full mode by URL)
+  { path: "experiments", element: page(() => import("./pages/experiments/ExperimentsPage")) },
   // v2 SHARE — weekly digest "This week" (O)
   { path: "digest", element: page(() => import("./pages/digest/DigestPage")) },
   // WORK — tasks & decisions (D)

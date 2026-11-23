@@ -25,6 +25,7 @@ import { errorMessage } from "@/api/client";
 import { TASK_STATUSES, TASK_STATUS_LABELS, useCreateTask, useMoveTask, type Task, type TaskStatus } from "@/api/tasks";
 import { ErrorBox, Menu, StageBadge, type MenuItem } from "@/components";
 import { isTyping } from "@/components/collapse";
+import { useLite } from "@/layout/lite";
 import { AssigneeAvatar, DueDate, LabelChips, PriorityBadge } from "./shared";
 
 type Columns = Record<TaskStatus, string[]>;
@@ -427,6 +428,8 @@ function MoveMenu({ task }: { task: Task }) {
 export function TaskCard({ task, projectSlug, overlay, handle }: { task: Task; projectSlug: string; overlay?: boolean; handle?: ReactNode }) {
   const url = `/p/${projectSlug}/tasks/${task.number}`;
   const done = task.status === "done";
+  const [lite] = useLite();
+  if (lite) return <LiteTaskCard task={task} url={url} done={done} overlay={overlay} handle={handle} />;
   return (
     <article
       className={clsx(
@@ -462,6 +465,44 @@ export function TaskCard({ task, projectSlug, overlay, handle }: { task: Task; p
           )}
         </div>
       )}
+    </article>
+  );
+}
+
+/**
+ * The card in Cairn Lite (layout/lite.ts): the title gets the whole width (narrow columns no
+ * longer break words), then one quiet line: number, priority (if not normal), due date and the
+ * assignee. Stage and labels are on the task page.
+ */
+function LiteTaskCard({ task, url, done, overlay, handle }: { task: Task; url: string; done: boolean; overlay?: boolean; handle?: ReactNode }) {
+  return (
+    <article
+      className={clsx(
+        "group relative rounded-md border border-line bg-surface px-2.5 py-2 text-sm transition-shadow hover:border-line-strong hover:shadow-xs focus-within:ring-2 focus-within:ring-accent/30",
+        overlay && "rotate-1 cursor-grabbing shadow-lg ring-1 ring-accent/30",
+      )}
+    >
+      <div className="flex items-start gap-1">
+        {handle}
+        {overlay ? (
+          <span className="min-w-0 flex-1 font-medium break-words text-fg">{task.title}</span>
+        ) : (
+          <Link to={url} className={clsx("min-w-0 flex-1 font-medium break-words after:absolute after:inset-0 after:rounded-md hover:text-accent focus-visible:outline-none", done ? "text-muted" : "text-fg")}>
+            {task.title}
+          </Link>
+        )}
+        {!overlay && <MoveMenu task={task} />}
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted">
+        <span>
+          {done && <CheckCircle2 size={12} className="mr-0.5 inline-block -translate-y-px text-ok" aria-label="Done" />}#{task.number}
+        </span>
+        {task.priority !== "normal" && <PriorityBadge priority={task.priority} />}
+        <DueDate task={task} />
+        <span className="ml-auto">
+          <AssigneeAvatar actor={task.assignee} />
+        </span>
+      </div>
     </article>
   );
 }

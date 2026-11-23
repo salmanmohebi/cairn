@@ -7,6 +7,7 @@ import { useCanWrite, useProjectSlug } from "@/api/core";
 import { TASK_STATUS_LABELS, useAssignees, useTasks, type Task, type TaskFilters } from "@/api/tasks";
 import { Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StageBadge, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { FilterBar } from "@/components/FilterBar";
+import { useLite } from "@/layout/lite";
 import { KanbanBoard } from "./KanbanBoard";
 import { AssigneeAvatar, DueDate, LabelChips, NewTaskModal, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
@@ -20,6 +21,8 @@ export default function BoardPage() {
   const view = params.get("view") === "list" ? "list" : "board";
   const sort = (params.get("sort") ?? "number") as NonNullable<TaskFilters["sort"]>;
   const [creating, setCreating] = useState(false);
+  // Cairn Lite (layout/lite.ts): the same board and list, with only search and "Assignee" as filters
+  const [lite] = useLite();
 
   const get = (k: FilterKey) => params.get(k) ?? "";
   const setParam = (k: string, v: string) => {
@@ -79,7 +82,13 @@ export default function BoardPage() {
       <PageHeader
         title="Tasks"
         // on phones the list starts right under the title (B3)
-        description={<span className="hidden sm:inline">What the team is working on. Drag a card by its handle, or use its “Move” menu, to change its status.</span>}
+        description={
+          lite ? (
+            <span className="hidden sm:inline">What the team is working on. Drag a card to change its status.</span>
+          ) : (
+            <span className="hidden sm:inline">What the team is working on. Drag a card by its handle, or use its “Move” menu, to change its status.</span>
+          )
+        }
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
@@ -93,13 +102,14 @@ export default function BoardPage() {
         search={{ value: get("q"), onChange: (v) => setParam("q", v.trim()), placeholder: "Filter tasks…", label: "Filter tasks by text" }}
         filters={[
           { id: "assignee", label: "Assignee", value: get("assignee"), onChange: (v) => setParam("assignee", v), anyLabel: "Anyone", options: assigneeFilterOptions },
-          { id: "stage", label: "Stage", value: get("stage"), onChange: (v) => setParam("stage", v), options: stageOptions },
-          { id: "priority", label: "Priority", value: get("priority"), onChange: (v) => setParam("priority", v), options: priorityOptions },
-          { id: "label", label: "Label", value: get("label"), onChange: (v) => setParam("label", v), options: knownLabels.map((l) => ({ value: l, label: l })), hidden: knownLabels.length === 0 },
-          { id: "due", label: "Due", value: get("due"), onChange: (v) => setParam("due", v), options: DUE_OPTIONS },
-          { id: "status", label: "Status", value: get("status"), onChange: (v) => setParam("status", v), options: statusOptions, hidden: view !== "list" },
+          // in Lite a filter set by URL still shows (as a chip), so it can be removed
+          { id: "stage", label: "Stage", value: get("stage"), onChange: (v) => setParam("stage", v), options: stageOptions, hidden: lite && !get("stage") },
+          { id: "priority", label: "Priority", value: get("priority"), onChange: (v) => setParam("priority", v), options: priorityOptions, hidden: lite && !get("priority") },
+          { id: "label", label: "Label", value: get("label"), onChange: (v) => setParam("label", v), options: knownLabels.map((l) => ({ value: l, label: l })), hidden: knownLabels.length === 0 || (lite && !get("label")) },
+          { id: "due", label: "Due", value: get("due"), onChange: (v) => setParam("due", v), options: DUE_OPTIONS, hidden: lite && !get("due") },
+          { id: "status", label: "Status", value: get("status"), onChange: (v) => setParam("status", v), options: statusOptions, hidden: view !== "list" || (lite && !get("status")) },
         ]}
-        sort={view === "list" ? { value: sort, onChange: (v) => setParam("sort", v === "number" ? "" : v), options: SORTS } : undefined}
+        sort={view === "list" && !lite ? { value: sort, onChange: (v) => setParam("sort", v === "number" ? "" : v), options: SORTS } : undefined}
         view={{
           value: view,
           onChange: (v) => setParam("view", v === "board" ? "" : v),

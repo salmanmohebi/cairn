@@ -30,6 +30,7 @@ import {
 import { DocShell } from "./DocLayout";
 import { LazyMarkdownEditor as MarkdownEditor } from "@/components/LazyMarkdownEditor";
 import { ConfirmDialog } from "./shared";
+import { useLite } from "@/layout/lite";
 
 /** "2026-11-03" as a local date (new Date("2026-11-03") would be UTC midnight). */
 export function localDate(iso: string): Date {
@@ -77,6 +78,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
   const extracted = m.tasks.length + m.decisions.length;
   const target = useMemo(() => ({ type: "meeting", id: m.id }), [m.id]);
   const saveNotes = useCallback((notes: string) => update.mutateAsync({ notes }), [update]);
+  const [lite] = useLite();
 
   return (
     <DocShell
@@ -121,9 +123,25 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </>
         )
       }
+      liteActions={
+        canWrite &&
+        !editing && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)} title="Edit the title, date, attendees and notes">
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={
+        canWrite
+          ? [
+              ...(editing ? [] : [{ label: "Extract tasks and decisions", icon: <Sparkles size={14} />, onClick: () => setExtractOpen(true) }]),
+              { label: "Delete meeting", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
+            ]
+          : undefined
+      }
       side={
         <section>
-          <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>
+          {!lite && <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>}
           <SideProp label="Date">{formatDate(localDate(m.date))}</SideProp>
           <SideProp label="Tasks">{m.tasks.length}</SideProp>
           <SideProp label="Decisions">{m.decisions.length}</SideProp>
@@ -198,6 +216,8 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
               onEdit={saveNotes}
               title={meetingTitle(m)}
               onSourceMode={() => setEditing(true)}
+              lite={lite}
+              showEdit={!lite}
               empty={
                 <EmptyState
                   icon={<FileText />}

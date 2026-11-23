@@ -14,6 +14,10 @@
  *     ]}
  *   />
  *
+ * Cairn Lite: EntityPageShell takes the rows (`properties` prop) and shows the "Status" row as the
+ * header badge, the rows marked `inline` (or the first four) under the title, and the rest in a
+ * closed "Details" section, all with `variant="list"` (no box, no title).
+ *
  * A select is drawn as the value itself with a transparent native <select> on top, so it works
  * with the keyboard, screen readers and phone pickers, and the row does not jump when you edit.
  */
@@ -43,6 +47,8 @@ export type PropertyRow = {
   edit?: PropertyEdit;
   /** skip this row (e.g. empty optional values for readers) */
   hidden?: boolean;
+  /** Cairn Lite: show this row under the title (the others go into "Details") */
+  inline?: boolean;
 };
 
 export type PropertiesPanelProps = {
@@ -54,12 +60,37 @@ export type PropertiesPanelProps = {
   /** small lines under the rows (who created it, last change) */
   footer?: ReactNode;
   className?: string;
+  /** "panel" (default): a box with a title; "list": plain rows, for Cairn Lite */
+  variant?: "panel" | "list";
 };
 
 const EMPTY = <span className="text-muted">—</span>;
 
-export function PropertiesPanel({ rows, canEdit = false, saving, title = "Properties", footer, className }: PropertiesPanelProps) {
+export function PropertiesPanel({ rows, canEdit = false, saving, title = "Properties", footer, className, variant = "panel" }: PropertiesPanelProps) {
   const shown = rows.filter((r) => !r.hidden);
+  if (variant === "list")
+    return (
+      <div className={className} data-properties-panel>
+        {shown.length > 0 && (
+          <dl>
+            {shown.map((r) => (
+              <div key={r.label} className="grid min-h-8 grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-3 text-sm">
+                <dt className="truncate text-muted">{r.label}</dt>
+                <dd className="min-w-0">
+                  <PropertyValue row={r} canEdit={canEdit} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {saving && (
+          <p className="text-meta text-muted" role="status">
+            Saving…
+          </p>
+        )}
+        {footer && <div className="mt-2 space-y-1 text-meta text-muted">{footer}</div>}
+      </div>
+    );
   return (
     <section aria-label={title} className={clsx("rounded-card border border-line bg-surface px-3 py-2", className)} data-properties-panel>
       <h2 className="flex h-7 items-center justify-between text-meta font-semibold tracking-wide text-muted uppercase">
@@ -81,6 +112,11 @@ export function PropertiesPanel({ rows, canEdit = false, saving, title = "Proper
       {footer && <div className="mt-1 space-y-1 border-t border-line pt-2 pb-1 text-meta text-muted">{footer}</div>}
     </section>
   );
+}
+
+/** One property value: editable in place when `canEdit` and the row has `edit`, else plain. */
+export function PropertyValue({ row, canEdit }: { row: PropertyRow; canEdit: boolean }) {
+  return canEdit && row.edit ? <EditValue row={row} edit={row.edit} /> : <Shown row={row} />;
 }
 
 function Shown({ row }: { row: PropertyRow }) {

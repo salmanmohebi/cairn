@@ -1,4 +1,5 @@
-/** Ideas: cards or list, sort by score/new/status, filter by status, tag and owner (module I). */
+/** Ideas: cards or list, sort by score/new/status, filter by status, tag and owner (module I).
+ * Cairn Lite: LiteIdeas (ideas and open questions on one page). */
 import clsx from "clsx";
 import { GitBranch, LayoutGrid, Lightbulb, List, MessageSquare, Microscope, Plus, Search } from "lucide-react";
 import { useState } from "react";
@@ -7,6 +8,8 @@ import { useCanContribute, useCanWrite, useMe, useProjectSlug } from "@/api/core
 import { IDEA_STATUSES, IDEA_STATUS_LABELS, useIdeaStats, useIdeas, type Idea, type IdeaSort } from "@/api/ideas";
 import { ActorBadge, Button, EmptyState, ErrorBox, PageHeader, Spinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
 import { FilterBar } from "@/components/FilterBar";
+import { useLite } from "@/layout/lite";
+import LiteIdeas from "./LiteIdeas";
 import { EffortBadge, NewIdeaModal, RiskBadge, TagChips, useOwnerOptions, VoteControl } from "./shared";
 
 const SORTS: { value: IdeaSort; label: string }[] = [
@@ -28,6 +31,11 @@ function readView(): View {
 }
 
 export default function IdeasPage() {
+  const [lite] = useLite();
+  return lite ? <LiteIdeas /> : <FullIdeasPage />;
+}
+
+function FullIdeasPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
   const canVote = useCanContribute(slug);

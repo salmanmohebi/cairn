@@ -2,9 +2,12 @@ import { Bug, Database, Plus, StickyNote } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { DATASET_ROLES, DATASET_STATUSES, useDatasets, type Dataset } from "@/api/data";
+import { DATASET_ROLES, DATASET_STATUSES, ISSUE_KIND_LABELS, useDatasets, useIssues, type Dataset } from "@/api/data";
 import { Badge, Button, EmptyState, ErrorBox, PageHeader, PageSpinner, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
 import { FilterBar } from "@/components/FilterBar";
+import { useLite } from "@/layout/lite";
+import { LiteEmpty, LiteLink, LiteList, LiteRow, LiteSearch, LiteSection, QuietStatus, notShared, plainText } from "@/layout/LiteParts";
+import { openReportIssue } from "@/layout/reportIssue";
 import { DataTabs } from "./DataTabs";
 import { DatasetFormModal } from "./DatasetForm";
 import { PointerStatusSummary } from "./PointersPanel";
@@ -57,6 +60,145 @@ function DatasetCardItem({ ds, slug }: { ds: Dataset; slug: string }) {
 }
 
 export default function DatasetsPage() {
+  const [lite] = useLite();
+  return lite ? <LiteDataPage /> : <FullDatasetsPage />;
+}
+
+/**
+ * Data in Cairn Lite (layout/lite.ts): the datasets as a calm list, then a short list of the open
+ * data issues. The full Issues list (filters, all statuses) and Locations stay one link away.
+ */
+function LiteDataPage() {
+  const slug = useProjectSlug();
+  const canWrite = useCanWrite(slug);
+  const [q, setQ] = useState("");
+  const [adding, setAdding] = useState(false);
+  const { data, isLoading, error } = useDatasets(slug, { q, sort: "name" });
+  const issues = useIssues(slug, { sort: "severity", limit: 5 });
+  const items = data?.items ?? [];
+  return (
+    <div className="mx-auto max-w-4xl">
+      <PageHeader
+        title="Data"
+        description="The datasets we use and make, and the known problems in them. Cairn keeps the description and where the data lives, not the data."
+        actions={
+          canWrite && (
+            <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
+              Add dataset
+            </Button>
+          )
+        }
+      />
+      <div>
+        <LiteSection id="datasets" title="Datasets" count={data?.total} action={<LiteSearch value={q} onChange={setQ} placeholder="Search datasets" className="w-40 sm:w-56" />}>
+          {error ? (
+            <ErrorBox error={error} />
+          ) : isLoading ? (
+            <PageSpinner />
+          ) : items.length === 0 ? (
+            <LiteEmpty>{q ? "No datasets match." : "No datasets yet. Describe each dataset you use or make: what is in it, where it is, and how it was made."}</LiteEmpty>
+          ) : (
+            <LiteList>
+              {items.map((ds) => (
+                <LiteRow
+                  key={ds.id}
+                  to={`/p/${slug}/datasets/${ds.id}`}
+                  dim={ds.status !== "active"}
+                  title={ds.name}
+                  sub={plainText(ds.card?.summary || ds.description) || undefined}
+                  meta={
+                    <>
+                      <span>{ds.role}</span>
+                      <span aria-hidden>·</span>
+                      <span>
+                        updated <TimeAgo date={ds.updated_at} />
+                      </span>
+                      {ds.open_issue_count > 0 && (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span className="text-danger">
+                            {ds.open_issue_count} open issue{ds.open_issue_count === 1 ? "" : "s"}
+                          </span>
+                        </>
+                      )}
+                    </>
+                  }
+                  right={ds.status !== "active" ? <QuietStatus status={ds.status} /> : undefined}
+                />
+              ))}
+            </LiteList>
+          )}
+        </LiteSection>
+        {!notShared(issues.error) && (
+          <LiteSection
+            id="data-issues"
+            title="Open data issues"
+            count={issues.data?.total}
+            action={
+              canWrite && (
+                <button type="button" onClick={() => openReportIssue()} className="text-sm text-muted hover:text-accent">
+                  Report an issue
+                </button>
+              )
+            }
+            link={{ to: `/p/${slug}/issues`, label: "All issues" }}
+          >
+            {issues.error ? (
+              <ErrorBox error={issues.error} />
+            ) : issues.isLoading ? (
+              <PageSpinner />
+            ) : (issues.data?.items.length ?? 0) === 0 ? (
+              <LiteEmpty>No open issues. When someone finds a problem in the data or code, report it once so everyone sees what it affects.</LiteEmpty>
+            ) : (
+              <LiteList>
+                {issues.data!.items.map((i) => (
+                  <LiteRow
+                    key={i.id}
+                    to={`/p/${slug}/issues/${i.number}`}
+                    title={
+                      <>
+                        <span className="mr-1 font-normal text-muted">#{i.number}</span>
+                        {i.title}
+                      </>
+                    }
+                    meta={
+                      <>
+                        <span className={i.severity === "high" || i.severity === "critical" ? "text-danger" : undefined}>{i.severity}</span>
+                        <span aria-hidden>·</span>
+                        <span>{ISSUE_KIND_LABELS[i.kind]}</span>
+                        {i.affects.length > 0 && (
+                          <>
+                            <span aria-hidden>·</span>
+                            <span className="min-w-0 truncate">
+                              affects {i.affects.length} item{i.affects.length === 1 ? "" : "s"}
+                            </span>
+                          </>
+                        )}
+                        {i.workaround && (
+                          <>
+                            <span aria-hidden>·</span>
+                            <span>has a workaround</span>
+                          </>
+                        )}
+                      </>
+                    }
+                    right={<QuietStatus status={i.status} />}
+                  />
+                ))}
+              </LiteList>
+            )}
+          </LiteSection>
+        )}
+      </div>
+      <p className="mt-8 text-sm text-muted">
+        <LiteLink to={`/p/${slug}/locations`}>Where the data lives (locations)</LiteLink>
+      </p>
+      <DatasetFormModal open={adding} onClose={() => setAdding(false)} projectSlug={slug} />
+    </div>
+  );
+}
+
+function FullDatasetsPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
   const [q, setQ] = useState("");

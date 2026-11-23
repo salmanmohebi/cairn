@@ -17,13 +17,13 @@ import {
 import {
   Badge,
   Button,
+  DocumentView,
   EmptyState,
   EntityPageShell,
   FixedIssueBadge,
   FixedIssuesAlert,
   IssueBadge,
   ErrorBox,
-  Markdown,
   Modal,
   PageSpinner,
   SideProp,
@@ -36,6 +36,8 @@ import {
   useTabParam,
   type MenuItem,
 } from "@/components";
+import { useLite } from "@/layout/lite";
+import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { AnnotationsPanel } from "@/pages/data/AnnotationsPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -188,6 +190,7 @@ export default function RunPage() {
   const [editing, setEditing] = useState(false);
   const [loggingStep, setLoggingStep] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !run) return <ErrorBox error={error ?? "Run not found"} />;
@@ -202,15 +205,51 @@ export default function RunPage() {
     { label: "Delete run", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
+  // Lite: fewer tabs (Pointers and Annotations stay reachable with ?tab= and in Full)
   const tabs = [
     { id: "overview", label: "Overview" },
     { id: "config", label: "Config", count: Object.keys(run.config ?? {}).length || undefined },
     { id: "metrics", label: "Metrics", count: Object.keys(run.metrics ?? {}).length || undefined },
     { id: "lineage", label: "Lineage" },
-    { id: "pointers", label: "Pointers" },
-    { id: "annotations", label: "Annotations" },
+    ...(lite
+      ? []
+      : [
+          { id: "pointers", label: "Pointers" },
+          { id: "annotations", label: "Annotations" },
+        ]),
     { id: "steps", label: "Steps", count: run.steps.length || undefined },
   ];
+  const tracker = /^https?:\/\//i.test(run.tracker_url) ? run.tracker_url : null;
+  // Lite: the properties under the title (status in the header) instead of the side column
+  const liteProperties: PropertiesPanelProps = {
+    title: "Run properties",
+    canEdit: canWrite,
+    saving: update.isPending,
+    rows: [
+      {
+        label: "Status",
+        value: <StatusBadge status={run.status} />,
+        edit: { type: "select", value: run.status, options: RUN_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as RunStatus }) },
+      },
+      { label: "Group", inline: true, hidden: !run.group, value: run.group },
+      { label: "Started", inline: true, value: run.started_at ? formatDate(run.started_at, "d MMM yyyy HH:mm") : undefined },
+      { label: "Duration", inline: true, hidden: run.duration_s === null, value: run.duration_s !== null ? formatDuration(run.duration_s) : undefined },
+      { label: "Ended", value: run.ended_at ? formatDate(run.ended_at, "d MMM yyyy HH:mm") : undefined },
+      {
+        label: "Compare to",
+        hidden: run.compare_runs.length === 0,
+        value: (
+          <span className="flex flex-wrap gap-x-2">
+            {run.compare_runs.map((c) => (
+              <Link key={c.id} to={c.url} className="text-accent hover:underline">
+                {c.title}
+              </Link>
+            ))}
+          </span>
+        ),
+      },
+    ],
+  };
 
   return (
     <EntityPageShell
@@ -248,8 +287,20 @@ export default function RunPage() {
           )}
         </>
       }
-      moreItems={canWrite ? statusItems : undefined}
+      moreItems={canWrite ? (lite ? statusItems.slice(RUN_STATUSES.length) : statusItems) : undefined}
+      liteActions={
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )
+      }
+      liteMoreItems={tracker ? [{ label: "Open in the tracker", icon: <ExternalLink size={14} />, onClick: () => window.open(tracker, "_blank", "noopener,noreferrer") }] : undefined}
+      properties={lite ? liteProperties : undefined}
       side={
+        lite ? (
+          <WandbRunPanel projectSlug={slug} runId={run.id} />
+        ) : (
         <>
         <section className="space-y-0.5">
           <SideProp label="Status">
@@ -276,6 +327,7 @@ export default function RunPage() {
         </section>
         <WandbRunPanel projectSlug={slug} runId={run.id} />
         </>
+        )
       }
     >
       <IssuesAlert run={run} />
@@ -286,7 +338,20 @@ export default function RunPage() {
       {tab === "overview" && (
         <div className="space-y-6">
           <Section title="Why this run exists">
-            {run.intent ? <Markdown projectSlug={slug}>{run.intent}</Markdown> : <p className="text-sm text-muted">No intent written yet. {canWrite && "Edit the run to say what question it answers."}</p>}
+            {run.intent ? (
+              <DocumentView
+                projectSlug={slug}
+                markdown={run.intent}
+                target={{ type: "run", id: run.id }}
+                variant="plain"
+                editable={canWrite}
+                onEdit={(intent) => update.mutateAsync({ intent })}
+                showEdit={false}
+                lite={lite}
+              />
+            ) : (
+              <p className="text-sm text-muted">No intent written yet. {canWrite && "Edit the run to say what question it answers."}</p>
+            )}
           </Section>
           <Section title="Metrics">
             <MetricsTable metrics={run.metrics} />

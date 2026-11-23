@@ -14,7 +14,7 @@ import { formatDuration, formatValue } from "./shared";
 const PAGE = 50;
 
 /** Pick the metric keys to show as columns: the ones most runs have, up to 3. */
-function topMetricKeys(runs: Run[]): string[] {
+export function topMetricKeys(runs: Run[]): string[] {
   const count = new Map<string, number>();
   for (const r of runs) for (const [k, v] of Object.entries(r.metrics ?? {})) if (typeof v === "number") count.set(k, (count.get(k) ?? 0) + 1);
   return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([k]) => k);
