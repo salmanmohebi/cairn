@@ -3,6 +3,104 @@
 What Cairn does not do yet. The data model (append-only events; string ids; metadata only;
 project folders of plain Markdown files) is built so that none of these needs a rewrite.
 
+Every new item must serve one of: **done** (an honest record), **doing** (what people and agents
+work on now), or **the chain data -> runs -> results**, and must work the same for people (web
+app) and agents (MCP, CLI). The rules of the research plan (2026-11-24) still hold: no new sidebar
+rows or modes; one computed trust signal and no configuration screens; every UI feature has an
+MCP or CLI twin and shows in `briefing`; only record-changing agent proposals wait for a person;
+bring the record to the person quietly (no project digest); new data also lands in the plain
+files; Undo over "Are you sure?". The removed parts (story and chapters, map, number dashboards,
+digest page, boards, decks, reactions, presence, calendar, two layouts) do not come back.
+
+## Pro round (2026-11-24): done
+
+Compare 2-8 runs (seeds folded, baselines, copy as Markdown / LaTeX / CSV); runs you can rerun
+(uncommitted changes, output tail, killed and "Lost?" runs, `cairn rerun`, `get_rerun`); the data
+version pinned at use ("Data changed since this run"); negative and inconclusive results; checks
+that pin the version they approved, one trust chip, Amend with a reason, the number check; an
+Inbox with Done / Snooze / Save and an optional e-mail of your own unread items; failed and lost
+runs in the bell; meeting follow-ups ("Open from last time", "Since last time"); "Since your last
+visit"; "Missing: ..." (record health) and tidy-up items; the example project and a first-week
+list; keys and Undo toasts; a reply marked as the answer; "Has this been tried?" and the same-run
+warning; To approve (agent proposals with Accept / Decline); live numbers in docs with "Freeze
+numbers"; agent work sessions with "Mark reviewed"; a draft AI-use statement (Markdown and
+CITATION.cff); task agent states ("Agent working", "Waiting for Lena").
+
+## Not done from the research plan yet (next)
+
+These were in the plan's must-have, polish and differentiator lists, but not built in the pro
+round. Highest value first:
+
+- **M9 Named milestones**: Home "…" › "Mark a milestone…" (a git tag of the project folder plus
+  the commits of linked repos, dataset versions and best runs); made automatically when a
+  submission is submitted; Docs › History "Milestones", "Compare with now", "Download this
+  version (.zip)".
+- **D4 Plan first, then compare**: `cairn run --expect "test_rmse < 0.80"` (also a run-form field
+  and an MCP parameter), "Expected vs Observed"; "Freeze plan" on an idea; deviations
+  (`add_deviation`); work without a plan labelled "Exploratory".
+- **M10 Hand over and wrap up**: Members "…" › "Hand over…" (open tasks, steps, unchecked results,
+  datasets, agents and tokens of a person, plus a "Handover: <person>" doc), and Home "…" › "Wrap
+  up project…" (final milestone, export, archive).
+- **M8 repeating meetings** ("every Tuesday"; the next notes are made the day before). Follow-ups
+  are done.
+- **P10 Open exports**: "Export as .eln (RO-Crate)" next to the .zip, and "Download result with
+  its evidence".
+- **P7 Quick capture from the CLI**: `cairn note "…"` with the git commit (the L key in the app is
+  done); turn a step into a result or decision from its "…" menu.
+- **Smaller parts**: "Pin for newcomers" for decisions and datasets (P1); "1 of 3 seeds" on a
+  result that cites one seed (P8); "Duplicate of…" on To approve rows (D1); the guided create forms for results (metric, split, seeds, baseline) beyond
+  the evidence hint (P4); a `used` relation next to `derived_from`, so that reading data is not
+  counted as lineage (M4).
+
+## Later (from the research plan: good, but too big or not urgent now)
+
+- Undo a whole agent session (compensating events + git revert + a dependency warning). (L)
+- Publish a milestone or result to Zenodo with a DOI, after a leak check. (L)
+- Anonymous share link for double-blind review (hide names and team comments, scan for names). (M)
+- Outgoing chat webhooks (Slack / Mattermost / Teams), link previews, "Save to Cairn". (M)
+- Reply to a notification by e-mail (needs an inbound address). (M)
+- Cross-project "My work" at `/me` (from the avatar menu, not a sidebar row). (M)
+- `ask_person` with MCP elicitation, on top of the task agent states. (M)
+- @mention an agent in a comment, picked up in its next briefing. (S)
+- Scheduled check-ins with a health word, drafted by the agent. (M; only if teams ask, because
+  it is close to the removed digest)
+- Versioned protocols that runs cite by version. (M)
+- Paper figure map: figure → result → run → commit and data. (M, Full only)
+- Institutional login (SWITCH edu-ID / SAML / OIDC, GitHub). (M)
+- Importers for MLflow, DVC and Trackio. (M)
+- Figures with the same name side by side in Compare. (M)
+- Prior-work block with a novelty verdict on ideas. (S)
+- Model card and datasheet doc templates pre-filled from links. (S)
+- Trusted RFC 3161 timestamps on frozen plans and milestones, off by default. (S)
+
+Rejected in the plan (do not build): a W&B-style chart workspace, a separate triage page,
+approval for every agent step or a matrix of review switches, a hard freeze of checked pages, a
+project-wide e-mail digest or weekly summary page, a hill-chart stage, saved replies, a rotating
+reviewer, configurable check rules or a form builder, counters and scores, a separate Model
+entity, and anything from the removed list.
+
+## Open findings after the pro round (2026-11-24)
+
+- Dataset page: the margin comment column still sets the height of its section, so a short
+  description next to a tall comment card leaves an empty gap. Changing this needs
+  `DocumentView` layout work and could make cards overlap the next sections.
+- Meeting "Since last time": the generated links still show as wiki-link chips, because Markdown
+  wikilinks render as chips everywhere in the app. The follow-up notes still end with the empty
+  template placeholders (`- [ ] Name: what to do`) on purpose, as places to write. Dates and the
+  repeated own decision are fixed.
+- The demo bar chart PNG still has legend squares without text (the stdlib PNG writer has no
+  font); the caption explains the colors.
+- `briefing.your_last_session` / `since_your_last_session`: a `cairn check` run with the agent
+  token still counts as the agent's last action. CLI calls now join the agent's session, so the
+  session part is consistent.
+- `cairn run --seed/--config` skips the "same run exists" check, because that check knows only
+  the command.
+- Not done (low value or uncertain): the Inbox "Needs you" count vs rows mismatch, the guest
+  Experiments page 404s, the "someone (in a file)" actor after a vault rebuild, the
+  `cairn run | head` lost-metrics idea, the page title left-edge jump between page types, fewer
+  boxes on the Submission, Idea, Locations and Sharing pages, the Compare page column layout at
+  390 px, and the run page inline property rows.
+
 ## Not in v2 (from SPEC-V2 "Not in v2" and SPEC §7)
 
 - **Real-time co-editing** of docs (Yjs). Today: versions with conflict detection, margin
@@ -14,11 +112,13 @@ project folders of plain Markdown files) is built so that none of these needs a 
 - **OAuth / single sign-on** login (GitHub, ORCID, SWITCH edu-ID, institutional SSO). Today:
   e-mail and password, invite links, and API tokens for agents and the CLI. GitHub login can reuse
   the GitHub client later.
-- **Slack / Mattermost notifications.** Today: in-app notifications (the bell and the Inbox).
+- **Slack / Mattermost notifications.** Today: in-app notifications (the bell and the Inbox)
+  and an optional personal e-mail of your own unread items.
 - **Zotero sync** of the literature list.
 - **End-to-end encryption** of project content.
 - **DOI / Zenodo snapshot** of a project or a result, and **RO-Crate export** (datasets, runs,
-  steps and their links as a research object). Today: download the project folder as .zip.
+  steps and their links as a research object). Today: download the project folder as .zip
+  (see "Not done from the research plan yet", P10).
 - **Launching compute** (Slurm jobs, cloud runs) from Cairn. Today Cairn records work that runs
   elsewhere (`cairn run`, MCP `start_step` / `finish_step`).
 
@@ -75,7 +175,8 @@ Search and activity
 
 Data and lineage
 - Impact treats every step input as lineage, so a step that only read a run (a check) shows up in
-  "what does this bug break?". Steps need a "used" relation besides "derived from".
+  "what does this bug break?". Steps need a "used" relation besides "derived from". (The data
+  version a run or step used is pinned since the pro round, in `data_used`.)
 - The manifest (`cairn.yaml`) cannot yet say `compare_to` for runs, `fixes` / `produced_by` links,
   or name a pointer by path in `affects`.
 - The checker trusts location roots stored in the project. It should show new or changed roots
@@ -95,31 +196,33 @@ The final round (2026-11) made Cairn ready for a **small, closed group** behind 
 sign-up with invites, safe production config, backups, least-privilege agent tokens, a calmer UI
 and a few research features. These come next, highest value first:
 
-- **Pin the data version at use**: `links.meta` with dataset version, pointer checksum and
-  mtime; a `used` relation that is not lineage; impact skips items after the fix; opt-in
-  `cairn check --hash`.
+- **Data versions, the rest**: the version at use is pinned since the pro round (`data_used`,
+  "Data changed since this run"). Still open: a `used` relation that is not lineage; impact
+  skips items after the fix; opt-in `cairn check --hash`.
 - **Issue postmortem fields** (root cause, how found, prevention, introduced_by), declarative data
   checks in `cairn.yaml`, and a "Gotchas" tab on datasets.
 - **Review requests** for any item (a generic table, "Request review", "My reviews"), and a
   cross-project **My work** page.
-- **Agent extras**: smaller toolsets per scope (`/mcp?tools=log`; there are 58 tools now), undo of an
-  agent session (compensating events), an upload URL for figures instead of base64,
-  `end_session` handoff notes, `check_inputs` and `get_rerun` tools, an agent audit view, a
-  `cairn agent setup` command and a Claude Code plugin, and agent attribution for edits made in
-  files (commit trailer `Cairn-Agent:`).
+- **Agent extras**: smaller toolsets per scope (`/mcp?tools=log`; there are 76 tools now), undo of an
+  agent session (compensating events), an upload URL for figures instead of base64, a
+  `check_inputs` tool, a `cairn agent setup` command and a Claude Code plugin, and agent
+  attribution for edits made in files (commit trailer `Cairn-Agent:`). Done in the pro round:
+  `wrap_up_session` notes, `get_rerun`, and the session cards on the Agents page (the review
+  view).
 - Sign-up **approval mode**, e-mail verification, an admin page (users, background jobs),
   report content / block user, locking a discussion.
 - A session list per device; e-mails before API tokens expire.
 
 Research features:
-- Figure provenance (attachment → run, commit, script, data); seeds and error bars over run
-  groups; a paper kit (Data, Methods, Setup and Compute drafts); a reproducibility checklist per
-  submission (NeurIPS/ICML item lists as data files); a submission snapshot (vault tag + repo
-  commits); contributors with ORCID, CRediT, an AI-use statement and CITATION.cff.
+- Figure provenance (attachment → run, commit, script, data); a paper kit (Data, Methods, Setup
+  and Compute drafts); a reproducibility checklist per submission (NeurIPS/ICML item lists as
+  data files); a submission snapshot (vault tag + repo commits, see M9); contributors with
+  ORCID. (Seeds folded with mean ± std, and a draft AI-use statement with CRediT roles and
+  CITATION.cff, are done.)
 - RO-Crate / PROV-O in export.zip; a "Publish an open version" flow (leak check → clean repo →
   Zenodo DOI); dataset cards with Croissant / Datasheets fields; ADR fields on decisions
   (consequences, deciders, evidence, revisit_when); lessons and dead ends; model cards; a
-  prediction log for runs.
+  prediction log for runs (see D4). Negative results ("Did not work") are done.
 - A paper watcher that links new papers to open ideas, citation alerts, reading state per person.
 - Research templates (DMP, datasheet, model card, experiment report, postmortem); W&B import of
   code and environment fields; MLflow, DVC and Hugging Face importers; trusted timestamps
@@ -129,7 +232,8 @@ Integrations and platform:
 - Outgoing webhooks (Slack / Mattermost / Matrix, HMAC); a PWA with share target and a capture
   inbox; meeting mode (append-only bullets); groups above projects (D8); per-project module
   switches and per-user sidebar hiding (D21); a curated public project page; routines (scheduled
-  agent jobs picked up over MCP); propose-mode tokens with an Inbox; MCP OAuth 2.1 (D9).
+  agent jobs picked up over MCP); MCP OAuth 2.1 (D9). (Agent proposals that wait in the Inbox,
+  "To approve", are done.)
 - Postgres with a psycopg extra and CI on Postgres (D3); a shared SSE fan-out; an actor cache per
   request (fewer queries); virtual lists for long lists (Ideas, All steps); a floating "+ New" on
   phones; Yjs co-editing later, with the file as the snapshot (D7); a GitHub push
@@ -174,7 +278,8 @@ Interface
   Cairn Lite; tasks, decisions, ideas, issues, datasets, discussions, papers, submissions and
   steps did already).
 - The bell menu shows the project slug, not its name (the Inbox shows the name).
-- Inbox Unread / All still uses underline tabs.
+- The Inbox tabs (Needs you / To approve / Everything else / Saved / Done) still use underline
+  tabs, not the `Segmented` control of the list pages.
 
 ## Ideas and open findings from the last review (2026-11-19)
 
@@ -223,12 +328,11 @@ Still open (small):
 - "Where we stand" rounds 0.9996 to "1" in some places.
 
 Ideas:
-- One trust chip per result and run (checked / not checked / affected by an open issue / made
-  before a fix) on Experiments, Home and MCP; require "checked" before "published".
+- Require "checked" before "published" or before sharing outside the team (an optional project
+  rule; the trust chip itself is done).
 - Serve each project folder as a git remote from Cairn (smart HTTP with Cairn tokens), so
   `git clone` and the Obsidian Git plugin work without GitHub.
 - Two-way link between meeting action items and tasks (checkbox and task status in sync).
-- Simple SVG charts from run metrics on Home and Experiments.
 - Smaller MCP tool sets per scope (`/mcp?tools=log`, about 15 tools).
 - Type-aware labels in `status.md` (`issue #5`, `discussion #5`, `D11`) instead of `#5`.
 - Share links: "show team comments" off by default for people outside the team.
@@ -238,18 +342,18 @@ Ideas:
 - Conflict copies in a visible `conflicts/` folder (Obsidian hides `.cairn/`), relation keys as
   `multitext` in `.obsidian/types.json`, and the changed keys in `edited_in_file` events.
 
-## One design: removed parts that could come back (2026-11-24)
+## One design: removed parts (2026-11-24)
 
 Lite and Full now share one page design; Full only adds 4 sidebar rows (Literature, Submissions,
 Log, Code). These parts were removed because they repeated a core page or a team did not use
 them every week. Their files and DB rows are kept (docs/VAULT.md, "Files of removed parts"), so
-each can come back without a migration:
+no data is lost. They are not planned to come back: the research plan (2026-11-24) found no
+evidence strong enough, and live numbers in docs cover the real need behind decks and
+dashboards.
 
-- Story (path, map, numbers): the links and `part_of` relations are still there. A smaller "how
-  we got here" view could return on Home.
+- Story (path, map, numbers): the links and `part_of` relations are still there.
 - Status page and presentations: Home "Where we stand" uses the same data. Decks are plain Marp
-  files that open in VS Code or Obsidian; "make slides from Where we stand" could return as an
-  export.
+  files that open in VS Code or Obsidian.
 - Brainstorm boards (Obsidian Canvas files), the weekly digest e-mail, the literature radar,
   reactions, presence, annotations and calendar (`.ics`) feeds.
 - The Log has two filters (time range and who). The old filters (stage, kind, "what did not
@@ -266,9 +370,8 @@ Left open:
   rows stay in the DB.
 
 Minor findings left open after the one-design build (2026-11-24):
-- Dataset page at 1280 px: an empty gap stays under a short description. The text block keeps
-  room for the margin comment card next to it, so the next section starts lower. Fixing this
-  needs a layout change in `DocumentView`.
+- Dataset page at 1280 px: the empty gap under a short description (still open, see "Open
+  findings after the pro round").
 - The mode switch is called "Cairn Lite", and the note on Full pages says "Turn off Cairn Lite
   in the sidebar…", so getting Full means turning something off (a double negative). The
   collapsed rail shows the word "Lite" or "Full". A "Lite | Full" control would be clearer; this

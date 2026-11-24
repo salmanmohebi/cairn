@@ -109,7 +109,8 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   Live opens the Log; Literature Suggestions and Radar open Literature.
 - Top bar: logo, project switcher, Search, "+ New", the bell, the avatar. "How Cairn works" and
   the theme are in the avatar menu.
-- Create: one "+ New" menu (Idea, Task, Meeting notes, Decision, Dataset, Issue, Result, Doc).
+- Create: one "+ New" menu (Idea, Question, Task, Meeting notes, Decision, Dataset, Data issue,
+  Result, Doc).
   `openNewItem(kind)` from `layout/newItem.ts` opens a create form from anywhere in a project
   (`layout/NewItemHost.tsx` shows it). List pages use the same words ("New decision").
 
@@ -183,6 +184,15 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   `?fix=<key>`, which opens Details (or the Extract preview of a meeting).
 - **Similar items** (`SimilarItems`): one quiet strip under a title field ("Has this been
   tried?"), hidden when nothing is close.
+- **Compare** (`/experiments/compare?runs=a,b,c`, under the Experiments row): one plain table,
+  one column per run (seeds folded), "Only differences" on by default, the group baseline as the
+  reference column, deltas colored by the metric's goal, "…" › Copy as Markdown / LaTeX / CSV.
+  No charts: curves stay in W&B.
+- **Data chain** (`DataChain` on a dataset page): dataset -> the runs that used it (with the
+  version, and "changed since") -> the results built on them, with their trust chip.
+- **Agent work sessions** (Agents page, `SessionCards`): one card per sitting of an agent, with
+  its wrap-up note, items and diff, and "Mark reviewed" (with Undo). An item made in a session
+  shows "part of session …" (`SessionLine`).
 - **Live numbers in docs**: cards, values and tables carry `docview-live`; orange means an open
   issue affects the number. "Freeze numbers" makes them plain text (Undo restores).
 - **Keys (P5)**: G then a letter opens a row (the letter is in the sidebar tooltip), C creates,

@@ -1,20 +1,44 @@
 # Cairn
 
-Cairn is a shared space where a research team, **people and their AI agents**, plans, discusses
-and records its work: ideas with votes and open questions, tasks, meeting notes, decisions, data
-and its issues, experiments (results, runs and the steps behind them) and docs. Underneath it all
-is a clear trail of what was done, why and how, from the first data download to the paper
-rebuttal. Cairn stores metadata and pointers only. Your data stays where it is. The content of
-each project is a folder of plain Markdown files that you can read and edit with any editor.
+Cairn is a shared space where a research team, **people and their AI agents**, keeps one honest
+record of its work:
+
+- **Done**: what was done, why and how, by whom (a person, or "claude-code (for Sara)"), with
+  the checks that say which results you can trust.
+- **Doing**: what people and agents work on right now, and what waits for a person.
+- **The chain data → runs → results**: which data version a run used, which runs back a
+  result, and what a data bug breaks.
+
+People use the web app; agents use the MCP server and the `cairn` CLI. Both see the same record.
+Cairn stores metadata and pointers only: your data stays where it is. Each project is a folder of
+plain Markdown files in git that you can read and edit with any editor (Obsidian, VS Code).
 
 A cairn is a pile of stones that hikers leave to mark the trail for the next people.
+
+## A short tour
+
+| Where | What you see and do | The agent's twin |
+|---|---|---|
+| **Home** | **For you** (your checks, mentions, failed runs, and **To approve**: agent proposals with Accept / Decline), **Doing now** (running steps and runs, agent work sessions, tasks in Doing with the agent's state), **Where we stand** (data now, best run per group, results and where they come from) and **What changed** since your last visit. A new member gets a short first-week list. | `briefing`, `doing_now`, `waiting_for_you` |
+| **Experiments** | Results, runs and steps. `cairn run` makes a run with its commit, uncommitted changes, environment, metrics and the end of its output. Pick 2-8 runs to **Compare** (seeds fold into "0.176 ± 0.003", deltas against the group baseline, copy as Markdown, LaTeX or CSV). **How to rerun** gives the exact lines. A run with no sign of life for 48 h shows "Lost?". | `register_run`, `compare_runs`, `get_rerun`, `runs_now`; `cairn run`, `cairn rerun` |
+| **Trust chip** | One computed chip on every result and run: "Checked by Tom", "Needs a new check: edited after check" (or evidence changed, data issue, data changed), "Made by agent, not reviewed", "Not checked". A check pins the version it approved. A result without evidence stays a draft. A result that did not work is kept too (outcome "negative": "Did not work"). | `get_trust`, `review_result`, `request_check`, `amend_result`; `cairn result review` |
+| **Data** | Datasets with lineage and locations, and their issues. The version each run used is pinned, so a later change shows "Data changed since this run". A dataset page shows its chain: the runs that used it (and which version) and the results built on them. An issue lists every run, result and dataset it affects. | `add_dataset`, `add_pointer`, `report_issue`, `impact`; `cairn check` |
+| **Meetings, Decisions, Tasks, Ideas** | Meeting notes that follow up the last meeting ("Open from last time", "Since last time"); extract tasks and decisions; decisions with their reason; one task board; ideas with votes and open questions. A reply can be marked as the answer to a question. | `create_meeting_notes(follow_up_of="last")`, `record_decision`, `update_task(state=…)`, `mark_answer` |
+| **Docs** | Docs with **live numbers**: `![[run:<name>]]`, `[[run:<name>#metric]]` and a `cairn-runs` table, with the trust chip. "Freeze numbers" makes them plain text. Every file of the project folder, with History. | `read_doc`, `append_to_doc`, `check_doc_numbers`, `freeze_doc_numbers` |
+| **Agents** (sidebar footer) | Connect an agent, set its token limits and the project's Rules for agents. Each **work session** of an agent is one card (steps, runs, results, file changes, wrap-up note) that a person marks reviewed. Draft an AI-use statement for a paper. | `wrap_up_session`, `list_sessions`, `draft_ai_statement` |
+| **Inbox** (the bell) | Needs you / To approve / Everything else / Saved / Done. Every row: Done, Snooze, Save, with Undo. Optional e-mail of your own unread items (Account › E-mail me: off, daily, right away). | `get_notifications` |
+
+Small things on every page: one quiet line "Missing: license, location" under the title when the
+record has a gap (each word links to the fix; agents get `whats_missing`), "Has this been tried?"
+under a new title (`similar_items`), keyboard keys (`?` lists them), and Undo instead of "Are you
+sure?".
 
 ## One design, two menus
 
 Every page has one simple design: a title, a status, one line with author and date, one main
 button (usually **Edit**) and one **…** menu for the rest. The 3-5 most useful properties show
 under the title; the others are in a closed **Details** section. Comments sit in the right margin,
-next to the text.
+next to the text, like in Google Docs (on a phone, below the text).
 
 - **Cairn Lite** (the default): eight rows in the sidebar: Home, Ideas, Tasks, Meetings,
   Decisions, Data, Experiments, Docs.
@@ -24,51 +48,44 @@ next to the text.
 - **Only the menu changes.** The pages, the API, the agent (MCP) tools, the Markdown files and
   the data are the same in both.
 
-The top bar is the same everywhere: project switcher, Search, **+ New** (Idea, Question, Task, Meeting
-notes, Decision, Dataset, Data issue, Result, Doc), notifications and your account menu (Help, Theme).
+The top bar is the same everywhere: project switcher, Search, **+ New** (Idea, Question, Task,
+Meeting notes, Decision, Dataset, Data issue, Result, Doc), the bell and your account menu (Help,
+Theme).
 
-**Comments in the margin.** Decisions, meeting minutes, datasets, tasks, ideas, results, runs,
-issues and docs show their text like a shared document, with comments in the right margin. Select
-text to comment on that passage, or press **Add a comment** for the whole page. On a phone the
-comments are listed below the text. They are normal Cairn comments (the same API, MCP tools and
-`comments/` files).
+## Agents: the recommended loop
 
-## What Cairn does
+```text
+briefing  ->  start_step  ->  cairn run -- python train.py  ->  finish_step  ->  share_result
+(what is      (say what and    (one run per job: commit,        (outcome,        (claim + evidence,
+ going on,     why, before      data versions, metrics,          outputs)          then request_check)
+ rules)        you start)       output; asks before a repeat)
+```
 
-- **Plain Markdown files.** Every project is a folder of `.md` files in a git repository. The
-  files are the truth; the database is an index that Cairn can build again from them. Open the
-  folder in Obsidian or VS Code, edit a file, and Cairn picks up the change. Every change is a git
-  commit, with a side-by-side diff and Restore in **History**. See [docs/VAULT.md](docs/VAULT.md).
-- **Home** shows where the project stands (summary, data in use, best results, open questions),
-  what needs you (with agent proposals to Accept or Decline: "Waiting for you"), **Doing now**
-  (running steps and runs, agent work sessions, tasks in Doing with the agent's state) and what
-  changed since your last visit. The **Inbox** has Done, Snooze and Save, and an optional e-mail.
-- **Experiments.** `cairn run` makes a run, logs the step (command, git commit, exit code, the
-  experiment's Python), saves the metrics, the end of the output and the uncommitted changes, and
-  marks the run done, failed or "killed (time limit or preempted)". Pick 2-8 runs to **Compare**
-  (seeds fold into "0.176 ± 0.003", changes against the group's baseline, copy as Markdown, LaTeX
-  or CSV). "How to rerun" gives the exact lines. The version of each dataset a run used is
-  pinned, so a later change shows "Data changed since this run".
-- **One trust chip.** Every result and run shows one computed chip: "Checked by Tom", "Needs a
-  new check: edited after check" (or data issue, data changed), "Made by agent, not reviewed",
-  "Not checked". A check pins the version it approved; a result without evidence stays a draft;
-  a result that did not work is kept too ("Did not work").
-- **Docs with live numbers.** `![[run:<name>]]`, `[[run:<name>#metric]]` and a `cairn-runs`
-  table show numbers from the runs, with the trust chip; "Freeze numbers" makes them plain text.
-  Meetings can follow up the last one ("Open from last time", "Since last time"), and a reply
-  can be marked as the answer of a comment thread.
-- **Data and issues.** Datasets with their lineage and data locations; an issue lists every run,
-  result and dataset it affects.
+End with `wrap_up_session(note)`. Agents log steps, runs, comments, issues and draft results
+freely. Only changes to the shared record wait for a person (**To approve**): proposed decisions,
+suggested edits of someone's text, suggested papers, draft results, drafted rebuttal answers and
+GitHub issue drafts. Only a person who is not the author can mark a result checked. Details:
+[docs/AGENTS.md](docs/AGENTS.md).
+
+## More of what Cairn does
+
+- **Plain Markdown files.** The files are the truth; the database is an index that Cairn can
+  build again from them. Edit a file in Obsidian and Cairn picks up the change. Every change is a
+  git commit, with a side-by-side diff and Restore in **History**. New data of this round (data
+  versions, check hashes, outcomes, follow-ups, answers, agent sessions) is in the files too.
+  See [docs/VAULT.md](docs/VAULT.md).
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a
   guest sees only the parts or items you choose). **Share links** show one item, one part or a
   hand-picked set to people with no account, with optional comments, password and end date.
-- **Full Cairn rows.** **Literature** (papers, with suggested papers from people and agents),
-  **Submissions** (venue, deadline, review points and your answers, "Export rebuttal as
-  Markdown"), **Log** (everything that happened, day by day) and **Code** (GitHub repos; connect
-  one in Project settings › GitHub).
+- **Full Cairn rows.** **Literature** (papers, with suggested papers from people and agents;
+  papers an agent adds are looked up first), **Submissions** (venue, deadline, review points and
+  your answers, "Export rebuttal as Markdown"), **Log** (everything that happened, day by day)
+  and **Code** (GitHub repos; connect one in Project settings › GitHub).
 - **Agent tokens with limits.** Log work (add only), Full access or Read only, for all projects
   or only some; pause or revoke an agent at any time. Create calls (MCP and REST) take a
   `client_key`, so a retry never makes a second item.
+- **Day one.** Start from a fictional example project (clearly labelled, deletable) when you make
+  a new project.
 - Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
 
 **Removed in the simplification (data kept).** Story (path, map, numbers), the Status page,
@@ -143,6 +160,10 @@ cairn run -m "Masks had NaN borders, so we clip them" --stage data \
 
 cairn run --group lstm --seed 2 --config lr=0.001 -- python train.py   # seeds fold into one row
 cairn run --no-run -m "Fetch the raw files" -- ./fetch.sh   # only a step, no run
+cairn doing                                  # who works on what now (people and agents)
+cairn rerun <run-id>                         # the exact lines to run a run again
+cairn missing                                # what the record lacks, and how to fix it
+cairn result review <result-id>              # trust chip and number check before a check
 cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily
 cairn import minutes notes/meetings.md       # also: papers, git, hydra, manifest

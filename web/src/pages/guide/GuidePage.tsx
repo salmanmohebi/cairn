@@ -8,18 +8,28 @@ import { NAV } from "@/layout/nav";
 
 /** What each sidebar row is for (the rows come from layout/nav.ts NAV). */
 const ROW_TEXT: Record<string, ReactNode> = {
-  Home: "Where the project stands, what needs you, and what changed. A new project shows a short Get started list.",
+  Home: (
+    <>
+      What needs you (with agent proposals <b>To approve</b>), <b>Doing now</b> (what people and agents work on right now), where the project
+      stands, and what changed since your last visit.
+    </>
+  ),
   Ideas: "Ideas with votes, and the open questions the team discusses.",
   Tasks: "One board with three lanes: To do, Doing, Done.",
   Meetings: (
     <>
-      Meeting notes. <b>Extract tasks and decisions</b> turns the action items into tasks and the agreed points into decisions.
+      Meeting notes. A new meeting can follow up the last one (what is still open, what happened since). <b>Extract tasks and decisions</b>{" "}
+      turns the action items into tasks and the agreed points into decisions.
     </>
   ),
   Decisions: "What the team decided, why, and what it replaced.",
-  Data: "Datasets, their open issues, and the data locations (where the data lives). Cairn never stores the data itself.",
-  Experiments: "Results, runs and the recent steps behind them, with links to all results, runs and steps.",
-  Docs: "Docs, and All files: every item is a Markdown file in the project folder.",
+  Data: "Datasets, their open issues and where the data lives, with the runs that used each version and the results built on them. Cairn never stores the data itself.",
+  Experiments: (
+    <>
+      Results, runs and the steps behind them. Select 2-8 runs to <b>Compare</b>. Every result and run shows one <b>trust chip</b>.
+    </>
+  ),
+  Docs: "Docs (they can show live numbers from runs), and All files: every item is a Markdown file in the project folder.",
   Literature: (
     <>
       The papers the team reads. Papers that people or agents suggest wait at the top; <b>Add</b> or <b>Dismiss</b> them.
@@ -53,7 +63,8 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         On the cluster, run <code>cairn run -m "why I run this" -- python train.py …</code>. Cairn makes a <b>run</b> in Experiments, logs the step
-        (command, git commit, who, why) and marks the run done or failed when the command ends.
+        (command, git commit, data versions, who, why) and marks the run done or failed when the command ends. It asks first when the same run
+        already exists.
       </>
     ),
   },
@@ -62,7 +73,8 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         Use <b>+ New › Result</b>: a short text, a figure and links to the runs. Ask a teammate to check it; only a person who is not the
-        author can mark it <b>checked</b>.
+        author can mark it <b>checked</b>. If it changes later, its chip says <b>Needs a new check</b>. A result that did not work is worth
+        keeping too.
       </>
     ),
   },
@@ -80,7 +92,8 @@ const WEEK: { when: string; what: ReactNode }[] = [
 const WORDS: [string, string][] = [
   ["Step", "One thing someone did: a command, a download, a check. It has who, what, why and how."],
   ["Run", "One training or evaluation job. It groups its steps, config and metrics."],
-  ["Result", "Something you learned and want to share, with figures and links to the runs behind it."],
+  ["Result", "Something you learned and want to share, with figures and links to the runs behind it. It can also say that something did not work."],
+  ["Trust chip", "One label on every result and run: Checked by a person, Needs a new check (with the reason), Made by agent, not reviewed, or Not checked."],
   ["Dataset", "A description of data and where it lives. Cairn never stores the data itself."],
   ["Data issue", "A known problem in data or code, with its impact and its fix."],
   ["Comment", "A remark in the margin of a page, on one passage or on the whole page. A suggested edit is a comment with new text."],
@@ -125,8 +138,8 @@ export default function GuidePage() {
         </p>
         <Rows rows={full} />
         <p className="mt-3 text-sm text-muted">
-          At the top of every page: <b className="font-medium text-fg">Search</b>, <b className="font-medium text-fg">+ New</b> (idea, task, meeting
-          notes, decision, dataset, data issue, result, doc) and your notifications. Press <Kbd>?</Kbd> for all{" "}
+          At the top of every page: <b className="font-medium text-fg">Search</b>, <b className="font-medium text-fg">+ New</b> (idea, question, task,
+          meeting notes, decision, dataset, data issue, result, doc) and your notifications. Press <Kbd>?</Kbd> for all{" "}
           <button type="button" onClick={openShortcuts} className="underline underline-offset-2 hover:text-accent">
             keyboard shortcuts
           </button>
@@ -142,8 +155,8 @@ export default function GuidePage() {
             reports issues and drafts results. Its work shows as “agent (for you)”. Open <b>Agents</b> at the bottom of the sidebar to connect one,
             and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
             anything. What an agent does in one sitting is one <b>session</b>: on the Agents page you see its steps, runs, results and file
-            changes with its wrap-up note, and you <b>Mark reviewed</b>. Decisions, results and edits that an agent proposes wait for a person in{" "}
-            <b>Waiting for you</b> on Home.
+            changes with its wrap-up note, and you <b>Mark reviewed</b>. Steps, runs and comments never wait. Decisions, results, papers and edits that an agent
+            proposes wait for a person under <b>To approve</b> on Home and in the Inbox.
           </p>
         </div>
       </Section>

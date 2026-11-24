@@ -582,3 +582,32 @@ table from the project folder. `session.wrapped_up`, `session.reviewed`,
 `/diff`, `/review`, `/for/{type}/{id}`) and `/ai-use-statement`. MCP modules
 `mcp_tools/pro_*.py` are found by name; they may set `LOG_TOOLS`, `IDEMPOTENT_TOOLS`,
 `DESTRUCTIVE_TOOLS`, `OPEN_WORLD_TOOLS`, `REMOVED_TOOLS`, `GUIDE` and `BRIEFING`.
+
+**Where each part lives (pro round).**
+
+| Part | Backend | Web (`web/src`) | MCP / CLI |
+|---|---|---|---|
+| Doing now, Running now | `api/home.py` (`GET /doing`), `experiments.running_now` (`GET /runs/now`) | `pages/home/DoingNow.tsx`, `pages/experiments/` | `doing_now`, `runs_now`; `cairn doing` |
+| To approve (D1) | `waiting.py`, `api/home.py` (`GET /waiting`, `POST /waiting/act`), `GET /api/waiting` | `pages/home/WaitingList.tsx` (Home "For you", Inbox "To approve") | `waiting_for_you`; `briefing.waiting_for_you` |
+| Inbox, e-mail | `api/social.py` (`/api/notifications/...`: done, snooze, save, counts, email), `mail.py`, `notify.py` (`run` alerts for failed and lost runs) | `pages/talk/InboxPage.tsx`, `pages/talk/EmailMeCard.tsx` | `get_notifications` |
+| Record health | `record_health.py` (`GET /missing`) | `components/MissingLine.tsx` | `whats_missing`; `cairn missing`; `briefing.missing_count` |
+| Trust | `trust.py`, `api/findings.py` | `components/TrustChip.tsx`, `pages/log/ResultCheck.tsx` | `get_trust`, `review_result`, `amend_result`; `cairn result review` |
+| Compare, rerun, data pins | `experiments.py`, `api/runs.py`, `vault/run_extras.py` | `pages/experiments/ComparePage.tsx`, `RunTable.tsx`, `pages/log/RunPage.tsx` | `compare_runs`, `get_rerun`; `cairn run`, `cairn rerun` |
+| Data chain | `api/data.py` (`GET /datasets/{key}/chain`) | `pages/data/DataChain.tsx` | `get_entity`, `impact` |
+| Follow-ups, answers | `api/meetings.py`, `api/comments.py` | `pages/docs/MeetingsPage.tsx`, `docview/CommentCard.tsx` | `create_meeting_notes(follow_up_of=)`, `meeting_follow_up`, `mark_answer` |
+| Live numbers, similar items | `api/live_numbers.py`, `api/similar_items.py`, `api/docs.py` (freeze, check) | `docview/LiveNumbers.tsx`, `components/SimilarItems.tsx` | `check_doc_numbers`, `freeze_doc_numbers`, `similar_items` |
+| Agent sessions, AI-use statement | `agent_sessions.py`, `api/agents.py` | `pages/agents/SessionCards.tsx`, `SessionLine.tsx`, `AiUseStatement.tsx` | `wrap_up_session`, `list_sessions`, `get_session`, `draft_ai_statement` |
+| Example project, first week | `example_project.py`, `POST /api/example-project`, `member_progress` | `pages/projects/NewProjectPage.tsx`, `pages/home/HomePage.tsx` | (none: a person's own state) |
+| Keys, Undo | (none) | `components/Shortcuts.tsx`, `components/UndoToast.tsx` | (none: UI only) |
+
+Every new state a person sees is also in the tool answers and in `briefing` (`doing_now`,
+`waiting_for_you`, `waiting_for_your_person`, `running_runs`, `runs_failed_or_lost`,
+`data_changed`, `data_changed_runs`, `trust`, `last_meeting`, `answered_questions`,
+`missing_count`, `your_last_session`). Inbox Done/Snooze/Save, the e-mail setting and the
+first-week list are a person's own state: they stay in the database and have no MCP tool.
+
+Tests: `tests/test_pro_experiments.py`, `test_pro_experiments_cli.py`, `test_pro_trust.py`,
+`test_pro_lane3_home.py`, `test_pro_lane4_*.py`, `test_agent_sessions.py`, `test_pro_gate.py`
+(the migration chain, MCP wiring, briefing parts), `test_pro_rebuild.py` (the new file fields
+survive a rebuild), `test_pro_fixes.py`, `test_demo_pro.py` and the opt-in browser test
+`test_ui_pro.py`.

@@ -155,9 +155,12 @@ cairn result review <result-id>  # trust chip, numbers in the claim vs the runs,
 ```
 
 The same as Home "Doing now", the "Missing: ..." line of an item page and the check card of a
-result. Agents use `doing_now`, `whats_missing` and `review_result`. Every call of one `cairn`
-process sends the same `X-Cairn-Session` header, so the Agents page shows it as one work
-session.
+result. Agents use `doing_now`, `whats_missing` and `review_result`.
+
+**Work sessions.** Every call of one `cairn` process sends the same `X-Cairn-Session: cli-<id>`
+header. A `cairn` call joins the newest session of the same agent and person that is still going
+(MCP or CLI, at most 30 minutes since its last write), so an agent that runs `cairn run` six
+times has one session card to review on the Agents page, not six.
 
 ### `cairn step log`: log something that already happened
 

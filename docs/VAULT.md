@@ -777,7 +777,8 @@ todo, drafted, done, wont_address (plain words like "won't address" work too).
 
 The curation of Home "Where we stand" (the old Status page): pinned and hidden items per
 section, the model metric, and text per section. Since 2026-11 the app edits only the summary
-text; edit pins and hidden items by hand. It is a free Markdown file: Cairn changes only the key it needs
+text and the baseline of a run group (run "…" › "Set as baseline" writes
+`models.groups.<group>.baseline`); edit pins and hidden items by hand. It is a free Markdown file: Cairn changes only the key it needs
 (round-trip YAML keeps your comments, unknown keys and list style) and never your text.
 
 ```markdown
@@ -1046,7 +1047,19 @@ step file name are not changed.
 Users, passwords and sessions, API tokens, agents (their names are copied into events),
 notifications, follows, the search index, encrypted secrets (GitHub and W&B tokens), share
 links, invites, the GitHub cache, literature suggestions, and check results of
-pointers. They live only in the database: back up the database too.
+pointers. Since the pro round also: your own Inbox state (Done, Snooze, Save, sent by e-mail),
+your "E-mail me" setting, a new member's first-week list, and a run's last sign of life
+(`heartbeat_at`; "Lost?" is computed from it). They live only in the database: back up the
+database too.
+
+What the pro round adds to the files, in one list: `data_used`, `end_reason` and the sections
+`## Output (end)` and `## Uncommitted changes` on runs (steps have `data_used` too); `outcome`,
+`checked_sha`, `checked_evidence_sha`, `checked_commit` and `check_items` on results;
+`follow_up_of` on meetings; `answer: true` on comment entries; and in the event log, the
+`payload.session` of agent and CLI events, `session.wrapped_up` / `session.reviewed` events,
+`task.agent_state` events (an agent's state on a task) and `finding.amended` events (with the
+one-line reason). A rebuild brings them back; `tests/test_pro_rebuild.py` checks the data pins,
+outcomes and pinned checks, follow-ups, answers and agent sessions.
 
 **Permissions never come from files.** The `members` list in `project.md` is a copy for reading;
 visibility, roles, guest scopes and share links are set only in the app. When you change them in
