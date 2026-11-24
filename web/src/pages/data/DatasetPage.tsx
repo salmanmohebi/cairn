@@ -69,6 +69,68 @@ function IssuesTab({ slug, dataset, canWrite }: { slug: string; dataset: Dataset
   );
 }
 
+/** Lite: one calm page (no tabs): the description with notes in the margin, the card as plain
+ * rows, where the data lives, open issues; the pipeline and marked parts open on demand. */
+function LiteDataset({ slug, ds, canWrite, editingCard, setEditingCard, onSave }: { slug: string; ds: Dataset; canWrite: boolean; editingCard: boolean; setEditingCard: (on: boolean) => void; onSave: (description: string) => Promise<unknown> }) {
+  const own = uniqueIssues(ds.open_issues).filter((h) => h.depth === 0);
+  if (editingCard) return <DatasetCardEditor dataset={ds} projectSlug={slug} onDone={() => setEditingCard(false)} />;
+  return (
+    <div className="space-y-8">
+      <DocumentView
+        projectSlug={slug}
+        markdown=""
+        target={{ type: "dataset", id: ds.id }}
+        variant="plain"
+        editable={canWrite}
+        showEdit={false}
+        lite
+        sections={[{ markdown: ds.description, onEdit: onSave, empty: <p className="text-sm text-muted italic">No description yet.</p> }]}
+      />
+      <DatasetCardView dataset={{ ...ds, description: "" }} projectSlug={slug} canWrite={canWrite} onEdit={() => setEditingCard(true)} lite />
+      {own.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-sm font-semibold text-muted">Open issues</h2>
+          <ul className="space-y-1">
+            {own.map((h) => (
+              <li key={h.issue.id} className="flex items-center gap-2 text-sm">
+                <Link to={h.issue.url} className="min-w-0 truncate text-accent hover:underline">
+                  {h.issue.title}
+                </Link>
+                {h.issue.status && <StatusBadge status={h.issue.status} />}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <LiteMore title={`Where the data lives (${ds.pointer_count} ${ds.pointer_count === 1 ? "place" : "places"})`}>
+        <PointersPanel projectSlug={slug} ownerType="dataset" ownerId={ds.id} />
+      </LiteMore>
+      <LiteMore title="Pipeline">
+        <PipelineGraph projectSlug={slug} datasetId={ds.id} />
+      </LiteMore>
+      {ds.annotation_count > 0 && (
+        <LiteMore title={`Marked parts of the data (${ds.annotation_count})`}>
+          <AnnotationsPanel projectSlug={slug} targetType="dataset" targetId={ds.id} includePointers />
+        </LiteMore>
+      )}
+    </div>
+  );
+}
+
+/** Lite: a part of the page that opens on demand. */
+function LiteMore({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <details className="group">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+        {title}
+        <span className="font-normal text-accent group-open:hidden">Show</span>
+        <span className="hidden font-normal text-accent group-open:inline">Hide</span>
+      </summary>
+      <div className="mt-3">{children}</div>
+    </details>
+  );
+}
+
 export default function DatasetPage() {
   const slug = useProjectSlug();
   const { datasetId } = useParams();
@@ -91,14 +153,14 @@ export default function DatasetPage() {
       </div>
     );
 
-  // Lite: the notes are in the margin of the description, so no "Comments" tab
+  // Full: tabs (Lite shows one page, see LiteDataset)
   const tabs = [
-    { id: "card", label: lite ? "Overview" : "Card", icon: <ScrollText size={14} /> },
+    { id: "card", label: "Card", icon: <ScrollText size={14} /> },
     { id: "pointers", label: "Pointers", icon: <FileStack size={14} />, count: ds.pointer_count },
     { id: "pipeline", label: "Pipeline", icon: <Workflow size={14} /> },
     { id: "issues", label: "Issues", icon: <Bug size={14} />, count: ds.open_issue_count || undefined },
     { id: "annotations", label: "Annotations", icon: <StickyNote size={14} />, count: ds.annotation_count || undefined },
-    ...(lite ? [] : [{ id: "comments", label: "Comments", icon: <MessageSquare size={14} /> }]),
+    { id: "comments", label: "Comments", icon: <MessageSquare size={14} /> },
   ];
 
   return (
@@ -112,7 +174,7 @@ export default function DatasetPage() {
           {ds.name}
         </span>
       }
-      breadcrumbs={[{ label: "Data", to: `/p/${slug}/datasets` }, { label: ds.slug }]}
+      breadcrumbs={[{ label: "Data", to: `/p/${slug}/datasets` }, { label: lite ? ds.name : ds.slug }]}
       badges={
         <>
           <Badge tone="info">{ds.role}</Badge>
@@ -169,7 +231,14 @@ export default function DatasetPage() {
           </Button>
         )
       }
-      liteMoreItems={canWrite ? [{ label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "dataset", id: ds.id, title: ds.name }] }) }] : undefined}
+      liteMoreItems={
+        canWrite
+          ? [
+              { label: "Edit the card", icon: <ScrollText size={14} />, onClick: () => setEditingCard(true) },
+              { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
+            ]
+          : undefined
+      }
       properties={{
             title: "Dataset properties",
             canEdit: canWrite,
@@ -195,7 +264,9 @@ export default function DatasetPage() {
               },
               {
                 label: "Pointers",
-                value: (
+                value: lite ? (
+                  <PointerStatusSummary counts={ds.pointer_status} />
+                ) : (
                   <button type="button" onClick={() => setTab("pointers")} className="text-left">
                     <PointerStatusSummary counts={ds.pointer_status} />
                   </button>
@@ -213,7 +284,11 @@ export default function DatasetPage() {
           <p>This dataset is deprecated. Do not use it for new work. Check the issues and comments to see what replaced it.</p>
         </div>
       )}
-      {tab !== "issues" && <IssuesAlert hits={uniqueIssues(ds.open_issues).filter((h) => h.depth > 0)} noun="dataset" />}
+      {(lite || tab !== "issues") && <IssuesAlert hits={uniqueIssues(ds.open_issues).filter((h) => h.depth > 0)} noun="dataset" />}
+      {lite ? (
+        <LiteDataset slug={slug} ds={ds} canWrite={canWrite} editingCard={editingCard} setEditingCard={setEditingCard} onSave={(description) => update.mutateAsync({ description })} />
+      ) : (
+      <>
       <Tabs tabs={tabs} value={tab} onChange={(t) => (setTab(t), setEditingCard(false))} />
       <div className="pt-1">
         {tab === "card" &&
@@ -231,7 +306,6 @@ export default function DatasetPage() {
                   editable={canWrite}
                   onEdit={(description) => update.mutateAsync({ description })}
                   showEdit={false}
-                  lite={lite}
                 />
               )}
               <DatasetCardView dataset={{ ...ds, description: "" }} projectSlug={slug} canWrite={canWrite} onEdit={() => setEditingCard(true)} />
@@ -265,6 +339,8 @@ export default function DatasetPage() {
           </p>
         )}
       </div>
+      </>
+      )}
       <DatasetFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} dataset={ds} />
     </EntityPageShell>
   );

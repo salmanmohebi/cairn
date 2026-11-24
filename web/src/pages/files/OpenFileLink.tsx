@@ -11,7 +11,7 @@ import { fileUrl, useFileOfEntity } from "@/api/files";
  *
  *   <OpenFileLink projectSlug={slug} targetType="idea" targetId={idea.id} />
  */
-export function OpenFileLink({ projectSlug, targetType, targetId }: { projectSlug: string; targetType: string; targetId: string }) {
+export function OpenFileLink({ projectSlug, targetType, targetId, showPath = true }: { projectSlug: string; targetType: string; targetId: string; showPath?: boolean }) {
   const isGuest = useIsGuest(projectSlug);
   const file = useFileOfEntity(projectSlug, isGuest ? "" : targetType, isGuest ? "" : targetId);
   if (isGuest || !file.data?.path) return null;
@@ -19,10 +19,12 @@ export function OpenFileLink({ projectSlug, targetType, targetId }: { projectSlu
   const extra = Object.entries(file.data.extra ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
   return (
     <div className="space-y-1 text-xs">
-      <Link to={fileUrl(projectSlug, path)} className="inline-flex max-w-full items-center gap-1.5 text-muted hover:text-fg" title="Open the Markdown file of this item">
-        <FileCode2 size={14} className="shrink-0" aria-hidden />
-        <span className="truncate font-mono">{path}</span>
-      </Link>
+      {showPath && (
+        <Link to={fileUrl(projectSlug, path)} className="inline-flex max-w-full items-center gap-1.5 text-muted hover:text-fg" title="Open the Markdown file of this item">
+          <FileCode2 size={14} className="shrink-0" aria-hidden />
+          <span className="truncate font-mono">{path}</span>
+        </Link>
+      )}
       {problem && (
         <Link to={fileUrl(projectSlug, path)} className="flex items-start gap-1.5 text-warn hover:underline">
           <TriangleAlert size={14} className="mt-px shrink-0" aria-hidden />

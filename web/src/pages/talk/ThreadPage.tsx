@@ -22,6 +22,7 @@ import { Reactions } from "@/components/Reactions";
 import { Select } from "@/components/Select";
 import { PageSpinner } from "@/components/Spinner";
 import { TimeAgo } from "@/components/TimeAgo";
+import { useLite } from "@/layout/lite";
 import { CategoryIcon, Participants, ThreadStatusBadge, useTalkPerms } from "./shared";
 
 type Perms = ReturnType<typeof useTalkPerms>;
@@ -47,6 +48,7 @@ export default function ThreadPage() {
 }
 
 function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
+  const [lite] = useLite();
   const perms = useTalkPerms(slug);
   const actions = useThreadActions(slug, thread.number);
   const navigate = useNavigate();
@@ -117,7 +119,8 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       projectSlug={slug}
       targetType="thread"
       targetId={thread.id}
-      breadcrumbs={[{ label: "Discussions", to: `/p/${slug}/discussions` }, { label: `#${thread.number}` }]}
+      // Lite: questions and discussions are under Ideas (the sidebar row)
+      breadcrumbs={[lite ? { label: "Ideas", to: `/p/${slug}/ideas` } : { label: "Discussions", to: `/p/${slug}/discussions` }, { label: `#${thread.number}` }]}
       title={
         <span className="inline-flex items-start gap-2">
           {thread.pinned && <Pin size={18} className="mt-1.5 shrink-0 text-accent" aria-label="Pinned" />}
@@ -253,6 +256,7 @@ function PostNode({ node, depth, ...rest }: PostProps & { node: Node; depth: num
 }
 
 function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: PostProps & { post: Post; isFirst?: boolean }) {
+  const [lite] = useLite();
   const actions = useThreadActions(slug, thread.number);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(post.body);
@@ -334,7 +338,8 @@ function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: Po
         )}
       </div>
       <footer className="flex flex-wrap items-center gap-2 px-4 pb-3">
-        <Reactions projectSlug={slug} targetType="post" targetId={post.id} compact />
+        {/* Lite: no reactions row */}
+        {!lite && <Reactions projectSlug={slug} targetType="post" targetId={post.id} compact />}
         <span className="flex-1" />
         {!isFirst && canManage && thread.status !== "closed" && (
           <Button

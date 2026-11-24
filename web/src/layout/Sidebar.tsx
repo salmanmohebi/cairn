@@ -111,10 +111,13 @@ export function Sidebar({
       {collapsed ? (
         <div className="mb-2">{toggle}</div>
       ) : (
-        <div className="mb-3 flex items-start gap-1 px-2">
-          <div className="min-w-0 flex-1">
-            <ProjectHeader project={project} base={base} onNavigate={onNavigate} />
-          </div>
+        <div className={clsx("flex items-start gap-1 px-2", lite ? "mb-1 justify-end" : "mb-3")}>
+          {/* Lite: the project name and switcher are only in the top bar (one place, like Linear) */}
+          {!lite && (
+            <div className="min-w-0 flex-1">
+              <ProjectHeader project={project} base={base} onNavigate={onNavigate} />
+            </div>
+          )}
           {toggle}
         </div>
       )}

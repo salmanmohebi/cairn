@@ -3,12 +3,12 @@
  * page, with a simple "All / Ideas / Questions" filter. "+ New" makes an idea or a question.
  * The full lists with every filter stay at /ideas (Full mode) and /discussions.
  */
-import { ChevronDown, Lightbulb, MessagesSquare, Plus } from "lucide-react";
+import { Lightbulb, MessagesSquare, Plus } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useIdeas } from "@/api/ideas";
 import { useThreads } from "@/api/talk";
-import { ActorBadge, Button, ErrorBox, Menu, PageHeader, PageSpinner, TimeAgo, buttonClass } from "@/components";
+import { ActorBadge, Button, ErrorBox, PageHeader, PageSpinner, TimeAgo } from "@/components";
 import { LiteEmpty, LiteList, LiteRow, LiteSearch, LiteSection, Segmented, QuietStatus, notShared, plainText } from "@/layout/LiteParts";
 import { openNewItem } from "@/layout/newItem";
 import { useTalkPerms } from "@/pages/talk/shared";
@@ -33,17 +33,17 @@ export default function LiteIdeas() {
     ...(canWrite ? [{ label: "Idea", icon: <Lightbulb size={15} className="text-muted" aria-hidden />, onClick: () => openNewItem("idea") }] : []),
     ...(canTalk ? [{ label: "Question", icon: <MessagesSquare size={15} className="text-muted" aria-hidden />, onClick: () => openNewItem("question") }] : []),
   ];
+  // one main action ("New idea"); a question is a quiet secondary link
   const action =
     choices.length > 1 ? (
-      <Menu
-        label="New idea or question"
-        trigger={
-          <span className={buttonClass("primary")}>
-            <Plus size={16} aria-hidden /> New <ChevronDown size={14} aria-hidden />
-          </span>
-        }
-        items={choices}
-      />
+      <span className="flex items-center gap-3">
+        <button type="button" onClick={choices[1].onClick} className="text-sm text-muted hover:text-accent">
+          Ask a question
+        </button>
+        <Button variant="primary" icon={<Plus size={16} />} onClick={choices[0].onClick}>
+          New idea
+        </Button>
+      </span>
     ) : choices.length === 1 ? (
       <Button variant="primary" icon={<Plus size={16} />} onClick={choices[0].onClick}>
         New {choices[0].label.toLowerCase()}
@@ -112,7 +112,7 @@ function IdeaList({ slug, q }: { slug: string; q: string }) {
                     <>
                       <span aria-hidden>·</span>
                       <span>
-                        {i.comment_count} {i.comment_count === 1 ? "comment" : "comments"}
+                        {i.comment_count} {i.comment_count === 1 ? "note" : "notes"}
                       </span>
                     </>
                   )}

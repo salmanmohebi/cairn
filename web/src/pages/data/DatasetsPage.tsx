@@ -84,7 +84,7 @@ function LiteDataPage() {
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
-              Add dataset
+              New dataset
             </Button>
           )
         }

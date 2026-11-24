@@ -65,7 +65,8 @@ from cairn.wikilinks import sync_mentions
 
 router = APIRouter(tags=["docs"])
 
-TEMPLATE = """## Notes
+# "Discussion", not "Notes": in the app, "notes" are the comments in the margin (Cairn Lite).
+TEMPLATE = """## Discussion
 
 -
 
@@ -575,6 +576,7 @@ def _extracted(db: Session, project: Project, m: Meeting) -> tuple[list[Any], li
     return t_out, d_out
 
 
+_QUOTE_MARKER = re.compile(r"^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s*)?")
 _OWNER_LINE = re.compile(r"^Owner named in the notes: \*\*(.+?)\*\*", re.M)
 
 
@@ -804,9 +806,11 @@ def _create_task(
         select(func.max(Task.position)).where(Task.project_id == project.id, Task.status == status)
     )
     lines = [f"From the meeting {meeting_link(db, project, m, mtitle)} on {m.date.isoformat()}."]
-    if it.owner_guess:
+    # the owner line only when no member matched (else it repeats the assignee)
+    if it.owner_guess and member is None:
         lines.append(f"Owner named in the notes: **{it.owner_guess}**")
-    lines.append(f"> {it.line}")
+    # the quoted line without its list marker and checkbox: a "[ ]" here looked clickable
+    lines.append(f"> {_QUOTE_MARKER.sub('', it.line)}")
     t = Task(
         project_id=project.id,
         number=next_number(db, Task, project.id),

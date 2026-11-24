@@ -1035,7 +1035,7 @@ class _Story:
 Date: {day.isoformat()}
 Attendees: Demo User, Lena Novak, Tom Berger
 
-## Notes
+## Discussion
 - Cloud gaps explain most of the spring error (see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
 - The cloud-mask run is clearly better than the baseline.
 - Literature radar is on; two new suggestions to look at.
@@ -1227,8 +1227,7 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             {
                 "cluster": "Masking",
                 "title": "Mask cloudy pixels everywhere",
-                "body": "The top voted cluster on the board: mask clouds in the loss and give the "
-                "flag to the model.",
+                "body": "Mask clouds in the loss and give the cloud flag to the model as an input.",
             },
         )
         self.ids["board"] = board

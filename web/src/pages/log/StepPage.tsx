@@ -194,7 +194,8 @@ export default function StepPage() {
       targetType="step"
       targetId={step.id}
       breadcrumbs={[
-        { label: "Steps", to: `/p/${slug}/steps` },
+        // Lite hides the Steps page: the breadcrumb starts at Experiments (the sidebar row)
+        lite ? { label: "Experiments", to: `/p/${slug}/experiments` } : { label: "Steps", to: `/p/${slug}/steps` },
         ...(step.run ? [{ label: step.run.title, to: step.run.url }] : []),
       ]}
       title={step.title}
@@ -265,7 +266,7 @@ export default function StepPage() {
             canEdit: canWrite,
             saving: update.isPending,
             rows: [
-              { label: "Stage", inline: true, value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
+              { label: "Stage", inline: true, hidden: lite, value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
               { label: "Status", value: <StatusBadge status={step.status} />, edit: { type: "select", value: step.status, options: STEP_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as StepStatus }) } },
               {
                 label: "Done on",
@@ -308,6 +309,27 @@ export default function StepPage() {
         lead={justLogged ? "Step saved. Please check these issues: your inputs may have a known problem." : undefined}
       />
       <FixedIssuesAlert hits={step.fixed_issues} noun="step" />
+      {lite ? (
+        // Lite: Why and How in one document view (one margin for the notes)
+        <DocumentView
+          projectSlug={slug}
+          markdown=""
+          target={{ type: "step", id: step.id }}
+          variant="plain"
+          editable={canWrite}
+          showEdit={false}
+          lite
+          sections={[
+            {
+              title: <h2 className="mb-2 text-sm font-semibold text-muted">Why</h2>,
+              markdown: step.why,
+              onEdit: (why: string) => update.mutateAsync({ why }),
+              empty: <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>,
+            },
+            ...(step.how ? [{ field: "how", title: <h2 className="mb-2 text-sm font-semibold text-muted">How</h2>, markdown: step.how, onEdit: (how: string) => update.mutateAsync({ how }) }] : []),
+          ]}
+        />
+      ) : (
       <Section title="Why">
         {step.why ? (
           <DocumentView
@@ -318,13 +340,13 @@ export default function StepPage() {
             editable={canWrite}
             onEdit={(why) => update.mutateAsync({ why })}
             showEdit={false}
-            lite={lite}
           />
         ) : (
           <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>
         )}
       </Section>
-      {step.how && (
+      )}
+      {!lite && step.how && (
         <Section title="How">
           <DocumentView
             projectSlug={slug}
@@ -336,8 +358,6 @@ export default function StepPage() {
             onEdit={(how) => update.mutateAsync({ how })}
             showEdit={false}
             historyHref={null}
-            lite={lite}
-            pageNotes={lite && !step.why}
           />
         </Section>
       )}

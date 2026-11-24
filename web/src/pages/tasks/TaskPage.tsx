@@ -265,7 +265,8 @@ function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: 
           value: task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>,
           edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
         },
-        { label: "Priority", inline: true, value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
+        // Lite: the default "normal" priority is not shown under the title (it is in Details)
+        { label: "Priority", inline: task.priority !== "normal", value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
         {
           label: "Stage",
           value: task.stage ? <StageBadge stage={task.stage} /> : <span className="text-muted">No stage</span>,

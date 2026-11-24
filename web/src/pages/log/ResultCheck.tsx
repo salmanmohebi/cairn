@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 import { useMe, useMembers } from "@/api/core";
 import type { Result } from "@/api/log";
-import { Button, ErrorBox, Modal, Textarea, TimeAgo } from "@/components";
+import { Button, ErrorBox, Modal, Textarea, TimeAgo, type MenuItem } from "@/components";
 
 function useInvalidate(slug: string) {
   const qc = useQueryClient();
@@ -22,6 +22,59 @@ export function useCheckBlocker(result: Result): string | null {
   if (me.agent) return "Agents cannot check results. Ask a teammate.";
   if (result.created_by.user?.id === me.user.id) return "You shared this result, so a teammate has to check it.";
   return null;
+}
+
+/**
+ * Cairn Lite: the check actions as "…" menu items (with their dialogs), and one quiet line
+ * ("Checked by Tom · 2 days ago" or "Needs a new check") instead of the boxes.
+ */
+export function useCheckActions(slug: string, result: Result | undefined, canWrite: boolean): { items: MenuItem[]; modals: React.ReactNode } {
+  const { data: me } = useMe();
+  const [checking, setChecking] = useState(false);
+  const [asking, setAsking] = useState(false);
+  if (!result) return { items: [], modals: null };
+  // the same rules as useCheckBlocker (a teammate who did not write it, not an agent)
+  const blocker = !me?.user || me.agent || result.created_by.user?.id === me.user.id ? "blocked" : null;
+  const checked = result.status === "checked" || !!result.checked_at;
+  const items: MenuItem[] =
+    canWrite && result.status !== "retracted"
+      ? [
+          ...(blocker === null ? [{ label: checked ? "Check again" : "Check this result", icon: <BadgeCheck size={14} />, onClick: () => setChecking(true) }] : []),
+          { label: "Request a check", icon: <UserCheck size={14} />, onClick: () => setAsking(true) },
+        ]
+      : [];
+  const modals = (
+    <>
+      <CheckModal slug={slug} result={result} open={checking} onClose={() => setChecking(false)} />
+      <RequestCheckModal slug={slug} result={result} open={asking} onClose={() => setAsking(false)} />
+    </>
+  );
+  return { items, modals };
+}
+
+export function LiteCheckLine({ result }: { result: Result }) {
+  const checked = result.status === "checked" || !!result.checked_at;
+  if (result.needs_recheck)
+    return (
+      <p role="note" className="flex flex-wrap items-center gap-1.5 text-sm text-muted">
+        <AlertTriangle size={14} className="text-warn" aria-hidden />
+        Needs a new check: an issue about its evidence was opened or fixed after it was checked.
+      </p>
+    );
+  if (!checked || !result.checked_by) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted">
+      <BadgeCheck size={14} className="text-ok" aria-hidden />
+      Checked by {result.checked_by.name}
+      {result.checked_at && (
+        <>
+          {" "}
+          · <TimeAgo date={result.checked_at} />
+        </>
+      )}
+      {result.check_note && <span className="break-words text-fg">: {result.check_note}</span>}
+    </p>
+  );
 }
 
 /** "Checked by Tom · 2 days ago: reran unet-cloudmask", the re-check warning, and the buttons. */

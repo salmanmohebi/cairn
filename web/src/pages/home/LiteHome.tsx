@@ -1,9 +1,9 @@
 /**
  * Home in Cairn Lite (layout/lite.ts): one calm page, no side column.
- * 1. "Where we stand": the Status summary and the few key items (data now, best results, open
+ * 1. "For you": your tasks, mentions and checks, only when there are some (Basecamp: you first).
+ * 2. "Where we stand": the Status summary and the few key items (data now, best results, open
  *    questions), from GET /status (the same data as the Status page and the agents).
- * 2. "For you": your tasks, mentions and checks, only when there are some.
- * 3. "What changed": the feed as a compact list.
+ * 3. "What changed": the 8 latest items of the Lite sections, no status chips (the verb says it).
  */
 import clsx from "clsx";
 import { ArrowUp, ChevronDown } from "lucide-react";
@@ -13,7 +13,8 @@ import { useProject, useProjectSlug } from "@/api/core";
 import { useStatus, useStatusText, type StatusItem } from "@/api/status";
 import { useFeed, useFeedLive, type FeedItem } from "@/api/talk";
 import { ActorBadge, Button, ErrorBox, FollowButton, Markdown, PageHeader, PageSpinner, Textarea, TimeAgo } from "@/components";
-import { LiteEmpty, LiteLink, LiteSection, QuietStatus, plainText } from "@/layout/LiteParts";
+import { useCollapsed } from "@/components/collapse";
+import { LiteEmpty, LiteLink, LiteSection, plainText } from "@/layout/LiteParts";
 import { FEED_META } from "./FeedCard";
 import { markHomeSeen, useHomeSummary, type HomeItem } from "./homeSummary";
 
@@ -27,14 +28,13 @@ export default function LiteHome() {
   useEffect(() => {
     if (summaryLoaded && isMember) void markHomeSeen(slug);
   }, [slug, summaryLoaded, isMember]);
-  const firstVisit = !!summary.data && summary.data.last_seen_at === null;
 
   return (
     <div className="mx-auto max-w-4xl">
       <PageHeader title={project?.name ?? "Home"} description={project?.description || undefined} actions={<FollowButton projectSlug={slug} />} />
-      {project?.start_here && <StartHere slug={slug} text={project.start_here} defaultOpen={firstVisit} />}
-      {member && <WhereWeStand slug={slug} />}
+      {project?.start_here && <StartHere slug={slug} text={project.start_here} />}
       {summary.data && summary.data.needs_you.total > 0 && <ForYou slug={slug} needs={summary.data.needs_you} />}
+      {member && <WhereWeStand slug={slug} />}
       <WhatChanged slug={slug} />
     </div>
   );
@@ -42,9 +42,17 @@ export default function LiteHome() {
 
 // ---------------------------------------------------------------- start here
 
-function StartHere({ slug, text, defaultOpen }: { slug: string; text: string; defaultOpen: boolean }) {
+/** Open (on every screen size) until the person closes it once; remembered per browser. */
+function StartHere({ slug, text }: { slug: string; text: string }) {
+  const [closed, setClosed] = useCollapsed("cairn-start-here-closed", false);
   return (
-    <details open={defaultOpen} className="group mb-8 rounded-card bg-subtle/60 px-4 py-3">
+    <details
+      open={!closed}
+      onToggle={(e) => {
+        const open = (e.currentTarget as HTMLDetailsElement).open;
+        if (open === closed) setClosed(!open);
+      }}
+      className="group mb-8 rounded-card bg-subtle/60 px-4 py-3">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-fg [&::-webkit-details-marker]:hidden">
         Start here
         <ChevronDown size={16} className="text-muted transition-transform group-open:rotate-180" aria-hidden />
@@ -184,10 +192,14 @@ function ForYou({ slug, needs }: { slug: string; needs: { tasks: HomeItem[]; men
 
 // ---------------------------------------------------------------- what changed
 
+/** The feed types of the 8 Lite sections (steps, paper suggestions and brainstorms are Full only). */
+const LITE_FEED = new Set(["idea", "finding", "thread", "decision", "issue"]);
+const FEED_ROWS = 8;
+
 function WhatChanged({ slug }: { slug: string }) {
   const feed = useFeed(slug, {});
   const { newCount, showNew } = useFeedLive(slug, {});
-  const items = feed.data?.pages.flatMap((p) => p.items) ?? [];
+  const items = (feed.data?.pages.flatMap((p) => p.items) ?? []).filter((i) => LITE_FEED.has(i.type) && !i.group).slice(0, FEED_ROWS);
   return (
     <LiteSection id="what-changed" title="What changed">
       {feed.isLoading ? (
@@ -211,13 +223,6 @@ function WhatChanged({ slug }: { slug: string }) {
               <FeedRow key={item.key} item={item} />
             ))}
           </ul>
-          {feed.hasNextPage && (
-            <div className="mt-4 text-center">
-              <Button size="sm" variant="ghost" onClick={() => void feed.fetchNextPage()} loading={feed.isFetchingNextPage}>
-                Show more
-              </Button>
-            </div>
-          )}
         </>
       )}
     </LiteSection>
@@ -243,7 +248,6 @@ function FeedRow({ item }: { item: FeedItem }) {
           <TimeAgo date={item.created_at} />
         </p>
       </div>
-      {!group && item.status && <QuietStatus status={item.status} className="mt-0.5 shrink-0" />}
     </li>
   );
 }

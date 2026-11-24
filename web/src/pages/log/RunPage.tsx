@@ -46,8 +46,22 @@ import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, Section, formatDuration, formatValue, parseJsonObject } from "./shared";
 import { WandbRunPanel } from "@/components/slots/WandbRunPanel";
 
-function EntityList({ items, empty }: { items: EntityInfo[]; empty: string }) {
+function EntityList({ items, empty, lite }: { items: EntityInfo[]; empty: string; lite?: boolean }) {
   if (items.length === 0) return <p className="text-sm text-muted">{empty}</p>;
+  // Lite: plain links, no box and no stage chip
+  if (lite)
+    return (
+      <ul className="space-y-1">
+        {items.map((i) => (
+          <li key={`${i.type}:${i.id}`} className="flex items-center gap-2 text-sm">
+            <Link to={i.url} className="min-w-0 truncate text-accent hover:underline">
+              {i.title}
+            </Link>
+            {i.status && <StatusBadge status={i.status} />}
+          </li>
+        ))}
+      </ul>
+    );
   return (
     <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
       {items.map((i) => (
@@ -64,11 +78,28 @@ function EntityList({ items, empty }: { items: EntityInfo[]; empty: string }) {
   );
 }
 
-function MetricsTable({ metrics }: { metrics: Record<string, unknown> }) {
+function MetricsTable({ metrics, lite }: { metrics: Record<string, unknown>; lite?: boolean }) {
   const entries = Object.entries(metrics ?? {});
   if (entries.length === 0) return <p className="text-sm text-muted">No metrics yet.</p>;
   const simple = entries.filter(([, v]) => typeof v !== "object" || v === null);
   const nested = Object.fromEntries(entries.filter(([, v]) => typeof v === "object" && v !== null));
+  // Lite: one simple row of name / value pairs, no boxes
+  if (lite)
+    return (
+      <div className="space-y-3">
+        {simple.length > 0 && (
+          <dl className="flex flex-wrap gap-x-8 gap-y-2">
+            {simple.map(([k, v]) => (
+              <div key={k}>
+                <dt className="font-mono text-xs text-muted">{k}</dt>
+                <dd className="font-mono text-base font-semibold text-fg tabular-nums">{formatValue(v)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {Object.keys(nested).length > 0 && <JsonView value={nested} />}
+      </div>
+    );
   return (
     <div className="space-y-3">
       {simple.length > 0 && (
@@ -144,9 +175,25 @@ function Downstream({ slug, runId }: { slug: string; runId: string }) {
 
 /** Known issues that may affect this run. Issues marked fixed are left out here: the ones fixed
  * after the run was made are shown by FixedIssuesAlert, and older fixes do not affect it. */
-function IssuesAlert({ run }: { run: RunDetail }) {
+function IssuesAlert({ run, lite }: { run: RunDetail; lite?: boolean }) {
   const issues = run.issues.filter((h) => h.issue.status !== "fixed");
   if (issues.length === 0) return null;
+  // Lite: one quiet line with the links
+  if (lite)
+    return (
+      <p role="note" className="flex flex-wrap items-center gap-x-1.5 text-sm text-muted">
+        <AlertTriangle size={14} className="text-warn" aria-hidden />
+        {issues.length === 1 ? "A known issue may affect this run:" : `${issues.length} known issues may affect this run:`}
+        {issues.map((h, i) => (
+          <span key={h.issue.id}>
+            <Link to={h.issue.url} className="text-accent hover:underline">
+              {h.issue.title}
+            </Link>
+            {i < issues.length - 1 && ","}
+          </span>
+        ))}
+      </p>
+    );
   return (
     <div role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm">
       <div className="mb-1 flex items-center gap-2 font-medium text-warn">
@@ -174,6 +221,16 @@ function IssuesAlert({ run }: { run: RunDetail }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Lite: a short section with a quiet heading. */
+function LiteSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h2 className="mb-2 text-sm font-semibold text-muted">{title}</h2>
+      {children}
+    </section>
   );
 }
 
@@ -205,18 +262,14 @@ export default function RunPage() {
     { label: "Delete run", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
-  // Lite: fewer tabs (Pointers and Annotations stay reachable with ?tab= and in Full)
+  // Full: tabs (Lite shows one page, see below)
   const tabs = [
     { id: "overview", label: "Overview" },
     { id: "config", label: "Config", count: Object.keys(run.config ?? {}).length || undefined },
     { id: "metrics", label: "Metrics", count: Object.keys(run.metrics ?? {}).length || undefined },
     { id: "lineage", label: "Lineage" },
-    ...(lite
-      ? []
-      : [
-          { id: "pointers", label: "Pointers" },
-          { id: "annotations", label: "Annotations" },
-        ]),
+    { id: "pointers", label: "Pointers" },
+    { id: "annotations", label: "Annotations" },
     { id: "steps", label: "Steps", count: run.steps.length || undefined },
   ];
   const tracker = /^https?:\/\//i.test(run.tracker_url) ? run.tracker_url : null;
@@ -256,7 +309,11 @@ export default function RunPage() {
       projectSlug={slug}
       targetType="run"
       targetId={run.id}
-      breadcrumbs={[{ label: "Runs", to: `/p/${slug}/runs` }, ...(run.group ? [{ label: run.group, to: `/p/${slug}/runs?group=${encodeURIComponent(run.group)}` }] : [])]}
+      breadcrumbs={
+        lite
+          ? [{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: run.name }]
+          : [{ label: "Runs", to: `/p/${slug}/runs` }, ...(run.group ? [{ label: run.group, to: `/p/${slug}/runs?group=${encodeURIComponent(run.group)}` }] : [])]
+      }
       title={<span className="break-all">{run.name}</span>}
       badges={
         <>
@@ -330,12 +387,82 @@ export default function RunPage() {
         )
       }
     >
-      <IssuesAlert run={run} />
+      <IssuesAlert run={run} lite={lite} />
       <FixedIssuesAlert hits={run.fixed_issues} noun="run" />
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
-      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      {lite ? (
+        // Lite: one calm page, no tabs (Config, Lineage, Pointers and Annotations stay in Full)
+        <div className="space-y-8">
+          <DocumentView
+            projectSlug={slug}
+            markdown=""
+            target={{ type: "run", id: run.id }}
+            variant="plain"
+            editable={canWrite}
+            showEdit={false}
+            lite
+            sections={[
+              {
+                title: <h2 className="mb-2 text-sm font-semibold text-muted">Why this run exists</h2>,
+                markdown: run.intent,
+                onEdit: (intent: string) => update.mutateAsync({ intent }),
+                empty: <p className="text-sm text-muted">No intent written yet. {canWrite && "Edit the run to say what question it answers."}</p>,
+              },
+            ]}
+          />
+          <LiteSection title="Metrics">
+            <MetricsTable metrics={run.metrics} lite />
+          </LiteSection>
+          {run.model_summary && (
+            <LiteSection title="Model">
+              <p className="text-sm whitespace-pre-wrap text-fg">{run.model_summary}</p>
+            </LiteSection>
+          )}
+          {run.inputs.length > 0 && (
+            <LiteSection title="Made from">
+              <EntityList items={run.inputs} empty="" lite />
+            </LiteSection>
+          )}
+          {run.results.length > 0 && (
+            <LiteSection title="Results">
+              <EntityList items={run.results} empty="" lite />
+            </LiteSection>
+          )}
+          {run.steps.length > 0 && (
+            <LiteSection title="Steps">
+              <ul className="space-y-1">
+                {run.steps.map((s) => (
+                  <li key={s.id} className="flex items-center gap-2 text-sm">
+                    <Link to={`/p/${slug}/steps/${s.id}`} className="min-w-0 truncate text-accent hover:underline">
+                      {s.title}
+                    </Link>
+                    <span className="shrink-0 text-xs text-muted">
+                      <TimeAgo date={s.started_at ?? s.created_at} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </LiteSection>
+          )}
+          {Object.keys(run.config ?? {}).length > 0 && (
+            <details className="group text-sm">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+                Config ({Object.keys(run.config).length})
+                <span className="text-accent group-open:hidden">Show</span>
+                <span className="hidden text-accent group-open:inline">Hide</span>
+              </summary>
+              <div className="mt-3">
+                <JsonView value={run.config} empty="No config recorded." />
+              </div>
+            </details>
+          )}
+          <ReproduceCard run={run} lite />
+        </div>
+      ) : (
+        <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      )}
 
-      {tab === "overview" && (
+      {!lite && tab === "overview" && (
         <div className="space-y-6">
           <Section title="Why this run exists">
             {run.intent ? (
@@ -347,7 +474,6 @@ export default function RunPage() {
                 editable={canWrite}
                 onEdit={(intent) => update.mutateAsync({ intent })}
                 showEdit={false}
-                lite={lite}
               />
             ) : (
               <p className="text-sm text-muted">No intent written yet. {canWrite && "Edit the run to say what question it answers."}</p>
@@ -371,16 +497,16 @@ export default function RunPage() {
         </div>
       )}
 
-      {tab === "config" && <JsonView value={run.config} empty="No config recorded." />}
+      {!lite && tab === "config" && <JsonView value={run.config} empty="No config recorded." />}
 
-      {tab === "metrics" && (
+      {!lite && tab === "metrics" && (
         <div className="space-y-6">
           <MetricsTable metrics={run.metrics} />
           {canWrite && <LogMetricsForm slug={slug} runId={run.id} />}
         </div>
       )}
 
-      {tab === "lineage" && (
+      {!lite && tab === "lineage" && (
         <div className="space-y-6">
           <Section title="Made from (direct inputs)">
             <EntityList items={run.inputs} empty="No inputs linked." />
@@ -397,11 +523,11 @@ export default function RunPage() {
         </div>
       )}
 
-      {tab === "pointers" && <Pointers slug={slug} runId={run.id} />}
+      {!lite && tab === "pointers" && <Pointers slug={slug} runId={run.id} />}
 
-      {tab === "annotations" && <AnnotationsPanel projectSlug={slug} targetType="run" targetId={run.id} />}
+      {!lite && tab === "annotations" && <AnnotationsPanel projectSlug={slug} targetType="run" targetId={run.id} />}
 
-      {tab === "steps" && (
+      {!lite && tab === "steps" && (
         <div className="space-y-3">
           {run.steps.length === 0 ? (
             <EmptyState title="No steps for this run" action={canWrite && <Button size="sm" icon={<Plus size={14} />} onClick={() => setLoggingStep(true)}>Log a step</Button>}>

@@ -677,6 +677,34 @@ def test_custom_properties_are_listed_as_extra(lab) -> None:  # noqa: ANN001
     assert "mood: hopeful" in f.read_text()
 
 
+def test_related_links_are_not_extra_properties(lab) -> None:  # noqa: ANN001
+    """`related:` is the file key of the link rel "relates" (Cairn writes it), so the item page
+    must not list it as an "extra property" with raw [[wikilink]] text (Lite review)."""
+    lena = lab["lena"]
+    a = lena.post(f"{P}/ideas", json={"title": "Grid at 1 km"}).json()
+    b = lena.post(f"{P}/ideas", json={"title": "Grid at 500 m"}).json()
+    r = lena.post(
+        f"{P}/links",
+        json={
+            "src_type": "idea",
+            "src_id": a["id"],
+            "rel": "relates",
+            "dst_type": "idea",
+            "dst_id": b["id"],
+            "note": "same topic",
+        },
+    )
+    assert r.status_code == 201, r.text
+    f = next((lab["dir"] / "ideas").glob("*grid-at-1-km.md"))
+    assert "related:" in f.read_text()
+    # a fresh server has not written this file yet (keys seen in writes are not known)
+    engine._SEEN_KEYS.clear()
+    r = lena.get(f"{P}/files/entity", params={"type": "idea", "id": a["id"]})
+    assert r.status_code == 200, r.text
+    assert "related" not in r.json()["extra"]
+    assert r.json()["extra"] == {}
+
+
 def test_first_agent_token_can_be_limited_to_the_project(lab) -> None:  # noqa: ANN001
     lena = lab["lena"]
     r = lena.post(

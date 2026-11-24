@@ -29,7 +29,7 @@ export function SelectionToolbar({ top, left, canComment, canSuggest, onComment,
     >
       {canComment && (
         <button type="button" className={btn} onClick={onComment}>
-          <MessageSquarePlus size={14} aria-hidden /> {noun === "note" ? "Add note" : "Comment"}
+          <MessageSquarePlus size={14} aria-hidden /> {noun === "note" ? "Add a note" : "Comment"}
         </button>
       )}
       {canSuggest && (

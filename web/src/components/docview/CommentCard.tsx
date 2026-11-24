@@ -197,7 +197,8 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
         </div>
       )}
 
-      {!can.guest && (root.reactions?.length || active) ? (
+      {/* Lite (quiet): no "+" reaction chip; reactions people already gave stay visible */}
+      {!can.guest && (root.reactions?.length || (active && !quiet)) ? (
         <div className="mt-2" onClick={(e) => e.stopPropagation()}>
           <Reactions key={JSON.stringify(root.reactions ?? [])} projectSlug={projectSlug} targetType="comment" targetId={root.id} initial={root.reactions ?? []} compact />
         </div>

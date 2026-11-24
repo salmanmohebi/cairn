@@ -216,3 +216,26 @@ def test_extract_matches_a_lowercase_handle(client, login, setup):
     by_title = {i["title"]: i for i in dry["items"]}
     assert by_title["Rerun eval"]["assignee"]["name"] == "Ben Weber"
     assert by_title["Note: this is not a person"]["assignee"] is None
+
+
+def test_template_heading_is_discussion_not_notes() -> None:
+    """Lite review: the minutes heading "Notes" clashed with the notes in the margin."""
+    assert TEMPLATE.startswith("## Discussion\n")
+    assert "## Notes" not in TEMPLATE
+    assert parse_minutes(TEMPLATE).items == []
+
+
+def test_task_body_from_meeting_has_no_repeated_owner_or_checkbox(client, login, setup, db):
+    """Lite review: the task body repeated the assignee and quoted a "[ ]" that looked clickable."""
+    login(client, setup["ana"])
+    m = client.post("/api/projects/priv/meetings", json={"raw": MINUTES}).json()
+    assert client.post(f"/api/projects/priv/meetings/{m['id']}/extract").status_code == 200
+    db.rollback()
+    tasks = list(db.scalars(select(Task).order_by(Task.number)))
+    ana_task = tasks[0]
+    assert ana_task.assignee_user_id == setup["ana"].id
+    assert "Owner named in the notes" not in ana_task.body
+    assert "> Ana: rerun the baseline by 2026-11-10" in ana_task.body
+    assert "[ ]" not in ana_task.body and "[x]" not in tasks[3].body
+    # no member matched: the name stays in the body (and on the meeting page)
+    assert "Owner named in the notes: **Chen**" in tasks[2].body

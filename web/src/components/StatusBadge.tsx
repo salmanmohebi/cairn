@@ -1,4 +1,5 @@
-import { DotBadge, type BadgeTone } from "./Badge";
+import { useLite } from "@/layout/lite";
+import { Dot, DotBadge, type BadgeTone } from "./Badge";
 
 /** Colors for every status value used in the SPEC. Unknown values are neutral. */
 const statusTones: Record<string, BadgeTone> = {
@@ -35,9 +36,30 @@ export function statusLabel(status: string): string {
   return status.replace(/_/g, " ");
 }
 
-/** A status as a dot in its meaning color + the word (B2). */
+/** Cairn Lite: human words for the stored status values (the same word in filters and rows). */
+const LITE_LABELS: Record<string, string> = {
+  raw: "New", todo: "To do", backlog: "Backlog", wontfix: "Won't fix", no_access: "No access", to_read: "To read", not_relevant: "Not relevant",
+  under_review: "Under review", camera_ready: "Camera ready", wont_address: "Won't address", ok: "OK",
+};
+
+/** The Lite word of a status: "To do", "New", "Accepted" (sentence case). */
+export function liteStatusLabel(status: string): string {
+  const w = LITE_LABELS[status] ?? statusLabel(status);
+  return w.charAt(0).toUpperCase() + w.slice(1);
+}
+
+/** A status as a dot in its meaning color + the word (B2). Lite: one calm style everywhere (no
+ * border), with human words. */
 export function StatusBadge({ status, className }: { status: string | null | undefined; className?: string }) {
+  const [lite] = useLite();
   if (!status) return null;
+  if (lite)
+    return (
+      <span className={`inline-flex shrink-0 items-center gap-1.5 text-meta whitespace-nowrap text-fg ${className ?? ""}`}>
+        <Dot tone={statusTone(status)} />
+        {liteStatusLabel(status)}
+      </span>
+    );
   return (
     <DotBadge tone={statusTone(status)} className={className}>
       {statusLabel(status)}

@@ -23,7 +23,8 @@
  */
 import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { formatDate } from "./TimeAgo";
 
 export type PropertyOption = { value: string; label: string };
 
@@ -77,7 +78,7 @@ export function PropertiesPanel({ rows, canEdit = false, saving, title = "Proper
               <div key={r.label} className="grid min-h-8 grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-3 text-sm">
                 <dt className="truncate text-muted">{r.label}</dt>
                 <dd className="min-w-0">
-                  <PropertyValue row={r} canEdit={canEdit} />
+                  <PropertyValue row={r} canEdit={canEdit} plain />
                 </dd>
               </div>
             ))}
@@ -114,8 +115,10 @@ export function PropertiesPanel({ rows, canEdit = false, saving, title = "Proper
   );
 }
 
-/** One property value: editable in place when `canEdit` and the row has `edit`, else plain. */
-export function PropertyValue({ row, canEdit }: { row: PropertyRow; canEdit: boolean }) {
+/** One property value: editable in place when `canEdit` and the row has `edit`, else plain.
+ * `plain` (Cairn Lite): a date or text shows as text and becomes a field only when clicked. */
+export function PropertyValue({ row, canEdit, plain }: { row: PropertyRow; canEdit: boolean; plain?: boolean }) {
+  if (canEdit && row.edit && plain && row.edit.type !== "select") return <ClickEdit row={row} edit={row.edit} />;
   return canEdit && row.edit ? <EditValue row={row} edit={row.edit} /> : <Shown row={row} />;
 }
 
@@ -123,8 +126,52 @@ function Shown({ row }: { row: PropertyRow }) {
   if (row.value !== undefined && row.value !== null && row.value !== "") return <div className="min-w-0 truncate">{row.value}</div>;
   const e = row.edit;
   if (e?.type === "select") return <div className="truncate">{e.options.find((o) => o.value === e.value)?.label ?? EMPTY}</div>;
+  if (e?.type === "date" && e.value) return <div className="truncate">{formatDate(e.value + "T00:00:00")}</div>;
   if (e && e.value) return <div className="truncate">{e.value}</div>;
   return EMPTY;
+}
+
+/** Lite: the value as text (one date format, "d MMM yyyy"); a click opens the field. */
+function ClickEdit({ row, edit }: { row: PropertyRow; edit: Extract<PropertyEdit, { type: "date" | "text" }> }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const input = wrap.current?.querySelector("input");
+    input?.focus();
+    if (edit.type === "date") {
+      try {
+        input?.showPicker?.();
+      } catch {
+        /* showPicker needs a user gesture in some browsers */
+      }
+    }
+  }, [open, edit.type]);
+  if (open)
+    return (
+      <div
+        ref={wrap}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" || e.key === "Enter") window.setTimeout(() => setOpen(false), 0);
+        }}
+      >
+        <TextEdit label={row.label} edit={edit} />
+      </div>
+    );
+  const shown = row.value ?? (edit.value ? (edit.type === "date" ? formatDate(edit.value + "T00:00:00") : edit.value) : null);
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen(true)}
+      aria-label={`${row.label}: ${typeof shown === "string" ? shown : edit.value || "not set"}. Change`}
+      className="-mx-1.5 flex h-7 w-[calc(100%+0.75rem)] min-w-0 items-center rounded-control px-1.5 text-left text-sm hover:bg-subtle focus-visible:ring-2 focus-visible:ring-accent/30 focus-visible:outline-none"
+    >
+      <span className="min-w-0 truncate">{shown ?? <span className="text-muted">{edit.type === "date" ? "Set a date" : (edit.placeholder ?? "Add")}</span>}</span>
+    </button>
+  );
 }
 
 function EditValue({ row, edit }: { row: PropertyRow; edit: PropertyEdit }) {

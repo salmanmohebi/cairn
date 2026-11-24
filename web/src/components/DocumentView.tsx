@@ -57,10 +57,30 @@ const LiveEditor = lazy(() => import("./docview/LiveEditor").then((m) => ({ defa
  * column), editing + onEditingChange (control the in-place editor from outside, e.g. from the
  * page header's Edit button).
  *
+ * Sections (pages with several text fields, e.g. a decision's Context / Decision / Alternatives):
+ * `sections` shows all the fields in ONE view, with one margin, one notes header and (narrow) one
+ * notes list at the end, like one Google Doc. Each section has its own field, title and onEdit;
+ * a note made on a section's text is anchored in that field. No in-place editor in this mode
+ * (the page has its own edit form); `markdown`, `field` and `onEdit` are not used.
+ *
  * Layout: by the width of its container (not the window): outline | page | margin (wide),
  * page | margin (medium), page + a comments button and bottom sheet (narrow, phones).
  */
 export type DocumentTarget = { type: string; id: string } | { path: string };
+
+export type DocSection = {
+  /** the Markdown field; leave out for the entity's main field */
+  field?: string;
+  /** shown above the text (a heading) */
+  title?: ReactNode;
+  markdown: string;
+  /** save a new text of this field (task-list toggles, accepted suggestions) */
+  onEdit?: (markdown: string) => void | Promise<unknown>;
+  /** shown instead of the text when it is empty */
+  empty?: ReactNode;
+  /** class of the box around the text (e.g. an accent border) */
+  className?: string;
+};
 
 export type DocumentViewProps = {
   projectSlug: string;
@@ -88,6 +108,8 @@ export type DocumentViewProps = {
   outline?: boolean;
   editing?: boolean;
   onEditingChange?: (editing: boolean) => void;
+  /** several fields in one view (see above) */
+  sections?: DocSection[];
 };
 
 /** Types whose text an accepted suggestion can change (backend: comments.ACCEPT_TYPES, + files). */
@@ -98,6 +120,8 @@ const NO_SUGGEST_TYPES = new Set(["task", "dataset", "run", "step"]);
 type Mode = "full" | "margin" | "compact";
 type Hit = { range: Range; exact: boolean };
 const GAP = 8;
+/** The text element of a section inside the view (data-docfield = the section's key). */
+const SECTION_ATTR = "data-docfield";
 /** Before the final round the margin state was kept under this key ("collapsed" / "open"). */
 const OLD_MARGIN_KEY = "cairn-docview-margin";
 function oldCollapsed(): boolean {
@@ -144,6 +168,10 @@ export function DocumentView(props: DocumentViewProps) {
     outline: showOutline = !lite,
   } = props;
   const noun = lite ? "note" : "comment";
+  const multi = !!props.sections;
+  const secs: DocSection[] = props.sections ?? [{ field, markdown, onEdit, empty }];
+  const secsRef = useRef(secs);
+  secsRef.current = secs;
   const viewId = useId();
   const refKey = target ? ("path" in target ? `file\u0000${target.path}` : `${target.type}\u0000${target.id}`) : "";
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -153,7 +181,7 @@ export function DocumentView(props: DocumentViewProps) {
   const pageNotes = !!ref && !shareToken && commentsOn && (props.pageNotes ?? lite);
   const { data: me } = useMe();
   const isGuest = useIsGuest(projectSlug);
-  const ctxQ = useDocContext(projectSlug, ref?.type ?? "", ref?.id ?? "", { field, enabled: !!ref && !shareToken });
+  const ctxQ = useDocContext(projectSlug, ref?.type ?? "", ref?.id ?? "", { field: multi ? undefined : field, enabled: !!ref && !shareToken });
   const ctx = ctxQ.data;
   const commentsQ = useDocComments(projectSlug, ref?.type ?? "", ref?.id ?? "", { shareToken, enabled: commentsOn });
   const accept = useAcceptSuggestion(projectSlug, ref?.type ?? "", ref?.id ?? "");
@@ -173,9 +201,9 @@ export function DocumentView(props: DocumentViewProps) {
   // Lite, narrow: the notes are a list below the text (no bottom sheet)
   const notesBelow = lite && commentsOn && mode === "compact";
 
-  // the in-place editor: controlled by the page (editing + onEditingChange) or by this view
+  // the in-place editor: controlled by the page (editing + onEditingChange) or by this view (not with sections)
   const [ownEditing, setOwnEditing] = useState(false);
-  const editing = props.editing ?? ownEditing;
+  const editing = !multi && (props.editing ?? ownEditing);
   const { onEditingChange } = props;
   const setEditing = useCallback(
     (on: boolean) => {
@@ -194,7 +222,7 @@ export function DocumentView(props: DocumentViewProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [toolbar, setToolbar] = useState<{ anchor: Anchor; top: number; left: number; node: Node | null } | null>(null);
+  const [toolbar, setToolbar] = useState<{ anchor: Anchor; top: number; left: number; node: Node | null; sec: number } | null>(null);
   const [hits, setHits] = useState<Map<string, Hit>>(new Map());
   const [tops, setTops] = useState<Map<string, number>>(new Map());
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
@@ -204,9 +232,9 @@ export function DocumentView(props: DocumentViewProps) {
   const [editError, setEditError] = useState<string | null>(null);
   const [params] = useSearchParams();
 
-  const canEdit = !!editable && !!onEdit && !shareToken;
-  const titleDropped = !!title && sameTitle(/^\s*#\s+(.*)$/m.exec(markdown.trimStart().split("\n", 1)[0] ?? "")?.[1] ?? "", title);
-  const hasText = !!markdown.trim();
+  const canEdit = !!editable && (multi || !!onEdit) && !shareToken;
+  const titleDropped = !multi && !!title && sameTitle(/^\s*#\s+(.*)$/m.exec(markdown.trimStart().split("\n", 1)[0] ?? "")?.[1] ?? "", title);
+  const hasText = secs.some((s) => !!s.markdown.trim());
   const can: Abilities = shareToken
     ? { comment: commentsOn && comments === true, moderate: false, accept: false, myUserId: null, guest: true }
     : {
@@ -219,17 +247,22 @@ export function DocumentView(props: DocumentViewProps) {
   const suggestOk = !!ref && (SUGGEST_TYPES.has(ref.type) || (!lite && !NO_SUGGEST_TYPES.has(ref.type)));
   const key = ref ? marginKey(projectSlug, ref.type, ref.id) : "";
   const shownFields = useShownFields(key);
+  // the entity's main field. A single view of another field (`field`) asks the context for that
+  // field, so ctx.field is then its own field, not the main one: no main field to map then.
+  const mainField = !multi && field ? null : (ctx?.field ?? null);
+  /** the section key of a field name (MAIN_FIELD for the entity's main field) */
+  const keyOf = useCallback((f: string | null | undefined) => (!f || f === mainField ? MAIN_FIELD : f), [mainField]);
+  const secKeys = secs.map((s) => keyOf(s.field)).join(",");
+  const secOf = useCallback((f: string | null | undefined) => secsRef.current.findIndex((s) => keyOf(s.field) === keyOf(f)), [keyOf]);
+  const sectionEl = (k: string): HTMLElement | null => rootRef.current?.querySelector<HTMLElement>(`[${SECTION_ATTR}="${k}"]`) ?? null;
 
   // ---------------------------------------------------------------- threads
   const { roots, replies, general, otherFields } = useMemo(() => {
     const items = (commentsQ.data?.items ?? []) as DocComment[];
     const rp = new Map<string, DocComment[]>();
     for (const c of items) if (c.parent_id) rp.set(c.parent_id, [...(rp.get(c.parent_id) ?? []), c]);
-    const mainField = ctx?.field ?? null;
-    const mine = (c: DocComment) => {
-      const f = c.anchor?.field ?? null;
-      return field ? f === field : !f || f === mainField;
-    };
+    const keys = new Set(secKeys.split(","));
+    const mine = (c: DocComment) => keys.has(keyOf(c.anchor?.field));
     // notes on a field that no view on screen shows (listed with the page notes)
     const shown = (c: DocComment) => {
       const f = c.anchor?.field ?? null;
@@ -241,7 +274,7 @@ export function DocumentView(props: DocumentViewProps) {
       general: items.filter((c) => !c.parent_id && !c.anchor),
       otherFields: pageNotes ? items.filter((c) => !c.parent_id && c.anchor && !mine(c) && !shown(c)) : [],
     };
-  }, [commentsQ.data, ctx?.field, field, pageNotes, shownFields]);
+  }, [commentsQ.data, keyOf, secKeys, pageNotes, shownFields]);
   const visible = useMemo(() => roots.filter((c) => !c.resolved || showResolved || c.id === activeId), [roots, showResolved, activeId]);
   // the notes on the whole page (and on fields no view shows): listed, not placed by a highlight
   const listed = useMemo(() => (pageNotes ? [...general, ...otherFields] : []), [pageNotes, general, otherFields]);
@@ -255,11 +288,13 @@ export function DocumentView(props: DocumentViewProps) {
     return registerMargin(key);
   }, [commentsOn, ref, key, shareToken]);
   // which fields are on screen, and who lists the page notes (Lite)
+  const fieldNames = secs.map((s) => s.field ?? MAIN_FIELD).join(",");
   useEffect(() => {
     if (!commentsOn || !ref || shareToken) return;
-    return registerField(key, field ?? MAIN_FIELD);
-  }, [commentsOn, ref, key, shareToken, field]);
-  const mainName = !field ? (ctx?.field ?? null) : null;
+    const offs = fieldNames.split(",").map((f) => registerField(key, f));
+    return () => offs.forEach((off) => off());
+  }, [commentsOn, ref, key, shareToken, fieldNames]);
+  const mainName = secs.some((s) => !s.field) ? (ctx?.field ?? null) : null;
   useEffect(() => {
     if (!commentsOn || !ref || shareToken || !mainName) return;
     return registerField(key, mainName);
@@ -270,23 +305,29 @@ export function DocumentView(props: DocumentViewProps) {
   }, [pageNotes, key]);
 
   // ---------------------------------------------------------------- rendered text
+  // task-list toggles save the section's text (the latest onEdit, so the text does not re-render each time)
+  const editableSecs = secs.map((s) => (canEdit && !editing && !!s.onEdit ? "1" : "0")).join("");
   const onTaskChange = useMemo(
     () =>
-      canEdit && !editing
-        ? (md: string) => {
-            setEditError(null);
-            Promise.resolve(onEdit?.(md)).catch((err: unknown) => setEditError(errorMessage(err)));
-          }
-        : undefined,
-    [canEdit, editing, onEdit],
+      editableSecs.split("").map((on, i) =>
+        on === "1"
+          ? (md: string) => {
+              setEditError(null);
+              Promise.resolve(secsRef.current[i]?.onEdit?.(md)).catch((err: unknown) => setEditError(errorMessage(err)));
+            }
+          : undefined,
+      ),
+    [editableSecs],
   );
-  const content = useMemo(
-    () => (
-      <Markdown projectSlug={projectSlug} shareToken={shareToken} onChange={onTaskChange} dropTitle={title}>
-        {markdown}
-      </Markdown>
-    ),
-    [projectSlug, shareToken, onTaskChange, markdown, title],
+  const texts = JSON.stringify(secs.map((s) => s.markdown));
+  const contents = useMemo(
+    () =>
+      (JSON.parse(texts) as string[]).map((md, i) => (
+        <Markdown key={i} projectSlug={projectSlug} shareToken={shareToken} onChange={onTaskChange[i]} dropTitle={multi ? undefined : title}>
+          {md}
+        </Markdown>
+      )),
+    [projectSlug, shareToken, onTaskChange, texts, title, multi],
   );
 
   // Re-find anchors when the rendered text changes (links resolve their titles later, images load).
@@ -317,18 +358,29 @@ export function DocumentView(props: DocumentViewProps) {
     if (!root || editing) return;
     const items = readOutline(root);
     setOutline((old) => (JSON.stringify(old) === JSON.stringify(items) ? old : items));
-    const idx = indexText(root);
+    // each note is found in the text of its own section (field)
+    const indexes = new Map<string, ReturnType<typeof indexText> | null>();
+    const idxOf = (f: string | null | undefined) => {
+      const k = keyOf(f);
+      if (!indexes.has(k)) {
+        const el = root.querySelector<HTMLElement>(`[${SECTION_ATTR}="${k}"]`);
+        indexes.set(k, el ? indexText(el) : null);
+      }
+      return indexes.get(k) ?? null;
+    };
     const next = new Map<string, Hit>();
     for (const c of roots) {
-      if (!c.anchor) continue;
+      const idx = c.anchor ? idxOf(c.anchor.field) : null;
+      if (!c.anchor || !idx) continue;
       const hit = findAnchor(idx.text, c.anchor);
       const r = hit ? rangeFor(idx, hit.start, hit.end) : null;
       if (r) next.set(c.id, { range: r, exact: hit!.exact });
     }
     let draftRange: Range | null = null;
-    if (draft) {
-      const hit = findAnchor(idx.text, draft.anchor);
-      draftRange = hit ? rangeFor(idx, hit.start, hit.end) : null;
+    const draftIdx = draft ? idxOf(draft.anchor.field) : null;
+    if (draft && draftIdx) {
+      const hit = findAnchor(draftIdx.text, draft.anchor);
+      draftRange = hit ? rangeFor(draftIdx, hit.start, hit.end) : null;
       if (draftRange) next.set("__draft__", { range: draftRange, exact: true });
     }
     setHits(next);
@@ -345,7 +397,7 @@ export function DocumentView(props: DocumentViewProps) {
     }
     if (draftRange) ranges[H.draft]!.push(draftRange);
     paint(viewId, ranges);
-  }, [roots, activeId, hoverId, draft, showResolved, markdown, tick, editing, viewId]);
+  }, [roots, activeId, hoverId, draft, showResolved, texts, tick, editing, viewId, keyOf]);
 
   useEffect(() => () => clearPaint(viewId), [viewId]);
 
@@ -457,12 +509,17 @@ export function DocumentView(props: DocumentViewProps) {
     const root = rootRef.current;
     const col = pageColRef.current;
     if (!root || !col || editing) return setToolbar(null);
-    const found = anchorFromSelection(root);
-    if (!found) return setToolbar(null);
+    // the section (field) the selection is in
+    const node = window.getSelection()?.anchorNode ?? null;
+    const el = (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>(`[${SECTION_ATTR}]`);
+    if (!el || !root.contains(el)) return setToolbar(null);
+    const sec = secOf(el.getAttribute(SECTION_ATTR) === MAIN_FIELD ? null : el.getAttribute(SECTION_ATTR));
+    const found = anchorFromSelection(el);
+    if (!found || sec < 0) return setToolbar(null);
     const c = col.getBoundingClientRect();
     const left = Math.min(Math.max(found.rect.left + found.rect.width / 2 - c.left, 120), c.width - 120);
-    setToolbar({ anchor: found.anchor, top: found.rect.top - c.top - 8, left, node: window.getSelection()?.anchorNode ?? null });
-  }, [editing]);
+    setToolbar({ anchor: found.anchor, top: found.rect.top - c.top - 8, left, node, sec });
+  }, [editing, secOf]);
 
   useEffect(() => {
     let timer = 0;
@@ -479,7 +536,7 @@ export function DocumentView(props: DocumentViewProps) {
 
   const startDraft = (mode: Draft["mode"]) => {
     if (!toolbar) return;
-    const field_ = field ?? null;
+    const field_ = secsRef.current[toolbar.sec]?.field ?? null;
     setDraft({ anchor: { ...toolbar.anchor, ...(field_ ? { field: field_ } : {}) }, mode });
     setActiveId(null);
     window.getSelection()?.removeAllRanges();
@@ -595,7 +652,8 @@ export function DocumentView(props: DocumentViewProps) {
       await accept.mutateAsync({ commentId: c.id, applied: true });
       return;
     }
-    const sha = await sha256Hex(markdown);
+    const sec = secsRef.current[Math.max(secOf(c.anchor?.field), 0)];
+    const sha = await sha256Hex(sec?.markdown ?? markdown);
     await accept.mutateAsync({ commentId: c.id, base_sha256: sha });
   };
 
@@ -737,9 +795,24 @@ export function DocumentView(props: DocumentViewProps) {
         <Suspense fallback={<EditorFallback />}>
           <LiveEditor projectSlug={projectSlug} initial={markdown} onSave={onEdit} onClose={() => setEditing(false)} onSourceMode={onSourceMode} />
         </Suspense>
+      ) : multi ? (
+        <div ref={rootRef} className="space-y-8" onClick={onTextClick} onMouseMove={onTextMove} onMouseLeave={() => setHoverId(null)} onMouseUp={updateToolbar} onKeyUp={updateToolbar}>
+          {secs.map((s, i) => (
+            <section key={keyOf(s.field)}>
+              {s.title}
+              {s.markdown.trim() ? (
+                <div {...{ [SECTION_ATTR]: keyOf(s.field) }} className={s.className}>
+                  {contents[i]}
+                </div>
+              ) : (
+                (s.empty ?? <p className="text-sm text-muted italic">Nothing written yet.</p>)
+              )}
+            </section>
+          ))}
+        </div>
       ) : hasText ? (
         <div ref={rootRef} onClick={onTextClick} onMouseMove={onTextMove} onMouseLeave={() => setHoverId(null)} onMouseUp={updateToolbar} onKeyUp={updateToolbar}>
-          {content}
+          <div {...{ [SECTION_ATTR]: keyOf(field) }}>{contents[0]}</div>
         </div>
       ) : (
         <div ref={rootRef}>{empty ?? <p className="text-sm text-muted italic">Nothing written yet.</p>}</div>
@@ -769,6 +842,7 @@ export function DocumentView(props: DocumentViewProps) {
   const listedBlock = pageNotes && (
     <div ref={notesRef} className="space-y-2">
       {composer}
+      {lite && listedShown.length > 0 && <p className="text-xs text-muted">On the whole page</p>}
       {listedShown.map((c) => card(c, { showQuote: true }))}
       {listedShown.length < listedVisible.length && (
         <button type="button" onClick={() => setAllListed(true)} className="text-xs font-medium text-accent hover:underline">
@@ -849,7 +923,7 @@ export function DocumentView(props: DocumentViewProps) {
       ) : (
         <>
           {marginHeader}
-          <div ref={marginRef} className="relative" style={{ minHeight: Math.max(rootHeight, ...[...tops].map(([id, t]) => t + (heights.get(id) ?? 110))) }}>
+          <div ref={marginRef} className="relative" style={{ minHeight: Math.max(lite ? 0 : rootHeight, ...[...tops].map(([id, t]) => t + (heights.get(id) ?? 110))) }}>
             {listedBlock}
             {visible.map((c) => {
               const top = tops.get(c.id);
@@ -977,9 +1051,9 @@ export function DocumentView(props: DocumentViewProps) {
               onComment={() => startDraft("comment")}
               onSuggest={() => startDraft("suggest")}
               onCopyLink={async () => {
-                const root = rootRef.current;
-                if (!root) return;
-                await navigator.clipboard?.writeText(linkToHere(root, toolbar.anchor, toolbar.node)).catch(() => undefined);
+                const el = sectionEl(keyOf(secs[toolbar.sec]?.field));
+                if (!el) return;
+                await navigator.clipboard?.writeText(linkToHere(el, toolbar.anchor, toolbar.node)).catch(() => undefined);
               }}
             />
           )}

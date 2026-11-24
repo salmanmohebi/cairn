@@ -353,7 +353,8 @@ export default function IssuePage() {
         </span>
       }
       breadcrumbs={[
-        { label: "Issues", to: `/p/${slug}/issues` },
+        // Lite: issues live under Data (the sidebar row)
+        lite ? { label: "Data", to: `/p/${slug}/datasets` } : { label: "Issues", to: `/p/${slug}/issues` },
         { label: `#${issue.number}` },
       ]}
       badges={
@@ -418,6 +419,7 @@ export default function IssuePage() {
               { label: "Kind", edit: { type: "select", value: issue.kind, options: ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] })), onChange: (v) => update.mutate({ kind: v as IssueKind }) }, value: ISSUE_KIND_LABELS[issue.kind] },
               {
                 label: "Stage",
+                hidden: lite,
                 value: issue.stage ? <StageBadge stage={issue.stage} /> : <span className="text-muted">No stage</span>,
                 edit: { type: "select", value: issue.stage ?? "", options: STAGES.map((st) => ({ value: st, label: st })), placeholder: "No stage", onChange: (v) => update.mutate({ stage: (v || null) as Stage | null }) },
               },
@@ -433,18 +435,50 @@ export default function IssuePage() {
       side={(update.error || del.error) && !lite ? <ErrorBox error={update.error ?? del.error} className="mt-2" /> : undefined}
     >
       {lite && (update.error || del.error) && <ErrorBox error={update.error ?? del.error} />}
-      <Tabs
-        tabs={[
-          { id: "details", label: "Details", icon: <Bug size={14} /> },
-          { id: "impact", label: "Impact", icon: <Network size={14} />, count: impact.data?.total },
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-      {tab === "impact" ? (
+      {!lite && (
+        <Tabs
+          tabs={[
+            { id: "details", label: "Details", icon: <Bug size={14} /> },
+            { id: "impact", label: "Impact", icon: <Network size={14} />, count: impact.data?.total },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
+      )}
+      {!lite && tab === "impact" ? (
         <ImpactTab slug={slug} issue={issue} />
       ) : (
-        <div className="space-y-5">
+        <div className={lite ? "space-y-8" : "space-y-5"}>
+          {lite ? (
+            // Lite: the description and the workaround in one document view (one margin)
+            <DocumentView
+              projectSlug={slug}
+              markdown=""
+              target={{ type: "issue", id: issue.id }}
+              variant="plain"
+              editable={canWrite}
+              showEdit={false}
+              lite
+              sections={[
+                { markdown: issue.body, onEdit: (body: string) => update.mutateAsync({ body }), empty: <p className="text-sm text-muted italic">No description.</p> },
+                ...(issue.workaround
+                  ? [
+                      {
+                        field: "workaround",
+                        title: (
+                          <h2 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-ok">
+                            <LifeBuoy size={15} aria-hidden /> Workaround
+                          </h2>
+                        ),
+                        markdown: issue.workaround,
+                        onEdit: (workaround: string) => update.mutateAsync({ workaround }),
+                        className: "border-l-2 border-ok pl-4",
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          ) : (
           <DocumentView
             projectSlug={slug}
             markdown={issue.body}
@@ -453,11 +487,12 @@ export default function IssuePage() {
             editable={canWrite}
             onEdit={(body) => update.mutateAsync({ body })}
             showEdit={false}
-            lite={lite}
             empty={<p className="text-sm text-muted italic">No description.</p>}
           />
+          )}
           {issue.workaround ? (
-            <div className={lite ? "border-l-2 border-ok pl-4" : "rounded-lg border border-ok/40 bg-ok-soft p-4"}>
+            !lite && (
+            <div className="rounded-lg border border-ok/40 bg-ok-soft p-4">
               <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ok">
                 <LifeBuoy size={15} aria-hidden /> Workaround
               </p>
@@ -472,11 +507,10 @@ export default function IssuePage() {
                   onEdit={(workaround) => update.mutateAsync({ workaround })}
                   showEdit={false}
                   historyHref={null}
-                  lite={lite}
-                  pageNotes={false}
                 />
               </div>
             </div>
+            )
           ) : (
             !closed &&
             canWrite && (
@@ -513,6 +547,18 @@ export default function IssuePage() {
             </Card>
           )}
         </div>
+      )}
+      {lite && (impact.data?.total ?? 0) > 0 && (
+        <details className="group">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+            What this issue affects ({impact.data?.total})
+            <span className="font-normal text-accent group-open:hidden">Show</span>
+            <span className="hidden font-normal text-accent group-open:inline">Hide</span>
+          </summary>
+          <div className="mt-3">
+            <ImpactTab slug={slug} issue={issue} />
+          </div>
+        </details>
       )}
       <MarkFixedModal slug={slug} issue={issue} open={fixing !== ""} onClose={() => setFixing("")} addOnly={fixing === "add"} />
       <IssueFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} issue={issue} goToCreated={false} />

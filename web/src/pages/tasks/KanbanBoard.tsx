@@ -38,9 +38,19 @@ const COLUMN_DOT: Record<TaskStatus, string> = {
   done: "bg-ok",
 };
 
-function groupTasks(tasks: Task[]): Columns {
+/**
+ * Cairn Lite: three lanes (Basecamp / Linear default). Backlog cards show in "To do" and review
+ * cards in "Doing"; they keep their status until moved to another lane. Full: the five columns.
+ */
+export const LITE_LANES: TaskStatus[] = ["todo", "doing", "done"];
+export function laneOf(status: TaskStatus, lite: boolean): TaskStatus {
+  if (!lite) return status;
+  return status === "backlog" ? "todo" : status === "review" ? "doing" : status;
+}
+
+function groupTasks(tasks: Task[], lite = false): Columns {
   const cols = Object.fromEntries(TASK_STATUSES.map((s) => [s, [] as Task[]])) as Record<TaskStatus, Task[]>;
-  for (const t of tasks) cols[t.status]?.push(t);
+  for (const t of tasks) cols[laneOf(t.status, lite)]?.push(t);
   const out = {} as Columns;
   for (const s of TASK_STATUSES) out[s] = cols[s].sort((a, b) => a.position - b.position || a.number - b.number).map((t) => t.id);
   return out;
@@ -70,11 +80,15 @@ export function visibleDone(ids: string[], byId: Map<string, Task>, limit = DONE
 
 /** Move a task without dragging: to another column (at the end) or one place up/down/top. */
 type MoveFn = (task: Task, to: TaskStatus, where: "end" | "up" | "down" | "top") => void;
-const MoveContext = createContext<MoveFn | null>(null);
+const MoveContext = createContext<{ move: MoveFn; lanes: readonly TaskStatus[]; lite: boolean } | null>(null);
 
 export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: { projectSlug: string; tasks: Task[]; canWrite: boolean; newTaskDefaults?: Partial<Task> }) {
+  const [lite] = useLite();
+  const lanes = lite ? LITE_LANES : TASK_STATUSES;
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
-  const derived = useMemo(() => groupTasks(tasks), [tasks]);
+  const derived = useMemo(() => groupTasks(tasks, lite), [tasks, lite]);
+  /** the status a card gets in lane `to`: it keeps its own when it stays in its lane (Lite) */
+  const statusIn = (task: Task, to: TaskStatus): TaskStatus => (laneOf(task.status, lite) === to ? task.status : to);
   const [dragCols, setDragCols] = useState<Columns | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const pending = useRef(0);
@@ -85,7 +99,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
   const moveBy: MoveFn = (task, to, where) => {
     const list = derived[to].filter((id) => id !== task.id);
     let index = list.length;
-    if (to === task.status) {
+    if (to === laneOf(task.status, lite)) {
       const cur = derived[to].indexOf(task.id);
       if (where === "top") index = 0;
       else if (where === "up") index = Math.max(0, cur - 1);
@@ -96,8 +110,8 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
     const prevId = index > 0 ? list[index - 1] : null;
     const nextId = index < list.length ? list[index] : null;
     const position = positionBetween(prevId ? (byId.get(prevId)?.position ?? null) : null, nextId ? (byId.get(nextId)?.position ?? null) : null);
-    move.mutate({ id: task.id, status: to, position });
-    setLive(to === task.status ? `Moved “${task.title}” to place ${index + 1} in ${TASK_STATUS_LABELS[to]}.` : `Moved “${task.title}” to ${TASK_STATUS_LABELS[to]}.`);
+    move.mutate({ id: task.id, status: statusIn(task, to), position });
+    setLive(to === laneOf(task.status, lite) ? `Moved “${task.title}” to place ${index + 1} in ${TASK_STATUS_LABELS[to]}.` : `Moved “${task.title}” to ${TASK_STATUS_LABELS[to]}.`);
   };
 
   const sensors = useSensors(
@@ -107,8 +121,8 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
   );
 
   const containerOf = (id: UniqueIdentifier, from: Columns): TaskStatus | null => {
-    if ((TASK_STATUSES as readonly string[]).includes(String(id))) return id as TaskStatus;
-    for (const s of TASK_STATUSES) if (from[s].includes(String(id))) return s;
+    if ((lanes as readonly string[]).includes(String(id))) return id as TaskStatus;
+    for (const s of lanes) if (from[s].includes(String(id))) return s;
     return null;
   };
 
@@ -160,9 +174,9 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
     const prevId = idx > 0 ? list[idx - 1] : null;
     const nextId = idx < list.length - 1 ? list[idx + 1] : null;
     // nothing changed: same column and same neighbours as before
-    const before = derived[task.status];
+    const before = derived[laneOf(task.status, lite)];
     const bIdx = before.indexOf(task.id);
-    if (to === task.status && before[bIdx - 1] === (prevId ?? undefined) && before[bIdx + 1] === (nextId ?? undefined)) {
+    if (to === laneOf(task.status, lite) && before[bIdx - 1] === (prevId ?? undefined) && before[bIdx + 1] === (nextId ?? undefined)) {
       setDragCols(null);
       return;
     }
@@ -170,7 +184,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
     setDragCols(finalCols); // keep the new order on screen until the server answers
     const token = ++pending.current;
     move.mutate(
-      { id: task.id, status: to, position },
+      { id: task.id, status: statusIn(task, to), position },
       {
         onSettled: () => {
           if (pending.current === token) setDragCols((cur) => (cur === finalCols ? null : cur));
@@ -206,7 +220,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
       <p className="sr-only" aria-live="polite">
         {live}
       </p>
-      <MoveContext.Provider value={canWrite ? moveBy : null}>
+      <MoveContext.Provider value={canWrite ? { move: moveBy, lanes, lite } : null}>
       <DndContext
         sensors={sensors}
         collisionDetection={closestCorners}
@@ -221,9 +235,10 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
           },
         }}
       >
-        <div className="relative -mx-4 overflow-x-auto px-4 pb-3 sm:mx-0 sm:px-0">
-          <div className="flex gap-3 xl:grid xl:grid-cols-5">
-            {TASK_STATUSES.map((status) => (
+        <div className={lite ? "pb-3" : "relative -mx-4 overflow-x-auto px-4 pb-3 sm:mx-0 sm:px-0"}>
+          {/* Lite: three lanes side by side; on phones one list grouped by status (no side scroll) */}
+          <div className={lite ? "flex flex-col gap-6 md:grid md:grid-cols-3 md:gap-5" : "flex gap-3 xl:grid xl:grid-cols-5"}>
+            {lanes.map((status) => (
               <Column
                 key={status}
                 projectSlug={projectSlug}
@@ -232,6 +247,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
                 byId={byId}
                 canWrite={canWrite}
                 newTaskDefaults={newTaskDefaults}
+                lite={lite}
               />
             ))}
           </div>
@@ -250,6 +266,7 @@ function Column({
   byId,
   canWrite,
   newTaskDefaults,
+  lite,
 }: {
   projectSlug: string;
   status: TaskStatus;
@@ -257,12 +274,42 @@ function Column({
   byId: Map<string, Task>;
   canWrite: boolean;
   newTaskDefaults?: Partial<Task>;
+  lite?: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: status, disabled: !canWrite });
   const [adding, setAdding] = useState(false);
   const [showOlder, setShowOlder] = useState(false);
   const shown = status === "done" && !showOlder ? visibleDone(ids, byId) : ids;
   const hidden = ids.length - shown.length;
+  if (lite)
+    return (
+      <section aria-label={TASK_STATUS_LABELS[status]} className="flex min-w-0 flex-col">
+        <h2 className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-fg">
+          {TASK_STATUS_LABELS[status]}
+          <span className="text-xs font-normal text-muted tabular-nums">{ids.length}</span>
+        </h2>
+        <div ref={setNodeRef} className={clsx("flex min-h-16 flex-1 flex-col gap-1.5 rounded-lg p-1 transition-colors", isOver && "bg-accent-soft/40")}>
+          <SortableContext items={shown} strategy={verticalListSortingStrategy} disabled={!canWrite}>
+            {shown.map((id) => {
+              const t = byId.get(id);
+              return t ? <SortableCard key={id} task={t} projectSlug={projectSlug} canWrite={canWrite} /> : null;
+            })}
+          </SortableContext>
+          {hidden > 0 && (
+            <button type="button" onClick={() => setShowOlder(true)} className="rounded-control px-2 py-1.5 text-left text-meta text-muted hover:bg-subtle hover:text-fg">
+              Show older ({hidden})
+            </button>
+          )}
+          {ids.length === 0 && !adding && <p className="px-2 py-3 text-xs text-muted">{status === "done" ? "Nothing done yet." : "Nothing here."}</p>}
+          {adding && <QuickAdd projectSlug={projectSlug} status={status} defaults={newTaskDefaults} onClose={() => setAdding(false)} />}
+          {canWrite && !adding && status !== "done" && (
+            <button type="button" onClick={() => setAdding(true)} className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted hover:bg-subtle hover:text-fg">
+              <Plus size={13} aria-hidden /> Add a task
+            </button>
+          )}
+        </div>
+      </section>
+    );
   return (
     <section
       aria-label={TASK_STATUS_LABELS[status]}
@@ -362,15 +409,15 @@ function QuickAdd({ projectSlug, status, defaults, onClose }: { projectSlug: str
 function SortableCard({ task, projectSlug, canWrite }: { task: Task; projectSlug: string; canWrite: boolean }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: task.id, disabled: !canWrite });
   const style = { transform: CSS.Translate.toString(transform), transition };
-  const moveBy = useContext(MoveContext);
+  const ctx = useContext(MoveContext);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // [ and ] move the focused card one column left / right (A13)
-    if (!moveBy || isTyping(e.nativeEvent) || (e.key !== "[" && e.key !== "]")) return;
-    const i = TASK_STATUSES.indexOf(task.status);
-    const to = TASK_STATUSES[i + (e.key === "]" ? 1 : -1)];
+    if (!ctx || isTyping(e.nativeEvent) || (e.key !== "[" && e.key !== "]")) return;
+    const i = ctx.lanes.indexOf(laneOf(task.status, ctx.lite));
+    const to = ctx.lanes[i + (e.key === "]" ? 1 : -1)];
     if (!to) return;
     e.preventDefault();
-    moveBy(task, to, "end");
+    ctx.move(task, to, "end");
   };
   return (
     <div ref={setNodeRef} style={style} onKeyDown={onKeyDown} className={clsx(isDragging && "opacity-40")}>
@@ -385,7 +432,10 @@ function SortableCard({ task, projectSlug, canWrite }: { task: Task; projectSlug
               {...attributes}
               {...listeners}
               aria-label={`Drag “${task.title}”`}
-              className="relative z-10 -ml-1 flex h-6 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted hover:bg-subtle hover:text-fg active:cursor-grabbing"
+              className={clsx(
+                ctx?.lite ? "pointer-fine:opacity-0 absolute top-2 left-0 group-hover:opacity-100 focus-visible:opacity-100" : "relative -ml-1",
+                "z-10 flex h-6 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted hover:bg-subtle hover:text-fg active:cursor-grabbing",
+              )}
             >
               <GripVertical size={14} aria-hidden />
             </button>
@@ -397,22 +447,24 @@ function SortableCard({ task, projectSlug, canWrite }: { task: Task; projectSlug
 }
 
 function MoveMenu({ task }: { task: Task }) {
-  const moveBy = useContext(MoveContext);
-  if (!moveBy) return null;
+  const ctx = useContext(MoveContext);
+  if (!ctx) return null;
+  const moveBy = ctx.move;
+  const lane = laneOf(task.status, ctx.lite);
   const items: MenuItem[] = [
     { heading: "Move to" },
-    ...TASK_STATUSES.filter((st) => st !== task.status).map((st) => ({ label: TASK_STATUS_LABELS[st], icon: <MoveRight size={14} aria-hidden />, onClick: () => moveBy(task, st, "end") })),
+    ...ctx.lanes.filter((st) => st !== lane).map((st) => ({ label: TASK_STATUS_LABELS[st], icon: <MoveRight size={14} aria-hidden />, onClick: () => moveBy(task, st, "end") })),
     { divider: true },
-    { label: "Move to the top", icon: <ChevronsUp size={14} aria-hidden />, onClick: () => moveBy(task, task.status, "top") },
-    { label: "Move up", icon: <ArrowUp size={14} aria-hidden />, onClick: () => moveBy(task, task.status, "up") },
-    { label: "Move down", icon: <ArrowDown size={14} aria-hidden />, onClick: () => moveBy(task, task.status, "down") },
+    { label: "Move to the top", icon: <ChevronsUp size={14} aria-hidden />, onClick: () => moveBy(task, lane, "top") },
+    { label: "Move up", icon: <ArrowUp size={14} aria-hidden />, onClick: () => moveBy(task, lane, "up") },
+    { label: "Move down", icon: <ArrowDown size={14} aria-hidden />, onClick: () => moveBy(task, lane, "down") },
   ];
   return (
     <Menu
       label={`Move “${task.title}”`}
       className="relative z-10"
       trigger={
-        <span className="flex h-6 w-6 items-center justify-center rounded text-muted opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-subtle hover:text-fg">
+        <span className={clsx("flex h-6 w-6 items-center justify-center rounded text-muted group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-subtle hover:text-fg", ctx.lite ? "pointer-fine:opacity-0" : "opacity-60")}>
           <Ellipsis size={14} aria-hidden />
         </span>
       }

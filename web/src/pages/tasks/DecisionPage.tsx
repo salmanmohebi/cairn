@@ -65,8 +65,6 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
   const [deleting, setDeleting] = useState(false);
   const [lite] = useLite();
   const save = (patch: DecisionPatch) => update.mutate(patch);
-  // notes on the whole page go with the first section that has text (Lite)
-  const firstText = SECTIONS.find((s) => d[s.key].trim())?.key;
 
   const menu: MenuItem[] = [
     ...(lite ? [] : [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
@@ -152,20 +150,41 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       {editing ? (
         <EditDecision slug={slug} d={d} onDone={() => setEditing(false)} />
+      ) : lite ? (
+        // Lite: all sections in one document view (one margin for the notes, like one Google Doc)
+        <DocumentView
+          projectSlug={slug}
+          markdown=""
+          target={{ type: "decision", id: d.id }}
+          variant="plain"
+          editable={canWrite}
+          showEdit={false}
+          lite
+          sections={SECTIONS.map((s) => ({
+            field: s.key === "decision" ? undefined : s.key,
+            title: <h2 className="mb-2 text-sm font-semibold text-muted">{s.title}</h2>,
+            markdown: d[s.key],
+            onEdit: (text: string) => update.mutateAsync({ [s.key]: text }),
+            className: s.key === "decision" ? "border-l-2 border-accent pl-4" : undefined,
+            empty: (
+              <p className="text-sm text-muted">
+                {s.empty}{" "}
+                {canWrite && (
+                  <button type="button" className="font-medium text-accent hover:underline" onClick={() => setEditing(true)}>
+                    Write it
+                  </button>
+                )}
+              </p>
+            ),
+          }))}
+        />
       ) : (
-        <div className={lite ? "space-y-8" : "space-y-6"}>
+        <div className="space-y-6">
           {SECTIONS.map((s) => (
             <section key={s.key}>
-              <h2
-                className={clsx(
-                  lite ? "mb-2 text-sm font-semibold text-muted" : "mb-2 text-sm font-semibold tracking-wide uppercase",
-                  !lite && (s.key === "decision" ? "text-accent" : "text-muted"),
-                )}
-              >
-                {s.title}
-              </h2>
+              <h2 className={clsx("mb-2 text-sm font-semibold tracking-wide uppercase", s.key === "decision" ? "text-accent" : "text-muted")}>{s.title}</h2>
               {d[s.key].trim() ? (
-                <div className={clsx(s.key === "decision" && (lite ? "border-l-2 border-accent pl-4" : "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2"))}>
+                <div className={clsx(s.key === "decision" && "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2")}>
                   {/* every section is a document view: notes in the margin on any part (SPEC Lite) */}
                   <DocumentView
                     projectSlug={slug}
@@ -177,8 +196,6 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
                     onEdit={(text) => update.mutateAsync({ [s.key]: text })}
                     showEdit={false}
                     historyHref={s.key === "decision" ? undefined : null}
-                    lite={lite}
-                    pageNotes={lite && s.key === firstText}
                   />
                 </div>
               ) : (

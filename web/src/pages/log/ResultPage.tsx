@@ -36,7 +36,7 @@ import {
 import { useLite } from "@/layout/lite";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
-import { CheckModal, CheckPanel, useCheckBlocker } from "./ResultCheck";
+import { CheckModal, CheckPanel, LiteCheckLine, useCheckActions, useCheckBlocker } from "./ResultCheck";
 import { ResultFormModal } from "./ResultForm";
 import { RefPicker, Section, toRefs, type PickedRef } from "./shared";
 
@@ -89,21 +89,23 @@ function Figures({ slug, resultId }: { slug: string; resultId: string }) {
   );
 }
 
-function Evidence({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
+function Evidence({ slug, result, canWrite, lite, adding, setAdding }: { slug: string; result: Result; canWrite: boolean; lite?: boolean; adding: boolean; setAdding: (on: boolean) => void }) {
   const add = useAddEvidence(slug, result.id);
   const remove = useRemoveEvidence(slug, result.id);
-  const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<PickedRef[]>([]);
   const save = async () => {
     for (const r of toRefs(picked)) await add.mutateAsync(r).catch(() => undefined);
     setPicked([]);
     setAdding(false);
   };
+  // Lite: the section only when something is linked ("Add evidence" is in the "…" menu)
+  if (lite && result.evidence.length === 0 && !adding) return null;
   return (
     <Section
       title="Evidence"
       actions={
         canWrite &&
+        !lite &&
         !adding && (
           <Button size="sm" variant="ghost" icon={<Plus size={13} />} onClick={() => setAdding(true)}>
             Add
@@ -114,16 +116,16 @@ function Evidence({ slug, result, canWrite }: { slug: string; result: Result; ca
       {result.evidence.length === 0 && !adding ? (
         <p className="text-sm text-muted">No evidence linked yet. Link the runs, datasets or ideas behind this claim.</p>
       ) : (
-        <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+        <ul className={lite ? "space-y-1" : "divide-y divide-line rounded-lg border border-line bg-surface"}>
           {result.evidence.map((e) => (
-            <li key={e.link_id} className="flex items-center gap-2 px-3 py-2 text-sm">
+            <li key={e.link_id} className={clsx("group flex items-center gap-2 text-sm", !lite && "px-3 py-2")}>
               <span className="w-16 shrink-0 text-xs text-muted">{ENTITY_LABELS[e.type] ?? e.type}</span>
               <Link to={e.url} className="min-w-0 flex-1 truncate font-medium text-accent hover:underline">
                 {e.title}
               </Link>
               {e.status && <StatusBadge status={e.status} />}
               {canWrite && (
-                <button type="button" onClick={() => remove.mutate({ type: e.type, id: e.id })} className="rounded p-1 text-muted hover:bg-danger-soft hover:text-danger" aria-label={`Remove ${e.title}`} title="Remove evidence">
+                <button type="button" onClick={() => remove.mutate({ type: e.type, id: e.id })} className={clsx("rounded p-1 text-muted hover:bg-danger-soft hover:text-danger", lite && "pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={`Remove ${e.title}`} title="Remove evidence">
                   <X size={13} />
                 </button>
               )}
@@ -195,8 +197,9 @@ export default function ResultPage() {
   const del = useDeleteResult(slug);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
+  const [addingEvidence, setAddingEvidence] = useState(false);
   const [lite] = useLite();
+  const check = useCheckActions(slug, result, canWrite);
   if (isLoading) return <PageSpinner />;
   if (error || !result) return <ErrorBox error={error ?? "Result not found"} />;
 
@@ -220,7 +223,7 @@ export default function ResultPage() {
       projectSlug={slug}
       targetType="finding"
       targetId={result.id}
-      breadcrumbs={[{ label: "Results", to: `/p/${slug}/results` }]}
+      breadcrumbs={lite ? [{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: result.title }] : [{ label: "Results", to: `/p/${slug}/results` }]}
       title={<span className={clsx(result.status === "retracted" && "line-through decoration-danger/60")}>{result.title}</span>}
       badges={
         <>
@@ -245,6 +248,7 @@ export default function ResultPage() {
         )
       }
       moreItems={canWrite ? menu : undefined}
+      liteMoreItems={canWrite ? [...check.items, { label: "Add evidence", icon: <Plus size={14} />, onClick: () => setAddingEvidence(true) }] : undefined}
       liteActions={
         canWrite && (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
@@ -258,8 +262,6 @@ export default function ResultPage() {
           ? {
               title: "Result properties",
               rows: [
-                { label: "Stage", hidden: !result.stage, value: result.stage ? <StageBadge stage={result.stage} /> : undefined },
-                { label: "Checked by", hidden: !result.checked_by, value: result.checked_by?.name },
                 { label: "Shared", value: formatDate(result.created_at) },
               ],
             }
@@ -301,12 +303,19 @@ export default function ResultPage() {
           This result was retracted. It is kept so the trail stays complete.
         </div>
       )}
-      <CheckPanel slug={slug} result={result} canWrite={canWrite} />
+      {lite ? (
+        <>
+          <LiteCheckLine result={result} />
+          {check.modals}
+        </>
+      ) : (
+        <CheckPanel slug={slug} result={result} canWrite={canWrite} />
+      )}
       <IssuesAlert hits={result.open_issues} noun="result" />
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
       <ResultBody slug={slug} result={result} canWrite={canWrite} lite={lite} />
-      <Evidence slug={slug} result={result} canWrite={canWrite} />
+      <Evidence slug={slug} result={result} canWrite={canWrite} lite={lite} adding={addingEvidence} setAdding={setAddingEvidence} />
 
       <ResultFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} result={result} />
       <Modal

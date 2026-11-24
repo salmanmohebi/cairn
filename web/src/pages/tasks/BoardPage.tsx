@@ -84,13 +84,15 @@ export default function BoardPage() {
         // on phones the list starts right under the title (B3)
         description={
           lite ? (
-            <span className="hidden sm:inline">What the team is working on. Drag a card to change its status.</span>
+            <span className="hidden sm:inline">What the team is working on. Drag a card to another lane to change its status.</span>
           ) : (
             <span className="hidden sm:inline">What the team is working on. Drag a card by its handle, or use its “Move” menu, to change its status.</span>
           )
         }
         actions={
-          canWrite && (
+          // Lite: tasks are added in a lane ("Add a task") or with "+ New" in the top bar
+          canWrite &&
+          !lite && (
             <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
               New task
             </Button>
@@ -101,7 +103,7 @@ export default function BoardPage() {
       <FilterBar
         search={{ value: get("q"), onChange: (v) => setParam("q", v.trim()), placeholder: "Filter tasks…", label: "Filter tasks by text" }}
         filters={[
-          { id: "assignee", label: "Assignee", value: get("assignee"), onChange: (v) => setParam("assignee", v), anyLabel: "Anyone", options: assigneeFilterOptions },
+          { id: "assignee", label: "Assignee", value: get("assignee"), onChange: (v) => setParam("assignee", v), anyLabel: "Anyone", options: assigneeFilterOptions, hidden: lite && !get("assignee") },
           // in Lite a filter set by URL still shows (as a chip), so it can be removed
           { id: "stage", label: "Stage", value: get("stage"), onChange: (v) => setParam("stage", v), options: stageOptions, hidden: lite && !get("stage") },
           { id: "priority", label: "Priority", value: get("priority"), onChange: (v) => setParam("priority", v), options: priorityOptions, hidden: lite && !get("priority") },
@@ -110,7 +112,8 @@ export default function BoardPage() {
           { id: "status", label: "Status", value: get("status"), onChange: (v) => setParam("status", v), options: statusOptions, hidden: view !== "list" || (lite && !get("status")) },
         ]}
         sort={view === "list" && !lite ? { value: sort, onChange: (v) => setParam("sort", v === "number" ? "" : v), options: SORTS } : undefined}
-        view={{
+        // Lite: the board only (a list by status on phones); ?view=list still works
+        view={lite && view === "board" ? undefined : {
           value: view,
           onChange: (v) => setParam("view", v === "board" ? "" : v),
           options: [

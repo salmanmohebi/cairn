@@ -750,8 +750,10 @@ def file_of_entity(
         managed = set(ser.options.get("keys") or ()) if ser else set()
         managed |= engine.STANDARD_KEYS
         from cairn.enums import RELS
+        from cairn.vault.serializers_v1 import REL_KEYS
 
-        managed |= set(RELS)
+        # link keys: the rel names, and `related:` (the file key of the rel "relates")
+        managed |= set(RELS) | {REL_KEYS.get(r, r) for r in RELS}
         if ser is not None:
             managed |= engine._SEEN_KEYS.get(type, set())
             from cairn.vault.serializers_v1 import SPECS

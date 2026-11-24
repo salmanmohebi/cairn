@@ -212,12 +212,13 @@ function LiteShell({
   const [panel, setPanel] = useState<"" | "attachments" | "links">("");
   const hasPageNotes = useHasPageNotes(marginKey(projectSlug, targetType, targetId));
 
-  // properties: Status -> header badge; inline rows under the title; the rest -> Details
+  // properties: Status -> header badge; inline rows with a value under the title; the rest
+  // (and empty ones, e.g. "no due date") -> Details
   const rows = (properties?.rows ?? []).filter((r) => !r.hidden);
   const statusRow = rows.find((r) => r.label === "Status");
   const rest = rows.filter((r) => r !== statusRow);
-  const marked = rest.some((r) => r.inline);
-  const inlineRows = marked ? rest.filter((r) => r.inline) : rest.slice(0, 4);
+  const marked = rest.some((r) => r.inline !== undefined);
+  const inlineRows = (marked ? rest.filter((r) => r.inline) : rest.slice(0, 4)).filter((r) => !isEmptyRow(r));
   const detailRows = rest.filter((r) => !inlineRows.includes(r));
   const canEdit = !!properties?.canEdit;
 
@@ -300,9 +301,9 @@ function LiteShell({
             <div className="mt-2 max-w-md space-y-5 pb-2 pl-5">
               {(detailRows.length > 0 || properties?.footer) && <PropertiesPanel variant="list" title="More properties" rows={detailRows} canEdit={canEdit} footer={properties?.footer} />}
               {side}
-              <ChapterChip {...target} />
+              {/* Lite hides the Story: no chapter here; the file path is under "…" > Open file */}
               <GitHubChips {...target} />
-              {fileNote && <OpenFileLink {...target} />}
+              {fileNote && <OpenFileLink {...target} showPath={false} />}
             </div>
           </details>
         )}
@@ -327,6 +328,13 @@ function LiteShell({
       </Modal>
     </div>
   );
+}
+
+/** A property with no value (and an empty edit value): Lite shows it only in "Details". */
+function isEmptyRow(r: NonNullable<EntityPageShellProps["properties"]>["rows"][number]): boolean {
+  const v = r.value;
+  if (v !== undefined && v !== null && v !== "" && v !== false) return false;
+  return !r.edit || r.edit.value === "";
 }
 
 /** A labeled row for the side column: <SideProp label="Status"><StatusBadge …/></SideProp> */

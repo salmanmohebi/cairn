@@ -9,7 +9,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ApiError } from "@/api/client";
 import { Dot } from "@/components/Badge";
-import { statusLabel, statusTone } from "@/components/StatusBadge";
+import { useLite } from "./lite";
+import { liteStatusLabel, statusLabel, statusTone } from "@/components/StatusBadge";
 
 /** A section of a Lite page: a heading (h2), an optional count and link on the right. */
 export function LiteSection({
@@ -169,11 +170,13 @@ export function LiteSearch({ value, onChange, placeholder, className }: { value:
 
 /** A status as a colored dot and a muted word, without a chip border (calm lists in Lite). */
 export function QuietStatus({ status, className }: { status: string | null | undefined; className?: string }) {
+  // human words in Lite; Full keeps the stored words (pages like Experiments show in both modes)
+  const [lite] = useLite();
   if (!status) return null;
   return (
     <span className={clsx("inline-flex items-center gap-1.5 text-meta whitespace-nowrap text-muted", className)}>
       <Dot tone={statusTone(status)} />
-      {statusLabel(status)}
+      {lite ? liteStatusLabel(status) : statusLabel(status)}
     </span>
   );
 }

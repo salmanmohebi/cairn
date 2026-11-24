@@ -15,19 +15,36 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** Full: the "Card" box with its edit button; Lite: the rows with a quiet heading, no box. */
+function CardBox({ lite, editBtn, children }: { lite?: boolean; editBtn: ReactNode; children: ReactNode }) {
+  if (!lite)
+    return (
+      <Card title="Card" actions={editBtn}>
+        {children}
+      </Card>
+    );
+  return (
+    <section>
+      <h2 className="mb-1 text-sm font-semibold text-muted">About the data</h2>
+      {children}
+    </section>
+  );
+}
+
 function isEmptyCard(card: DatasetCard): boolean {
   return Object.entries(card).every(([, v]) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0));
 }
 
 /** Read view of the dataset card (Croissant-like fields). */
-export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit }: { dataset: Dataset; projectSlug: string; canWrite: boolean; onEdit: () => void }) {
+export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit, lite }: { dataset: Dataset; projectSlug: string; canWrite: boolean; onEdit: () => void; lite?: boolean }) {
   const card = dataset.card ?? {};
   const vars = card.variables ?? [];
   const tc = card.temporal_coverage ?? {};
   const sc = card.spatial_coverage ?? {};
   const res = card.resolution ?? {};
   const extra = Object.entries(card).filter(([k]) => !KNOWN.has(k));
-  const editBtn = canWrite && (
+  // Lite: no second edit button ("Edit the card" is in the "…" menu)
+  const editBtn = canWrite && !lite && (
     <Button size="sm" icon={<Pencil size={14} />} onClick={onEdit}>
       Edit card
     </Button>
@@ -39,12 +56,32 @@ export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit }: { da
         <Markdown projectSlug={projectSlug}>{dataset.description}</Markdown>
       )}
       {isEmptyCard(card) ? (
+        lite ? (
+          canWrite ? (
+            <p className="text-sm text-muted">
+              No card yet: what is in the data, coverage, resolution, known limits.{" "}
+              <button type="button" onClick={onEdit} className="font-medium text-accent hover:underline">
+                Write the card
+              </button>
+            </p>
+          ) : null
+        ) : (
         <EmptyState title="The card is empty" action={editBtn || undefined}>
           A dataset card says what is in the data: variables and units, time and space coverage, resolution and known limits. It helps the next person use the data right.
         </EmptyState>
+        )
       ) : (
         <>
-          {card.known_limitations && (
+          {card.known_limitations && (lite ? (
+            <section>
+              <h2 className="mb-2 text-sm font-semibold text-muted">Known limitations</h2>
+              <div className="border-l-2 border-warn pl-4 text-fg">
+                <Markdown projectSlug={projectSlug} compact>
+                  {card.known_limitations}
+                </Markdown>
+              </div>
+            </section>
+          ) : (
             <div className="rounded-lg border border-warn/40 bg-warn-soft p-4">
               <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-warn">
                 <CircleAlert size={15} aria-hidden /> Known limitations
@@ -55,9 +92,9 @@ export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit }: { da
                 </Markdown>
               </div>
             </div>
-          )}
-          <Card title="Card" actions={editBtn}>
-            <dl className="divide-y divide-line">
+          ))}
+          <CardBox lite={lite} editBtn={editBtn}>
+            <dl className={lite ? "" : "divide-y divide-line"}>
               {card.summary && (
                 <Row label="Summary">
                   <Markdown projectSlug={projectSlug} compact>
@@ -110,8 +147,23 @@ export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit }: { da
                 </Row>
               ))}
             </dl>
-          </Card>
-          {vars.length > 0 && (
+          </CardBox>
+          {vars.length > 0 && lite && (
+            <section>
+              <h2 className="mb-2 text-sm font-semibold text-muted">Variables ({vars.length})</h2>
+              <dl className="space-y-1.5 text-sm">
+                {vars.map((v) => (
+                  <div key={v.name} className="flex flex-wrap gap-x-2">
+                    <dt>
+                      <code className="font-mono text-xs">{v.name}</code>
+                    </dt>
+                    <dd className="text-muted">{[v.description, v.units && `(${v.units})`].filter(Boolean).join(" ") || "—"}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
+          {vars.length > 0 && !lite && (
             <Card title={`Variables (${vars.length})`} flush>
               <Table
                 columns={[

@@ -91,14 +91,21 @@ the sidebar footer, the avatar menu and Account settings › View.
   create form from anywhere in a project (`layout/NewItemHost.tsx` shows it).
 - List pages: the parts in `layout/LiteParts.tsx` (`LiteSection`, `LiteList`, `LiteRow`,
   `QuietStatus`, `Segmented`, `LiteSearch`). One primary action per page; the rest in a "…" menu.
-  Status is a colored dot plus a word, not a filled badge.
+  Status is a colored dot plus a word, not a filled badge, with the same human word everywhere
+  (`liteStatusLabel`: "To do", "New", "Accepted"; `StatusBadge` and `QuietStatus` use it in Lite).
+  Tasks: three lanes (To do / Doing / Done; backlog shows in To do, review in Doing), one "Add a
+  task" per lane, drag handle and "…" only on hover (always on touch screens), one list on phones.
 - Item pages: `EntityPageShell` picks the Lite layout itself. Give it `properties` (mark the 3-5
   most useful rows `inline`; the rest go into the closed "Details"), `liteActions` (the one main
   action) and `liteMoreItems` (actions that are buttons in Full). No side column, no reactions row,
-  no comments thread at the bottom.
-- Notes in the margin: show the main text with `DocumentView` and pass `lite={lite}`. Give
-  `pageNotes` to one view per page (the first), so the notes on the whole page and the "Add a note"
-  button show once. Notes are the normal comments. If no view lists the page notes, the shell shows
+  no comments thread at the bottom, no in-page tabs (secondary parts open on demand with a quiet
+  "Show"). Empty properties go into "Details"; dates show as text ("18 Nov 2026") and become a
+  field on click. Story chapters and stages are not shown in Lite.
+- Notes in the margin: show the main text with `DocumentView` and pass `lite={lite}`. A page with
+  several text fields (decision, idea, step, issue, run) uses ONE view with `sections` (one entry
+  per field: `field`, `title`, `markdown`, `onEdit`): one margin, one notes header, one "Add a
+  note", and on phones all notes once at the end, like one Google Doc. With a single view per page,
+  that view lists the page notes (`pageNotes`, default on in Lite). Notes are the normal comments. If no view lists the page notes, the shell shows
   them in a small "Notes" list (`docview/EntityNotes.tsx`), so no comment disappears.
 
 ## Accessibility

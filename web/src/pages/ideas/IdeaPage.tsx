@@ -79,11 +79,12 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
   const [editing, setEditing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [subIdea, setSubIdea] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = (patch: IdeaPatch) => update.mutate(patch);
   const next = IDEA_NEXT[idea.status];
   const [lite] = useLite();
-  const properties = useIdeaProperties(slug, idea, canWrite, save, update.isPending);
+  const properties = useIdeaProperties(slug, idea, canWrite, save, update.isPending, lite);
   // every text part is a document view (notes in the margin); the page notes go with the first one with text
   const parts = [
     { field: "body", title: "The idea", text: idea.body },
@@ -91,7 +92,6 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
     { field: "hypothesis", title: "Hypothesis", text: idea.hypothesis, empty: "What do we expect to be true?" },
     { field: "expected_outcome", title: "Expected outcome", text: idea.expected_outcome, empty: "What would success look like?" },
   ] as const;
-  const firstText = parts.find((p) => p.text.trim())?.field;
 
   return (
     <EntityPageShell
@@ -104,6 +104,12 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
         { label: `#${idea.number}` },
       ]}
       title={
+        lite ? (
+          <span className={clsx(idea.status === "rejected" && "text-muted")}>
+            <span className="mr-2 font-normal text-muted">#{idea.number}</span>
+            {idea.title}
+          </span>
+        ) : (
         <span className="flex items-start gap-3">
           <span className="hidden sm:block">
             <VoteControl slug={slug} idea={idea} canVote={canVote} />
@@ -113,6 +119,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
             {idea.title}
           </span>
         </span>
+        )
       }
       badges={
         <>
@@ -127,6 +134,11 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       }
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1">
+          {lite && (
+            <span className="mr-2">
+              <VoteControl slug={slug} idea={idea} canVote={canVote} compact />
+            </span>
+          )}
           Proposed by <ActorBadge actor={idea.created_by} size="sm" /> <TimeAgo date={idea.created_at} />
           {idea.source !== "web" && <span>· from {SOURCE_LABELS[idea.source]?.toLowerCase() ?? idea.source}</span>}
         </span>
@@ -162,6 +174,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
         canWrite
           ? [
               { label: "Test this idea", icon: <FlaskConical size={14} />, onClick: () => setTesting(true) },
+              { label: "Link evidence", icon: <Link2 size={14} />, onClick: () => setLinking(true) },
               ...next.map((st) => ({ label: `Move to “${IDEA_STATUS_LABELS[st]}”`, icon: <ArrowRight size={14} />, onClick: () => save({ status: st }) })),
             ]
           : undefined
@@ -183,12 +196,38 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
 
       {editing ? (
         <EditIdea slug={slug} idea={idea} onDone={() => setEditing(false)} />
+      ) : lite ? (
+        // Lite: all parts in one document view (one margin for the notes, like one Google Doc)
+        <DocumentView
+          projectSlug={slug}
+          markdown=""
+          target={{ type: "idea", id: idea.id }}
+          variant="plain"
+          editable={canWrite}
+          showEdit={false}
+          lite
+          sections={parts
+            .filter((part) => part.field === "body" || part.text.trim() || canWrite)
+            .map((part) => ({
+              field: part.field === "body" ? undefined : part.field,
+              title: <h2 className="mb-1.5 text-sm font-semibold text-muted">{part.title}</h2>,
+              markdown: part.text,
+              onEdit: (text: string) => update.mutateAsync({ [part.field]: text }),
+              empty: canWrite ? (
+                <button type="button" onClick={() => setEditing(true)} className="text-sm text-muted italic hover:text-accent">
+                  {"empty" in part ? part.empty : "No description yet."} <span className="not-italic underline">Add</span>
+                </button>
+              ) : (
+                <p className="text-sm text-muted italic">Not written yet.</p>
+              ),
+            }))}
+        />
       ) : (
-        <div className={lite ? "space-y-8" : "space-y-6"}>
+        <div className="space-y-6">
           {parts.map((part) =>
             part.field === "body" || part.text.trim() ? (
               <section key={part.field}>
-                <h2 className={lite ? "mb-1.5 text-sm font-semibold text-muted" : "mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase"}>{part.title}</h2>
+                <h2 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">{part.title}</h2>
                 <DocumentView
                   projectSlug={slug}
                   markdown={part.text}
@@ -199,8 +238,6 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
                   onEdit={(text) => update.mutateAsync({ [part.field]: text })}
                   showEdit={false}
                   historyHref={part.field === "body" ? undefined : null}
-                  lite={lite}
-                  pageNotes={lite && part.field === firstText}
                   empty={
                     canWrite ? (
                       <button type="button" onClick={() => setEditing(true)} className="text-sm text-muted italic hover:text-accent">
@@ -213,14 +250,14 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
                 />
               </section>
             ) : (
-              <Section key={part.field} title={part.title} body={part.text} slug={slug} empty={"empty" in part ? part.empty : ""} canWrite={canWrite} onEdit={() => setEditing(true)} lite={lite} />
+              <Section key={part.field} title={part.title} body={part.text} slug={slug} empty={"empty" in part ? part.empty : ""} canWrite={canWrite} onEdit={() => setEditing(true)} />
             ),
           )}
         </div>
       )}
 
-      <EvidenceSection slug={slug} idea={idea} canWrite={canWrite} />
-      <SubIdeas slug={slug} idea={idea} canWrite={canWrite} onAdd={() => setSubIdea(true)} />
+      <EvidenceSection slug={slug} idea={idea} canWrite={canWrite} adding={linking} setAdding={setLinking} lite={lite} />
+      {!(lite && idea.sub_ideas.length === 0) && <SubIdeas slug={slug} idea={idea} canWrite={canWrite} onAdd={() => setSubIdea(true)} lite={lite} />}
       {idea.source_notes.length > 0 && <SourceNotes slug={slug} idea={idea} />}
 
       <TestIdeaModal slug={slug} idea={idea} open={testing} onClose={() => setTesting(false)} />
@@ -231,11 +268,10 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
 }
 
 /** An empty text part: "Add" opens the edit form. (Parts with text are document views.) */
-function Section({ title, body, slug, empty, canWrite, onEdit, lite }: { title: string; body: string; slug: string; empty: string; canWrite: boolean; onEdit: () => void; lite?: boolean }) {
-  if (lite && !canWrite && !body.trim()) return null;
+function Section({ title, body, slug, empty, canWrite, onEdit }: { title: string; body: string; slug: string; empty: string; canWrite: boolean; onEdit: () => void }) {
   return (
     <section>
-      <h2 className={lite ? "mb-1.5 text-sm font-semibold text-muted" : "mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase"}>{title}</h2>
+      <h2 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">{title}</h2>
       {body.trim() ? (
         <Markdown projectSlug={slug}>{body}</Markdown>
       ) : canWrite ? (
@@ -293,8 +329,10 @@ function EditIdea({ slug, idea, onDone }: { slug: string; idea: IdeaDetail; onDo
 // ---------------------------------------------------------------- side properties
 
 /** The properties box (Full: side column; Lite: status in the header, votes, owner, effort and risk under the title). */
-function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, onSave: (p: IdeaPatch) => void, saving: boolean): PropertiesPanelProps {
+function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, onSave: (p: IdeaPatch) => void, saving: boolean, lite: boolean): PropertiesPanelProps {
   const owners = useOwnerOptions(slug);
+  // Lite: the votes are in the meta line; the owner is under the title only when it is not the author
+  const ownerIsAuthor = !!idea.owner_user_id && idea.owner_user_id === idea.created_by?.user?.id;
   return {
       title: "Idea properties",
       canEdit: canWrite,
@@ -303,6 +341,7 @@ function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, on
         { label: "Status", value: <StatusBadge status={idea.status} />, edit: { type: "select", value: idea.status, options: statusOptions, onChange: (v) => onSave({ status: v as IdeaStatus }) } },
         {
           label: "Votes",
+          hidden: lite,
           value: (
             <span className="tabular-nums">
               <span className="font-semibold">{idea.score}</span> <span className="text-muted">({idea.up} up, {idea.down} down)</span>
@@ -311,17 +350,20 @@ function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, on
         },
         {
           label: "Owner",
-          value: idea.owner ? <ActorBadge actor={{ user: idea.owner, agent: null }} size="sm" /> : <span className="text-muted">Nobody</span>,
+          inline: lite ? !!idea.owner && !ownerIsAuthor : undefined,
+          value: idea.owner ? <ActorBadge actor={{ user: idea.owner, agent: null }} size="sm" /> : lite ? undefined : <span className="text-muted">Nobody</span>,
           edit: { type: "select", value: idea.owner_user_id ?? "", options: owners, placeholder: "Nobody", onChange: (v) => onSave({ owner_user_id: v || null }) },
         },
         {
           label: "Effort",
-          value: idea.effort ? EFFORT_LABELS[idea.effort] : <span className="text-muted">Not set</span>,
+          inline: lite ? !!idea.effort : undefined,
+          value: idea.effort ? EFFORT_LABELS[idea.effort] : lite ? undefined : <span className="text-muted">Not set</span>,
           edit: { type: "select", value: idea.effort ?? "", options: effortOptions, placeholder: "Not set", onChange: (v) => onSave({ effort: (v || null) as Effort | null }) },
         },
         {
           label: "Risk",
-          value: idea.risk ? RISK_LABELS[idea.risk] : <span className="text-muted">Not set</span>,
+          inline: lite ? !!idea.risk : undefined,
+          value: idea.risk ? RISK_LABELS[idea.risk] : lite ? undefined : <span className="text-muted">Not set</span>,
           edit: { type: "select", value: idea.risk ?? "", options: riskOptions, placeholder: "Not set", onChange: (v) => onSave({ risk: (v || null) as Risk | null }) },
         },
         {
@@ -357,8 +399,7 @@ function useIdeaProperties(slug: string, idea: IdeaDetail, canWrite: boolean, on
 
 const EVIDENCE_TYPES: EntityType[] = ["run", "finding", "paper", "task", "step", "dataset", "decision", "doc", "thread", "idea", "issue"];
 
-function EvidenceSection({ slug, idea, canWrite }: { slug: string; idea: IdeaDetail; canWrite: boolean }) {
-  const [adding, setAdding] = useState(false);
+function EvidenceSection({ slug, idea, canWrite, adding, setAdding, lite }: { slug: string; idea: IdeaDetail; canWrite: boolean; adding: boolean; setAdding: (on: boolean) => void; lite: boolean }) {
   const remove = useRemoveLink(slug);
   const update = useUpdateIdea(slug, String(idea.number));
   const groups = new Map<string, EvidenceItem[]>();
@@ -366,11 +407,14 @@ function EvidenceSection({ slug, idea, canWrite }: { slug: string; idea: IdeaDet
     const t = e.entity.type;
     groups.set(t, [...(groups.get(t) ?? []), e]);
   }
+  const modal = <LinkEvidenceModal slug={slug} idea={idea} open={adding} onClose={() => setAdding(false)} />;
+  // Lite: the section only when something is linked ("Link evidence" is in the "…" menu)
+  if (lite && idea.evidence.length === 0) return modal;
   return (
-    <section className="border-t border-line pt-6">
+    <section className={lite ? "pt-2" : "border-t border-line pt-6"}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-fg">Tests and evidence</h2>
-        {canWrite && (
+        <h2 className={lite ? "text-sm font-semibold text-muted" : "text-sm font-semibold text-fg"}>Tests and evidence</h2>
+        {canWrite && !lite && (
           <div className="flex gap-2">
             {/* "Test this idea" is the main button in the page header (no duplicate here) */}
             <Button size="sm" icon={<Link2 size={13} />} onClick={() => setAdding(true)}>
@@ -416,7 +460,7 @@ function EvidenceSection({ slug, idea, canWrite }: { slug: string; idea: IdeaDet
         </div>
       )}
       {remove.error && <ErrorBox className="mt-2" error={errorMessage(remove.error)} />}
-      <LinkEvidenceModal slug={slug} idea={idea} open={adding} onClose={() => setAdding(false)} />
+      {modal}
       <InvalidateOnRemove slug={slug} idea={idea} done={remove.isSuccess} />
     </section>
   );
@@ -631,13 +675,13 @@ function TestIdeaModal({ slug, idea, open, onClose }: { slug: string; idea: Idea
 
 // ---------------------------------------------------------------- sub-ideas and source notes
 
-function SubIdeas({ slug, idea, canWrite, onAdd }: { slug: string; idea: IdeaDetail; canWrite: boolean; onAdd: () => void }) {
+function SubIdeas({ slug, idea, canWrite, onAdd, lite }: { slug: string; idea: IdeaDetail; canWrite: boolean; onAdd: () => void; lite: boolean }) {
   if (idea.sub_ideas.length === 0 && !canWrite) return null;
   return (
-    <section className="border-t border-line pt-6">
+    <section className={lite ? "pt-2" : "border-t border-line pt-6"}>
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-fg">Sub-ideas</h2>
-        {canWrite && (
+        <h2 className={lite ? "text-sm font-semibold text-muted" : "text-sm font-semibold text-fg"}>Sub-ideas</h2>
+        {canWrite && !lite && (
           <Button size="sm" icon={<Plus size={13} />} onClick={onAdd}>
             Add sub-idea
           </Button>

@@ -93,8 +93,9 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
             <CalendarDays size={13} aria-hidden /> {formatDate(localDate(m.date), "EEEE d MMMM yyyy")}
           </span>
           {m.attendees.length > 0 && (
-            <span className="inline-flex items-center gap-1">
-              · <Users size={13} aria-hidden /> {m.attendees.length} attendee{m.attendees.length === 1 ? "" : "s"}
+            <span className="inline-flex items-center gap-1" title={m.attendees.join(", ")}>
+              · <Users size={13} aria-hidden />{" "}
+              {lite && m.attendees.length <= 4 ? m.attendees.join(", ") : `${m.attendees.length} attendee${m.attendees.length === 1 ? "" : "s"}`}
             </span>
           )}
         </span>
@@ -154,6 +155,9 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
         </section>
       }
       below={
+      lite ? (
+        <LiteFromMeeting m={m} canWrite={canWrite} />
+      ) : (
       <Card
         title="From this meeting"
         actions={
@@ -180,13 +184,14 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </div>
         )}
       </Card>
+      )
       }
     >
       {editing ? (
         <MeetingEditForm m={m} slug={slug} onDone={() => setEditing(false)} />
       ) : (
         <>
-          {m.attendees.length > 0 && (
+          {!lite && m.attendees.length > 0 && (
             <ul className="flex flex-wrap gap-1.5" aria-label="Attendees">
               {m.attendees.map((a) => (
                 <li key={a} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pr-2.5 pl-0.5 text-sm">
@@ -195,7 +200,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
               ))}
             </ul>
           )}
-          {m.has_raw && (
+          {!lite && m.has_raw && (
             <Tabs
               tabs={[
                 { id: "notes", label: "Notes" },
@@ -205,7 +210,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
               onChange={setTab}
             />
           )}
-          {tab === "raw" && m.has_raw ? (
+          {!lite && tab === "raw" && m.has_raw ? (
             <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 font-mono text-xs leading-5 whitespace-pre-wrap text-fg">{m.raw}</pre>
           ) : (
             <DocumentView
@@ -233,6 +238,16 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
               }
             />
           )}
+          {lite && m.has_raw && (
+            <details className="group">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+                Pasted minutes
+                <span className="font-normal text-accent group-open:hidden">Show</span>
+                <span className="hidden font-normal text-accent group-open:inline">Hide</span>
+              </summary>
+              <pre className="mt-3 overflow-x-auto rounded-lg bg-subtle p-4 font-mono text-xs leading-5 whitespace-pre-wrap text-fg">{m.raw}</pre>
+            </details>
+          )}
         </>
       )}
       {extractOpen && <ExtractModal m={m} slug={slug} onClose={() => setExtractOpen(false)} />}
@@ -247,6 +262,38 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
         The notes and their comments will be deleted. Tasks and decisions made from this meeting stay. This cannot be undone.
       </ConfirmDialog>
     </DocShell>
+  );
+}
+
+/** Lite: what the meeting made, as one plain line ("Made 3 tasks and 1 decision") with the links on demand. */
+function LiteFromMeeting({ m, canWrite }: { m: Meeting; canWrite: boolean }) {
+  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
+  const items = [...m.tasks, ...m.decisions];
+  if (items.length === 0)
+    return canWrite ? (
+      <p className="text-sm text-muted">
+        No tasks or decisions made from this meeting yet. Use <span className="text-fg">…</span> &gt; Extract tasks and decisions.
+      </p>
+    ) : null;
+  const parts = [m.tasks.length ? n(m.tasks.length, "task") : "", m.decisions.length ? n(m.decisions.length, "decision") : ""].filter(Boolean);
+  return (
+    <details className="group">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+        Made {parts.join(" and ")} from this meeting.
+        <span className="text-accent group-open:hidden">Show</span>
+        <span className="hidden text-accent group-open:inline">Hide</span>
+      </summary>
+      <ul className="mt-2 space-y-1">
+        {items.map((it) => (
+          <li key={it.id} className="flex items-baseline gap-2 text-sm">
+            <span className="w-9 shrink-0 text-right text-xs text-muted tabular-nums">{it.type === "decision" ? `D${it.number}` : `#${it.number}`}</span>
+            <Link to={it.url} className="min-w-0 truncate text-accent hover:underline">
+              {it.title}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

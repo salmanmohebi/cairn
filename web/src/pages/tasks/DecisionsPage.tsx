@@ -48,7 +48,7 @@ function LiteDecisionsPage() {
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
-              Record decision
+              New decision
             </Button>
           )
         }
@@ -60,7 +60,7 @@ function LiteDecisionsPage() {
           onChange={(v) => setParam("status", v === "all" ? "" : v)}
           options={[
             { value: "all", label: "All" },
-            { value: "accepted", label: "In force" },
+            { value: "accepted", label: "Accepted" },
             { value: "proposed", label: "Proposed" },
           ]}
         />
