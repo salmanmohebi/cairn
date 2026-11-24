@@ -202,8 +202,8 @@ cairn issue report "Snow cover is 0 over glaciers in 2003" \
 ```
 
 Options: `--kind data_bug|code_bug|question|erratum|other`, `--severity low|medium|high|critical`,
-`--stage`. The issue page in Cairn lists what it affects, and under **Downstream impact** the runs
-and results that depend on the affected data. Open issues of all kinds show on **Data**.
+`--stage`. The issue page in Cairn lists what it affects, and **What does this break?** (or
+`cairn trace issue:<n> --down`) the runs and results that depend on the affected data. Open issues of all kinds show on **Data**.
 
 ## Import
 

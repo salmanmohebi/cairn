@@ -26,6 +26,45 @@ warning; To approve (agent proposals with Accept / Decline); live numbers in doc
 numbers"; agent work sessions with "Mark reviewed"; a draft AI-use statement (Markdown and
 CITATION.cff); task agent states ("Agent working", "Waiting for Lena").
 
+## Connections round (2026-11-24): done
+
+From the graph design (Phase 1 and part of Phase 2). One **Connections** panel on every item page,
+in Lite and Full, inside the links panel as a List | Graph switch (no new page, tab or sidebar
+row). Four fixed questions chosen by the item type: "How we got here" (what a result, decision,
+doc or run rests on), "What depends on this" (data, steps, issues: "What does this break?"),
+"For and against" (results that support, contradict or inform an idea or question) and
+"Nearby". A fixed compass layout (never force-directed), 6 colour families, status rings,
+clusters for 5 or more siblings, at most 40 boxes, a full-screen view, the graph loaded lazily.
+Agent links are dashed until a person confirms them. Entry points: "How do we know this?" on the
+trust chip, "What does this break?" on issues, "Connections of ..." in the palette.
+
+Also done: a **stance** on evidence links (supports, opposes, informs; from the result's outcome
+unless a person sets it; `supports:` / `opposes:` / `informs:` keys in the files); **suspect**
+spread ("Needs a new check" with the cause) from open issues, retracted results, superseded
+decisions, deprecated or changed data; **Loose ends** on Home (8 fixed rules, one action and
+Ignore per row); `.obsidian/graph.json` colour groups when a folder has none, so Obsidian's graph
+view is the global brain map. Agent twins: `trace` (`impact` is its down form), `set_stance`,
+`gaps`, a `health` line in `get_entity`, `loose_ends` in `briefing`; CLI `cairn trace`,
+`cairn gaps`. The example project shows each of them.
+
+### Connections: later (Phase 3, only if Phase 1-2 are used)
+
+Check after 4 pilot weeks whether people open the panel each week; if not, keep only List.
+
+- Full-screen "explore from here": expand on click, pin.
+- An "as of" date filter ("what did we believe at the March meeting?"): links by `created_at`,
+  statuses from the event log. No animated replay.
+- `path(from, to)` and `neighbors` MCP tools, only if agents ask for them.
+- Agent-proposed links that wait for a person (one-click accept), and unlinked-mention
+  suggestions.
+- An idea map (similar ideas, duplicates) as a mode inside the Ideas page.
+- From the design's other ideas: a lineage diff in Compare ("where do the traces of run A and B
+  split?"), an experiment tree of runs, an "agent work nobody checked" lens, an ideas x
+  datasets evidence matrix, a provenance export (RO-Crate) of one result.
+
+Not coming back: an in-app global map (`/graph` and `/map` redirect to Home), force layouts,
+3D or animated graphs, filter panels or graph query languages, colours for all 28 types.
+
 ## Not done from the research plan yet (next)
 
 These were in the plan's must-have, polish and differentiator lists, but not built in the pro

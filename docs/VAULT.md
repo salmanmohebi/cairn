@@ -210,6 +210,12 @@ id: "01M7S1KVKH1J5X9GP3PRQKM43M"
 Welcome! This is a **fictional demo project**. Nothing here is real data.
 ```
 
+When someone presses **Ignore** on a Home "Loose ends" row, `project.md` gets
+`settings: loose_ends_ignored: ["<rule> <type>:<id>", ...]`. The list is team-wide and comes
+back when a rebuild has to create the project again. Like the other `settings`, a hand edit of it
+is not read: use Undo right after Ignore, or the API
+(`POST /api/projects/<slug>/loose-ends/ignore` with `undo: true`), to show a row again.
+
 Safe to edit: `title`, `description`, `agent_rules`, `timezone` (a name such as `Europe/Zurich`; Cairn then
 writes the times of all files again in the new zone), the text. Not used from the file:
 `members`, `people`, and an added `visibility:` (Vault health says so).
@@ -262,7 +268,7 @@ Clouds were stored as 0 in the satellite maps.
 
 ### Issue (`issues/0001-<slug>.md`)
 
-`affects` lists what the problem breaks (**Downstream impact** on the issue page follows it); `## Workaround` is optional.
+`affects` lists what the problem breaks (**What does this break?** on the issue page follows it); `## Workaround` is optional.
 
 ```markdown
 ---
@@ -933,6 +939,28 @@ The Agents page rebuilds its session cards from these lines, so they survive a r
   writes it when it is missing; Cairn never overwrites it). Six colour groups by folder (data,
   work, results, thinking, problems, sources) and `hideUnresolved: true`, so Obsidian's graph
   view matches the Connections colours.
+
+### The global brain map in Obsidian
+
+Cairn has no global map page: Connections on each item page always starts from one item. For
+the whole picture, open the project folder in Obsidian:
+
+1. Get the folder: `<CAIRN_VAULT_DIR>/<project-slug>/` on the server, or a clone of its git
+   remote (see [Git](#git-sharing-and-merging)). Do not open the live server folder from a
+   synced drive.
+2. In Obsidian: **Open folder as vault** and choose the folder.
+3. Open **Graph view** (Ctrl/Cmd-G). Each item file is a node. Typed links (front-matter keys
+   such as `evidence:`, `supports:`, `derived_from:`) and `[[...]]` links in the text are the
+   edges. The colours are the six groups of `.obsidian/graph.json`: data (teal), work (blue),
+   results (violet), thinking (amber), problems (red), sources (slate).
+4. For one item, use Obsidian's **local graph** of that file; it is closest to Connections.
+
+Obsidian draws front-matter links in the graph on desktop; some mobile versions show them only
+as backlinks. You can change the colours or filters in Obsidian: Cairn never overwrites
+`graph.json` once it exists. To get Cairn's version again, delete the file and rebuild or export.
+For a typed graph inside Obsidian (ExcaliBrain or Breadcrumbs), map parents to `derived_from`,
+`produced_by`, `evidence`, `supports`, `opposes`, `informs` and `part_of`, and friends to
+`related` and `mentions`.
 
 ## Edit files safely
 

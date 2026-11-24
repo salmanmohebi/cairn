@@ -83,6 +83,8 @@ GitHub issue drafts. Only a person who is not the author can mark a result check
   confirms them. Home
   lists the **loose ends** (a result with one run, an idea nobody tested, ...), each with one
   action and Ignore. Agents get the same: `trace`, `set_stance`, `gaps` and `cairn trace`.
+  No global map page: open the project folder in Obsidian, and its graph view (coloured by
+  Cairn's `.obsidian/graph.json`) is the brain map of the whole project.
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a
   guest sees only the parts or items you choose). **Share links** show one item, one part or a
   hand-picked set to people with no account, with optional comments, password and end date.

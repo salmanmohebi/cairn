@@ -20,7 +20,9 @@ CLI ──HTTP + token──▶ /api
 - `models/` one file per module; `models/__init__.py` imports all (shared registry).
 - `schemas/` pydantic v2; `schemas/core.py` has the base classes (`EntityOut`, `Page[T]`, `ActorOut`).
 - `auth.py` passwords (argon2), sessions (cookie `cairn_session`), API tokens (`cairn_…`, sha256),
-  `current_actor`. `permissions.py` roles. `events.py` hash-chained log. `links.py` links + impact.
+  `current_actor`. `permissions.py` roles. `events.py` hash-chained log. `links.py` links, `walk` / `trace` (up and down),
+  impact and stance. `connections.py` the Connections answer, `suspect.py` "Needs a new check"
+  spread, `loose_ends.py` Home loose ends.
   `entities.py` entity registry/resolver (type + key → row, title, URL). `search.py` FTS5 index.
   `attachments.py` small files on disk.
 - `app.py` registers all routers, mounts `/mcp`, serves `web/dist` as an SPA.
@@ -190,7 +192,7 @@ Foundation registered every v2 module in the shared registries. Modules fill onl
 | models | `models/vault.py` (S), `models/github.py` (K), `models/sharing.py` (L), `models/story.py` (M), `models/submissions.py` (O); new columns on `Project` (`vault_remote`, `settings`), `Membership` (`scopes`, `handle`, `prefs`), `Comment` (`guest_name`, `share_id`, `suggestion`, `suggestion_status`) |
 | routers | `api/files.py`, `api/vault.py` (S); `api/github.py` (K); `api/invites.py`, `api/shares.py`, `api/share_public.py` (L); `api/submissions.py`, `api/templates.py`, `api/wandb.py` (O) — prefixes in `app.py` `ROUTERS`. Removed in 2026-11: `api/story.py` (M), `api/presence.py` (N), `api/digest.py` (O) |
 | vault | `vault/registry.py` (serializer registry), `vault/engine.py` (`install_hooks`, `flush_commits`, `ingest_path`, `project_dir`, `lifespan`), `vault/serializers_{v1,k,l,m,o}.py` |
-| MCP | `mcp_tools/{vault,github,sharing,docs_v2,extras}.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
+| MCP | `mcp_tools/{vault,github,sharing,docs_v2,extras,connections,loose_ends}.py` and `mcp_tools/pro_*.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
 | CLI | `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn import wandb`) |
 | secrets | `secrets.py`: `encrypt`, `decrypt`, `last4` (Fernet, key from `CAIRN_SECRET_KEY` via HKDF) |
 | background | app lifespan runs `vault.engine.lifespan` and `github.scheduler` |
@@ -685,7 +687,7 @@ garbage collector once (`_freeze_startup_objects`), which removed most of the sl
 | Entry points | (none) | `TrustChip` `trace` / `HowDoWeKnow` (result and run pages), issue page "What does this break?", palette "Connections of ..." | (none) |
 | Suspect | `suspect.py`, `record_health.py` | rings in the graph, `pages/home/` "Where we stand" lines | `trace` lines, `get_entity.health` |
 | Loose ends, For and against | `loose_ends.py`, `for_against.py`, `api/loose_ends.py` (via `api/home.py`) | `pages/home/LooseEnds.tsx`, `pages/home/ForAgainstLine.tsx`, `pages/home/looseEndsApi.ts` | `gaps`, `briefing.loose_ends`; `cairn gaps` |
-| Obsidian graph colours | `vault/obsidian_graph.py` (`.obsidian/graph.json` only when missing) | (none) | (none) |
+| Obsidian graph colours | `vault/obsidian_graph.py` (`.obsidian/graph.json` only when missing; called by `vault/engine.py` for a new folder and by `vault/reader.py` at rebuild and export) | (none) | (none); open the folder in Obsidian (VAULT.md "The global brain map in Obsidian") |
 
 Tests: `tests/test_conn_trace.py`, `test_conn_lane_b.py`, `test_conn_gate.py` (the demo with
 explicit stances and an ignored loose end rebuilt from files; graph.json never overwritten) and

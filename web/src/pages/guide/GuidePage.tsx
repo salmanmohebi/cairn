@@ -11,7 +11,7 @@ const ROW_TEXT: Record<string, ReactNode> = {
   Home: (
     <>
       What needs you (with agent proposals <b>To approve</b>), <b>Doing now</b> (what people and agents work on right now), where the project
-      stands, and what changed since your last visit.
+      stands, the <b>Loose ends</b> someone could take, and what changed since your last visit.
     </>
   ),
   Ideas: "Ideas with votes, and the open questions the team discusses.",
@@ -54,7 +54,8 @@ const WEEK: { when: string; what: ReactNode }[] = [
     when: "A data bug",
     what: (
       <>
-        Use <b>+ New › Data issue</b>. The issue page lists every run, result and dataset built from the broken data, and those pages show a warning.
+        Use <b>+ New › Data issue</b>. On the issue page, <b>What does this break?</b> shows every run, result and decision built on the broken
+        data, and those items say <b>Needs a new check</b> with the cause.
       </>
     ),
   },
@@ -73,8 +74,9 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         Use <b>+ New › Result</b>: a short text, a figure and links to the runs. Ask a teammate to check it; only a person who is not the
-        author can mark it <b>checked</b>. If it changes later, its chip says <b>Needs a new check</b>. A result that did not work is worth
-        keeping too.
+        author can mark it <b>checked</b>. If it changes later, its chip says <b>Needs a new check</b>. <b>How do we know this?</b> shows the runs,
+        steps and data it rests on. A result that did not work is worth keeping too: link it to the idea it tests, and the idea shows it under
+        <b>For and against</b>.
       </>
     ),
   },
@@ -100,7 +102,13 @@ const WORDS: [string, string][] = [
   ["Session", "What one agent did in one sitting: its steps, runs, results and file changes, with a wrap-up note. A person reviews it on the Agents page."],
   ["Decision", "What the team chose, why, and what it replaced."],
   ["Link", "Any item can point to any other, for example [[issue:3]] or [[dataset:era5]]. Links are how Cairn shows impact."],
-  ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). Open it in Obsidian or VS Code; Cairn picks up your changes."],
+  [
+    "Connections",
+    "The links of one item, as a list or a small graph, on every item page: how we got here (what it rests on), what depends on this, for and against (for an idea or question), or nearby. Dashed lines were made by an agent and no person has confirmed them yet.",
+  ],
+  ["Stance", "How a result bears on an idea: it supports, contradicts or only informs it. It follows the result's outcome unless someone sets it."],
+  ["Loose ends", "Gaps in the record that someone could close, such as a result that rests on one run or an idea nobody tested. Each row has one action, or Ignore."],
+  ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). Open it in Obsidian or VS Code; Cairn picks up your changes. Obsidian's graph view shows the whole project as a coloured map."],
   ["Share link", "A link that people without an account can open. It shows only what you chose."],
   ["Agent token", "The key an AI agent uses: Full access, Log work (add only) or Read only, for all your projects or only some."],
 ];

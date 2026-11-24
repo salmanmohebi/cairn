@@ -219,7 +219,14 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
 - **Graph**: a fixed compass layout (left = what it rests on, right = what rests on it, top =
   part of, bottom = loose links; For on the left, Against on the right). Never force-directed.
   Six family tokens `--g-data`, `--g-work`, `--g-claim`, `--g-think`, `--g-problem`,
-  `--g-source` (+ `--g-other`), stance tokens `--g-supports`, `--g-opposes`, `--g-informs`.
+  `--g-source` (+ `--g-other`), stance tokens `--g-supports`, `--g-opposes`, `--g-informs`,
+  line tokens `--g-lineage`, `--g-loose`, and `--g-suspect` for the amber ring (light and dark
+  values in `index.css`). Families: data = dataset, pointer, location; work = step, run, repo;
+  claim = result; think = idea, question, decision; problem = issue, review point; source =
+  paper, doc, meeting, chapter, submission. Four edge styles only: lineage (`derived_from`,
+  `produced_by`) solid grey with an arrow; evidence solid in the stance colour; problem
+  (`affects`, `fixes`) `--g-problem` dotted; loose (`relates`, `mentions`, `part_of`, `tracks`)
+  thin `--g-loose`.
   Rings: solid = checked (and a check icon), thin = not checked (dashed-circle icon), struck
   through with its status word = failed / retracted / deprecated, amber with "!" = "Needs a new
   check" (the trust chip's words; the cause is in the list rows and the hover text). Edge words
@@ -230,7 +237,11 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   a "More" cue at the cut edge pans there. "What depends on this" folds the runs and steps of
   each column into one box ("14 runs").
   Dashed = an agent link no person confirmed ("claude-code (for Lena)" on hover). Click
-  re-centres, Cmd/Ctrl-click opens, Enter and arrow keys work, hover fades the rest.
+  re-centres, Cmd/Ctrl-click opens, Enter and arrow keys work, hover fades the rest (faded, never
+  hidden). `prefers-reduced-motion` turns off the re-centre animation. Layout rules: columns by
+  distance, rows by type then date, the same picture on every load; at most 40 boxes, 5 or more
+  siblings of one type and rel become one cluster box ("12 runs", count by status, best metric)
+  that opens as a list.
 - **Entry points**: "How do we know this?" (result and run pages, opens How we got here), the
   issue page "What does this break?", the palette "Connections of ...". No global map.
 - **Loose ends** (Home, below "Where we stand"): fixed rules, at most 5 rows + "Show all", one
