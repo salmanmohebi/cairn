@@ -76,8 +76,8 @@ export default function LoginPage() {
           )}
         </p>
         <p>
-          <Link to="/explore" className="underline underline-offset-2 hover:text-fg">
-            Explore public projects
+          <Link to="/#public-projects" className="underline underline-offset-2 hover:text-fg">
+            See public projects
           </Link>
         </p>
       </div>

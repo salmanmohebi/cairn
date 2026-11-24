@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { errorMessage } from "@/api/client";
 import { DECISION_STATUSES, useCreateDecision, type DecisionInput, type DecisionStatus } from "@/api/tasks";
 import { Button, ErrorBox, Input, MentionTextarea, Modal, Select } from "@/components";
+import { MoreDetails } from "@/pages/data/MoreDetails";
 
 export const decisionStatusOptions = DECISION_STATUSES.filter((s) => s !== "superseded").map((s) => ({ value: s, label: s[0].toUpperCase() + s.slice(1) }));
 
@@ -97,11 +98,13 @@ export function NewDecisionModal({
         <Input label="Title" value={f.title} onChange={(e) => set({ title: e.target.value })} placeholder="e.g. Use a 1 km grid for all inputs" autoFocus />
         <MentionTextarea projectSlug={projectSlug} label="Context" hint="Why do we need to decide? What is the situation?" rows={3} value={f.context} onChange={(e) => set({ context: e.target.value })} />
         <MentionTextarea projectSlug={projectSlug} label="Decision" hint="What we will do." rows={3} value={f.decision} onChange={(e) => set({ decision: e.target.value })} />
-        <MentionTextarea projectSlug={projectSlug} label="Alternatives" hint="Other options we looked at, and why we did not take them." rows={3} value={f.alternatives} onChange={(e) => set({ alternatives: e.target.value })} />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Select label="Status" value={f.status} onChange={(e) => set({ status: e.target.value as DecisionStatus })} options={decisionStatusOptions} hint={DECISION_STATUS_HELP[f.status]} />
-          <Input label="Decided on" type="date" value={f.decided_on} onChange={(e) => set({ decided_on: e.target.value })} hint="Empty = today when accepted." />
-        </div>
+        <MoreDetails count={[!!f.alternatives.trim(), !!f.decided_on].filter(Boolean).length}>
+          <MentionTextarea projectSlug={projectSlug} label="Alternatives" hint="Other options we looked at, and why we did not take them." rows={3} value={f.alternatives} onChange={(e) => set({ alternatives: e.target.value })} />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select label="Status" value={f.status} onChange={(e) => set({ status: e.target.value as DecisionStatus })} options={decisionStatusOptions} hint={DECISION_STATUS_HELP[f.status]} />
+            <Input label="Decided on" type="date" value={f.decided_on} onChange={(e) => set({ decided_on: e.target.value })} hint="Empty = today when accepted." />
+          </div>
+        </MoreDetails>
         {create.error && <ErrorBox error={errorMessage(create.error)} />}
         <button type="submit" className="hidden" />
       </form>

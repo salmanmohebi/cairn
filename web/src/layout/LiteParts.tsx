@@ -1,7 +1,7 @@
 /**
- * Small building blocks of the Cairn Lite list pages (layout/lite.ts): a calm section with a
- * heading, and lists with thin dividers instead of boxes. One look for Home, Ideas, Data,
- * Experiments, Docs, Meetings and Decisions in Lite.
+ * Small building blocks of the list pages: a calm section with a heading, and lists with thin
+ * dividers instead of boxes. One look for Home, Ideas, Data, Experiments, Docs, Meetings,
+ * Decisions and the "All …" lists.
  */
 import clsx from "clsx";
 import { ChevronRight, Search } from "lucide-react";
@@ -9,10 +9,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ApiError } from "@/api/client";
 import { Dot } from "@/components/Badge";
-import { useLite } from "./lite";
-import { liteStatusLabel, statusLabel, statusTone } from "@/components/StatusBadge";
+import { statusWord, statusTone } from "@/components/StatusBadge";
 
-/** A section of a Lite page: a heading (h2), an optional count and link on the right. */
+/** A section of a list page: a heading (h2), an optional count and link on the right. */
 export function LiteSection({
   title,
   count,
@@ -168,20 +167,18 @@ export function LiteSearch({ value, onChange, placeholder, className }: { value:
   );
 }
 
-/** A status as a colored dot and a muted word, without a chip border (calm lists in Lite). */
+/** A status as a colored dot and a muted word, without a chip border (calm lists). */
 export function QuietStatus({ status, className }: { status: string | null | undefined; className?: string }) {
-  // human words in Lite; Full keeps the stored words (pages like Experiments show in both modes)
-  const [lite] = useLite();
   if (!status) return null;
   return (
     <span className={clsx("inline-flex items-center gap-1.5 text-meta whitespace-nowrap text-muted", className)}>
       <Dot tone={statusTone(status)} />
-      {lite ? liteStatusLabel(status) : statusLabel(status)}
+      {statusWord(status)}
     </span>
   );
 }
 
-/** True when a list answered 403 or 404: the part is not shared with this guest, so a Lite page
+/** True when a list answered 403 or 404: the part is not shared with this guest, so a page
  * leaves that section out instead of showing an error. */
 export function notShared(e: unknown): boolean {
   return e instanceof ApiError && (e.status === 403 || e.status === 404);

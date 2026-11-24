@@ -1,11 +1,10 @@
-"""Final round polish: wrapped text on slides and status lines, signed metrics, group tables,
+"""Final round polish: wrapped text on status lines, group tables,
 dataset coverage strings and rebuttal labels."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from cairn.presentations import join_wrapped, signed_metric
 from cairn.status import dataset_parts, lead_text, metric_rows
 
 
@@ -18,19 +17,6 @@ def test_lead_text_joins_wrapped_lines() -> None:
     )
     assert lead_text("# Only a heading") == "Only a heading"
     assert lead_text(None) == ""
-
-
-def test_join_wrapped_keeps_lists_and_tables() -> None:
-    text = "We downscale ERA5\nto 1 km over the Alps.\n\n- one\n- two\n\n| a | b |\n|---|---|"
-    out = join_wrapped(text)
-    assert out.startswith("We downscale ERA5 to 1 km over the Alps.\n\n- one\n- two\n")
-    assert "| a | b |\n|---|---|" in out
-
-
-def test_signed_metrics_use_a_difference() -> None:
-    assert signed_metric("tas/bias", 0.02, 0.04)
-    assert signed_metric("val/score", -0.1, 0.3)
-    assert not signed_metric("tas/rmse", 0.5, 0.7)
 
 
 def test_group_table_rows_prefer_the_same_variable() -> None:

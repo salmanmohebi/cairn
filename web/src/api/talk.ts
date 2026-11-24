@@ -6,7 +6,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { useEffect, useState } from "react";
 import { api } from "./client";
 import { useLiveTick } from "./live";
-import { qk, type ActorRef, type EntityBase, type EntityInfo, type IssueHit, type Notification, type Page, type ReactionCount } from "./core";
+import { qk, type ActorRef, type EntityBase, type EntityInfo, type IssueHit, type Notification, type Page } from "./core";
 
 // ---------------------------------------------------------------- types
 
@@ -86,7 +86,6 @@ export type FeedItem = {
   badges: string[];
   score: number | null;
   comment_count: number;
-  reactions: ReactionCount[];
   figures: FeedFigure[];
   figure_count: number;
   last_post: { actor: ActorRef; ts: string } | null;
@@ -240,7 +239,7 @@ export function useFeed(slug: string, params: FeedParams) {
 /**
  * Keep an open feed fresh without moving it under the reader.
  * On each live tick (see api/live.ts) it loads the newest page and:
- *  - updates cards that are already shown (reply counts, reactions, status) in place;
+ *  - updates cards that are already shown (reply counts, status) in place;
  *  - counts cards that are new. When the reader is at the top (or the feed is empty) they are
  *    shown right away; otherwise the page shows "N new" and `showNew()` brings them in.
  */
@@ -294,47 +293,6 @@ export function useFeedLive(slug: string, params: FeedParams) {
     return qc.invalidateQueries({ queryKey: key });
   };
   return { newCount, showNew };
-}
-
-/** Share a result: creates a finding (module B results API) with evidence links. */
-export function useShareResult(slug: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { title: string; body: string; status: string; evidence: string[] }) =>
-      api.post<{ id: string; title: string }>(`/projects/${slug}/findings`, body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["project", slug, "feed"] });
-      qc.invalidateQueries({ queryKey: ["project", slug, "log"] });
-    },
-  });
-}
-
-/** Quick "new idea" (module I ideas API). */
-export function useQuickIdea(slug: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { title: string; body: string }) => api.post<{ id: string; number: number; title: string }>(`/projects/${slug}/ideas`, body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["project", slug, "feed"] });
-      qc.invalidateQueries({ queryKey: ["project", slug, "ideas"] });
-    },
-  });
-}
-
-/** Quick reply from a feed card: a post for discussions, a comment for everything else. */
-export function useQuickReply(slug: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ item, body }: { item: FeedItem; body: string }) =>
-      item.type === "thread"
-        ? api.post(`/projects/${slug}/threads/${item.number ?? item.id}/posts`, { body })
-        : api.post(`/projects/${slug}/comments`, { target_type: item.type, target_id: item.id, body }),
-    onSuccess: (_d, { item }) => {
-      qc.invalidateQueries({ queryKey: ["project", slug, "feed"] });
-      qc.invalidateQueries({ queryKey: ["project", slug, "comments"] });
-      if (item.type === "thread") qc.invalidateQueries({ queryKey: talkKeys.threads(slug) });
-    },
-  });
 }
 
 // ---------------------------------------------------------------- notifications

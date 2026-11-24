@@ -1,4 +1,4 @@
-import { ChevronsUpDown, Compass, Globe, Lock, Plus } from "lucide-react";
+import { ChevronsUpDown, FolderOpen, Globe, Lock, Plus } from "lucide-react";
 import { useParams } from "react-router";
 import { useMe, useProject, useProjects } from "@/api/core";
 import { Menu, type MenuItem } from "@/components/Menu";
@@ -16,7 +16,7 @@ export function ProjectSwitcher() {
       to: `/p/${p.slug}`,
     })),
     { divider: true },
-    { label: "Explore public projects", icon: <Compass size={15} />, to: "/explore" },
+    { label: me?.user ? "All projects" : "Public projects", icon: <FolderOpen size={15} />, to: "/" },
     ...(me?.user ? [{ label: "New project", icon: <Plus size={15} />, to: "/new" }] : []),
   ];
   return (

@@ -38,30 +38,58 @@ Other account commands: `cairn use <project>` (change the default project), `cai
 
 ## Log work
 
-### `cairn run`: run a command and log it as a step
+### `cairn run`: run a command and record it as a run
 
 ```sh
-cairn run -m "Masks had NaN borders, so we clip them" --stage data \
-  --title "Clip snow masks" --in dataset:snow-daily --out data/masks_clipped.zarr \
-  -- python scripts/clip_masks.py --year 2020
+cairn run -m "Baseline with the clipped masks" --title "unet-baseline" \
+  --in dataset:snow-daily -- python train.py --epochs 20
 ```
 
-Everything after `--` is the command. Cairn records:
+Everything after `--` is the command. By default `cairn run` makes a **run** that shows in
+**Experiments**, and logs the **step** that ran it (linked to the run). It prints the run link.
 
-- what (`--title`, default: the command), why (`-m/--why`) and the stage
-- the command, the folder you ran it in, the exit code and the duration
-- git: the repository (remote URL without any user name or password), the commit, the branch and
-  whether there were uncommitted changes
-- a small, safe part of the environment: host, Python version, Slurm job id/name/partition,
-  `CUDA_VISIBLE_DEVICES`, conda env or virtualenv. Add more with `--env NAME`. Names that look
-  like secrets (token, key, password, ...) are never recorded.
+- The run starts as **running** and becomes **done** or **failed** from the exit code.
+- The run gets the name (`--title`, default: the command), the intent (`-m/--why`), the group
+  (`--group`, for example a sweep name) and the inputs (`--in`).
+- The run gets the code (git repository without any user name or password, commit, branch,
+  uncommitted changes), the environment (host, lock file, container, uenv, CUDA, GPU, Slurm job
+  id) and the wall time.
+- The Python version is the one of **your experiment**, not of the `cairn` tool: the Python in the
+  command (`python3 train.py`), else the project's `.venv`, the active virtualenv, a
+  `.python-version` file, or the first `python3` on `PATH`.
+- **Metrics**: the command can write a JSON object to the file named in `$CAIRN_METRICS_FILE`
+  (for example `{"rmse": 0.81}`), or you pass `--metrics metrics.json` for a file it writes. The
+  metrics are saved on the run. `$CAIRN_RUN_ID` holds the run id.
 
-`--in` and `--out` take an entity (`dataset:snow-daily`, `run:baseline-01`, `pointer:<id>`) or a
-path. A path that matches a pointer in Cairn is linked; other paths are listed in the step's "how".
+```python
+import json, os
+if path := os.environ.get("CAIRN_METRICS_FILE"):
+    json.dump({"rmse": 0.81, "mae": 0.52}, open(path, "w"))
+```
 
-The step shows as **running** while the command runs and becomes **done** or **failed** when it
-ends. `cairn run` exits with the same code as your command, so it works in scripts and Slurm jobs.
-If the server cannot be reached, the command still runs.
+Other modes:
+
+```sh
+cairn run --run <run-id> --note "RMSE 0.81" -- python eval.py   # attach a step to an existing run
+cairn run --no-run -m "Masks had NaN borders, so we clip them" --stage data \
+  --title "Clip snow masks" --out data/masks_clipped.zarr -- python clip_masks.py   # step only
+```
+
+With `--run <run-id>`, the step is added to that run and the run gets the code, environment and
+metrics, but keeps its status (it may have more steps). With `--no-run`, only a step is logged
+(Experiments › Recent steps). Use it for data or code jobs that are not an experiment.
+
+The step records the command, the folder you ran it in, the exit code, the duration and a small,
+safe part of the environment: host, the experiment's Python version, Slurm job
+id/name/partition, `CUDA_VISIBLE_DEVICES`, conda env or virtualenv. Add more with `--env NAME`.
+Names that look like secrets (token, key, password, ...) are never recorded.
+
+`--in` and `--out` take an entity (`dataset:snow-daily`, `run:<id>`, `pointer:<id>`) or a path. A
+path that matches a pointer in Cairn is linked; other paths are listed in the step's "how".
+`--stage` sets the step's stage (default `train`, or `other` with `--no-run`).
+
+`cairn run` exits with the same code as your command, so it works in scripts and Slurm jobs. If
+the server cannot be reached, the command still runs.
 
 If an open issue (for example a confirmed data bug) affects one of the inputs, or data they were
 made from, `cairn run` and `cairn step log` print a warning with the issue number and link.

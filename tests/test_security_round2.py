@@ -44,20 +44,7 @@ def _scopes(lab, scopes: list[str]) -> None:  # noqa: ANN001
 # --------------------------------------------------------------------------- query refs
 
 
-def test_guest_with_one_chapter_sees_only_that_chapter(lab) -> None:  # noqa: ANN001
-    o, g = lab["owner"], lab["guest"]
-    a = o.post(f"{P}/story/chapters", json={"title": "A", "summary": "ok"}).json()
-    b = o.post(f"{P}/story/chapters", json={"title": "B", "summary": "SECRET PLAN"}).json()
-    _scopes(lab, [f"chapter:{a['id']}"])
-    q = {"type": "chapter", "id": a["id"]}
-    assert g.get(f"{P}/story/chapters").status_code == 404
-    r = g.get(f"{P}/story/chapters", params=q)
-    assert r.status_code == 404 or "SECRET PLAN" not in r.text
-    assert g.get(f"{P}/story/chapters/{b['id']}", params=q).status_code == 404
-    assert g.get(f"{P}/story/chapters/{a['id']}").status_code == 200
-
-
-def test_guest_query_ref_does_not_open_pointer_and_note_lists(lab) -> None:  # noqa: ANN001
+def test_guest_query_ref_does_not_open_pointer_lists(lab) -> None:  # noqa: ANN001
     o, g = lab["owner"], lab["guest"]
     shared = o.post(f"{P}/datasets", json={"name": "Shared"}).json()
     secret = o.post(f"{P}/datasets", json={"name": "Secret"}).json()
@@ -66,13 +53,8 @@ def test_guest_query_ref_does_not_open_pointer_and_note_lists(lab) -> None:  # n
         json={"owner_type": "dataset", "owner_id": secret["id"], "path": "secret/SECRETPATH.nc"},
     )
     assert r.status_code == 201, r.text
-    r = o.post(
-        f"{P}/annotations",
-        json={"target_type": "dataset", "target_id": secret["id"], "label": "SECRETLABEL"},
-    )
-    assert r.status_code == 201, r.text
     _scopes(lab, [f"dataset:{shared['id']}"])
-    for route in ("pointers", "annotations"):
+    for route in ("pointers",):
         r = g.get(f"{P}/{route}", params={"type": "dataset", "id": shared["id"]})
         assert r.status_code == 404 or ("SECRET" not in r.text), route
     # the parameters the route really reads still work, for the shared item only
@@ -80,8 +62,6 @@ def test_guest_query_ref_does_not_open_pointer_and_note_lists(lab) -> None:  # n
     assert r.status_code == 200 and r.json()["items"] == []
     r = g.get(f"{P}/pointers", params={"owner_type": "dataset", "owner_id": secret["id"]})
     assert r.status_code == 404
-    r = g.get(f"{P}/annotations", params={"target_type": "dataset", "target_id": shared["id"]})
-    assert r.status_code == 200 and "SECRET" not in r.text
 
 
 def test_repeated_query_params_cannot_reach_a_hidden_item(lab) -> None:  # noqa: ANN001

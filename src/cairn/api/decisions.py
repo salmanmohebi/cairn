@@ -28,13 +28,16 @@ from cairn.auth import Actor
 from cairn.db import (
     PageParams,
     apply_text_filter,
+    existing_by_client_key,
     get_in_project,
     get_or_404,
     next_number,
     page_params,
 )
+from cairn.entities import get_entity
+from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
-from cairn.links import LinkError, add_link, remove_links_of
+from cairn.links import LinkError, Ref, add_link, remove_links_of
 from cairn.models.core import Project
 from cairn.models.docs import Comment, Meeting
 from cairn.models.tasks import Decision
@@ -250,10 +253,12 @@ def create_decision(
         status=data.status,
         decided_on=decided_on,
         source_meeting_id=_check_meeting(db, project, data.source_meeting_id),
+        client_key=data.client_key,
         **actor.creator_fields(),
     )
     db.add(d)
     db.flush()
+    related = _link_related(db, project, actor, d, data.links)
     record_event(
         db,
         project.id,
@@ -269,6 +274,7 @@ def create_decision(
             "decided_on": d.decided_on.isoformat() if d.decided_on else None,
             "source_meeting_id": d.source_meeting_id,
             "supersedes": older.id if older else None,
+            **({"links": related} if related else {}),
             **(extra_payload or {}),
         },
     )
@@ -277,6 +283,41 @@ def create_decision(
     if older is not None:
         supersede_decision(db, project, actor, older, d)
     return d
+
+
+def _parse_refs(db: Session, project: Project, values: list[str]) -> list[Ref]:
+    """ "type:key" strings -> refs of this project (422 for an unknown type or a missing item)."""
+    out: list[Ref] = []
+    for raw in values:
+        kind, sep, key = (raw or "").strip().partition(":")
+        kind, key = kind.strip().lower(), key.strip().lstrip("#")
+        kind = {"result": "finding", "discussion": "thread"}.get(kind, kind)
+        if not sep or not key or kind not in ENTITY_TYPES:
+            raise HTTPException(422, f'Link "{raw}" must be "type:key", for example "issue:12"')
+        row = get_entity(db, project.id, kind, key)
+        if row is None:
+            raise HTTPException(422, f"Link {kind}:{key} was not found in this project")
+        ref = Ref(kind, row.id)
+        if ref not in out:
+            out.append(ref)
+    return out
+
+
+def _link_related(
+    db: Session, project: Project, actor: Actor, d: Decision, values: list[str]
+) -> list[str]:
+    """Link the decision to related items ("relates"); returns the refs as "type:id"."""
+    refs = _parse_refs(db, project, values)
+    out: list[str] = []
+    for ref in refs:
+        if ref == Ref("decision", d.id):
+            continue
+        try:
+            add_link(db, project.id, actor, ("decision", d.id), "relates", ref, record=False)
+        except LinkError as e:
+            raise HTTPException(422, str(e)) from e
+        out.append(f"{ref.type}:{ref.id}")
+    return out
 
 
 def update_decision(
@@ -405,6 +446,9 @@ def list_decisions(
 def create_decision_route(
     data: DecisionIn, ctx: ProjectContext = Depends(project_dep("editor", "decisions"))
 ) -> DecisionDetailOut:
+    old = existing_by_client_key(ctx.db, Decision, ctx.project, ctx.actor, data.client_key)
+    if old is not None:  # a retry with the same client_key: no second decision
+        return decision_detail(ctx.db, old)
     d = create_decision(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return decision_detail(ctx.db, d)

@@ -10,7 +10,6 @@ import pytest
 from sqlalchemy import func, select
 
 from cairn.models import (
-    BoardNote,
     Comment,
     Event,
     Idea,
@@ -160,12 +159,22 @@ def test_links_comments_reactions_and_agent(team, db) -> None:  # noqa: ANN001
     cfm, cbody = _read(team, f"comments/{rel[:-3]}.comments.md")
     assert cfm["comments"][0]["by"] == "ana" and cfm["comments"][0]["via"] == "claude-code"
     assert "**claude-code (for ana)**" in cbody and "I see it too." in cbody
-    # reactions are flat lists by handle in the target file (S.5.4)
-    r = team["c"]["ed"].post(
-        "/api/projects/snow/reactions",
-        json={"target_type": "issue", "target_id": issue["id"], "kind": "like"},
+    # reactions (no routes any more): old rows are flat lists by handle in the target file
+    from cairn.models import Reaction
+
+    db.rollback()
+    db.add(
+        Reaction(
+            project_id=team["p"].id,
+            target_type="issue",
+            target_id=issue["id"],
+            kind="like",
+            user_id=team["ed"].id,
+        )
     )
-    assert r.status_code < 300, r.text
+    db.commit()
+    r = c.patch(f"/api/projects/snow/issues/{issue['id']}", json={"workaround": "Old masks"})
+    assert r.status_code == 200, r.text  # the issue file is written again
     fm, _ = _read(team, rel)
     assert fm["reactions_like"] == ["ed"] and "reactions" not in fm
 
@@ -199,36 +208,6 @@ def test_discussion_posts_are_readable_sections(team, db) -> None:  # noqa: ANN0
     assert body.startswith("<!-- post:")
     assert "### ed · " in body and "Yes, if it fits." in body
     assert [p["by"] for p in fm["posts"]] == ["ana", "ed"]
-
-
-def test_board_is_an_obsidian_canvas(team, db) -> None:  # noqa: ANN001
-    import json
-
-    c = team["c"]["ana"]
-    b = c.post(
-        "/api/projects/snow/boards", json={"title": "Cloud gaps", "prompt": "How do we fill gaps?"}
-    ).json()
-    n = c.post(
-        f"/api/projects/snow/boards/{b['id']}/notes",
-        json={"text": "Use the day before", "x": 10, "y": 20, "cluster": "time"},
-    ).json()
-    rel = _path_of(db, team["p"], "board", b["id"])
-    canvas = json.loads((team["dir"] / rel.replace(".md", ".canvas")).read_text())
-    nodes = {x["id"]: x for x in canvas["nodes"]}
-    assert nodes[n["id"]]["text"] == "Use the day before" and nodes[n["id"]]["x"] == 10
-    assert any(x["type"] == "group" and x["label"] == "time" for x in canvas["nodes"])
-    # moving the note in Obsidian moves it in Cairn (inside its group: same cluster)
-    nodes[n["id"]]["x"] = 30
-    (team["dir"] / rel.replace(".md", ".canvas")).write_text(json.dumps(canvas))
-    out = _ingest(db, team, rel.replace(".md", ".canvas"))
-    assert out and out["action"] == "edited"
-    note = db.get(BoardNote, n["id"])
-    assert note.x == 30 and note.cluster == "time"
-    # dragged out of every group: no cluster any more
-    nodes[n["id"]]["x"] = 2000
-    (team["dir"] / rel.replace(".md", ".canvas")).write_text(json.dumps(canvas))
-    _ingest(db, team, rel.replace(".md", ".canvas"))
-    assert db.get(BoardNote, n["id"]).cluster == ""
 
 
 # --------------------------------------------------------------------------- read path

@@ -44,10 +44,7 @@ def test_archived_project_refuses_member_writes(new_client, login, lab):
         json={"target_type": "project", "target_id": lab[2].id, "body": "still writing"},
     )
     assert r.status_code == 409
-    r = v.post(
-        "/api/projects/lab/reactions",
-        json={"target_type": "project", "target_id": lab[2].id, "kind": "like"},
-    )
+    r = v.post("/api/projects/lab/threads", json={"title": "Still here?", "body": "x"})
     assert r.status_code == 409
 
 

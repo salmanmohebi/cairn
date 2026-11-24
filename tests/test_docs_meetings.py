@@ -107,10 +107,11 @@ def test_create_from_template_and_raw(client, login, setup, db):
     lst = client.get("/api/projects/priv/meetings").json()
     assert lst["total"] == 2 and lst["items"][0]["id"] == m2["id"]  # newest date first
     assert client.get("/api/projects/priv/meetings?q=snow").json()["total"] == 1
-    # parse preview, no write
-    prev = client.post("/api/projects/priv/meetings/parse", json={"raw": MINUTES}).json()
-    assert prev["title"] == "Weekly sync" and len(prev["items"]) == 7
-    assert prev["items"][2]["assignee"]["name"] == "Ana Rossi"
+    # the parse preview route was removed (the "Pasted minutes" tab is gone)
+    assert client.post("/api/projects/priv/meetings/parse", json={"raw": MINUTES}).status_code in (
+        404,
+        405,
+    )
     ev = db.scalar(
         select(Event).where(Event.kind == "meeting.created", Event.entity_id == m2["id"])
     )

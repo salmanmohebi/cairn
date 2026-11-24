@@ -95,7 +95,6 @@ PIN_SECTIONS: dict[str, str] = {
     "finding": "results",
     "decision": "decisions",
     "thread": "questions",
-    "issue": "questions",
     "task": "next_steps",
     "idea": "next_steps",
     "submission": "papers",
@@ -879,7 +878,8 @@ def build_status(
 
     curate("decisions", [("decision", d) for d in d_rows], make_d, ("decision",), decisions)
 
-    # ---- Open questions: open discussions and open issues, by last activity
+    # ---- Open questions: open discussions (threads) only, by last activity. Issues are not
+    # questions: they show on the Data page ("Open issues").
     questions = StatusSection(text=texts.get("questions", ""))
     q_rows: list[tuple[datetime, str, Any]] = []
     for t in db.scalars(select(Thread).where(Thread.project_id == pid, Thread.status == "open")):
@@ -887,18 +887,12 @@ def build_status(
         if t.pinned or t.category == "announcement" or not visible("thread", t):
             continue
         q_rows.append((_aware(t.last_activity_at or t.created_at), "thread", t))
-    for i in db.scalars(
-        select(Issue).where(Issue.project_id == pid, Issue.status.in_(OPEN_ISSUES))
-    ):
-        if visible("issue", i):
-            q_rows.append((_aware(i.updated_at or i.created_at), "issue", i))
     q_rows.sort(key=lambda x: x[0] or datetime.min.replace(tzinfo=UTC), reverse=True)
 
     def make_q(t: str, row: Any, pinned: bool) -> StatusItem:
-        extra = {"severity": row.severity} if t == "issue" else {"category": row.category}
-        return _item(db, project, t, row, pinned=pinned, extra=extra)
+        return _item(db, project, t, row, pinned=pinned, extra={"category": row.category})
 
-    curate("questions", [(t, r) for _, t, r in q_rows], make_q, ("thread", "issue"), questions)
+    curate("questions", [(t, r) for _, t, r in q_rows], make_q, ("thread",), questions)
 
     # ---- Next steps: open tasks (doing first, then priority and due date), then planned ideas
     prio = {"urgent": 0, "high": 1, "normal": 2, "low": 3}

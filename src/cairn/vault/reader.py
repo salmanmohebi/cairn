@@ -825,12 +825,22 @@ def index_row(db: Session, project: Any, ser: registry.Serializer, row: Any) -> 
     index_entity(db, project.id, ser.entity_type, row.id, title or "", body or "")
 
 
+def _index_note(db: Session, note: Any, board: Any) -> None:
+    """Search entry of a sticky note on an (old) idea board. Boards have no pages any more, but
+    their files stay in the project folder and their notes stay searchable."""
+    from cairn.search import index_entity
+
+    text = " ".join((note.text or "").split())
+    title = text if len(text) <= 120 else text[:119] + "…"
+    body = "\n".join(x for x in (note.cluster, f"Board: {board.title}") if x)
+    index_entity(db, note.project_id, "note", note.id, title, body)
+
+
 def index_children(db: Session, project: Any, owner: tuple[str, str] | None = None) -> int:
     """Put the rows that live inside other files in the search index, the same way the app
     does: posts (and the thread with its first post), board notes, review points, pointers,
     attachments, comments and the project itself. `owner` = only the rows of one item (after
     a hand edit of its file); None = the whole project (rebuild). Returns how many rows."""
-    from cairn.api.boards import _index_note
     from cairn.api.data import _index_pointer
     from cairn.api.submissions import _index_point
     from cairn.api.threads import _index_post, _index_thread

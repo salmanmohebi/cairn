@@ -42,10 +42,8 @@ from sqlalchemy.orm import Session
 from cairn import __version__, entities, notify
 from cairn import agent_safety as safety
 from cairn import search as search_service
-from cairn.api import boards as boards_service
 from cairn.api import data as data_service
 from cairn.api import ideas as ideas_service
-from cairn.api.social import reaction_summary
 from cairn.attachments import AttachmentError, save_attachment
 from cairn.auth import Actor, actor_for_token, bearer_from_header
 from cairn.config import public_base_url, set_request_base_url
@@ -62,7 +60,6 @@ from cairn.enums import (
     PaperStatus,
     PointerKind,
     Priority,
-    ReactionKind,
     Rel,
     Risk,
     RunStatus,
@@ -77,9 +74,6 @@ from cairn.links import LinkError, Ref, links_of
 from cairn.links import add_link as _add_link
 from cairn.links import impact as _impact
 from cairn.models import (
-    Annotation,
-    Board,
-    BoardNote,
     Comment,
     Dataset,
     Decision,
@@ -87,10 +81,10 @@ from cairn.models import (
     DocVersion,
     Event,
     Finding,
-    Follow,
     Idea,
     IdeaVote,
     Issue,
+    Link,
     Location,
     Meeting,
     Membership,
@@ -99,7 +93,6 @@ from cairn.models import (
     Pointer,
     Post,
     Project,
-    Reaction,
     Run,
     Step,
     Suggestion,
@@ -110,7 +103,6 @@ from cairn.permissions import project_role, require_project_role, visibility_for
 from cairn.redact import KINDS as redact_kinds
 from cairn.redact import redact_for
 from cairn.schemas.core import check_http_url, check_safe_source
-from cairn.schemas.ideas import NoteIn
 from cairn.wikilinks import WIKILINK_NOTE, parse_wikilinks, resolve_wikilink
 
 log = logging.getLogger(__name__)
@@ -161,16 +153,16 @@ Data never lives in Cairn: only metadata and pointers to where the data is.
 1. `list_projects` - find the project slug.
 2. `briefing(project)` - rules for agents, Start here, your running steps and tasks, mentions,
    what changed since your last session, open issues with workarounds, recent decisions.
-   (`get_project_state(project)` gives the longer overview.)
+   (`briefing(project, detail="full")` adds a long overview and "Where we stand".)
 3. `search(query, project)` and `get_entity(project, ref)` - read before you write.
 
 ## 2. Refer to things with refs
 
 A ref is `"type:key"`. The key is the id, or the number for issues, tasks, decisions, ideas and
 discussions (`"issue:<number>"`, `"task:<number>"`), or the slug for datasets and docs
-(`"dataset:<slug>"`). Types: dataset, pointer, issue, annotation, step, run, finding (a result;
-`result:` works too), decision, task, meeting, doc, comment, paper, suggestion, idea, board, note,
-thread (a discussion), post. In Markdown text, write `[[issue:<number>]]` or `[[Doc title]]` to
+(`"dataset:<slug>"`). Types: dataset, pointer, issue, step, run, finding (a result; `result:`
+works too), decision, task, meeting, doc, comment, paper, suggestion, idea, thread (a
+discussion), post, file. In Markdown text, write `[[issue:<number>]]` or `[[Doc title]]` to
 link.
 
 ## 3. Log steps well
@@ -196,17 +188,43 @@ reproduced.
 
 ## 4. Other things you can do
 
-- Data: `add_dataset`, `add_pointer` (where the files are), `annotate`.
+- Data: `add_dataset`, `add_pointer` (where the files are).
 - Problems: `report_issue` (say what it affects), `update_issue`, `impact`.
-- Runs and results: `register_run` (say why it exists), `log_finding`, `share_result`,
-  `request_check` (ask a teammate to check a result: only people can mark it checked).
+- Runs and results: `register_run` (say why it exists), `share_result` (a claim with its
+  evidence), `request_check` (ask a teammate to check a result: only people can mark it
+  checked).
 - Work: `create_task`, `claim_task`, `update_task`, `record_decision` (agents propose; people
-  accept), `create_meeting_notes`.
-- Think: `propose_idea`, `critique_idea`, `vote_idea`, `list_ideas`, `add_board_note`.
-- Talk: `start_thread`, `reply_thread`, `add_comment`, `react`, `follow`, `get_notifications`.
-- Literature: `search_papers`, `add_paper`, `suggest_paper`, `add_paper_note`.
-- Docs: `read_doc`, `append_to_doc`; prefer `suggest_edit` to change someone else's text.
-- Status and talks: `get_status`, `make_presentation`, `add_slide`.
+  accept; `links` relates it to issues, runs, results), `create_meeting_notes`.
+- Ideas and questions: `propose_idea`, `update_idea`, `vote_idea`, `list_ideas`; open questions
+  are discussions: `start_thread` (category "question"), `reply_thread`.
+- Comments: `add_comment` (with `quote` for a passage of a text), `list_comments`,
+  `suggest_edit`, `resolve_comment`, `get_notifications`.
+- Literature: `search_papers`, `add_paper` (`suggest=true` to only suggest it), `add_paper_note`.
+- Docs and files: `read_doc`, `append_to_doc`, `list_files`, `read_file`; prefer `suggest_edit`
+  to change someone else's text.
+- Where the project stands: `briefing(project, detail="full")`.
+
+### A critique of an idea
+
+Post it with `add_comment(target="idea:<number>", body=...)`, in this form. Be fair and
+specific; say what would change your mind.
+
+```
+### Critique: Promising | Needs work | Not convinced | Unsure
+
+<your overall view in 1-3 sentences>
+
+**Strengths**
+- ...
+**Weaknesses**
+- ...
+**Risks**
+- ...
+**Open questions**
+- ...
+**Suggestions**
+- ...
+```
 
 ## 5. Access levels of tokens
 
@@ -282,9 +300,9 @@ Review the result {result} in the Cairn project "{project}".
 EXPLAIN_PROJECT = """\
 Explain the Cairn project "{project}" to a new member in plain words.
 
-1. Call briefing(project="{project}") and get_status(project="{project}").
-2. Read the Start here text and get_story(project="{project}", level=1).
-3. Write a short explanation (about 300 words): the goal, the data in use, the models tried and
+1. Call briefing(project="{project}", detail="full"): it has the Start here text and "Where we
+   stand" (data, models, results, decisions, open questions, next steps).
+2. Write a short explanation (about 300 words): the goal, the data in use, the models tried and
    the best one, the main results, open questions and who works on what. Link items as refs.
    Do not invent facts.
 """
@@ -329,9 +347,7 @@ LOG_TOOLS: frozenset[str] = frozenset(
         "finish_step",
         "report_issue",
         "update_issue",  # note and add_affects only
-        "annotate",
         "add_comment",
-        "add_anchored_comment",
         "suggest_edit",
         "create_task",  # not as done
         "update_task",  # note only
@@ -340,29 +356,21 @@ LOG_TOOLS: frozenset[str] = frozenset(
         "register_run",
         "add_pointer",
         "add_dataset",
-        "log_finding",  # draft only
         "share_result",  # draft only
         "request_check",
         "add_link",
-        "add_paper",
-        "suggest_paper",
+        "add_paper",  # suggest=true only
         "add_paper_note",
         "append_to_doc",
         "create_meeting_notes",
         "propose_idea",
         "update_idea",  # note, tags and evidence only
         "vote_idea",
-        "critique_idea",
-        "add_board_note",
         "start_thread",
         "reply_thread",
-        "react",
-        "follow",
         "get_notifications",  # mark_read
         "add_review_point",
         "draft_response",
-        "make_presentation",
-        "add_slide",
     }
 )
 # Tool hints for MCP clients (they may ask the person before a destructive call).
@@ -375,12 +383,50 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "append_to_doc",
         "write_file",
         "resolve_comment",
-        "refresh_presentation",
-        "update_chapter",
         "update_review_point",
     }
 )
-IDEMPOTENT_TOOLS: frozenset[str] = frozenset({"react", "follow", "vote_idea"})
+IDEMPOTENT_TOOLS: frozenset[str] = frozenset({"vote_idea"})
+
+# Tools that were removed when Cairn was made simpler: an old name gets a clear hint, not only
+# "Unknown tool".
+REMOVED_TOOLS: dict[str, str] = {
+    "get_project_state": 'use briefing(detail="full")',
+    "get_status": 'use briefing(detail="full"): it has "Where we stand"',
+    "get_feed": "use read_log(since=...)",
+    "get_digest": "use read_log(since=...)",
+    "save_digest_as_doc": "use read_log(since=...) and append_to_doc",
+    "log_finding": "use share_result (the body is optional)",
+    "add_anchored_comment": "use add_comment with quote=...",
+    "critique_idea": "use add_comment on the idea (the critique template is in cairn://guide)",
+    "annotate": "use add_comment, or report_issue for a problem in the data",
+    "suggest_paper": "use add_paper with suggest=true",
+    "react": "use vote_idea or add_comment",
+    "follow": "people get notified about what they made, are assigned or commented on",
+    "add_board_note": "use propose_idea",
+    "list_board": "use list_ideas",
+    "get_story": 'use briefing(detail="full")',
+    "create_chapter": "story chapters were removed",
+    "update_chapter": "story chapters were removed",
+    "assign_to_chapter": "story chapters were removed",
+    "suggest_chapters": "story chapters were removed",
+    "pin_to_status": "pins were removed; edit status.md with write_file if you must",
+    "list_presentations": "presentations were removed; their files stay (list_files)",
+    "make_presentation": "presentations were removed",
+    "add_slide": "presentations were removed",
+    "refresh_presentation": "presentations were removed",
+    "list_share_links": "people share links in the web app",
+    "list_invites": "people invite in the web app; use list_members",
+    "create_invite": "people invite in the web app; use list_members",
+}
+
+
+def removed_tool_message(name: str) -> str | None:
+    """'<name> was removed; use ...' for a removed tool, else None."""
+    hint = REMOVED_TOOLS.get(name)
+    return f"{name} was removed; {hint}." if hint else None
+
+
 OPEN_WORLD_TOOLS: frozenset[str] = frozenset(
     {
         "create_github_issue",
@@ -430,8 +476,10 @@ def _log_refusal(name: str, params: dict[str, Any]) -> str | None:
         return f"With this token you can only propose a decision (status=proposed).{full}"
     if name == "record_decision" and params.get("supersedes"):
         return f"With this token you cannot mark an older decision as superseded.{full}"
-    if name in ("log_finding", "share_result") and params.get("status") not in (None, "draft"):
+    if name == "share_result" and params.get("status") not in (None, "draft"):
         return f"With this token a result can only be a draft (status=draft).{full}"
+    if name == "add_paper" and not params.get("suggest"):
+        return f"With this token you can only suggest a paper (suggest=true).{full}"
     if name == "create_task" and params.get("status") == "done":
         return f"With this token you cannot create a task as done.{full}"
     return None
@@ -527,7 +575,9 @@ def run_tool(tool_name: str, raw_token: str | None, /, **params: Any) -> dict[st
     Order: token -> expiry / disabled person -> rate limit -> project limit of the token ->
     paused agent and "log" scope rules (writes) -> the tool. Secrets in the parameters of a write
     call are masked before the tool sees them."""
-    spec = TOOLS[tool_name]
+    spec = TOOLS.get(tool_name)
+    if spec is None:
+        raise CairnToolError(removed_tool_message(tool_name) or f"Unknown tool: {tool_name}.")
     write = spec.write(**params) if callable(spec.write) else spec.write
     if not raw_token:
         raise CairnToolError(
@@ -758,6 +808,8 @@ def _install_friendly_errors(mcp: FastMCP) -> None:
 
     async def call_tool(name: str, arguments: dict[str, Any], *args: Any, **kw: Any) -> Any:
         if manager.get_tool(name) is None:
+            if removed := removed_tool_message(name):
+                raise ToolError(removed)
             close = difflib.get_close_matches(name, list(TOOLS), n=3, cutoff=0.6)
             hint = f" Did you mean: {', '.join(close)}?" if close else ""
             raise ToolError(f"Unknown tool: {name}.{hint}")
@@ -1088,6 +1140,21 @@ def _link(
     _add_link(db, project.id, actor, src, rel, dst, note, record=False)
 
 
+def _has_link(db: Session, src: tuple[str, str], rel: str, dst: tuple[str, str]) -> bool:
+    return (
+        db.scalar(
+            select(Link.id).where(
+                Link.src_type == src[0],
+                Link.src_id == src[1],
+                Link.rel == rel,
+                Link.dst_type == dst[0],
+                Link.dst_id == dst[1],
+            )
+        )
+        is not None
+    )
+
+
 def _mentions(
     db: Session, project: Project, actor: Actor, src: tuple[str, str], text: str
 ) -> list[str]:
@@ -1264,15 +1331,10 @@ def list_projects(db: Session, actor: Actor, include_public: bool = False) -> di
     return {"items": items, "total": len(items)}
 
 
-@tool(write=False, title="Project state")
-def get_project_state(db: Session, actor: Actor, project: str) -> dict[str, Any]:
-    """A short summary of a project to start work: "start here" notes, open issues, tasks by
+def _project_overview(db: Session, actor: Actor, project: str) -> dict[str, Any]:
+    """The long overview of briefing(detail="full"): "start here" notes, open issues, tasks by
     status (and tasks assigned to you), recent steps, recent decisions, active ideas, open
-    discussions, recent results and pending paper suggestions.
-
-    Args:
-        project: the project slug (see list_projects).
-    """
+    discussions, recent results and pending paper suggestions."""
     p = _project(db, actor, project)
     pid = p.id
     open_issues = list(
@@ -2290,54 +2352,6 @@ def update_issue(
     return _info(db, p, "issue", row, changes=changes)
 
 
-@tool(write=True, title="Annotate")
-def annotate(
-    db: Session,
-    actor: Actor,
-    project: str,
-    target: str,
-    body: str,
-    label: str = "",
-    selector: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Add an annotation to part of a dataset, pointer or run (e.g. bad samples, a region, a
-    column).
-
-    Args:
-        project: the project slug.
-        target: what you annotate, e.g. "dataset:<slug>" or "run:<id>".
-        body: the note (Markdown).
-        label: a short label, e.g. "cloud contamination".
-        selector: which part, e.g. {"samples": [3, 17]}, {"region": {"bbox": [5.9, 45.8, 10.5,
-            47.8]}, "time": ["2020-01-01", "2020-02-01"]} or {"column": "pp"}.
-    """
-    p = _project(db, actor, project, "editor")
-    t, target_row = _resolve(db, p, target)
-    ann = Annotation(
-        project_id=p.id,
-        target_type=t,
-        target_id=target_row.id,
-        selector=selector or {},
-        label=label or "",
-        body=_required(body, "the annotation text"),
-        **actor.creator_fields(),
-    )
-    db.add(ann)
-    db.flush()
-    record_event(
-        db,
-        p.id,
-        actor,
-        "annotation.added",
-        "annotation",
-        ann.id,
-        f"Annotated {entities.entity_title(t, target_row)}" + (f": {label}" if label else ""),
-        {"target": f"{t}:{target_row.id}", "target_type": t, "target_id": target_row.id},
-    )
-    _index(db, p, "annotation", ann, ann.body)
-    return _info(db, p, "annotation", ann, target=f"{t}:{target_row.id}")
-
-
 def _comment(
     db: Session,
     actor: Actor,
@@ -2376,7 +2390,7 @@ def _comment(
         "comment.added",
         "comment",
         c.id,
-        f"Commented on {_short(entities.entity_title(t, target_row), 60)}",
+        f'Commented on {entities.type_word(t)} "{_short(entities.entity_title(t, target_row), 60)}"',
         {
             "target": f"{t}:{target_row.id}",
             "target_type": t,
@@ -2399,19 +2413,42 @@ def add_comment(
     body: str,
     parent_id: str | None = None,
     client_key: str | None = None,
+    quote: str | None = None,
+    field: str = "",
+    occurrence: int = 1,
 ) -> dict[str, Any]:
     """Comment on anything (a dataset, run, result, idea, task, doc...). Use @name to mention a
-    project member and [[type:key]] to link.
+    project member and [[type:key]] to link. With `quote`, the comment is about that exact
+    passage of the text (a margin comment; the passage is highlighted for readers).
 
     Args:
         project: the project slug.
-        target: what you comment on, e.g. "finding:<id>" or "idea:<number>".
-        body: the comment (Markdown).
+        target: what you comment on, e.g. "finding:<id>", "idea:<number>", "doc:<slug>",
+            "file:notes/plan.md" or "start_here".
+        body: the comment (Markdown). For a critique of an idea, see the template in
+            cairn://guide.
         parent_id: the id of a comment on the same target, to reply to it.
         client_key: optional unique key; a retry with the same key makes no second comment.
+        quote: a short exact phrase of the text to comment on (plain or with its Markdown).
+        field: with quote, for ideas/decisions/issues: another text field than the main one,
+            e.g. "motivation", "context", "workaround".
+        occurrence: with quote, which match to use when the phrase appears more than once.
     """
-    p = _project(db, actor, project, "editor")
     key = _clean_client_key(client_key)
+    if quote is not None and quote.strip():
+        if parent_id:
+            raise CairnToolError("A reply cannot have a quote; leave out parent_id or quote.")
+        from cairn.mcp_tools.docs_v2 import anchored_comment
+
+        p0 = _project(db, actor, project)
+        if key and (dup := _existing(db, Comment, p0, actor, key)) is not None:
+            return _duplicate(db, p0, "comment", dup, target=f"{dup.target_type}:{dup.target_id}")
+        return anchored_comment(
+            db, actor, project, target, quote, body, occurrence, field, client_key=key
+        )
+    if field:
+        raise CairnToolError("field is used with quote only.")
+    p = _project(db, actor, project, "editor")
     t, target_row = _resolve(db, p, target)
     dup = _existing(
         db, Comment, p, actor, key, target_id=target_row.id, body=(body or "").strip() or body
@@ -2679,6 +2716,7 @@ def record_decision(
     meeting: str | None = None,
     related: list[str] | None = None,
     client_key: str | None = None,
+    links: list[str] | None = None,
 ) -> dict[str, Any]:
     """Record a decision (ADR style): the context, what was decided, and the alternatives.
 
@@ -2693,8 +2731,9 @@ def record_decision(
         decided_on: YYYY-MM-DD (default: today for accepted decisions).
         supersedes: number or ref of an older decision this one replaces.
         meeting: id of the meeting where it was decided.
-        related: refs it is about.
+        related: refs it is about, e.g. ["issue:12", "run:<id>"] (linked as "relates").
         client_key: optional unique key; a retry with the same key makes no second decision.
+        links: the same as related (the name the REST API uses).
     """
     p = _project(db, actor, project, "editor")
     status = status or ("proposed" if actor.agent_id else "accepted")
@@ -2706,7 +2745,7 @@ def record_decision(
         return _duplicate(db, p, "decision", dup)
     old = _get(db, p, "decision", supersedes) if supersedes else None
     mtg = _get(db, p, "meeting", meeting) if meeting else None
-    rel = _resolve_many(db, p, related)
+    rel = _resolve_many(db, p, [*(related or []), *(links or [])])
     when = _date(decided_on, "decided_on") or (utcnow().date() if status == "accepted" else None)
     d = Decision(
         project_id=p.id,
@@ -2950,6 +2989,7 @@ def add_pointer(
     checksum: str = "",
     meta: dict[str, Any] | None = None,
     note: str = "",
+    client_key: str | None = None,
 ) -> dict[str, Any]:
     """Say where data is (Cairn never stores data, only pointers). Attach the pointer to a
     dataset or a run.
@@ -2965,6 +3005,9 @@ def add_pointer(
         note: a short note.
     """
     p = _project(db, actor, project, "editor")
+    key = _clean_client_key(client_key)
+    if key and (dup := _existing(db, Pointer, p, actor, key)) is not None:
+        return _duplicate(db, p, "pointer", dup)
     t, owner_row = _resolve(db, p, owner)
     if t not in ("dataset", "run"):
         raise CairnToolError("owner must be a dataset or a run")
@@ -2994,6 +3037,7 @@ def add_pointer(
         note=note or "",
         **actor.creator_fields(),
     )
+    ptr.client_key = key
     db.add(ptr)
     db.flush()
     record_event(
@@ -3024,6 +3068,7 @@ def add_dataset(
     version: str = "",
     card: dict[str, Any] | None = None,
     derived_from: list[str] | None = None,
+    client_key: str | None = None,
 ) -> dict[str, Any]:
     """Add a dataset (its metadata card; the data stays where it is - use add_pointer for paths).
 
@@ -3038,6 +3083,9 @@ def add_dataset(
         derived_from: refs of datasets/steps/runs it was made from.
     """
     p = _project(db, actor, project, "editor")
+    key = _clean_client_key(client_key)
+    if key and (dup := _existing(db, Dataset, p, actor, key)) is not None:
+        return _duplicate(db, p, "dataset", dup)
     parents = _resolve_many(db, p, derived_from)
     base = _slugify(slug or name)
     if slug and db.scalar(
@@ -3061,6 +3109,7 @@ def add_dataset(
         card=card or {},
         **actor.creator_fields(),
     )
+    ds.client_key = key
     db.add(ds)
     db.flush()
     for t, r in parents:
@@ -3118,76 +3167,28 @@ def _new_finding(
     return f, [f"{t}:{r.id}" for t, r in ev]
 
 
-@tool(write=True, title="Log a finding")
-def log_finding(
-    db: Session,
-    actor: Actor,
-    project: str,
-    title: str,
-    body: str = "",
-    status: FindingStatus = "draft",
-    stage: Stage | None = None,
-    evidence: list[str] | None = None,
-    client_key: str | None = None,
-) -> dict[str, Any]:
-    """Record a finding (a claim) and the evidence behind it (runs, steps, datasets, papers).
-    It is shown as a Result. Only a person other than the author can mark it checked: ask with
-    request_check.
-
-    Args:
-        project: the project slug.
-        title: the claim, one sentence ("Model B beats A by 3% RMSE on 2022 data").
-        body: details, caveats (Markdown).
-        status: draft, checked, published or retracted.
-        stage: lifecycle stage (often eval).
-        evidence: refs that support it.
-        client_key: optional unique key; a retry with the same key makes no second result.
-    """
-    p = _project(db, actor, project, "editor")
-    key = _clean_client_key(client_key)
-    dup = _existing(db, Finding, p, actor, key, title=(title or "").strip(), body=body or "")
-    if dup is not None:
-        return _duplicate(db, p, "finding", dup)
-    f, ev = _new_finding(db, actor, p, title, body, status, stage, evidence, key)
-    record_event(
-        db,
-        p.id,
-        actor,
-        "finding.created",
-        "finding",
-        f.id,
-        f"Logged result: {_short(f.title)}",
-        {
-            "stage": stage,
-            "status": status,
-            "evidence": ev,
-            **_texts(db, p, title=f.title, body=f.body),
-        },
-    )
-    _index(db, p, "finding", f, f.body)
-    return _info(db, p, "finding", f, evidence=ev, **_affected_by(db, p, "finding", f.id))
-
-
 @tool(write=True, title="Share a result")
 def share_result(
     db: Session,
     actor: Actor,
     project: str,
     title: str,
-    body: str,
+    body: str = "",
     evidence: list[str] | None = None,
     stage: Stage | None = None,
     status: FindingStatus = "draft",
     figures: list[dict[str, str]] | None = None,
     client_key: str | None = None,
 ) -> dict[str, Any]:
-    """Share a result with the team: it shows in the project home feed, where people can react
-    and discuss it. Link the runs/datasets/ideas behind it, and attach small figures.
+    """Record a result (a claim) with the evidence behind it (runs, steps, datasets, papers), and
+    share it with the team: it shows on Home and in Experiments, where people comment on it.
+    Attach small figures. A draft is checked by a person other than the author: ask with
+    request_check.
 
     Args:
         project: the project slug.
-        title: the claim, one sentence.
-        body: what you found, how, caveats (Markdown). Use [[type:key]] to link things.
+        title: the claim, one sentence ("Model B beats A by 3% RMSE on 2022 data").
+        body: what you found, how, caveats (Markdown, optional). Use [[type:key]] to link things.
         evidence: refs that support it, e.g. ["run:<id>", "dataset:<slug>", "idea:<number>"].
         stage: lifecycle stage. status: draft, checked, published or retracted.
         figures: small images or PDFs: [{"filename": "rmse.png", "data_base64": "...",
@@ -3209,9 +3210,7 @@ def share_result(
                 'Each figure needs the keys "filename" and "data_base64" (the file as base64), '
                 f'and may have "caption".{extra}'
             )
-    f, ev = _new_finding(
-        db, actor, p, title, _required(body, "a body"), status, stage, evidence, key
-    )
+    f, ev = _new_finding(db, actor, p, title, body or "", status, stage, evidence, key)
     attached = []
     for fig in figures or []:
         try:
@@ -3443,17 +3442,39 @@ def add_paper(
     tags: list[str] | None = None,
     status: PaperStatus = "to_read",
     why: str = "",
+    suggest: bool = False,
+    score: float | None = None,
 ) -> dict[str, Any]:
     """Add a paper to the project library. If it is already there (same arXiv id, DOI or title),
-    the existing paper is returned.
+    the existing paper is returned. With suggest=true the paper is only suggested: it goes to
+    the "Suggested" list on the Literature page, where a person accepts or dismisses it (say
+    why it is relevant in `why`).
 
     Args:
         project: the project slug.
         title: paper title. url: link. arxiv_id: e.g. "2401.01234". doi: e.g. "10.1000/xyz".
         authors: list of names. year, venue, abstract: metadata.
         tags: labels. status: to_read, reading, read, relevant, used or not_relevant.
-        why: why it matters for this project (Markdown).
+        why: why it matters for this project (Markdown); required with suggest=true.
+        suggest: only suggest the paper (a person decides). Tokens that can only log work must
+            use suggest=true.
+        score: with suggest=true, your relevance score from 0 to 1 (optional).
     """
+    if suggest:
+        return _suggest_paper(
+            db,
+            actor,
+            project,
+            title,
+            why,
+            url=url,
+            arxiv_id=arxiv_id,
+            doi=doi,
+            authors=authors,
+            year=year,
+            abstract=abstract,
+            score=score,
+        )
     p = _project(db, actor, project, "editor")
     title = _required(title, "a title")
     ax, d = _norm_arxiv(arxiv_id), _norm_doi(doi)
@@ -3512,8 +3533,7 @@ def add_paper(
     return _paper_out(db, p, paper, already_in_library=False)
 
 
-@tool(write=True, title="Suggest a paper")
-def suggest_paper(
+def _suggest_paper(
     db: Session,
     actor: Actor,
     project: str,
@@ -3527,15 +3547,8 @@ def suggest_paper(
     abstract: str = "",
     score: float | None = None,
 ) -> dict[str, Any]:
-    """Suggest a paper for the team to read. It goes to the suggestion queue, where a person
-    accepts or rejects it. Say why it is relevant.
-
-    Args:
-        project: the project slug.
-        title: paper title. reason: why it is relevant to this project (required).
-        url, arxiv_id, doi, authors, year, abstract: metadata.
-        score: your relevance score from 0 to 1 (optional).
-    """
+    """add_paper(suggest=True): the paper goes to the "Suggested" list on the Literature page,
+    where a person accepts or dismisses it."""
     p = _project(db, actor, project, "editor")
     title = _required(title, "a title")
     ax, d = _norm_arxiv(arxiv_id), _norm_doi(doi)
@@ -3566,7 +3579,7 @@ def suggest_paper(
         doi=d,
         abstract=abstract or "",
         source="agent",
-        reason=_required(reason, "a reason (why it is relevant)"),
+        reason=_required(reason, "a reason in `why` (why it is relevant)"),
         score=score,
         status="pending",
         **actor.creator_fields(),
@@ -3784,6 +3797,7 @@ def create_meeting_notes(
     raw: str = "",
     action_items: list[str] | None = None,
     decisions: list[str] | None = None,
+    client_key: str | None = None,
 ) -> dict[str, Any]:
     """Save meeting notes. Action items become tasks and decisions become decision records, both
     linked to the meeting.
@@ -3797,6 +3811,9 @@ def create_meeting_notes(
         decisions: one decision per item, e.g. ["Use 1 km grid for all experiments"].
     """
     p = _project(db, actor, project, "editor")
+    key = _clean_client_key(client_key)
+    if key and (dup := _existing(db, Meeting, p, actor, key)) is not None:
+        return _duplicate(db, p, "meeting", dup)
     day = _date(date, "date") or utcnow().date()
     m = Meeting(
         project_id=p.id,
@@ -3807,6 +3824,7 @@ def create_meeting_notes(
         raw=raw or "",
         **actor.creator_fields(),
     )
+    m.client_key = key
     db.add(m)
     db.flush()
     _mentions(db, p, actor, ("meeting", m.id), notes)
@@ -3894,91 +3912,6 @@ FEED_KINDS: dict[str, tuple[str, ...]] = {
     "step": ("step.logged",),
     "meeting": ("meeting.created",),
 }
-
-
-@tool(write=False, title="Project feed")
-def get_feed(
-    db: Session,
-    actor: Actor,
-    project: str,
-    types: list[
-        Literal["idea", "result", "discussion", "decision", "issue", "paper", "step", "meeting"]
-    ]
-    | None = None,
-    since: str | None = None,
-    limit: int = 20,
-) -> dict[str, Any]:
-    """What is new in the project: new ideas, results, discussions, decisions, issues, paper
-    suggestions, steps and meetings, newest first, with reaction and comment counts.
-
-    Args:
-        project: the project slug.
-        types: only these kinds of items (default: all).
-        since: only after this ISO date/time.
-        limit: 1-100.
-    """
-    p = _project(db, actor, project)
-    kinds = [k for t in (types or list(FEED_KINDS)) for k in FEED_KINDS[t]]
-    stmt = select(Event).where(Event.project_id == p.id, Event.kind.in_(kinds))
-    if (dt := _dt(since, "since")) is not None:
-        stmt = stmt.where(Event.ts >= dt)
-    lim = _limit(limit, 100)
-    events: list[Event] = []
-    seen: set[tuple[str, str]] = set()
-    for ev in db.scalars(stmt.order_by(Event.seq.desc()).limit(lim * 3)):
-        key = (ev.entity_type, ev.entity_id)
-        if key in seen:
-            continue
-        seen.add(key)
-        events.append(ev)
-        if len(events) >= lim:
-            break
-    infos = entities.resolve_many(db, p, list(seen))
-    ids = [e.entity_id for e in events]
-    reactions = dict(
-        db.execute(
-            select(Reaction.target_id, func.count())
-            .where(Reaction.project_id == p.id, Reaction.target_id.in_(ids))
-            .group_by(Reaction.target_id)
-        ).all()
-    )
-    comments = dict(
-        db.execute(
-            select(Comment.target_id, func.count())
-            .where(Comment.project_id == p.id, Comment.target_id.in_(ids))
-            .group_by(Comment.target_id)
-        ).all()
-    )
-    replies = dict(
-        db.execute(
-            select(Post.thread_id, func.count())
-            .where(Post.project_id == p.id, Post.thread_id.in_(ids))
-            .group_by(Post.thread_id)
-        ).all()
-    )
-    items = []
-    for ev in events:
-        info = infos.get((ev.entity_type, ev.entity_id))
-        if info is None:
-            continue  # deleted since
-        items.append(
-            {
-                "kind": ev.kind,
-                "type": ev.entity_type,
-                "id": ev.entity_id,
-                "ref": f"{ev.entity_type}:{info.number if info.number is not None else ev.entity_id}",
-                "title": info.title,
-                "status": info.status,
-                "summary": ev.summary,
-                "by": _by_text(ev.actor),
-                "at": _iso(ev.ts),
-                "url": _abs(info.url),
-                "reactions": reactions.get(ev.entity_id, 0),
-                "comments": comments.get(ev.entity_id, 0)
-                + max(0, replies.get(ev.entity_id, 0) - 1),
-            }
-        )
-    return {"items": items, "total": len(items)}
 
 
 # --------------------------------------------------------------------------- ideas
@@ -4190,10 +4123,14 @@ def update_idea(
     if note.strip():
         row.body = f"{row.body.rstrip()}\n\n---\n*{_signature(actor)}:* {note.strip()}".strip()
         changes["note"] = True
-    ev = _resolve_many(db, p, evidence)
+    asked = _resolve_many(db, p, evidence)
+    # evidence that is already linked is not added again (and logs no second event)
+    ev = [(t, r) for t, r in asked if not _has_link(db, ("idea", row.id), "evidence", (t, r.id))]
     for t, r in ev:
         _link(db, p, actor, ("idea", row.id), "evidence", (t, r.id))
     if not changes and not ev:
+        if asked:
+            return _idea_out(db, p, row, changes={}, note="This evidence is already linked.")
         raise CairnToolError("Nothing to change.")
     summary = (
         f"Moved idea #{row.number} to {status}"
@@ -4244,54 +4181,6 @@ def vote_idea(
     return _idea_out(db, p, row, actor)
 
 
-@tool(write=True, title="Critique an idea")
-def critique_idea(
-    db: Session,
-    actor: Actor,
-    project: str,
-    idea: str,
-    summary: str,
-    strengths: list[str] | None = None,
-    weaknesses: list[str] | None = None,
-    risks: list[str] | None = None,
-    questions: list[str] | None = None,
-    suggestions: list[str] | None = None,
-    verdict: Literal["promising", "needs_work", "not_convinced", "unsure"] = "unsure",
-) -> dict[str, Any]:
-    """Give a structured critique of an idea. It is posted as a comment on the idea so the team
-    can discuss it. Be fair and specific; say what would change your mind.
-
-    Args:
-        project: the project slug.
-        idea: the idea number ("4") or ref ("idea:<number>").
-        summary: your overall view in 1-3 sentences.
-        strengths, weaknesses, risks, questions, suggestions: short bullet points.
-        verdict: promising, needs_work, not_convinced or unsure.
-    """
-    p = _project(db, actor, project, "editor")
-    row: Idea = _get(db, p, "idea", idea)
-    labels = {
-        "promising": "Promising",
-        "needs_work": "Needs work",
-        "not_convinced": "Not convinced",
-        "unsure": "Unsure",
-    }
-    parts = [f"### Critique: {labels[verdict]}", "", _required(summary, "a summary")]
-    for head, items in (
-        ("Strengths", strengths),
-        ("Weaknesses", weaknesses),
-        ("Risks", risks),
-        ("Open questions", questions),
-        ("Suggestions", suggestions),
-    ):
-        items = [i.strip() for i in items or [] if i.strip()]
-        if items:
-            parts += ["", f"**{head}**", *[f"- {i}" for i in items]]
-    body = "\n".join(parts)
-    c = _comment(db, actor, p, f"idea:{row.id}", body, None, {"critique": True, "verdict": verdict})
-    return _info(db, p, "comment", c, target=f"idea:{row.id}", verdict=verdict, body=body)
-
-
 @tool(write=False, title="List ideas")
 def list_ideas(
     db: Session,
@@ -4330,110 +4219,6 @@ def list_ideas(
     }
 
 
-# --------------------------------------------------------------------------- brainstorm boards
-
-
-def _board(db: Session, p: Project, key: str) -> Board:
-    key = key.split(":", 1)[1] if key.startswith("board:") else key
-    row = db.scalar(
-        select(Board).where(
-            Board.project_id == p.id,
-            or_(Board.id == key, func.lower(Board.title) == key.strip().lower()),
-        )
-    )
-    if row is None:
-        raise CairnToolError(f"No board {key!r} in project {p.slug}. Use list_board to see boards.")
-    return row
-
-
-def _note_votes(n: BoardNote) -> int:
-    return sum(int(v) for v in (n.votes or {}).values() if isinstance(v, int | float))
-
-
-@tool(write=True, title="Add a brainstorm note")
-def add_board_note(
-    db: Session,
-    actor: Actor,
-    project: str,
-    board: str,
-    text: str,
-    color: Literal["yellow", "blue", "green", "pink", "purple", "orange", "gray"] = "yellow",
-    cluster: str = "",
-) -> dict[str, Any]:
-    """Add a sticky note to a brainstorm board (one idea per note, short).
-
-    Args:
-        project: the project slug.
-        board: board id or exact title.
-        text: the note.
-        color: yellow, blue, green, pink, purple, orange or gray.
-        cluster: an optional group label, e.g. "data ideas".
-    """
-    p = _project(db, actor, project, "editor")
-    b = _board(db, p, board)
-    if b.status == "closed":
-        raise CairnToolError("This board is closed.")
-    note = boards_service.add_note(
-        db, p, actor, b, NoteIn(text=_required(text, "the note text"), color=color, cluster=cluster)
-    )
-    return _info(db, p, "note", note, board=b.id, cluster=note.cluster)
-
-
-@tool(write=False, title="List boards or read one")
-def list_board(db: Session, actor: Actor, project: str, board: str | None = None) -> dict[str, Any]:
-    """Without `board`: list the brainstorm boards. With `board`: the board's prompt and all its
-    notes (text, cluster, votes, author), most voted first.
-
-    Args:
-        project: the project slug.
-        board: board id or exact title (optional).
-    """
-    p = _project(db, actor, project)
-    if not board:
-        boards = list(
-            db.scalars(
-                select(Board).where(Board.project_id == p.id).order_by(Board.created_at.desc())
-            )
-        )
-        counts = dict(
-            db.execute(
-                select(BoardNote.board_id, func.count())
-                .where(BoardNote.project_id == p.id)
-                .group_by(BoardNote.board_id)
-            ).all()
-        )
-        return {
-            "items": [
-                _info(db, p, "board", b, prompt=_short(b.prompt, 300), notes=counts.get(b.id, 0))
-                for b in boards
-            ],
-            "total": len(boards),
-        }
-    b = _board(db, p, board)
-    notes = list(db.scalars(select(BoardNote).where(BoardNote.board_id == b.id)))
-    notes.sort(key=lambda n: (-_note_votes(n), n.created_at))
-    return _info(
-        db,
-        p,
-        "board",
-        b,
-        prompt=b.prompt,
-        votes_per_person=b.votes_per_person,
-        notes=[
-            {
-                "id": n.id,
-                "text": n.text,
-                "cluster": n.cluster,
-                "color": n.color,
-                "votes": _note_votes(n),
-                "by": n.created_by,
-                "promoted_idea_id": n.promoted_idea_id,
-            }
-            for n in notes
-        ],
-    )
-
-
 # --------------------------------------------------------------------------- discussions
 
 
@@ -4446,6 +4231,7 @@ def start_thread(
     body: str,
     category: ThreadCategory = "general",
     about: str | None = None,
+    client_key: str | None = None,
 ) -> dict[str, Any]:
     """Start a discussion thread. Use @name to mention members and [[type:key]] to link.
 
@@ -4459,6 +4245,9 @@ def start_thread(
     from cairn.schemas.talk import ThreadIn
 
     p = _project(db, actor, project, "editor")
+    key = _clean_client_key(client_key)
+    if key and (dup := _existing(db, Thread, p, actor, key)) is not None:
+        return _duplicate(db, p, "thread", dup)
     target = _resolve(db, p, about) if about else None
     th = threads_service.start_thread(
         db,
@@ -4470,6 +4259,7 @@ def start_thread(
             category=category,
             target_type=target[0] if target else None,
             target_id=target[1].id if target else None,
+            client_key=key,
         ),
     )
     post = db.scalar(select(Post).where(Post.thread_id == th.id).order_by(Post.created_at).limit(1))
@@ -4515,124 +4305,6 @@ def reply_thread(
 
 
 # --------------------------------------------------------------------------- social
-
-
-@tool(write=True, title="React")
-def react(
-    db: Session, actor: Actor, project: str, target: str, kind: ReactionKind = "like"
-) -> dict[str, Any]:
-    """React to anything (toggle: reacting again with the same kind removes it).
-
-    Args:
-        project: the project slug.
-        target: e.g. "finding:<id>", "idea:<number>", "post:<id>".
-        kind: like, idea, question, agree, disagree or celebrate.
-    """
-    p = _project(db, actor, project)
-    _require_member_writer(db, p, actor, "react")
-    t, row = _resolve(db, p, target)
-    agent_cond = (
-        Reaction.agent_id.is_(None)
-        if actor.agent_id is None
-        else Reaction.agent_id == actor.agent_id
-    )
-    existing = db.scalar(
-        select(Reaction).where(
-            Reaction.target_type == t,
-            Reaction.target_id == row.id,
-            Reaction.kind == kind,
-            Reaction.user_id == actor.user_id,
-            agent_cond,
-        )
-    )
-    title = entities.entity_title(t, row)
-    if existing is not None:
-        db.delete(existing)
-        db.flush()
-        record_event(
-            db,
-            p.id,
-            actor,
-            "reaction.removed",
-            t,
-            row.id,
-            reaction_summary(kind, t, title, removed=True),
-            {"kind": kind},
-        )
-        added = False
-    else:
-        db.add(
-            Reaction(
-                project_id=p.id,
-                target_type=t,
-                target_id=row.id,
-                kind=kind,
-                user_id=actor.user_id,
-                agent_id=actor.agent_id,
-            )
-        )
-        db.flush()
-        record_event(
-            db,
-            p.id,
-            actor,
-            "reaction.added",
-            t,
-            row.id,
-            reaction_summary(kind, t, title),
-            {"kind": kind},
-        )
-        added = True
-    counts = dict(
-        db.execute(
-            select(Reaction.kind, func.count())
-            .where(Reaction.target_type == t, Reaction.target_id == row.id)
-            .group_by(Reaction.kind)
-        ).all()
-    )
-    return {"target": f"{t}:{row.id}", "kind": kind, "added": added, "counts": counts}
-
-
-@tool(write=True, title="Follow")
-def follow(
-    db: Session, actor: Actor, project: str, target: str | None = None, on: bool = True
-) -> dict[str, Any]:
-    """Follow (or stop following) a thing or a whole project, for your person: they get
-    notifications about it.
-
-    Args:
-        project: the project slug.
-        target: a ref to follow, e.g. "issue:<number>"; empty = the whole project.
-        on: true to follow, false to stop following.
-    """
-    p = _project(db, actor, project)
-    if not actor.can_write:
-        raise CairnToolError("This token is read-only")
-    t, tid = (None, None)
-    if target:
-        t, row = _resolve(db, p, target)
-        tid = row.id
-    cond = (
-        (Follow.target_type.is_(None), Follow.target_id.is_(None))
-        if t is None
-        else (Follow.target_type == t, Follow.target_id == tid)
-    )
-    existing = db.scalar(
-        select(Follow).where(Follow.user_id == actor.user_id, Follow.project_id == p.id, *cond)
-    )
-    if on and existing is None:
-        db.add(Follow(user_id=actor.user_id, project_id=p.id, target_type=t, target_id=tid))
-    elif not on and existing is not None:
-        db.delete(existing)
-    db.flush()
-    followers = db.scalar(
-        select(func.count()).select_from(Follow).where(Follow.project_id == p.id, *cond)
-    )
-    return {
-        "target": f"{t}:{tid}" if t else f"project:{p.slug}",
-        "following": on,
-        "followers": followers or 0,
-    }
 
 
 @tool(write=lambda **kw: bool(kw.get("mark_read")), title="Notifications")
@@ -4768,12 +4440,13 @@ def briefing(
     """Start every work session with this: the project's rules for agents, the Start here text
     (short), your running steps (stale ones too), your claimed tasks, unread mentions, what
     changed since your last session, open issues with a workaround, and the newest decisions.
-    It fits in about 4,000 characters. detail="full" adds the long overview of
-    get_project_state.
+    It fits in about 4,000 characters. detail="full" adds a long overview of the project and
+    "Where we stand" (data now, best models, main results, decisions in force, open questions,
+    next steps: the same as the Home page).
 
     Args:
         project: the project slug.
-        detail: "concise" (default, short) or "full" (adds the get_project_state overview).
+        detail: "concise" (default, short) or "full" (adds the overview and "Where we stand").
     """
     from cairn.models import User  # noqa: F401 - keeps the model registry loaded
 
@@ -4880,16 +4553,6 @@ def briefing(
             .limit(5)
         )
     ]
-    here: dict[str, Any] | None = None
-    try:
-        from cairn.api.story import build_story
-
-        story = build_story(db, p)
-        stage = next((st for st in story.stages if st.here), None)
-        if stage is not None:
-            here = {"stage": stage.stage, "summary": _short(stage.abstract, 200)}
-    except Exception:  # noqa: BLE001 - the story is a nice extra; never break the briefing
-        log.debug("story for briefing failed", exc_info=True)
     rules = (getattr(p, "agent_rules", "") or "").strip()
     start, start_cut = _cut(p.start_here or "", 1500)
     out: dict[str, Any] = {
@@ -4914,7 +4577,6 @@ def briefing(
         "open_issues_total": n_open,
         "open_issues": issues_out,
         "recent_decisions": decisions_out,
-        "you_are_here": here,
         "safety": INJECTION_RULE,
         "next": "Read the rules, finish stale steps, then search and get_entity before you write.",
     }
@@ -4924,8 +4586,20 @@ def briefing(
         out["warning"] = safety.INJECTION_WARNING
     out = _fit(out, BRIEFING_MAX_CHARS)
     if detail == "full":
-        out["full"] = get_project_state(db, actor, project)
+        out["full"] = _project_overview(db, actor, project)
+        out["where_we_stand"] = _where_we_stand(db, actor, p)
     return out
+
+
+def _where_we_stand(db: Session, actor: Actor, p: Project) -> dict[str, Any]:
+    """ "Where we stand" on Home: the data in use now, the best models, the main results, the
+    decisions in force, open questions and next steps (the same data as GET /status)."""
+    from cairn.status import build_status
+
+    st = build_status(db, p, actor)
+    data = st.model_dump(mode="json")
+    data["url"] = _abs(f"/p/{p.slug}")
+    return data
 
 
 @tool(write=True, title="Ask a teammate to check a result")

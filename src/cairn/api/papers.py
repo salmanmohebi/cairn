@@ -1,4 +1,4 @@
-"""Module E (literature): papers, suggestion queue and radar queries.
+"""Module E (literature): papers and the suggestion queue.
 
 Registered in cairn/app.py with prefix "/api/projects/{slug}".
 
@@ -20,12 +20,9 @@ Suggestions
   POST   /suggestions/{id}/accept   -> creates the paper (or links the existing one)
   POST   /suggestions/{id}/reject   {reason}
   POST   /suggestions/{id}/reopen   rejected -> pending
-Radar
-  GET    /radar  POST /radar  GET/PATCH/DELETE /radar/{id}  POST /radar/{id}/run
-  GET    /radar/status           is the background scheduler on?
 
 Every write: permission check -> change -> record_event -> index_entity -> commit.
-Network calls (metadata lookup, radar run) happen while the database write lock is released.
+Network calls (metadata lookup) happen while the database write lock is released.
 
 Service functions for other modules (MCP tools): create_paper, update_paper, create_suggestion,
 accept_suggestion, reject_suggestion, paper_out, suggestions_out. They flush but do not commit.
@@ -44,14 +41,14 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from cairn import entities, radar, search
+from cairn import entities, search
 from cairn import metadata_fetch as mf
 from cairn.auth import Actor
-from cairn.config import get_settings
 from cairn.db import PageParams, get_or_404, page_params, released_write_lock, utcnow
 from cairn.enums import PaperStatus
 from cairn.events import record_event
 from cairn.links import Ref, links_of, remove_links_of
+from cairn.lit_dedupe import DedupeIndex, suggestion_body
 from cairn.models.core import Project, User
 from cairn.models.lit import Paper, RadarQuery, Suggestion
 from cairn.permissions import (
@@ -70,10 +67,6 @@ from cairn.schemas.lit import (
     PaperIn,
     PaperOut,
     PaperPatch,
-    RadarQueryIn,
-    RadarQueryOut,
-    RadarQueryPatch,
-    RadarRunOut,
     RejectIn,
     SuggestionBrief,
     SuggestionIn,
@@ -150,28 +143,6 @@ def suggestions_out(db: Session, rows: list[Suggestion]) -> list[SuggestionOut]:
         u = users.get(s.decided_by_user_id or "")
         o.decided_by = UserRef(id=u.id, name=u.name) if u else None
         o.radar_query = queries.get(s.radar_query_id or "")
-        out.append(o)
-    return out
-
-
-def radar_out(db: Session, rows: list[RadarQuery]) -> list[RadarQueryOut]:
-    ids = [r.id for r in rows]
-    counts: dict[str, dict[str, int]] = {}
-    if ids:
-        stmt = (
-            select(Suggestion.radar_query_id, Suggestion.status, func.count())
-            .where(Suggestion.radar_query_id.in_(ids))
-            .group_by(Suggestion.radar_query_id, Suggestion.status)
-        )
-        for qid, status, n in db.execute(stmt):
-            counts.setdefault(qid, {})[status] = n
-    out = []
-    for r in rows:
-        o = RadarQueryOut.model_validate(r)
-        c = counts.get(r.id, {})
-        o.pending_count = c.get("pending", 0)
-        o.found_count = sum(c.values())
-        o.next_run_at = radar.next_run_at(r)
         out.append(o)
     return out
 
@@ -329,7 +300,7 @@ def create_paper(
     data = _normalized_ids(_merge(body.model_dump(exclude={"identifier"}), meta))
     if not data["title"]:
         raise HTTPException(422, "title: Please give a title (we could not fetch one)")
-    dup = radar.DedupeIndex(db, project.id, suggestions="none").match(
+    dup = DedupeIndex(db, project.id, suggestions="none").match(
         data["arxiv_id"], data["doi"], data["title"]
     )
     if dup:
@@ -372,7 +343,7 @@ def update_paper(db: Session, project: Project, actor: Actor, p: Paper, patch: P
     if not changed:
         return p
     if {"arxiv_id", "doi", "title"} & changed.keys():
-        index = radar.DedupeIndex(db, project.id, suggestions="none")
+        index = DedupeIndex(db, project.id, suggestions="none")
         hit = index.match(
             changed.get("arxiv_id", p.arxiv_id),
             changed.get("doi", p.doi),
@@ -443,7 +414,7 @@ def create_suggestion(
     data = _normalized_ids(_merge(body.model_dump(exclude={"identifier"}), meta))
     if not data["title"]:
         raise HTTPException(422, "title: Please give a title (we could not fetch one)")
-    dup = radar.DedupeIndex(db, project.id, suggestions="pending").match(
+    dup = DedupeIndex(db, project.id, suggestions="pending").match(
         data["arxiv_id"], data["doi"], data["title"]
     )
     if dup:
@@ -468,7 +439,7 @@ def create_suggestion(
         f'Suggested paper "{s.title}"',
         {"title": s.title, "source": s.source, "reason": s.reason[:500], "score": s.score},
     )
-    search.index_entity(db, project.id, "suggestion", s.id, s.title, radar._suggestion_body(s))
+    search.index_entity(db, project.id, "suggestion", s.id, s.title, suggestion_body(s))
     return s
 
 
@@ -548,7 +519,7 @@ def _lookup(db: Session, project: Project, text: str) -> LookupOut:
         error=res.error,
         meta=meta.as_dict(),
     )
-    hit = radar.DedupeIndex(db, project.id, suggestions="pending").match(
+    hit = DedupeIndex(db, project.id, suggestions="pending").match(
         meta.arxiv_id, meta.doi, meta.title if res.ok else ""
     )
     if hit:
@@ -923,164 +894,6 @@ def reopen(
         s.id,
         f'Put suggested paper "{s.title}" back in the queue',
     )
-    search.index_entity(db, ctx.project.id, "suggestion", s.id, s.title, radar._suggestion_body(s))
+    search.index_entity(db, ctx.project.id, "suggestion", s.id, s.title, suggestion_body(s))
     db.commit()
     return suggestions_out(db, [s])[0]
-
-
-# --------------------------------------------------------------------------- radar
-
-
-def _radar_or_404(db: Session, project: Project, qid: str) -> RadarQuery:
-    return get_or_404(db, RadarQuery, project.id, qid, "Radar query")
-
-
-@router.get("/radar/status")
-def radar_status(
-    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
-) -> dict[str, Any]:
-    return {
-        "scheduler_enabled": radar.radar_enabled(get_settings()),
-        "sources": list(radar.SOURCES),
-    }
-
-
-@router.get("/radar", response_model=Page[RadarQueryOut])
-def list_radar(
-    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
-) -> Page[RadarQueryOut]:
-    rows = list(
-        ctx.db.scalars(
-            select(RadarQuery)
-            .where(RadarQuery.project_id == ctx.project.id)
-            .order_by(RadarQuery.created_at)
-        )
-    )
-    return Page(items=radar_out(ctx.db, rows), total=len(rows))
-
-
-@router.post("/radar", response_model=RadarQueryOut, status_code=201)
-def create_radar(
-    body: RadarQueryIn, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
-) -> RadarQueryOut:
-    db = ctx.db
-    rq = RadarQuery(
-        project_id=ctx.project.id,
-        query=" ".join(body.query.split()),
-        sources=body.sources,
-        active=body.active,
-        interval_days=body.interval_days,
-        last_result={},
-        **ctx.actor.creator_fields(),
-    )
-    db.add(rq)
-    db.flush()
-    record_event(
-        db,
-        ctx.project.id,
-        ctx.actor,
-        "radar.created",
-        "project",
-        ctx.project.id,
-        f'Added radar query "{rq.query}"',
-        {
-            "radar_query_id": rq.id,
-            "query": rq.query,
-            "sources": rq.sources,
-            "interval_days": rq.interval_days,
-        },
-    )
-    db.commit()
-    return radar_out(db, [rq])[0]
-
-
-@router.get("/radar/{query_id}", response_model=RadarQueryOut)
-def get_radar(
-    query_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "literature"))
-) -> RadarQueryOut:
-    return radar_out(ctx.db, [_radar_or_404(ctx.db, ctx.project, query_id)])[0]
-
-
-@router.patch("/radar/{query_id}", response_model=RadarQueryOut)
-def patch_radar(
-    query_id: str,
-    body: RadarQueryPatch,
-    ctx: ProjectContext = Depends(project_dep("editor", "literature")),
-) -> RadarQueryOut:
-    db = ctx.db
-    rq = _radar_or_404(db, ctx.project, query_id)
-    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
-    if "query" in changes:
-        changes["query"] = " ".join(changes["query"].split())
-    changed = {k: v for k, v in changes.items() if getattr(rq, k) != v}
-    if changed:
-        for k, v in changed.items():
-            setattr(rq, k, v)
-        if set(changed) == {"active"}:
-            summary = f'{"Turned on" if rq.active else "Paused"} radar query "{rq.query}"'
-        else:
-            summary = f'Edited radar query "{rq.query}"'
-        record_event(
-            db,
-            ctx.project.id,
-            ctx.actor,
-            "radar.updated",
-            "project",
-            ctx.project.id,
-            summary,
-            {"radar_query_id": rq.id, "changes": changed},
-        )
-        db.commit()
-    return radar_out(db, [rq])[0]
-
-
-@router.delete("/radar/{query_id}", status_code=204)
-def delete_radar(
-    query_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
-) -> None:
-    db = ctx.db
-    rq = _radar_or_404(db, ctx.project, query_id)
-    record_event(
-        db,
-        ctx.project.id,
-        ctx.actor,
-        "radar.deleted",
-        "project",
-        ctx.project.id,
-        f'Removed radar query "{rq.query}"',
-        {"radar_query_id": rq.id, "query": rq.query},
-    )
-    for s in db.scalars(select(Suggestion).where(Suggestion.radar_query_id == rq.id)):
-        s.radar_query_id = None
-    db.delete(rq)
-    db.commit()
-
-
-@router.post("/radar/{query_id}/run", response_model=RadarRunOut)
-def run_radar(
-    query_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
-) -> RadarRunOut:
-    """Run a saved query now. Results go to the suggestion queue."""
-    db, actor = ctx.db, ctx.actor
-    slug = ctx.project.slug
-    rq = _radar_or_404(db, ctx.project, query_id)
-    query, sources, since = (
-        rq.query,
-        list(rq.sources or radar.SOURCES),
-        radar.since_for(rq.last_run_at),
-    )
-    with released_write_lock(db):
-        fetched = radar.fetch_for_query(query, sources, since)
-    project = require_project_role(db, slug, actor, "editor", section="literature")
-    rq = _radar_or_404(db, project, query_id)
-    res = radar.store_results(db, project, rq, fetched, actor)
-    db.commit()
-    return RadarRunOut(
-        query=radar_out(db, [rq])[0],
-        fetched=res.fetched,
-        added=res.added,
-        duplicates=res.duplicates,
-        not_relevant=res.not_relevant,
-        errors=res.errors,
-        suggestion_ids=res.suggestion_ids,
-    )

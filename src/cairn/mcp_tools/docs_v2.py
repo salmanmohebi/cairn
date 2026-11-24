@@ -1,6 +1,7 @@
 """MCP tools of module N: document view: anchored comments and suggested edits (SPEC-V2 N).
 
-Tools: list_comments, add_anchored_comment, suggest_edit, resolve_comment.
+Tools: list_comments, suggest_edit, resolve_comment. A comment on a passage is add_comment with
+a `quote` (anchored_comment here).
 
 A `target` is a ref like "doc:<id or slug or title>", "meeting:<id>", "idea:4", "decision:2",
 "issue:12", "finding:<id>", "file:notes/plan.md" (a Markdown file of the project folder) or
@@ -227,8 +228,7 @@ def list_comments(
     }
 
 
-@tool(write=True, title="Comment on a passage of a document")
-def add_anchored_comment(
+def anchored_comment(
     db: Session,
     actor: Actor,
     project: str,
@@ -237,20 +237,10 @@ def add_anchored_comment(
     body: str,
     occurrence: int = 1,
     field: str = "",
+    client_key: str | None = None,
 ) -> dict[str, Any]:
-    """Comment on an exact passage of a document, like a margin comment in Google Docs. The
-    passage is highlighted for readers. Use @name to mention a project member.
-
-    Args:
-        project: the project slug.
-        target: what you comment on, e.g. "doc:Method notes", "meeting:<id>", "idea:4",
-            "file:notes/plan.md" or "start_here".
-        quote: a short exact phrase from the text (plain or with its Markdown).
-        body: your comment (Markdown).
-        occurrence: which match to use when the quote appears more than once (1 = first).
-        field: for ideas/decisions/issues, another text field than the main one, e.g.
-            "motivation", "context", "workaround".
-    """
+    """A comment on an exact passage of a text (a margin comment). Used by the MCP tool
+    add_comment when it gets a `quote`."""
     p, _role = require_comment_access(db, project, actor, section=_section(target))
     ttype, row = _target(db, p, target)
     field = _check_field(ttype, field)
@@ -266,6 +256,7 @@ def add_anchored_comment(
         target_id=row.id,
         body=body,
         anchor=anchor,
+        client_key=client_key,
     )
     return info(db, p, "comment", c, target=f"{ttype}:{row.id}", quote=anchor["quote"])
 

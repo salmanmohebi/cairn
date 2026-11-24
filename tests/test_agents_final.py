@@ -71,14 +71,14 @@ def test_project_limited_token_sees_only_its_project(lab, db):
     set_token(db, tok, project_ids=[lab["p"].id])
     names = [p["slug"] for p in run_tool("list_projects", tok.token)["items"]]
     assert names == ["lab"]
-    assert run_tool("get_project_state", tok.token, project="lab")["project"]["slug"] == "lab"
+    assert run_tool("briefing", tok.token, project="lab")["project"]["slug"] == "lab"
     with pytest.raises(CairnToolError, match="Project not found"):
-        run_tool("get_project_state", tok.token, project="other")
+        run_tool("briefing", tok.token, project="other")
     with pytest.raises(CairnToolError, match="Project not found"):
         run_tool("log_step", tok.token, project="other", title="x", why="y")
     # v2 module tools (other files) are limited too
     with pytest.raises(CairnToolError, match="Project not found"):
-        run_tool("get_status", tok.token, project="other")
+        run_tool("list_files", tok.token, project="other")
     assert run_tool("search", tok.token, query="anything")["total"] == 0
 
 
@@ -117,7 +117,7 @@ def test_log_scope_logs_work_but_cannot_close_or_accept(lab, db):
                         decision="1 km")  # fmt: skip
     assert proposed["status"] == "proposed"
     with pytest.raises(CairnToolError, match="draft"):
-        run_tool("log_finding", tok.token, project="lab", title="B beats A", status="checked")
+        run_tool("share_result", tok.token, project="lab", title="B beats A", status="checked")
     with pytest.raises(CairnToolError, match="full access"):
         run_tool("write_file", tok.token, project="lab", path="notes/x.md", content="hi")
     db.rollback()
@@ -267,7 +267,11 @@ def test_tool_hints_descriptions_version_prompts(lab):
     assert missing == []
     assert "Args:" not in tools["log_step"]["description"]
     assert tools["update_issue"]["annotations"]["destructiveHint"] is True
-    assert tools["react"]["annotations"]["idempotentHint"] is True
+    assert tools["vote_idea"]["annotations"]["idempotentHint"] is True
+    # an old tool name gets a clear hint
+    res = rpc(client, tok, "tools/call", {"name": "log_finding", "arguments": {"project": "lab"}})
+    text = json.dumps(res)
+    assert "log_finding was removed; use share_result" in text
     assert tools["briefing"]["annotations"]["readOnlyHint"] is True
     prompts = {p["name"] for p in rpc(client, tok, "prompts/list")["result"]["prompts"]}
     assert {
@@ -289,11 +293,11 @@ def test_tool_hints_descriptions_version_prompts(lab):
 def test_errors_with_a_next_step(lab):
     client, tok = lab["client"], lab["tok"]
     with pytest.raises(CairnToolError, match="Your projects: lab, other"):
-        run_tool("get_project_state", tok.token, project="lba")
+        run_tool("briefing", tok.token, project="lba")
     run_tool("add_dataset", tok.token, project="lab", name="ERA5 hourly")
     with pytest.raises(CairnToolError, match="add_dataset"):
         run_tool("get_entity", tok.token, project="lab", ref="dataset:era5")
-    f = run_tool("log_finding", tok.token, project="lab", title="B beats A")
+    f = run_tool("share_result", tok.token, project="lab", title="B beats A")
     assert (
         run_tool("get_entity", tok.token, project="lab", ref=f"result:{f['id']}")["id"] == f["id"]
     )
@@ -349,7 +353,7 @@ def test_connect_info_snippets_and_agent_rules(lab, login, anon_client):
 def test_request_check_notifies_teammates(lab, db):
     from cairn.models import Notification
 
-    f = run_tool("log_finding", lab["tok"].token, project="lab", title="B beats A")
+    f = run_tool("share_result", lab["tok"].token, project="lab", title="B beats A")
     out = run_tool("request_check", lab["tok"].token, project="lab", result=f"result:{f['id']}")
     assert out["asked"] == ["Tom"]
     db.rollback()

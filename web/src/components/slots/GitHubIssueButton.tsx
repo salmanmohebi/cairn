@@ -15,25 +15,10 @@ import type { MenuItem } from "../Menu";
 import type { EntitySlotProps } from "./types";
 
 /**
- * Slot (module K): header action "GitHub issue" on issue, task, idea, decision and result pages
- * (and comments). Opens a form that creates a GitHub issue with your own token; the Cairn page
- * then tracks it (a GitHub chip shows its state).
+ * Slot (module K): "Create a GitHub issue" in the "…" menu of task, issue and decision pages.
+ * Opens a form that creates a GitHub issue with your own token; the Cairn page then tracks it (a
+ * GitHub chip shows its state). `item` is null when you cannot use it here.
  */
-export function GitHubIssueButton({ projectSlug, targetType, targetId }: EntitySlotProps) {
-  const canWrite = useCanWrite(projectSlug);
-  const [open, setOpen] = useState(false);
-  if (!canWrite || !(ISSUE_SOURCE_TYPES as readonly string[]).includes(targetType)) return null;
-  return (
-    <>
-      <Button variant="ghost" icon={<FolderGit2 size={14} aria-hidden />} onClick={() => setOpen(true)} title="Create a GitHub issue from this page">
-        GitHub issue
-      </Button>
-      {open && <CreateGitHubIssueModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-/** The same action as a "…" menu item (PLAN B5). `item` is null when you cannot use it here. */
 export function useGitHubIssueAction({ projectSlug, targetType, targetId }: EntitySlotProps): { item: MenuItem | null; modal: ReactNode } {
   const canWrite = useCanWrite(projectSlug);
   const [open, setOpen] = useState(false);

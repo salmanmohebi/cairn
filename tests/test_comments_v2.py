@@ -463,25 +463,6 @@ def test_guest_comments_helper_for_share_links(team, db):
         )
 
 
-def test_reactions_on_comments_are_listed(team):
-    doc, c = team["doc"], team["c"]
-    root = (
-        c["cid"]
-        .post(URL, json={"target_type": "doc", "target_id": doc["id"], "body": "Good"})
-        .json()
-    )
-    r = c["vic"].post(
-        "/api/projects/lab/reactions",
-        json={"target_type": "comment", "target_id": root["id"], "kind": "agree"},
-    )
-    assert r.status_code == 200, r.text
-    items = c["vic"].get(URL, params={"target_type": "doc", "target_id": doc["id"]}).json()["items"]
-    [rx] = items[0]["reactions"]
-    assert rx["kind"] == "agree" and rx["count"] == 1 and rx["mine"] is True
-    items = c["ana"].get(URL, params={"target_type": "doc", "target_id": doc["id"]}).json()["items"]
-    assert items[0]["reactions"][0]["mine"] is False
-
-
 def test_agent_actor_is_recorded(team, make_agent_token, client):
     tok = make_agent_token(team["users"]["cid"])
     r = client.post(

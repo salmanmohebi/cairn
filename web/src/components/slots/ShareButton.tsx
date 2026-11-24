@@ -11,31 +11,13 @@ import { CopyField, ItemsPicker, ShareForm, ShareStatusBadge } from "@/pages/sha
 import type { EntitySlotProps } from "./types";
 
 // Entity types that can be shared one by one (SPEC-V2 L).
-const SHAREABLE = new Set(["doc", "meeting", "finding", "idea", "board", "decision", "issue", "run", "dataset", "step", "task", "thread", "paper", "chapter", "submission", "repo", "file"]);
+const SHAREABLE = new Set(["doc", "meeting", "finding", "idea", "decision", "issue", "run", "dataset", "step", "task", "thread", "paper", "submission", "repo", "file"]);
 
 /**
- * Slot (module L): header action "Share" on entity pages. Makes a link that people without an
- * account can open (/s/<token>), with options (comments, expiry, password), and lists the links
- * that already show this item. Shown to people who may share (owners; editors if allowed).
- */
-export function ShareButton({ projectSlug, targetType, targetId }: EntitySlotProps) {
-  const { data: project } = useProject(projectSlug);
-  const canTry = !!project && (project.my_role === "owner" || project.my_role === "editor") && SHAREABLE.has(targetType);
-  const { data: settings } = useSharingSettings(canTry ? projectSlug : undefined);
-  const [open, setOpen] = useState(false);
-  if (!canTry || !settings?.can_share) return null;
-  return (
-    <>
-      <Button size="sm" icon={<Share2 size={14} />} onClick={() => setOpen(true)} title="Share with people outside the project">
-        Share
-      </Button>
-      {open && <ShareModal projectSlug={projectSlug} targetType={targetType} targetId={targetId} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-/**
- * The same action as a "…" menu item (Cairn Lite). `item` is null when you cannot share here;
+ * Slot (module L): "Share with a link…" in the "…" menu of item pages (EntityPageShell). Makes a
+ * link that people without an account can open (/s/<token>), with options (comments, expiry,
+ * password), and lists the links that already show this item. Shown to people who may share
+ * (owners; editors if allowed). `item` is null when you cannot share here;
  * render `modal` somewhere.
  */
 export function useShareAction({ projectSlug, targetType, targetId }: EntitySlotProps): { item: MenuItem | null; modal: ReactNode } {

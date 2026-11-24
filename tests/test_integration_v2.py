@@ -43,24 +43,19 @@ def lab(db, client, new_client, login, make_user, make_project, add_member):
     }
 
 
-def test_item_scoped_guest_comments_and_reacts_on_its_item_only(lab) -> None:
+def test_item_scoped_guest_comments_on_its_item_only(lab) -> None:
     gil = lab["gil"]
     # the app installs the request-context middleware: the single item opens
     assert gil.get(f"/api/projects/lab/docs/{lab['shared']['id']}").status_code == 200
     body = {"target_type": "doc", "target_id": lab["shared"]["id"], "body": "Nice notes"}
     r = gil.post("/api/projects/lab/comments", json=body)
     assert r.status_code == 201, r.text
-    r = gil.post(
-        "/api/projects/lab/reactions",
-        json={"target_type": "doc", "target_id": lab["shared"]["id"], "kind": "like"},
-    )
-    assert r.status_code == 200, r.text
     # not on another doc, and not on an idea: 404 (no leak that it exists)
     r = gil.post("/api/projects/lab/comments", json={**body, "target_id": lab["other"]["id"]})
     assert r.status_code == 404
     r = gil.post(
-        "/api/projects/lab/reactions",
-        json={"target_type": "idea", "target_id": lab["idea"]["id"], "kind": "like"},
+        "/api/projects/lab/comments",
+        json={**body, "target_type": "idea", "target_id": lab["idea"]["id"]},
     )
     assert r.status_code == 404
     # a guest with the whole "docs" section comments on any doc, but not on ideas

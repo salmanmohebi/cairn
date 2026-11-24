@@ -32,7 +32,8 @@ def test_resolve_keys_and_urls(client, db, make_user, make_project, actor_for, l
     assert entities.resolve(db, p, "doc", "paper draft").id == doc.id
     assert entities.resolve(db, p, "idea", "3").url == "/p/p1/ideas/3"
     assert entities.resolve(db, p, "thread", "5").url == "/p/p1/discussions/5"
-    assert entities.resolve(db, p, "note", note.id).url == f"/p/p1/boards/{board.id}?note={note.id}"
+    # a board has no page any more: its notes open the board's file (or the boards folder)
+    assert entities.resolve(db, p, "note", note.id).url.startswith("/p/p1/files/boards")
     assert entities.resolve(db, p, "post", post.id).url == f"/p/p1/discussions/5#post-{post.id}"
     assert entities.resolve(db, p, "meeting", meeting.id).title == "Meeting 2026-03-02"
     assert entities.resolve(db, p, "project", p.id).url == "/p/p1"

@@ -29,49 +29,44 @@ PORT = int(os.environ.get("CAIRN_UI_PORT", "8906"))
 BASE = f"http://127.0.0.1:{PORT}"
 PASSWORD = "password123"
 
-# project pages (relative to /p/<slug>) that must not scroll sideways on a phone
+# project pages (relative to /p/<slug>) that must not scroll sideways on a phone: the 8 rows,
+# the 4 Full rows and the "All ..." lists
 PHONE_ROUTES = [
     "",
-    "digest",
-    "status",
-    "story",
-    "graph",
-    "overview",
-    "results",
     "ideas",
-    "boards",
-    "discussions",
-    "literature",
     "tasks",
     "meetings",
     "decisions",
-    "docs",
-    "files",
-    "presentations",
-    "submissions",
     "datasets",
     "issues",
+    "locations",
+    "experiments",
+    "results",
     "runs",
     "steps",
+    "docs",
+    "files",
+    "literature",
+    "submissions",
     "timeline",
-    "activity",
     "repos",
     "settings",
     "agents",
 ]
 
-# old URL -> (sidebar row, active tab) it must land on (SPEC-V2 U.3)
+# old URL of a removed or merged page -> the path it must land on (routes.tsx redirects)
 OLD_URLS = {
-    "overview": ("Story", "Numbers"),
-    "graph": ("Story", "Map"),
-    "digest": ("Home", "This week"),
-    "boards": ("Ideas", "Boards"),
-    "files": ("Docs", "All files"),
-    "presentations": ("Docs", "Presentations"),
-    "steps": ("Runs", "Steps"),
-    "timeline": ("Log", "By day"),
-    "activity": ("Log", "Live"),
-    "timeline?view=lifecycle": ("Log", "Stages"),
+    "overview": "",
+    "graph": "",
+    "digest": "",
+    "status": "",
+    "story": "",
+    "boards": "/ideas",
+    "discussions": "/ideas?show=questions",
+    "literature/suggestions": "/literature?show=suggested",
+    "literature/radar": "/literature",
+    "activity": "/timeline",
+    "presentations": "/files/presentations",
 }
 
 
@@ -168,7 +163,7 @@ def test_phone_width_has_no_sideways_scroll(server, browser):
     assert bad == {}, f"pages wider than 390 px: {bad}"
 
 
-def test_sidebar_footer_visible_and_old_urls_land_on_tabs(server, browser):
+def test_sidebar_footer_visible_and_old_urls_redirect(server, browser):
     ctx = browser.new_context(viewport={"width": 1280, "height": 860})
     page = ctx.new_page()
     _login(page, server["email"])
@@ -180,12 +175,45 @@ def test_sidebar_footer_visible_and_old_urls_land_on_tabs(server, browser):
         assert link.count() == 1
         box = link.bounding_box()
         assert box is not None and box["y"] + box["height"] <= 860, f"{label} is below the fold"
-    for old, (row, tab) in OLD_URLS.items():
+    for old, target in OLD_URLS.items():
         page.goto(f"{base}/{old}")
         _settle(page)
-        tabs = page.locator(f'main nav[aria-label="{row}"] a[aria-current="page"]')
-        assert tabs.count() == 1, f"/{old}: no tabs of {row}"
-        assert tabs.inner_text().strip() == tab, f"/{old} landed on {tabs.inner_text()}"
+        assert page.url == f"{base}{target}", f"/{old} landed on {page.url}"
+        # no page of a removed part: no tabs, no "Page not found"
+        assert page.locator('main [role="tablist"]').count() == 0, f"/{old}: tabs"
+        # (presentations/ exists only in projects that made decks: this one has none)
+        if old != "presentations":
+            assert "not found" not in page.inner_text("main").lower(), f"/{old}: not found"
+
+
+def test_full_rows_open_by_url_in_lite_with_a_note(server, browser):
+    ctx = browser.new_context(viewport={"width": 1280, "height": 860})
+    page = ctx.new_page()
+    _login(page, server["email"])
+    base = f"{BASE}/p/{server['slug']}"
+    nav = 'aside[aria-label="Project navigation"]'
+    for rel, title in (
+        ("literature", "Literature"),
+        ("submissions", "Submissions"),
+        ("timeline", "Log"),
+        ("repos", "Code"),
+    ):
+        page.goto(f"{base}/{rel}")
+        _settle(page)
+        assert page.locator("h1").inner_text().strip() == title
+        assert (
+            "Part of Full Cairn. Turn off Cairn Lite in the sidebar to see it in the menu."
+            in page.inner_text("main")
+        )
+        # Lite: the row is not in the menu
+        assert page.locator(f'{nav} a:has-text("{title}")').count() == 0, title
+    # Full: the 4 rows are in the menu and the note is gone
+    page.evaluate("localStorage.setItem('cairn-lite', '0')")
+    page.goto(f"{base}/literature")
+    _settle(page)
+    for title in ("Literature", "Submissions", "Log", "Code"):
+        assert page.locator(f'{nav} a:has-text("{title}")').count() == 1, title
+    assert "Part of Full Cairn" not in page.inner_text("main")
 
 
 def test_nav_collapses_with_bracket_key_and_skip_link(server, browser):
@@ -218,8 +246,4 @@ def test_empty_home_shows_checklist(server, browser):
     page.goto(f"{BASE}/p/{server['slug']}")
     _settle(page)
     text = page.inner_text("main")
-    assert "Get the project going" in text
-    assert "Write the Start here" in text
-    assert "Nothing here yet" in text
-    tabs = page.locator('[role="tablist"] [role="tab"]')
-    assert tabs.count() >= 1
+    assert "Get started" in text

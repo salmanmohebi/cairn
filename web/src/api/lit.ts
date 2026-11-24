@@ -67,13 +67,6 @@ export type LookupResult = {
   existing_suggestion_id: string | null;
 };
 
-export type Facets = {
-  total: number;
-  statuses: Record<PaperStatus, number>;
-  tags: { tag: string; count: number }[];
-  pending_suggestions: number;
-};
-
 export type SuggestionStatus = "pending" | "accepted" | "rejected";
 export type SuggestionSource = "radar" | "user" | "agent";
 
@@ -90,34 +83,6 @@ export type Suggestion = EntityBase &
     decision_note: string;
     paper_id: string | null;
   };
-
-export type RadarSource = "arxiv" | "openalex";
-export const RADAR_SOURCES: { value: RadarSource; label: string }[] = [
-  { value: "arxiv", label: "arXiv" },
-  { value: "openalex", label: "OpenAlex" },
-];
-
-export type RadarQuery = EntityBase & {
-  query: string;
-  sources: RadarSource[];
-  active: boolean;
-  interval_days: number;
-  last_run_at: string | null;
-  last_result: { fetched?: number; added?: number; duplicates?: number; not_relevant?: number; errors?: string[] };
-  next_run_at: string | null;
-  pending_count: number;
-  found_count: number;
-};
-
-export type RadarRun = {
-  query: RadarQuery;
-  fetched: number;
-  added: number;
-  duplicates: number;
-  not_relevant: number;
-  errors: string[];
-  suggestion_ids: string[];
-};
 
 /** Body of a 409 "already there" answer. */
 export type DuplicateBody = { detail: string; existing_type: "paper" | "suggestion"; existing_id: string };
@@ -138,7 +103,6 @@ export const litKeys = {
   all: (slug: string) => ["project", slug, "lit"] as const,
   papers: (slug: string, params: object) => ["project", slug, "lit", "papers", params] as const,
   paper: (slug: string, id: string) => ["project", slug, "lit", "paper", id] as const,
-  facets: (slug: string) => ["project", slug, "lit", "facets"] as const,
   suggestions: (slug: string, params: object) => ["project", slug, "lit", "suggestions", params] as const,
   radar: (slug: string) => ["project", slug, "lit", "radar"] as const,
   radarStatus: (slug: string) => ["project", slug, "lit", "radar-status"] as const,
@@ -163,14 +127,6 @@ export function usePapers(slug: string, params: PaperListParams) {
     queryFn: () => api.get<Page<Paper>>(`${base(slug)}/papers`, params),
     enabled: !!slug,
     placeholderData: keepPreviousData,
-  });
-}
-
-export function usePaperFacets(slug: string) {
-  return useQuery({
-    queryKey: litKeys.facets(slug),
-    queryFn: () => api.get<Facets>(`${base(slug)}/papers/facets`),
-    enabled: !!slug,
   });
 }
 
@@ -236,14 +192,6 @@ export function useSuggestions(slug: string, params: SuggestionListParams) {
   });
 }
 
-export function useSuggestPaper(slug: string) {
-  const invalidate = useInvalidateLit(slug);
-  return useMutation({
-    mutationFn: (body: PaperInput & { reason?: string; score?: number | null }) => api.post<Suggestion>(`${base(slug)}/suggestions`, body),
-    onSuccess: invalidate,
-  });
-}
-
 export function useAcceptSuggestion(slug: string) {
   const invalidate = useInvalidateLit(slug);
   return useMutation({
@@ -270,57 +218,6 @@ export function useReopenSuggestion(slug: string) {
 }
 
 // ---------------------------------------------------------------- radar
-
-export function useRadarQueries(slug: string) {
-  return useQuery({
-    queryKey: litKeys.radar(slug),
-    queryFn: () => api.get<Page<RadarQuery>>(`${base(slug)}/radar`),
-    enabled: !!slug,
-  });
-}
-
-export function useRadarStatus(slug: string) {
-  return useQuery({
-    queryKey: litKeys.radarStatus(slug),
-    queryFn: () => api.get<{ scheduler_enabled: boolean; sources: RadarSource[] }>(`${base(slug)}/radar/status`),
-    enabled: !!slug,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export type RadarInput = { query: string; sources: RadarSource[]; active?: boolean; interval_days: number };
-
-export function useCreateRadar(slug: string) {
-  const invalidate = useInvalidateLit(slug);
-  return useMutation({
-    mutationFn: (body: RadarInput) => api.post<RadarQuery>(`${base(slug)}/radar`, body),
-    onSuccess: invalidate,
-  });
-}
-
-export function useUpdateRadar(slug: string) {
-  const invalidate = useInvalidateLit(slug);
-  return useMutation({
-    mutationFn: ({ id, ...body }: Partial<RadarInput> & { id: string }) => api.patch<RadarQuery>(`${base(slug)}/radar/${id}`, body),
-    onSuccess: invalidate,
-  });
-}
-
-export function useDeleteRadar(slug: string) {
-  const invalidate = useInvalidateLit(slug);
-  return useMutation({
-    mutationFn: (id: string) => api.del(`${base(slug)}/radar/${id}`),
-    onSuccess: invalidate,
-  });
-}
-
-export function useRunRadar(slug: string) {
-  const invalidate = useInvalidateLit(slug);
-  return useMutation({
-    mutationFn: (id: string) => api.post<RadarRun>(`${base(slug)}/radar/${id}/run`),
-    onSuccess: invalidate,
-  });
-}
 
 // ---------------------------------------------------------------- helpers
 

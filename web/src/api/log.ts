@@ -1,10 +1,9 @@
 /**
  * Module B (log): typed API calls and React Query hooks for steps, runs, findings (shown as
- * Results), the timeline, lifecycle swimlanes and the live activity stream.
+ * Results) and the timeline.
  */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { api, apiUrl, type QueryParams } from "./client";
+import { api, type QueryParams } from "./client";
 import type { ActorRef, CairnEvent, EntityBase, EntityInfo, EntityType, IssueHit, Page, Stage, UserRef } from "./core";
 
 // ---------------------------------------------------------------- constants
@@ -15,7 +14,6 @@ export const RUN_STATUSES = ["planned", "running", "done", "failed", "discarded"
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export const RESULT_STATUSES = ["draft", "checked", "published", "retracted"] as const;
 export type ResultStatus = (typeof RESULT_STATUSES)[number];
-export const STEP_SOURCES = ["web", "cli", "mcp", "import"] as const;
 
 export const RESULT_STATUS_HELP: Record<ResultStatus, string> = {
   draft: "Work in progress",
@@ -357,20 +355,12 @@ export function useUpdateRun(slug: string, id: string) {
   });
 }
 
-export function useLogMetrics(slug: string, id: string) {
-  const done = useInvalidateLog(slug);
-  return useMutation({
-    mutationFn: (metrics: Record<string, unknown>) => api.post<RunDetail>(`/projects/${slug}/runs/${id}/metrics`, { metrics }),
-    onSuccess: done,
-  });
-}
-
 export function useDeleteRun(slug: string) {
   const done = useInvalidateLog(slug);
   return useMutation({ mutationFn: (id: string) => api.del(`/projects/${slug}/runs/${id}`), onSuccess: done });
 }
 
-// Run pointers and annotations: the Run page uses module A's PointersPanel and AnnotationsPanel.
+// Run pointers: the Run page uses module A's PointersPanel.
 
 // ---------------------------------------------------------------- results (findings)
 
@@ -445,87 +435,4 @@ export function useTimeline(slug: string, params?: QueryParams) {
 /** Load older timeline pages with ?before= (not cached; the page keeps them in state). */
 export function fetchTimeline(slug: string, params: QueryParams) {
   return api.get<Timeline>(`/projects/${slug}/timeline`, params);
-}
-
-export function useLifecycle(slug: string, params?: QueryParams) {
-  return useQuery({
-    queryKey: logKeys.lifecycle(slug, params),
-    queryFn: () => api.get<Lifecycle>(`/projects/${slug}/timeline/stages`, params),
-    enabled: !!slug,
-    placeholderData: keepPreviousData,
-  });
-}
-
-export function useActivity(slug: string, params?: QueryParams) {
-  return useQuery({
-    queryKey: logKeys.activity(slug, params),
-    queryFn: () => api.get<Activity>(`/projects/${slug}/activity`, params),
-    enabled: !!slug,
-    refetchInterval: 60_000, // keeps "active now" fresh; new events come from the stream
-  });
-}
-
-export type StreamState = "connecting" | "live" | "reconnecting" | "off";
-
-/**
- * Live project events over Server-Sent Events (GET /activity/stream).
- * Calls onEvent for each new event. The browser reconnects by itself (Last-Event-ID).
- */
-export function useActivityStream(slug: string, afterSeq: number | null, onEvent: (item: ActivityItem) => void, enabled = true): StreamState {
-  const [state, setState] = useState<StreamState>("connecting");
-  const cb = useRef(onEvent);
-  cb.current = onEvent;
-  useEffect(() => {
-    if (!slug || afterSeq === null || !enabled || typeof EventSource === "undefined") {
-      setState("off");
-      return;
-    }
-    setState("connecting");
-    let lastSeq = afterSeq;
-    let es: EventSource | null = null;
-    let closed = false;
-    let retryTimer: number | undefined;
-    const open = () => {
-      setState((s) => (s === "live" ? "reconnecting" : s));
-      es = new EventSource(apiUrl(`/projects/${slug}/activity/stream`, { after_seq: lastSeq }), { withCredentials: true });
-      es.addEventListener("hello", () => setState("live"));
-      es.addEventListener("event", (e) => {
-        try {
-          const item = JSON.parse((e as MessageEvent).data) as ActivityItem;
-          if (item.event.seq > lastSeq) {
-            lastSeq = item.event.seq;
-            cb.current(item);
-          }
-        } catch {
-          /* ignore a bad message */
-        }
-      });
-      es.addEventListener("bye", (e) => {
-        // server closed on purpose: on timeout reopen; when access was lost, stop
-        let reason = "";
-        try {
-          reason = JSON.parse((e as MessageEvent).data).reason;
-        } catch {
-          /* ignore */
-        }
-        es?.close();
-        if (reason === "forbidden") setState("off");
-        else if (!closed) retryTimer = window.setTimeout(open, 500);
-      });
-      es.onerror = () => {
-        if (closed) return;
-        setState("reconnecting");
-        if (es?.readyState === EventSource.CLOSED) {
-          retryTimer = window.setTimeout(open, 3000);
-        }
-      };
-    };
-    open();
-    return () => {
-      closed = true;
-      window.clearTimeout(retryTimer);
-      es?.close();
-    };
-  }, [slug, afterSeq, enabled]);
-  return state;
 }

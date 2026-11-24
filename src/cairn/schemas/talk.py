@@ -13,7 +13,14 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cairn.enums import DecisionStatus, EntityType, ThreadCategory, ThreadStatus
-from cairn.schemas.core import ActorOut, EntityInfoOut, EntityOut, IssueHit, ReactionCount
+from cairn.schemas.core import (
+    ActorOut,
+    ClientKey,
+    EntityInfoOut,
+    EntityOut,
+    IssueHit,
+    ReactionCount,
+)
 
 
 def _not_blank(v: str) -> str:
@@ -33,6 +40,7 @@ class ThreadIn(BaseModel):
     # optional: the thread is about this entity ("Discussions about this")
     target_type: EntityType | None = None
     target_id: str | None = None
+    client_key: ClientKey = None
 
     _title = field_validator("title")(_not_blank)
     _body = field_validator("body")(_not_blank)
@@ -108,6 +116,7 @@ class ThreadOut(EntityOut):
     participants: list[ActorOut] = []
     last_post_by: ActorOut | None = None
     answer_post_id: str | None = None
+    client_key: str | None = None
 
 
 class ThreadDetailOut(ThreadOut):

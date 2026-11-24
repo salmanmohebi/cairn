@@ -1,17 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Archive, ArchiveRestore, Bot, Globe, HardDrive, Lock, MapPin, Share2, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, FolderGit2, Globe, HardDrive, Lock, Plus, Share2, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "@/api/client";
-import { useProject, useProjectSlug, type Project } from "@/api/core";
-import { useArchiveProject, useDeleteProject, useUpdateProject } from "@/api/overview";
-import { AgentRulesCard } from "@/pages/agents/shared";
-import { ImportCard } from "./ImportCard";
+import { useArchiveProject, useDeleteProject, useProject, useProjectSlug, useUpdateProject, type Project } from "@/api/core";
+import { useRepos } from "@/api/github";
+import { ConnectRepoModal } from "@/pages/repos/shared";
 import { VaultCard } from "./slots/VaultCard";
 import { Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Textarea } from "@/components";
 
-/** Project settings: general info, links to members and sharing (module L) and locations, danger zone. */
+/**
+ * Project settings: General, Members and sharing (a link), GitHub (connect a repo), Advanced
+ * (closed: storage and the project folder) and the Danger zone. Rules for agents and connecting
+ * an agent are on the Agents page; data locations are on the Data page.
+ */
 export default function ProjectSettingsPage() {
   const slug = useProjectSlug();
   const { data: project, isLoading, error } = useProject(slug);
@@ -22,26 +25,69 @@ export default function ProjectSettingsPage() {
     <div className="max-w-3xl space-y-6">
       <PageHeader
         title="Project settings"
-        description={isOwner ? "Name, visibility and more. Members and roles are in Members and sharing." : "Only owners can change the settings. Editors can edit the Start here text under Story → Numbers."}
+        description={isOwner ? "Name, visibility and more. Members and roles are in Members and sharing." : "Only owners can change these settings. Editors can edit the Start here text on Home."}
       />
       <GeneralCard project={project} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <ShortcutCard to={`/p/${slug}/settings/sharing`} icon={<Share2 size={16} />} title={`Members and sharing · ${project.member_count}`}>
-          {isOwner ? "Add members, set roles, invite people, and share parts of the project with a link." : "See who is in this project and their roles."}
-        </ShortcutCard>
-        <ShortcutCard to={`/p/${slug}/locations`} icon={<MapPin size={16} />} title="Data locations">
-          Where your data lives (clusters, buckets, shares) and how to reach it.
-        </ShortcutCard>
-        <ShortcutCard to={`/p/${slug}/agents/connect`} icon={<Bot size={16} />} title="Connect an agent">
-          Let Claude Code, Codex or another agent log steps and read this project.
-        </ShortcutCard>
-      </div>
-      <StorageCard slug={slug} />
-      {project.can_write && <AgentRulesCard slug={slug} />}
-      {project.can_write && <ImportCard slug={slug} />}
-      <VaultCard projectSlug={slug} />
+      <ShortcutCard to={`/p/${slug}/settings/sharing`} icon={<Share2 size={16} />} title={`Members and sharing · ${project.member_count}`}>
+        {isOwner ? "Add members, set roles, invite people, and share parts of the project with a link." : "See who is in this project and their roles."}
+      </ShortcutCard>
+      <GitHubCard slug={slug} canWrite={project.can_write} />
+      <details className="group rounded-lg border border-line bg-surface shadow-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-semibold text-fg [&::-webkit-details-marker]:hidden">
+          Advanced
+          <ChevronDown size={16} className="text-muted transition-transform group-open:rotate-180" aria-hidden />
+        </summary>
+        <div className="space-y-4 border-t border-line p-4">
+          <p className="text-sm text-muted">Storage, and the project folder: pull and push with git, update the file format, rebuild the index.</p>
+          <StorageCard slug={slug} />
+          <VaultCard projectSlug={slug} />
+        </div>
+      </details>
       {isOwner && <DangerZone project={project} />}
     </div>
+  );
+}
+
+/** GitHub: the connected repos and "Connect a repo" (editors). The repos open on the Code page. */
+function GitHubCard({ slug, canWrite }: { slug: string; canWrite: boolean }) {
+  const repos = useRepos(slug);
+  const [connecting, setConnecting] = useState(false);
+  const items = repos.data ?? [];
+  return (
+    <Card
+      id="github"
+      className="scroll-mt-20"
+      title={
+        <span className="inline-flex items-center gap-2">
+          <FolderGit2 size={16} aria-hidden /> GitHub
+        </span>
+      }
+      actions={
+        canWrite && (
+          <Button size="sm" icon={<Plus size={14} />} onClick={() => setConnecting(true)}>
+            Connect a repo
+          </Button>
+        )
+      }
+    >
+      <ErrorBox error={repos.error} />
+      {items.length === 0 ? (
+        <p className="text-sm text-muted">No repos yet. Connect a repo to see its issues and commits in Cairn, and to create GitHub issues from tasks, issues and decisions.</p>
+      ) : (
+        <ul className="divide-y divide-line text-sm">
+          {items.map((r) => (
+            <li key={r.id} className="flex items-center justify-between gap-3 py-2">
+              <Link to={r.cairn_url} className="min-w-0 truncate font-medium text-fg hover:text-accent">
+                <span className="font-normal text-muted">{r.owner}/</span>
+                {r.name}
+              </Link>
+              <span className="shrink-0 text-meta text-muted">{r.counts.open_issues} open issues</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {canWrite && <ConnectRepoModal slug={slug} open={connecting} onClose={() => setConnecting(false)} />}
+    </Card>
   );
 }
 

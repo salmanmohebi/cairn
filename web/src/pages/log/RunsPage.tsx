@@ -159,8 +159,9 @@ export default function RunsPage() {
   return (
     <div>
       <PageHeader
-        title="Runs"
-        description="Training and evaluation runs, with why each one exists. Pick 2 or 3 runs to compare them."
+        title="All runs"
+        breadcrumbs={[{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: "All runs" }]}
+        description="Training and evaluation runs, with why each one exists. Pick 2 or 3 runs to compare them. “cairn run” makes a run for each command."
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>

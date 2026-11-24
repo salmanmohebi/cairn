@@ -79,7 +79,6 @@ export type ParsedItem = {
   done: boolean;
   exists: boolean;
 };
-export type ParsedMinutes = { date: string | null; title: string; attendees: string[]; notes: string; items: ParsedItem[] };
 export type ExtractResult = { dry_run: boolean; items: ParsedItem[]; created: ExtractedItem[]; skipped: number };
 
 export type Anchor = { quote: string; prefix: string; suffix: string };
@@ -247,9 +246,6 @@ export function useDeleteMeeting(slug: string) {
   });
 }
 
-export function parseMinutes(slug: string, raw: string) {
-  return api.post<ParsedMinutes>(`/projects/${slug}/meetings/parse`, { raw });
-}
 
 export function useExtractMeeting(slug: string, id: string) {
   const qc = useQueryClient();
@@ -264,54 +260,5 @@ export function useExtractMeeting(slug: string, id: string) {
   });
 }
 
-// ---------------------------------------------------------------- comments
 
-export function useComments(slug: string, targetType: string, targetId: string) {
-  return useQuery({
-    queryKey: docKeys.comments(slug, targetType, targetId),
-    queryFn: () => api.get<Page<Comment>>(`/projects/${slug}/comments`, { target_type: targetType, target_id: targetId, limit: 1000 }),
-    enabled: !!slug && !!targetType && !!targetId,
-  });
-}
 
-function useCommentsInvalidate(slug: string, targetType: string, targetId: string) {
-  const qc = useQueryClient();
-  return () => {
-    qc.invalidateQueries({ queryKey: docKeys.comments(slug, targetType, targetId) });
-    if (targetType === "doc") qc.invalidateQueries({ queryKey: docKeys.docs(slug) });
-  };
-}
-
-export function useAddComment(slug: string, targetType: string, targetId: string) {
-  const done = useCommentsInvalidate(slug, targetType, targetId);
-  return useMutation({
-    mutationFn: (body: { body: string; parent_id?: string | null; anchor?: Anchor | null }) =>
-      api.post<Comment>(`/projects/${slug}/comments`, { target_type: targetType, target_id: targetId, ...body }),
-    onSuccess: done,
-  });
-}
-
-export function useEditComment(slug: string, targetType: string, targetId: string) {
-  const done = useCommentsInvalidate(slug, targetType, targetId);
-  return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: string }) => api.patch<Comment>(`/projects/${slug}/comments/${id}`, { body }),
-    onSuccess: done,
-  });
-}
-
-export function useResolveComment(slug: string, targetType: string, targetId: string) {
-  const done = useCommentsInvalidate(slug, targetType, targetId);
-  return useMutation({
-    mutationFn: ({ id, resolved }: { id: string; resolved: boolean }) =>
-      api.post<Comment>(`/projects/${slug}/comments/${id}/${resolved ? "resolve" : "reopen"}`),
-    onSuccess: done,
-  });
-}
-
-export function useDeleteComment(slug: string, targetType: string, targetId: string) {
-  const done = useCommentsInvalidate(slug, targetType, targetId);
-  return useMutation({
-    mutationFn: (id: string) => api.del(`/projects/${slug}/comments/${id}`),
-    onSuccess: done,
-  });
-}

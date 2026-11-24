@@ -11,6 +11,8 @@ const NewTaskModal = lazy(() => import("@/pages/tasks/shared").then((m) => ({ de
 const NewMeetingModal = lazy(() => import("@/pages/docs/MeetingsPage").then((m) => ({ default: m.NewMeetingModal })));
 const NewDecisionModal = lazy(() => import("@/pages/tasks/decisionShared").then((m) => ({ default: m.NewDecisionModal })));
 const DatasetFormModal = lazy(() => import("@/pages/data/DatasetForm").then((m) => ({ default: m.DatasetFormModal })));
+const IssueFormModal = lazy(() => import("@/pages/data/IssueForm").then((m) => ({ default: m.IssueFormModal })));
+const ResultFormModal = lazy(() => import("@/pages/log/ResultForm").then((m) => ({ default: m.ResultFormModal })));
 const NewDocModal = lazy(() => import("@/pages/docs/DocsPage").then((m) => ({ default: m.NewDocModal })));
 
 export function NewItemHost({ slug }: { slug: string }) {
@@ -42,6 +44,8 @@ export function NewItemHost({ slug }: { slug: string }) {
       {kind === "meeting" && <NewMeetingModal slug={slug} open={open} onClose={close} />}
       {kind === "decision" && <NewDecisionModal projectSlug={slug} open={open} onClose={close} />}
       {kind === "dataset" && <DatasetFormModal projectSlug={slug} open={open} onClose={close} />}
+      {kind === "issue" && <IssueFormModal projectSlug={slug} open={open} onClose={close} />}
+      {kind === "result" && <ResultFormModal projectSlug={slug} open={open} onClose={close} />}
       {kind === "doc" && <NewDocModal slug={slug} open={open} onClose={close} />}
     </Suspense>
   );

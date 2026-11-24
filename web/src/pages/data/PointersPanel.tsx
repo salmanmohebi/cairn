@@ -1,4 +1,4 @@
-import { Bug, Check, Copy, FileStack, MoreHorizontal, Pencil, Plus, StickyNote, Trash, Upload } from "lucide-react";
+import { Bug, Check, Copy, FileStack, MoreHorizontal, Pencil, Plus, Trash, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useCanWrite } from "@/api/core";
@@ -20,7 +20,6 @@ import {
 } from "@/api/data";
 import { Badge, Button, EmptyState, ErrorBox, Input, Menu, Modal, PageSpinner, Select, Table, Textarea, TimeAgo, type BadgeTone, type Column } from "@/components";
 import { openReportIssue } from "@/layout/reportIssue";
-import { AnnotationFormModal } from "./AnnotationsPanel";
 
 const STATUS_TONE: Record<PointerStatus, BadgeTone> = { unknown: "neutral", ok: "ok", missing: "danger", changed: "warn", no_access: "warn" };
 
@@ -31,7 +30,7 @@ export function PointerStatusBadge({ status }: { status: PointerStatus }) {
 /** Small summary like "3 OK · 1 missing" from status counts. */
 export function PointerStatusSummary({ counts }: { counts: Partial<Record<PointerStatus, number>> }) {
   const entries = POINTER_STATUSES.filter((s) => (counts[s] ?? 0) > 0);
-  if (!entries.length) return <span className="text-muted">No pointers</span>;
+  if (!entries.length) return <span className="text-muted">No paths</span>;
   return (
     <span className="inline-flex flex-wrap gap-1">
       {entries.map((s) => (
@@ -68,8 +67,8 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /**
- * Pointers of a dataset or a run: where the data is (location + path), kind, size and the last
- * check status. Editors can add one, paste many, edit, annotate and remove.
+ * "Where the data lives" (pointers) of a dataset or a run: the data location + path, kind, size
+ * and the last check status. Editors can add one, paste many, edit and remove.
  */
 export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug: string; ownerType: PointerOwner; ownerId: string }) {
   const canWrite = useCanWrite(projectSlug);
@@ -80,7 +79,6 @@ export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug
   const [editing, setEditing] = useState<Pointer | null>(null);
   const [adding, setAdding] = useState(false);
   const [bulk, setBulk] = useState(false);
-  const [annotating, setAnnotating] = useState<Pointer | null>(null);
   const items = data?.items ?? [];
   const filtered = !!status || !!q;
 
@@ -134,14 +132,13 @@ export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug
       className: "w-8",
       render: (p) => (
         <Menu
-          label="Pointer actions"
+          label="Path actions"
           trigger={<MoreHorizontal size={16} className="text-muted" />}
           items={[
             { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(p) },
-            { label: "Annotate", icon: <StickyNote size={14} />, onClick: () => setAnnotating(p) },
             { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "pointer", id: p.id, title: p.path }] }) },
             { divider: true },
-            { label: "Remove", icon: <Trash size={14} />, danger: true, onClick: () => window.confirm(`Remove the pointer ${p.path}? The data itself is not touched.`) && del.mutate(p.id) },
+            { label: "Remove", icon: <Trash size={14} />, danger: true, onClick: () => window.confirm(`Remove the path ${p.path}? The data itself is not touched.`) && del.mutate(p.id) },
           ]}
         />
       ),
@@ -162,7 +159,7 @@ export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug
               Paste many
             </Button>
             <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={() => setAdding(true)}>
-              Add pointer
+              Add a path
             </Button>
           </div>
         )}
@@ -179,25 +176,24 @@ export function PointersPanel({ projectSlug, ownerType, ownerId }: { projectSlug
           empty={
             <EmptyState
               icon={<FileStack />}
-              title={filtered ? "No pointers match" : "No pointers yet"}
+              title={filtered ? "No paths match" : "No paths yet"}
               action={
                 !filtered && canWrite ? (
                   <Button variant="primary" icon={<Plus size={14} />} onClick={() => setAdding(true)}>
-                    Add pointer
+                    Add a path
                   </Button>
                 ) : undefined
               }
             >
-              {filtered ? "Try another filter." : "A pointer says where a file or folder is. The data stays where it is; Cairn keeps only the path."}
+              {filtered ? "Try another filter." : "Add the path of a file or folder. The data stays where it is; Cairn keeps only the path."}
             </EmptyState>
           }
         />
       )}
       {del.error && <ErrorBox error={del.error} />}
-      {data && data.total > items.length && <p className="text-xs text-muted">Showing {items.length} of {data.total} pointers.</p>}
+      {data && data.total > items.length && <p className="text-xs text-muted">Showing {items.length} of {data.total} paths.</p>}
       <PointerFormModal open={adding || !!editing} onClose={() => (setAdding(false), setEditing(null))} projectSlug={projectSlug} ownerType={ownerType} ownerId={ownerId} pointer={editing} />
       <BulkPointersModal open={bulk} onClose={() => setBulk(false)} projectSlug={projectSlug} ownerType={ownerType} ownerId={ownerId} />
-      <AnnotationFormModal open={!!annotating} onClose={() => setAnnotating(null)} projectSlug={projectSlug} targetType="pointer" targetId={annotating?.id ?? ""} />
     </div>
   );
 }
@@ -298,14 +294,14 @@ function PointerFormModal({
       open={open}
       onClose={onClose}
       size="lg"
-      title={pointer ? "Edit pointer" : "Add a pointer"}
+      title={pointer ? "Edit path" : "Add a path"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" onClick={submit} loading={save.isPending} disabled={!path.trim()}>
-            {pointer ? "Save" : "Add pointer"}
+            {pointer ? "Save" : "Add path"}
           </Button>
         </>
       }
@@ -359,7 +355,7 @@ function BulkPointersModal({ open, onClose, projectSlug, ownerType, ownerId }: {
       open={open}
       onClose={onClose}
       size="lg"
-      title="Paste many pointers"
+      title="Paste many paths"
       footer={
         result ? (
           <>
@@ -376,7 +372,7 @@ function BulkPointersModal({ open, onClose, projectSlug, ownerType, ownerId }: {
               Cancel
             </Button>
             <Button variant="primary" onClick={submit} loading={bulk.isPending} disabled={count === 0}>
-              Add {count || ""} pointer{count === 1 ? "" : "s"}
+              Add {count || ""} path{count === 1 ? "" : "s"}
             </Button>
           </>
         )
@@ -406,7 +402,7 @@ function BulkPointersModal({ open, onClose, projectSlug, ownerType, ownerId }: {
             <Select label="Default kind" value={kind} onChange={(e) => setKind(e.target.value as PointerKind)} options={[...POINTER_KINDS]} hint="Used when a line has no kind." />
           </div>
           <Textarea
-            label="One pointer per line"
+            label="One path per line"
             rows={10}
             value={lines}
             onChange={(e) => setLines(e.target.value)}

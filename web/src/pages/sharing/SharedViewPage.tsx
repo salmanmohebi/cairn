@@ -1,6 +1,6 @@
 import clsx from "clsx";
-import { ChevronLeft, FileText, KeyRound, Link2Off, MessageSquare, Play, Send } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { ChevronLeft, FileText, KeyRound, Link2Off, MessageSquare, Send } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { typeLabel as sharedTypeLabel } from "@/components/EntityLink";
@@ -19,8 +19,6 @@ import {
 import { Badge, Button, DocumentView, EmptyState, ErrorBox, Input, PageSpinner, Textarea, TimeAgo } from "@/components";
 import { formatDate } from "@/components/TimeAgo";
 import { CairnMark } from "@/layout/Logo";
-import { DECK_CSS, PresentMode, SlideFrame, deckSlides } from "../status/deck";
-import { SharedStory } from "./SharedStory";
 
 /**
  * /s/:token and /s/:token/i/<type>/<id>: what someone shared from a Cairn project. No account
@@ -51,25 +49,16 @@ export default function SharedViewPage() {
       />
     );
   }
+  // the Story and the presentations were removed from Cairn: their old links show a short note
+  if (view.kind === "section" && view.section && REMOVED_SECTIONS.has(view.section)) return <Gone part={SECTION_LABELS[view.section] ?? view.section} />;
   // the item in the URL: /s/:token/i/<type>/<id...>
   const m = rest.match(/^i\/([^/]+)\/(.+)$/);
-  // a link to the Story part shows the path with zoom (stages, chapters, items)
-  const story = view.kind === "section" && view.section === "story";
-  const single = view.items.length === 1 && !story ? view.items[0] : null;
+  const single = view.items.length === 1 ? view.items[0] : null;
   const current = m ? { type: m[1], id: decodeURIComponent(m[2]) } : single ? { type: single.type, id: single.id } : null;
   return (
     <div>
       <Header view={view} />
-      {story && !current ? (
-        <SharedStory token={token} shareKey={key} />
-      ) : story && current ? (
-        <div>
-          <Link to={`/s/${token}`} className="mb-3 inline-flex items-center gap-1 text-sm text-accent hover:underline">
-            <ChevronLeft size={15} /> Back to the story
-          </Link>
-          <SharedItem token={token} shareKey={key} type={current.type} id={current.id} allowComments={view.allow_comments} />
-        </div>
-      ) : view.items.length === 0 ? (
+      {view.items.length === 0 ? (
         <EmptyState icon={<FileText />} title="Nothing here yet">
           This link shows {view.section ? `the ${SECTION_LABELS[view.section]?.toLowerCase() ?? view.section} of the project` : "some items"}, but there is nothing to show yet.
         </EmptyState>
@@ -171,8 +160,9 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
       <ErrorBox error={error} />
     );
   }
-  // a deck (presentations/<name>.md) opens in present mode (SPEC-V2 P.2)
-  if (item.type === "file" && /^presentations\/[^/]+\.md$/.test(item.id)) return <SharedDeck token={token} title={item.title} markdown={item.markdown} />;
+  // presentations were removed from Cairn (their files stay in the project)
+  if (item.type === "file" && /^presentations\/[^/]+\.md$/.test(item.id)) return <GoneItem what="This presentation" />;
+  if (REMOVED_TYPES.has(item.type)) return <GoneItem what={`This ${typeLabel(item.type).toLowerCase()}`} />;
   // comments in the margin of the document view (module N); the plain list only when there is no text
   const withComments = allowComments && item.comments_allowed;
   return (
@@ -197,7 +187,7 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
       </div>
       <div className="rounded-lg border border-line bg-surface p-4 shadow-xs sm:p-8">
         {item.markdown.trim() ? (
-          <DocumentView projectSlug="" markdown={item.markdown} target={{ type: item.type, id: item.id }} comments={withComments} shareToken={token} />
+          <DocumentView projectSlug="" markdown={item.markdown} target={{ type: item.type, id: item.id }} comments={withComments} shareToken={token} variant="plain" />
         ) : (
           <p className="text-sm text-muted italic">No text yet.</p>
         )}
@@ -207,50 +197,29 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
   );
 }
 
-/** A shared deck: starts in present mode; Stop shows all slides, click one to present from there. */
-function SharedDeck({ token, title, markdown }: { token: string; title: string; markdown: string }) {
-  const slides = useMemo(() => deckSlides(withDeckDefaults(markdown)), [markdown]);
-  const [presenting, setPresenting] = useState<number | null>(slides.length > 0 ? 0 : null);
-  const stop = useCallback(() => setPresenting(null), []);
+/** Parts and item types that were removed from Cairn (Story, brainstorm boards, presentations). */
+const REMOVED_SECTIONS = new Set<string>(["story", "boards"]);
+const REMOVED_TYPES = new Set<string>(["chapter", "board", "board_note"]);
+
+/** An old link to a removed part of Cairn. */
+function Gone({ part }: { part: string }) {
   return (
-    <article className="min-w-0">
-      <style>{DECK_CSS}</style>
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-muted">Presentation</p>
-          <h2 className="text-lg font-semibold text-fg sm:text-xl">{title}</h2>
-          <p className="text-xs text-muted">{slides.length === 1 ? "1 slide" : `${slides.length} slides`}</p>
-        </div>
-        <Button variant="primary" icon={<Play size={15} />} disabled={slides.length === 0} onClick={() => setPresenting(0)}>
-          Present
-        </Button>
+    <div className="mx-auto mt-16 max-w-md text-center">
+      <div className="mb-4 flex justify-center">
+        <CairnMark size={40} />
       </div>
-      {slides.length === 0 ? (
-        <p className="text-sm text-muted italic">No slides yet.</p>
-      ) : (
-        <ol className="deck-print-area grid gap-6 lg:grid-cols-2">
-          {slides.map((s, i) => (
-            <li key={i} className="deck-print-slide">
-              <button type="button" onClick={() => setPresenting(i)} className="group block w-full text-left" aria-label={`Present from slide ${i + 1}`}>
-                <SlideFrame slide={s} slug="" shareToken={token} />
-              </button>
-              <p className="deck-no-print mt-1 text-xs text-muted tabular-nums">{i + 1}</p>
-            </li>
-          ))}
-        </ol>
-      )}
-      {presenting !== null && <PresentMode slides={slides} slug="" shareToken={token} start={presenting} onClose={stop} />}
-    </article>
+      <h1 className="text-xl font-semibold text-fg">No longer available</h1>
+      <p className="mt-2 text-sm text-muted">This link showed a part of the project ({part}) that is no longer in Cairn. Ask the person who shared it with you for a new link.</p>
+    </div>
   );
 }
 
-/**
- * The share API may send a deck without its front matter. Then Marp would use its plain default
- * theme. Use the Cairn theme and slide numbers, like a new deck in the app (SPEC-V2 P.2).
- */
-function withDeckDefaults(markdown: string): string {
-  if (/^\uFEFF?---\r?\n/.test(markdown)) return markdown;
-  return `---\nmarp: true\ntheme: cairn\npaginate: true\n---\n\n${markdown}`;
+function GoneItem({ what }: { what: string }) {
+  return (
+    <EmptyState icon={<Link2Off />} title="No longer available">
+      {what} is no longer part of Cairn.
+    </EmptyState>
+  );
 }
 
 const NAME_STORE = "cairn.share-name";

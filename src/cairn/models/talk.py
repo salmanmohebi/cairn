@@ -8,14 +8,15 @@ from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, Unique
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, UTCDateTime, utcnow
-from cairn.models.core import ProjectScopedMixin
+from cairn.models.core import ClientKeyMixin, ProjectScopedMixin, client_key_index
 
 
-class Thread(ProjectScopedMixin, Base):
+class Thread(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "threads"
     __table_args__ = (
         UniqueConstraint("project_id", "number"),
         Index("ix_threads_target", "target_type", "target_id"),
+        client_key_index("threads"),
     )
 
     number: Mapped[int] = mapped_column(Integer)

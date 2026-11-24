@@ -1,4 +1,4 @@
-"""Module B (log): timeline and live activity. Prefix: /api/projects/{slug}.
+"""Module B (log): the activity log (by day) and the live stream. Prefix: /api/projects/{slug}.
 
 Routes:
   GET /timeline          events + steps, newest first, grouped by day (UTC, or ?utc_offset_min=).
@@ -6,9 +6,6 @@ Routes:
                          = step cards), q, since, until; paging with ?before=<ts>&limit=.
                          ?step_status=failed,abandoned shows only step cards with those
                          statuses (no events), e.g. "what did not work".
-  GET /timeline/stages   stage swimlanes of the lifecycle (data -> ... -> release):
-                         counts per stage and per time bucket (?bucket=day|week|month).
-  GET /activity          recent events with entity titles + who was active in the last minutes.
   GET /activity/stream   Server-Sent Events: one `event` message per new project event.
                          Starts after ?after_seq= or the Last-Event-ID header (else "now").
                          Sends a keep-alive comment every 15 s. Ends after ?max_s= seconds
@@ -24,7 +21,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -34,8 +31,8 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from cairn.api.steps import duration_s, infos, parse_dt, split_csv
-from cairn.db import SessionLocal, utcnow
-from cairn.enums import STAGES, StepStatus
+from cairn.db import SessionLocal
+from cairn.enums import StepStatus
 from cairn.models.core import ApiToken, Event, Project
 from cairn.models.log import Step
 from cairn.permissions import (
@@ -48,11 +45,7 @@ from cairn.permissions import (
 )
 from cairn.schemas.core import ActorOut, EntityInfoOut, EventOut
 from cairn.schemas.log import (
-    ActiveActor,
     ActivityItem,
-    ActivityOut,
-    LifecycleOut,
-    StageLane,
     StepBrief,
     TimelineDay,
     TimelineItem,
@@ -69,7 +62,6 @@ NOISY_KINDS = ("note.moved",)
 POLL_SECONDS = 1.5  # how often the stream looks for new events
 PING_SECONDS = 15.0  # keep-alive comment interval
 RECHECK_SECONDS = 30.0  # how often the stream re-checks that the viewer may still see the project
-MAX_LIFECYCLE_ROWS = 50_000
 
 
 # --------------------------------------------------------------------------- helpers
@@ -255,121 +247,6 @@ def timeline(
     )
 
 
-# --------------------------------------------------------------------------- lifecycle swimlanes
-
-
-def _bucket_start(d: date, bucket: str) -> date:
-    if bucket == "day":
-        return d
-    if bucket == "month":
-        return d.replace(day=1)
-    return d - timedelta(days=d.weekday())  # week starts on Monday
-
-
-def _next_bucket(d: date, bucket: str) -> date:
-    if bucket == "day":
-        return d + timedelta(days=1)
-    if bucket == "month":
-        return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
-    return d + timedelta(days=7)
-
-
-@router.get("/timeline/stages", response_model=LifecycleOut)
-def lifecycle(
-    bucket: str = Query("week", pattern="^(day|week|month)$"),
-    actor_kind: str | None = Query(None, pattern="^(user|agent)$"),
-    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
-) -> LifecycleOut:
-    db, project = ctx.db, ctx.project
-    ev = select(Event.ts, Event.stage).where(
-        Event.project_id == project.id,
-        Event.stage.is_not(None),
-        Event.kind.not_in(HIDDEN_STEP_KINDS),
-        Event.entity_type != "step",
-    )
-    st = select(Step).where(Step.project_id == project.id)
-    if actor_kind == "agent":
-        ev = ev.where(Event.actor_agent_id.is_not(None))
-        st = st.where(Step.created_by_agent_id.is_not(None))
-    elif actor_kind == "user":
-        ev = ev.where(Event.actor_agent_id.is_(None))
-        st = st.where(Step.created_by_agent_id.is_(None))
-    ev_rows = db.execute(ev.order_by(Event.ts.desc()).limit(MAX_LIFECYCLE_ROWS)).all()
-    steps = list(db.scalars(st.limit(MAX_LIFECYCLE_ROWS)))
-    vis = visibility_for(db, project, ctx.actor)
-    if not vis.full:  # guests (module L): count only what they may see
-        guest_ev = ev.add_columns(Event.entity_type, Event.entity_id)
-        ev_rows = [
-            (r[0], r[1])
-            for r in db.execute(guest_ev.order_by(Event.ts.desc()).limit(MAX_LIFECYCLE_ROWS))
-            if r[2] != "project" and vis.allows(r[2], r[3])
-        ]
-        steps = [s for s in steps if vis.allows("step", s.id)]
-
-    points: list[tuple[str, datetime]] = [(s, ts) for ts, s in ev_rows if s in STAGES]
-    points += [(s.stage, _step_when(s)) for s in steps if s.stage in STAGES]
-    buckets: list[date] = []
-    if points:
-        lo = _bucket_start(min(p[1] for p in points).astimezone(UTC).date(), bucket)
-        hi = _bucket_start(max(p[1] for p in points).astimezone(UTC).date(), bucket)
-        d = lo
-        while d <= hi and len(buckets) < 400:
-            buckets.append(d)
-            d = _next_bucket(d, bucket)
-        if buckets and buckets[-1] < hi:  # too many buckets: keep the most recent ones
-            buckets = []
-            d = hi
-            while len(buckets) < 400:
-                buckets.insert(0, d)
-                d = _bucket_start(d - timedelta(days=1), bucket)
-    index = {b: i for i, b in enumerate(buckets)}
-
-    lanes: dict[str, StageLane] = {
-        s: StageLane(
-            stage=s,
-            steps=0,
-            events=0,
-            done=0,
-            running=0,
-            failed=0,
-            first=None,
-            last=None,
-            counts=[0] * len(buckets),
-            recent=[],
-        )
-        for s in STAGES
-    }
-
-    def touch(lane: StageLane, ts: datetime) -> None:
-        lane.first = ts if lane.first is None or ts < lane.first else lane.first
-        lane.last = ts if lane.last is None or ts > lane.last else lane.last
-        i = index.get(_bucket_start(ts.astimezone(UTC).date(), bucket))
-        if i is not None:
-            lane.counts[i] += 1
-
-    for ts, s in ev_rows:
-        if s in lanes:
-            lanes[s].events += 1
-            touch(lanes[s], ts)
-    for s in sorted(steps, key=_step_when, reverse=True):
-        lane = lanes.get(s.stage)
-        if lane is None:
-            continue
-        lane.steps += 1
-        if s.status == "done":
-            lane.done += 1
-        elif s.status == "running":
-            lane.running += 1
-        elif s.status == "failed":
-            lane.failed += 1
-        touch(lane, _step_when(s))
-        if len(lane.recent) < 5:
-            lane.recent.append(step_brief(s))
-    return LifecycleOut(
-        bucket=bucket, buckets=[b.isoformat() for b in buckets], lanes=[lanes[s] for s in STAGES]
-    )
-
-
 # --------------------------------------------------------------------------- activity
 
 
@@ -381,59 +258,6 @@ def activity_items(db: Session, project: Project, events: list[Event]) -> list[A
         )
         for e in events
     ]
-
-
-@router.get("/activity", response_model=ActivityOut)
-def activity(
-    limit: int = Query(50, ge=1, le=200),
-    minutes: int = Query(30, ge=1, le=24 * 60, description="'active now' window"),
-    actor_kind: str | None = Query(None, pattern="^(user|agent)$"),
-    ctx: ProjectContext = Depends(project_dep("viewer", "project")),
-) -> ActivityOut:
-    db, project = ctx.db, ctx.project
-    stmt = select(Event).where(Event.project_id == project.id)
-    if actor_kind == "agent":
-        stmt = stmt.where(Event.actor_agent_id.is_not(None))
-    elif actor_kind == "user":
-        stmt = stmt.where(Event.actor_agent_id.is_(None))
-    vis = visibility_for(db, project, ctx.actor)
-    if vis.full:
-        events = list(db.scalars(stmt.order_by(Event.seq.desc()).limit(limit)))
-    else:  # guests (module L): only events about what they may see
-        scan = db.scalars(stmt.order_by(Event.seq.desc()).limit(GUEST_SCAN))
-        events = [e for e in scan if vis.event(e)][:limit]
-    last_seq = db.scalar(select(func.max(Event.seq)).where(Event.project_id == project.id)) or 0
-
-    window = list(
-        db.scalars(
-            select(Event)
-            .where(
-                Event.project_id == project.id, Event.ts >= utcnow() - timedelta(minutes=minutes)
-            )
-            .order_by(Event.seq.desc())
-            .limit(2000)
-        )
-    )
-    active: dict[tuple[str | None, str | None], ActiveActor] = {}
-    if not vis.full:
-        window = [e for e in window if vis.event(e)]
-    for e in window:
-        if e.actor_user_id is None and e.actor_agent_id is None:
-            continue
-        key = (e.actor_user_id, e.actor_agent_id)
-        if key not in active:
-            active[key] = ActiveActor(
-                actor=ActorOut.model_validate(e.actor),
-                last_ts=e.ts,
-                count=0,
-                last_summary=e.summary,
-            )
-        active[key].count += 1
-    return ActivityOut(
-        items=activity_items(db, project, events),
-        active=sorted(active.values(), key=lambda a: a.last_ts, reverse=True),
-        last_seq=last_seq,
-    )
 
 
 # --------------------------------------------------------------------------- SSE stream

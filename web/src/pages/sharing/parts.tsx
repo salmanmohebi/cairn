@@ -25,7 +25,7 @@ import { Button } from "@/components/Button";
 import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { Select } from "@/components/Select";
-import { RefPicker, type PickedRef } from "@/pages/home/RefPicker";
+import { RefPicker, type PickedRef } from "./RefPicker";
 
 /** A read-only field with a link and a Copy button. */
 export function CopyField({ value, label, hint }: { value: string; label?: ReactNode; hint?: ReactNode }) {
@@ -57,7 +57,13 @@ export function CopyField({ value, label, hint }: { value: string; label?: React
 }
 
 /** Entity types that can be shared one by one or given to a guest (SPEC-V2 L). */
-export const SHAREABLE_TYPES = ["doc", "meeting", "finding", "idea", "board", "decision", "issue", "run", "dataset", "step", "task", "thread", "paper", "chapter", "submission", "repo", "file"];
+export const SHAREABLE_TYPES = ["doc", "meeting", "finding", "idea", "decision", "issue", "run", "dataset", "step", "task", "thread", "paper", "submission", "repo", "file"];
+
+/** Parts of the project that were removed from Cairn: not offered any more, but a stored choice stays shown. */
+const REMOVED_SECTIONS = new Set<string>(["story", "boards"]);
+function offeredSections(chosen: string[]): Section[] {
+  return SECTIONS.filter((s) => !REMOVED_SECTIONS.has(s) || chosen.includes(s));
+}
 
 /** "type:id" refs as one line of chips, with titles (resolved when not known yet) and a remove button. */
 export function RefChips({ slug, refs, titles, onRemove }: { slug: string; refs: string[]; titles?: Record<string, string>; onRemove?: (ref: string) => void }) {
@@ -128,7 +134,7 @@ export function ScopePicker({ slug, value, onChange }: { slug: string; value: st
         <legend className="mb-1 text-sm font-medium text-fg">What can the guest see?</legend>
         <p className="mb-2 text-xs text-muted">Guests see only these parts and items. Everything else stays hidden, also in search and the activity feed.</p>
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-3">
-          {SECTIONS.map((s) => (
+          {offeredSections(value).map((s) => (
             <label key={s} className="flex items-center gap-2 text-sm text-fg">
               <input type="checkbox" className="accent-accent" checked={has(s)} onChange={() => toggle(s)} />
               {SECTION_LABELS[s]}
@@ -250,7 +256,7 @@ export function SectionSelect({ value, onChange, className }: { value: Section; 
       label="Part of the project"
       value={value}
       onChange={(e) => onChange(e.target.value as Section)}
-      options={SECTIONS.map((s) => ({ value: s, label: SECTION_LABELS[s] }))}
+      options={offeredSections([value]).map((s) => ({ value: s, label: SECTION_LABELS[s] }))}
       wrapperClassName={clsx(className)}
     />
   );

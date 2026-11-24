@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from cairn import entities, search
 from cairn.auth import Actor
-from cairn.db import PageParams, page_params, utcnow
+from cairn.db import PageParams, existing_by_client_key, page_params, utcnow  # noqa: F401
 from cairn.events import record_event
 from cairn.links import (
     LinkError,
@@ -146,25 +146,6 @@ def guess_source(actor: Actor) -> str:
     if actor.token is not None:
         return "cli"
     return "web"
-
-
-def existing_by_client_key(
-    db: Session, model: Any, project: Project, actor: Actor, key: str | None
-) -> Any | None:
-    """The row this actor already made with this `client_key` (a retry), or None.
-
-    Keys are per project and per agent (an agent token), or per person (no agent). The DB has
-    a unique index for agents; the REST create routes return the old row instead of failing."""
-    if not key:
-        return None
-    stmt = select(model).where(model.project_id == project.id, model.client_key == key)
-    if actor.agent_id is not None:
-        stmt = stmt.where(model.created_by_agent_id == actor.agent_id)
-    else:
-        stmt = stmt.where(
-            model.created_by_agent_id.is_(None), model.created_by_user_id == actor.user_id
-        )
-    return db.scalar(stmt.limit(1))
 
 
 def get_run(db: Session, project: Project, key: str | None) -> Run | None:

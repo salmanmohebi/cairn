@@ -2,8 +2,9 @@
 
     cairn login --url https://cairn.example.org --token cairn_... [--project my-project]
     cairn whoami | cairn logout | cairn use <project>
-    cairn run -m "why" --stage data --title "Download data" --in dataset:era5 --out out/ -- cmd ...
-    cairn run --run <run-id> --note "RMSE 0.81" -- python train.py   # also pins code + env on the run
+    cairn run -m "why" --title "Baseline" --in dataset:era5 -- python train.py   # a run in Experiments
+    cairn run --run <run-id> --note "RMSE 0.81" -- python train.py   # attach to an existing run
+    cairn run --no-run -m "why" --stage data --out out/ -- cmd ...   # only log a step
     cairn step log --title "..." --stage train -m "why"
     cairn log                         # print the project timeline
     cairn issue report "Title" --affects dataset:era5
@@ -23,9 +24,11 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import tomllib
 from collections.abc import Callable
@@ -38,7 +41,6 @@ import typer
 
 from cairn import __version__
 from cairn import checker as checker_mod
-from cairn.cli_extras import extras_app
 from cairn.cli_vault import vault_app
 
 app = typer.Typer(
@@ -55,9 +57,8 @@ app.add_typer(step_app, name="step")
 app.add_typer(issue_app, name="issue")
 app.add_typer(pointers_app, name="pointers")
 app.add_typer(check_app, name="check")
-# v2 sub-apps (SPEC-V2): project folders (S) and extras (O)
+# v2 sub-app (SPEC-V2): project folders (S)
 app.add_typer(vault_app, name="vault")
-app.add_typer(extras_app, name="extras")
 
 STAGES = (
     "data",
@@ -391,8 +392,82 @@ def gpu_name() -> str | None:
     return names[0] if len(set(names)) == 1 and len(names) == 1 else f"{len(names)}x {names[0]}"
 
 
-def run_trail(cwd: Path, git: dict[str, Any], wall_s: float | None = None) -> dict[str, Any]:
-    """code / environment / compute of a run, from this machine (never secrets)."""
+_PY_VERSION_RE = re.compile(r"Python (\d+\.\d+(?:\.\d+)?\S*)")
+_PYTHON_NAME_RE = re.compile(r"^python(\d+(\.\d+)?)?$")
+
+
+def _python_version_of(executable: str | Path) -> str | None:
+    """`<executable> --version` -> "3.12.7" (None when it does not run)."""
+    try:
+        out = subprocess.run(
+            [str(executable), "--version"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = _PY_VERSION_RE.search(f"{out.stdout}\n{out.stderr}")
+    return m.group(1)[:100] if m and out.returncode == 0 else None
+
+
+def _up_to_git_top(cwd: Path) -> list[Path]:
+    """cwd and its parents up to the git top folder (only cwd outside a git repo)."""
+    folders = [cwd]
+    top = _git(cwd, "rev-parse", "--show-toplevel")
+    if not top:
+        return folders
+    top_path, here = Path(top).resolve(), cwd.resolve()
+    if top_path == here or top_path not in here.parents:
+        return folders
+    for parent in here.parents:
+        folders.append(parent)
+        if parent == top_path:
+            break
+    return folders
+
+
+def experiment_python(cwd: Path, command: list[str]) -> str | None:
+    """The Python version the command itself runs with, not the one of this CLI.
+
+    In this order: the command's own interpreter (`python3 train.py`), the project's `.venv`
+    (`uv run ...`), the active $VIRTUAL_ENV, a `.python-version` file, then the first python on
+    PATH. None when no Python is found."""
+    first = Path(command[0]).name if command else ""
+    if _PYTHON_NAME_RE.match(first):
+        exe = command[0] if "/" in command[0] else shutil.which(command[0])
+        if exe and (version := _python_version_of(exe)):
+            return version
+    folders = _up_to_git_top(cwd)
+    for folder in folders:
+        exe = folder / ".venv" / "bin" / "python"
+        if exe.exists() and (version := _python_version_of(exe)):
+            return version
+    venv = os.environ.get("VIRTUAL_ENV")
+    if venv and (version := _python_version_of(Path(venv) / "bin" / "python")):
+        return version
+    for folder in folders:
+        pin = folder / ".python-version"
+        if pin.is_file():
+            try:
+                text = pin.read_text(errors="replace").strip().splitlines()
+            except OSError:
+                text = []
+            if text and text[0].strip():
+                return text[0].strip()[:100]
+    for name in ("python3", "python"):
+        exe = shutil.which(name)
+        if exe and (version := _python_version_of(exe)):
+            return version
+    return None
+
+
+def run_trail(
+    cwd: Path,
+    git: dict[str, Any],
+    wall_s: float | None = None,
+    python: str | None = None,
+) -> dict[str, Any]:
+    """code / environment / compute of a run, from this machine (never secrets).
+
+    `python` is the version of the experiment's Python (see experiment_python)."""
     code: dict[str, Any] = {}
     if git:
         code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
@@ -400,10 +475,9 @@ def run_trail(cwd: Path, git: dict[str, Any], wall_s: float | None = None) -> di
             diff = _git(cwd, "diff", "HEAD")
             if diff is not None:
                 code["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
-    env: dict[str, Any] = {
-        "python": platform.python_version(),
-        "host": socket.gethostname().split(".")[0],
-    }
+    env: dict[str, Any] = {"host": socket.gethostname().split(".")[0]}
+    if python:
+        env["python"] = python
     lock = find_lockfile(cwd)
     if lock:
         env["lockfile"] = lock
@@ -430,13 +504,18 @@ def run_trail(cwd: Path, git: dict[str, Any], wall_s: float | None = None) -> di
     return out
 
 
-def env_subset(extra: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
-    """A safe subset of the environment (never anything that looks like a secret)."""
+def env_subset(
+    extra: list[str] | None = None, python: str | None = None
+) -> tuple[dict[str, Any], list[str]]:
+    """A safe subset of the environment (never anything that looks like a secret).
+
+    `python` is the version of the experiment's Python (not the one of this CLI)."""
     env: dict[str, Any] = {
         "host": socket.gethostname().split(".")[0],
-        "python": platform.python_version(),
         "platform": platform.platform(terse=True),
     }
+    if python:
+        env["python"] = python
     refused: list[str] = []
     for name in [*SAFE_ENV, *(extra or [])]:
         if SECRET_RE.search(name):
@@ -487,8 +566,14 @@ def _now() -> str:
 def run(
     command: Annotated[list[str], typer.Argument(help="The command, after --", metavar="-- CMD")],
     why: Annotated[str, typer.Option("--why", "-m", help="Why you run this")] = "",
-    title: Annotated[str, typer.Option(help="What this step does (default: the command)")] = "",
-    stage: Annotated[str, typer.Option(help="Lifecycle stage")] = "other",
+    title: Annotated[
+        str, typer.Option(help="Name of the run and the step (default: the command)")
+    ] = "",
+    stage: Annotated[
+        str,
+        typer.Option(help="Lifecycle stage of the step (default: train, or other with --no-run)"),
+    ] = "",
+    group: Annotated[str, typer.Option(help="Group of the new run, e.g. a sweep name")] = "",
     inputs: Annotated[
         list[str] | None, typer.Option("--in", help="Input: type:key or a path (repeat)")
     ] = None,
@@ -499,8 +584,19 @@ def run(
         str | None,
         typer.Option(
             "--run",
-            help="Run id this step belongs to. The run also gets the code (git commit), the "
-            "environment (python, lock file, container, GPU) and the wall time.",
+            help="Attach to this existing run instead of making a new one.",
+        ),
+    ] = None,
+    no_run: Annotated[
+        bool,
+        typer.Option("--no-run", help="Only log a step; make no run (for data or code jobs)."),
+    ] = False,
+    metrics_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--metrics",
+            help="A JSON file of metrics the command writes, e.g. metrics.json. The command can "
+            "also write to the file in $CAIRN_METRICS_FILE.",
         ),
     ] = None,
     env_names: Annotated[
@@ -511,15 +607,24 @@ def run(
     ] = "",
     project: ProjectOpt = None,
 ) -> None:
-    """Run a command and log it as a step (git commit, cwd, exit code, duration, env subset)."""
+    """Run a command and record it as a run in Experiments, with the step that ran it.
+
+    The run gets the status (done or failed, from the exit code), the code (git commit), the
+    environment (the command's Python, lock file, container, GPU), the wall time and the metrics
+    the command writes. Use --run ID to attach to an existing run, or --no-run to log only a step.
+    """
+    stage = stage or ("other" if no_run else "train")
     if stage not in STAGES:
         fail(f"Unknown stage {stage!r}. Use one of: {', '.join(STAGES)}")
     if not command:
-        fail("Give the command after --, for example: cairn run -m 'why' -- python prep.py")
+        fail("Give the command after --, for example: cairn run -m 'why' -- python train.py")
+    if run_id and no_run:
+        fail("Use either --run ID or --no-run, not both.")
     api, slug = connection(project)
     cwd = Path.cwd()
     git = git_info(cwd)
-    env, refused = env_subset(env_names)
+    python = experiment_python(cwd, command)
+    env, refused = env_subset(env_names, python=python)
     for name in refused:
         typer.secho(f"Not recording ${name}: it looks like a secret.", fg=typer.colors.YELLOW)
     if git.get("branch"):
@@ -529,6 +634,7 @@ def run(
     in_refs, in_paths = resolve_io(api, slug, inputs or [])
     out_refs, out_paths = resolve_io(api, slug, outputs or [])
     cmd_text = shlex.join(command)
+    name = (title or " ".join(command))[:300]
     how_parts = []
     if in_paths:
         how_parts.append("Inputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in in_paths))
@@ -542,9 +648,14 @@ def run(
             fg=typer.colors.YELLOW,
             err=True,
         )
+    started = _now()
+    made_run = False
+    if not run_id and not no_run:
+        made_run = True
+        run_id = _start_run(api, slug, name, why, group, in_refs, started)
     body: dict[str, Any] = {
         "stage": stage,
-        "title": (title or " ".join(command))[:500],
+        "title": name[:500],
         "why": why,
         "how": "\n\n".join(how_parts),
         "command": cmd_text,
@@ -557,12 +668,10 @@ def run(
         "inputs": in_refs,
         "outputs": out_refs,
     }
-    started = _now()
     step_id = None
     try:
         step = api.post(proj(slug, "/steps/start"), json={**body, "started_at": started})
         step_id = step["id"]
-        typer.secho(f"Logging step {step_id} …", fg=typer.colors.BLUE, err=True)
         _warn_open_issues(api, step)
     except CliError as e:
         typer.secho(
@@ -570,9 +679,18 @@ def run(
             fg=typer.colors.YELLOW,
             err=True,
         )
+    # The command can write its metrics (a JSON object) to this file.
+    metrics_tmp: Path | None = None
+    child_env = dict(os.environ)
+    if run_id:
+        fd, tmp_name = tempfile.mkstemp(prefix="cairn-metrics-", suffix=".json")
+        os.close(fd)
+        metrics_tmp = Path(tmp_name)
+        child_env["CAIRN_METRICS_FILE"] = str(metrics_tmp)
+        child_env["CAIRN_RUN_ID"] = run_id
     t0 = time.monotonic()
     try:
-        code = _run_child(command)
+        code = _run_child(command, env=child_env)
     except FileNotFoundError:
         code = 127
         typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
@@ -599,38 +717,133 @@ def run(
             )
             step_id = step["id"]
             _warn_open_issues(api, step)
-        typer.secho(
-            f"Step {status} in {duration:.1f}s (exit code {code}): "
-            f"{link(api, f'/p/{slug}/steps/{step_id}')}",
-            fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
-            err=True,
-        )
+        if not run_id:
+            typer.secho(
+                f"Step {status} in {duration:.1f}s (exit code {code}): "
+                f"{link(api, f'/p/{slug}/steps/{step_id}')}",
+                fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
+                err=True,
+            )
     except CliError as e:
         typer.secho(f"Could not log the step: {e}", fg=typer.colors.RED, err=True)
         typer.echo(json.dumps({**body, "exit_code": code, "status": status}), err=True)
     if run_id:
-        _pin_run(api, slug, run_id, cwd, git, duration)
+        metrics = _read_metrics([metrics_tmp, metrics_file])
+        # a run made here gets done/failed; an existing run (--run) keeps its status, because
+        # it may have more steps
+        _finish_run(
+            api, slug, run_id, cwd, git, duration, python, status if made_run else None, metrics
+        )
+        what = "Run" if made_run else "Step"
+        typer.secho(
+            f"{what} {status} in {duration:.1f}s (exit code {code}): "
+            f"{link(api, f'/p/{slug}/runs/{run_id}')}",
+            fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
+            err=True,
+        )
+    if metrics_tmp is not None:
+        metrics_tmp.unlink(missing_ok=True)
     raise typer.Exit(code)
 
 
-def _pin_run(
-    api: Api, slug: str, run_id: str, cwd: Path, git: dict[str, Any], duration: float
-) -> None:
-    """PATCH the run with the code, environment and compute of this machine (PLAN C4)."""
-    trail = run_trail(cwd, git, duration)
+def _start_run(
+    api: Api,
+    slug: str,
+    name: str,
+    why: str,
+    group: str,
+    inputs: list[dict[str, str]],
+    started: str,
+) -> str | None:
+    """Register a new run (status running). None when Cairn cannot be reached."""
     try:
-        api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=trail)
+        made = api.post(
+            proj(slug, "/runs"),
+            json={
+                "name": name,
+                "intent": why,
+                "group": group,
+                "status": "running",
+                "started_at": started,
+                "inputs": inputs,
+            },
+        )
     except CliError as e:
-        typer.secho(f"Could not save code and environment on the run: {e}", fg=typer.colors.YELLOW,
-                    err=True)  # fmt: skip
-        return
-    commit = (trail.get("code") or {}).get("commit", "")
+        typer.secho(
+            f"Could not register the run in Cairn ({e}); logging only a step.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        return None
+    run_path = f"/p/{slug}/runs/{made['id']}"
     typer.secho(
-        f"Run {run_id}: saved code {commit[:12] or '(no git)'} and environment "
-        f"({', '.join(sorted(trail['environment']))}).",
+        f"Run started: {link(api, run_path)}",
         fg=typer.colors.BLUE,
         err=True,
     )
+    return str(made["id"])
+
+
+def _read_metrics(paths: list[Path | None]) -> dict[str, Any]:
+    """Metrics from JSON files the command wrote (a JSON object; later files win)."""
+    out: dict[str, Any] = {}
+    for path in paths:
+        if path is None or not path.is_file():
+            continue
+        try:
+            text = path.read_text(errors="replace")
+            if not text.strip():
+                continue
+            data = json.loads(text)
+        except (OSError, ValueError) as e:
+            typer.secho(f"Could not read metrics from {path}: {e}", fg=typer.colors.YELLOW,
+                        err=True)  # fmt: skip
+            continue
+        if isinstance(data, dict):
+            out.update(data)
+        else:
+            typer.secho(f"Metrics in {path} must be a JSON object; skipped.",
+                        fg=typer.colors.YELLOW, err=True)  # fmt: skip
+    return out
+
+
+def _finish_run(
+    api: Api,
+    slug: str,
+    run_id: str,
+    cwd: Path,
+    git: dict[str, Any],
+    duration: float,
+    python: str | None,
+    status: str | None,
+    metrics: dict[str, Any],
+) -> None:
+    """PATCH the run: status (when given), code, environment and compute of this machine; then
+    the metrics."""
+    trail = run_trail(cwd, git, duration, python=python)
+    try:
+        body = {**trail, **({"status": status} if status else {})}
+        api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=body)
+    except CliError as e:
+        typer.secho(f"Could not save the status, code and environment on the run: {e}",
+                    fg=typer.colors.YELLOW, err=True)  # fmt: skip
+    else:
+        commit = (trail.get("code") or {}).get("commit", "")
+        typer.secho(
+            f"Run {run_id}: saved code {commit[:12] or '(no git)'} and environment "
+            f"({', '.join(sorted(trail['environment']))}).",
+            fg=typer.colors.BLUE,
+            err=True,
+        )
+    if metrics:
+        try:
+            api.post(proj(slug, f"/runs/{run_id}/metrics"), json={"metrics": metrics})
+        except CliError as e:
+            typer.secho(f"Could not save the metrics on the run: {e}", fg=typer.colors.YELLOW,
+                        err=True)  # fmt: skip
+        else:
+            typer.secho(f"Run {run_id}: saved {len(metrics)} metric(s).", fg=typer.colors.BLUE,
+                        err=True)  # fmt: skip
 
 
 def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:
@@ -646,9 +859,9 @@ def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:
         )
 
 
-def _run_child(command: list[str]) -> int:
+def _run_child(command: list[str], env: dict[str, str] | None = None) -> int:
     """Run the command with the terminal attached. Ctrl-C goes to the child; we wait for it."""
-    proc = subprocess.Popen(command)
+    proc = subprocess.Popen(command, env=env)
     while True:
         try:
             code = proc.wait()

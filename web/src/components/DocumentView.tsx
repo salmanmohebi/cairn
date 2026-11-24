@@ -1,23 +1,20 @@
 import clsx from "clsx";
-import { ChevronsLeft, ChevronsRight, Eye, EyeOff, History, MessageSquare, MessageSquarePlus, MessagesSquare, Pencil, Printer, X } from "lucide-react";
+import { ChevronsLeft, ChevronsRight, History, MessageSquare, MessageSquarePlus, MessagesSquare, Pencil } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { errorMessage } from "@/api/client";
-import { useIsGuest, useMe } from "@/api/core";
-import { fileUrl } from "@/api/files";
+import { useMe } from "@/api/core";
 import { Button, ButtonLink } from "./Button";
 import { COLLAPSE_KEYS, useCollapsed } from "./collapse";
-import { useFocusTrap } from "./focusTrap";
 import { anchorFromSelection, caretAt, findAnchor, highlightsSupported, indexText, linkToHere, rangeFor, type Anchor } from "./docview/anchors";
-import { presenceTarget, targetRef, useAcceptSuggestion, useAddDocComment, useDocComments, useDocContext, type DocComment } from "./docview/api";
+import { targetRef, useAcceptSuggestion, useAddDocComment, useDocComments, useDocContext, type DocComment } from "./docview/api";
 import { CommentCard, CommentInput, GuestName, readGuestName, saveGuestName, SectionTitle, type Abilities } from "./docview/CommentCard";
 import { DraftCard, type Draft } from "./docview/DraftCard";
 import { NoteComposer } from "./docview/NoteComposer";
-import { MAIN_FIELD, marginKey, registerField, registerMargin, registerPageNotes, useShownFields } from "./docview/marginRegistry";
+import { MAIN_FIELD, marginKey, registerField, registerPageNotes, useShownFields } from "./docview/marginRegistry";
 import { applySuggestion, sha256Hex } from "./docview/markdownSource";
 import { Outline, readOutline, type OutlineItem } from "./docview/Outline";
 import { clearPaint, H, paint, type HighlightName } from "./docview/paint";
-import { EditingWarning, PresenceAvatars, usePresence } from "./docview/Presence";
 import { SelectionToolbar } from "./docview/SelectionToolbar";
 import { EditorFallback } from "./LazyMarkdownEditor";
 import { Markdown, sameTitle } from "./Markdown";
@@ -45,26 +42,26 @@ const LiveEditor = lazy(() => import("./docview/LiveEditor").then((m) => ({ defa
  * Optional extras (module N): title (printed at the top), variant ("page" = a white page,
  * "plain" = no frame, for bodies inside entity pages), showEdit (false hides the Edit button
  * when the page has its own edit form), onSourceMode (the full editor), onHistory /
- * historyHref (null hides History), field (which Markdown field of the entity, e.g.
- * "motivation"), actions (extra toolbar buttons), empty (shown when the text is empty),
- * pageComments (list comments that are not on a passage; default on in share links).
+ * historyHref (a quiet "History" button; none by default), field (which Markdown field of the
+ * entity, e.g. "motivation"), actions (extra toolbar buttons), empty (shown when the text is
+ * empty), pageComments (a "Comments on the whole page" section under the text; default on in
+ * share links), pageNotes (default on: list the comments on the whole page at the top of the
+ * margin, with an "Add a comment" button; also lists comments on a field that no view on screen
+ * shows, so nothing disappears; turn it off on all views but one per page), outline (show the
+ * outline column on wide screens; default off), editing + onEditingChange (control the in-place
+ * editor from outside, e.g. from the page header's Edit button).
  *
- * Lite extras ("notes in the margin", Cairn Lite): lite (calm toolbar without History/Print, no
- * outline, the word "note", and on narrow screens the notes are listed below the text instead of
- * in a bottom sheet), pageNotes (default = lite: list the notes on the whole page at the top of
- * the margin, with an "Add a note" button; also lists notes on a field that no view on screen
- * shows, so nothing disappears; give it to one view per page), outline (false hides the outline
- * column), editing + onEditingChange (control the in-place editor from outside, e.g. from the
- * page header's Edit button).
+ * One calm design: a small toolbar (Edit, Add a comment), comments in the margin, and on narrow
+ * screens the comments are listed below the text.
  *
  * Sections (pages with several text fields, e.g. a decision's Context / Decision / Alternatives):
- * `sections` shows all the fields in ONE view, with one margin, one notes header and (narrow) one
- * notes list at the end, like one Google Doc. Each section has its own field, title and onEdit;
- * a note made on a section's text is anchored in that field. No in-place editor in this mode
+ * `sections` shows all the fields in ONE view, with one margin, one comments header and (narrow)
+ * one comments list at the end, like one Google Doc. Each section has its own field, title and
+ * onEdit; a comment made on a section's text is anchored in that field. No in-place editor in this mode
  * (the page has its own edit form); `markdown`, `field` and `onEdit` are not used.
  *
  * Layout: by the width of its container (not the window): outline | page | margin (wide),
- * page | margin (medium), page + a comments button and bottom sheet (narrow, phones).
+ * page | margin (medium), page + the comments listed below it (narrow, phones).
  */
 export type DocumentTarget = { type: string; id: string } | { path: string };
 
@@ -102,8 +99,6 @@ export type DocumentViewProps = {
   actions?: ReactNode;
   empty?: ReactNode;
   pageComments?: boolean;
-  // ---- Lite extras
-  lite?: boolean;
   pageNotes?: boolean;
   outline?: boolean;
   editing?: boolean;
@@ -114,8 +109,6 @@ export type DocumentViewProps = {
 
 /** Types whose text an accepted suggestion can change (backend: comments.ACCEPT_TYPES, + files). */
 const SUGGEST_TYPES = new Set(["doc", "meeting", "project", "idea", "decision", "issue", "finding", "file"]);
-/** Types that got the document view with the Lite round; suggestions there could not be accepted. */
-const NO_SUGGEST_TYPES = new Set(["task", "dataset", "run", "step"]);
 
 type Mode = "full" | "margin" | "compact";
 type Hit = { range: Range; exact: boolean };
@@ -164,10 +157,8 @@ export function DocumentView(props: DocumentViewProps) {
     field,
     actions,
     empty,
-    lite = false,
-    outline: showOutline = !lite,
+    outline: showOutline = false,
   } = props;
-  const noun = lite ? "note" : "comment";
   const multi = !!props.sections;
   const secs: DocSection[] = props.sections ?? [{ field, markdown, onEdit, empty }];
   const secsRef = useRef(secs);
@@ -178,9 +169,8 @@ export function DocumentView(props: DocumentViewProps) {
   const ref = useMemo(() => (target ? targetRef(target) : null), [refKey]);
   const commentsOn = !!ref && (comments ?? true);
   const pageComments = props.pageComments ?? !!shareToken;
-  const pageNotes = !!ref && !shareToken && commentsOn && (props.pageNotes ?? lite);
+  const pageNotes = !!ref && !shareToken && commentsOn && (props.pageNotes ?? true);
   const { data: me } = useMe();
-  const isGuest = useIsGuest(projectSlug);
   const ctxQ = useDocContext(projectSlug, ref?.type ?? "", ref?.id ?? "", { field: multi ? undefined : field, enabled: !!ref && !shareToken });
   const ctx = ctxQ.data;
   const commentsQ = useDocComments(projectSlug, ref?.type ?? "", ref?.id ?? "", { shareToken, enabled: commentsOn });
@@ -198,8 +188,8 @@ export function DocumentView(props: DocumentViewProps) {
   // SPEC-V2 U.1: the comment margin collapses to a thin bar with the comment count (remembered per browser)
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSE_KEYS.docMargin, oldCollapsed());
   const showMargin = commentsOn && mode !== "compact" && !collapsed;
-  // Lite, narrow: the notes are a list below the text (no bottom sheet)
-  const notesBelow = lite && commentsOn && mode === "compact";
+  // narrow: the comments are a list below the text
+  const notesBelow = commentsOn && mode === "compact";
 
   // the in-place editor: controlled by the page (editing + onEditingChange) or by this view (not with sections)
   const [ownEditing, setOwnEditing] = useState(false);
@@ -221,10 +211,11 @@ export function DocumentView(props: DocumentViewProps) {
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [showResolved, setShowResolved] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [toolbar, setToolbar] = useState<{ anchor: Anchor; top: number; left: number; node: Node | null; sec: number } | null>(null);
   const [hits, setHits] = useState<Map<string, Hit>>(new Map());
   const [tops, setTops] = useState<Map<string, number>>(new Map());
+  // placed cards pushed far below their text (e.g. under the page comments): they show their quote
+  const [far, setFar] = useState<ReadonlySet<string>>(new Set());
   const [heights, setHeights] = useState<Map<string, number>>(new Map());
   const [rootHeight, setRootHeight] = useState(0);
   const [tick, setTick] = useState(0);
@@ -244,7 +235,7 @@ export function DocumentView(props: DocumentViewProps) {
         myUserId: me?.user?.id ?? null,
         guest: false,
       };
-  const suggestOk = !!ref && (SUGGEST_TYPES.has(ref.type) || (!lite && !NO_SUGGEST_TYPES.has(ref.type)));
+  const suggestOk = !!ref && SUGGEST_TYPES.has(ref.type);
   const key = ref ? marginKey(projectSlug, ref.type, ref.id) : "";
   const shownFields = useShownFields(key);
   // the entity's main field. A single view of another field (`field`) asks the context for that
@@ -263,7 +254,7 @@ export function DocumentView(props: DocumentViewProps) {
     for (const c of items) if (c.parent_id) rp.set(c.parent_id, [...(rp.get(c.parent_id) ?? []), c]);
     const keys = new Set(secKeys.split(","));
     const mine = (c: DocComment) => keys.has(keyOf(c.anchor?.field));
-    // notes on a field that no view on screen shows (listed with the page notes)
+    // comments on a field that no view on screen shows (listed with the page comments)
     const shown = (c: DocComment) => {
       const f = c.anchor?.field ?? null;
       return f ? shownFields.has(f) : shownFields.has(MAIN_FIELD);
@@ -276,18 +267,13 @@ export function DocumentView(props: DocumentViewProps) {
     };
   }, [commentsQ.data, keyOf, secKeys, pageNotes, shownFields]);
   const visible = useMemo(() => roots.filter((c) => !c.resolved || showResolved || c.id === activeId), [roots, showResolved, activeId]);
-  // the notes on the whole page (and on fields no view shows): listed, not placed by a highlight
+  // the comments on the whole page (and on fields no view shows): listed, not placed by a highlight
   const listed = useMemo(() => (pageNotes ? [...general, ...otherFields] : []), [pageNotes, general, otherFields]);
   const listedVisible = listed.filter((c) => !c.resolved || showResolved || c.id === activeId);
   const resolvedCount = roots.filter((c) => c.resolved).length + listed.filter((c) => c.resolved).length;
   const openCount = roots.length + listed.length - resolvedCount;
 
-  // CommentsPanel (under entity pages) leaves out what the margin shows.
-  useEffect(() => {
-    if (!commentsOn || !ref || shareToken) return;
-    return registerMargin(key);
-  }, [commentsOn, ref, key, shareToken]);
-  // which fields are on screen, and who lists the page notes (Lite)
+  // which fields are on screen, and who lists the page comments
   const fieldNames = secs.map((s) => s.field ?? MAIN_FIELD).join(",");
   useEffect(() => {
     if (!commentsOn || !ref || shareToken) return;
@@ -358,7 +344,7 @@ export function DocumentView(props: DocumentViewProps) {
     if (!root || editing) return;
     const items = readOutline(root);
     setOutline((old) => (JSON.stringify(old) === JSON.stringify(items) ? old : items));
-    // each note is found in the text of its own section (field)
+    // each comment is found in the text of its own section (field)
     const indexes = new Map<string, ReturnType<typeof indexText> | null>();
     const idxOf = (f: string | null | undefined) => {
       const k = keyOf(f);
@@ -418,7 +404,7 @@ export function DocumentView(props: DocumentViewProps) {
     const pos = want.map((w) => w.top);
     const focus = draft && d ? "__draft__" : activeId;
     const a = focus ? want.findIndex((w) => w.id === focus) : -1;
-    // the listed page notes sit at the top of the margin; placed cards start below them
+    // the listed page comments sit at the top of the margin; placed cards start below them
     const minTop = notesHeight > 0 ? notesHeight + GAP : 0;
     const down = (from: number) => {
       for (let i = Math.max(from, 0); i < want.length; i++) {
@@ -444,13 +430,15 @@ export function DocumentView(props: DocumentViewProps) {
       if (old.size === next.size && [...next].every(([k, v]) => Math.abs((old.get(k) ?? -1) - v) < 0.5)) return old;
       return next;
     });
+    const farIds = want.filter((w, i) => w.id !== "__draft__" && pos[i] - w.top > 48).map((w) => w.id);
+    setFar((old) => (old.size === farIds.length && farIds.every((id) => old.has(id)) ? old : new Set(farIds)));
   }, [visible, hits, heights, draft, activeId, notesHeight]);
 
   useLayoutEffect(() => {
     if (showMargin) placeCards();
   }, [placeCards, showMargin, rootHeight, width]);
 
-  // the height of the listed page notes at the top of the margin
+  // the height of the listed page comments at the top of the margin
   useLayoutEffect(() => {
     const el = notesRef.current;
     if (!el || !showMargin) {
@@ -464,7 +452,7 @@ export function DocumentView(props: DocumentViewProps) {
     return () => obs.disconnect();
   }, [showMargin, pageNotes]);
 
-  /** Lite, narrow: bring a note (or the new-note card) in the list below the text into view. */
+  /** Narrow: bring a comment (or the new-comment card) in the list below the text into view. */
   const showBelow = useCallback((id?: string) => {
     window.requestAnimationFrame(() => {
       const el = id ? document.getElementById(`comment-${id}`) : belowRef.current;
@@ -542,7 +530,6 @@ export function DocumentView(props: DocumentViewProps) {
     window.getSelection()?.removeAllRanges();
     setToolbar(null);
     if (notesBelow) showBelow();
-    else if (!showMargin) setSheetOpen(true);
     if (collapsed && mode !== undefined && commentsOn && width >= 700) {
       setCollapsed(false);
     }
@@ -574,7 +561,7 @@ export function DocumentView(props: DocumentViewProps) {
       setActiveId(id);
       setDraft(null);
       if (notesBelow) showBelow(id);
-      else if (!showMargin) setSheetOpen(true);
+      else if (collapsed) setCollapsed(false);
     } else if (activeId) setActiveId(null);
   };
   const hoverFrame = useRef(0);
@@ -611,10 +598,10 @@ export function DocumentView(props: DocumentViewProps) {
         if (items.find((x) => x.id === rootId)?.resolved) setShowResolved(true);
         setActiveId(rootId);
         if (notesBelow) showBelow(rootId);
-        else if (!showMargin) setSheetOpen(true);
+        else if (collapsed) setCollapsed(false);
       }
     }
-  }, [commentsQ.data, params, showMargin, notesBelow, showBelow]);
+  }, [commentsQ.data, params, collapsed, setCollapsed, notesBelow, showBelow]);
   const scrolled = useRef(false);
   useEffect(() => {
     if (scrolled.current) return;
@@ -626,20 +613,6 @@ export function DocumentView(props: DocumentViewProps) {
       el.scrollIntoView({ block: "start" });
     }
   }, [tick, markdown]);
-
-  // ---------------------------------------------------------------- comment sheet (phones): a dialog (A13)
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const sheetActive = commentsOn && mode === "compact" && sheetOpen && !notesBelow;
-  useFocusTrap(sheetRef, sheetActive, {
-    onEscape: () => {
-      setSheetOpen(false);
-      setActiveId(null);
-    },
-  });
-
-  // ---------------------------------------------------------------- presence
-  const presenceKey = ref && !shareToken ? (ref.type === "file" ? `file:${ref.id}` : presenceTarget(ref.type, ctx?.target_id ?? ref.id)) : null;
-  const others = usePresence(projectSlug, presenceKey, editing, !!presenceKey && !!me?.user && (ref?.type === "file" || !!ctx));
 
   // ---------------------------------------------------------------- accept
   const onAccept = async (c: DocComment) => {
@@ -659,13 +632,9 @@ export function DocumentView(props: DocumentViewProps) {
 
   // ---------------------------------------------------------------- render
   // guests get no file history of an item: the file can name items they may not see (raw file is 404 for them)
-  const historyLink =
-    historyHref === null || (isGuest && !!target && !("path" in target))
-      ? null
-      : (historyHref ?? (ctx?.path && !shareToken ? fileUrl(projectSlug, ctx.path, "history") : null));
+  const historyLink = historyHref && !shareToken ? historyHref : null;
   const detached = roots.filter((c) => !hits.has(c.id) && (!c.resolved || showResolved));
   const moved = new Set([...hits].filter(([, h]) => !h.exact).map(([id]) => id));
-  const totalOpen = openCount + (pageComments && !pageNotes ? general.filter((c) => !c.resolved).length : 0);
 
   const card = (c: DocComment, extra: { style?: React.CSSProperties; showQuote?: boolean; detached?: boolean; refFn?: (el: HTMLDivElement | null) => void; className?: string } = {}) =>
     ref && (
@@ -692,7 +661,6 @@ export function DocumentView(props: DocumentViewProps) {
         onAccept={can.accept ? onAccept : undefined}
         style={extra.style}
         className={extra.className}
-        quiet={lite}
       />
     );
 
@@ -709,7 +677,6 @@ export function DocumentView(props: DocumentViewProps) {
         guest={can.guest}
         draft={draft}
         canSuggest={!can.guest && suggestOk}
-        noun={noun}
         onMode={(m) => setDraft((d) => (d ? { ...d, mode: m } : d))}
         onDone={(created) => {
           setDraft(null);
@@ -720,64 +687,49 @@ export function DocumentView(props: DocumentViewProps) {
     );
 
   const addNote = () => {
+    // text is selected in this view: comment on that text, not on the whole page
+    if (toolbar) return startDraft("comment");
     setComposing(true);
     setDraft(null);
     setActiveId(null);
     if (collapsed && width >= 700) setCollapsed(false);
     if (notesBelow) showBelow();
   };
-  const addNoteButton = pageNotes && can.comment && !editing && (
-    <Button size="sm" variant="ghost" icon={<MessageSquarePlus size={14} />} onClick={addNote} aria-expanded={composing}>
-      Add a note
-    </Button>
-  );
-  const toolbarNote = showMargin ? null : addNoteButton;
-  const toolbarRow = lite ? (
-    (actions || (canEdit && showEdit && !editing) || toolbarNote || others.length > 0) && (
-      <div className="docview-noprint mb-2 flex flex-wrap items-center gap-2">
-        <PresenceAvatars viewers={others} />
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          {actions}
-          {canEdit && showEdit && !editing && (
-            <Button size="sm" variant="ghost" icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-          )}
-          {toolbarNote}
-        </div>
-      </div>
-    )
-  ) : (
-    <div className="docview-noprint mb-3 flex flex-wrap items-center gap-2">
-      <PresenceAvatars viewers={others} />
-      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+  const addNoteButton = (label = "Add a comment") =>
+    pageNotes &&
+    can.comment &&
+    !editing &&
+    !composing && (
+      // keep a text selection alive: the button then comments on the selected text
+      <Button size="sm" variant="ghost" icon={<MessageSquarePlus size={14} />} onMouseDown={(e) => e.preventDefault()} onClick={addNote} aria-expanded={composing}>
+        {label}
+      </Button>
+    );
+  // narrow: the list below the text has its own "Add a comment" once it shows comments
+  const belowHasItems = notesBelow && listedVisible.length + visible.length > 0;
+  const toolbarNote = showMargin || belowHasItems ? null : addNoteButton();
+  const historyButton =
+    !editing &&
+    (onHistory ? (
+      <Button size="sm" variant="ghost" icon={<History size={14} />} onClick={onHistory}>
+        History
+      </Button>
+    ) : historyLink ? (
+      <ButtonLink size="sm" variant="ghost" icon={<History size={14} />} to={historyLink}>
+        History
+      </ButtonLink>
+    ) : null);
+  const toolbarRow = (actions || (canEdit && showEdit && !editing) || toolbarNote || historyButton) && (
+    <div className="docview-noprint mb-2 flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-1">
         {actions}
         {canEdit && showEdit && !editing && (
-          <Button size="sm" variant="secondary" icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
+          <Button size="sm" variant="ghost" icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
             Edit
           </Button>
         )}
-        {addNoteButton}
-        {!editing &&
-          (onHistory ? (
-            <Button size="sm" variant="ghost" icon={<History size={14} />} onClick={onHistory}>
-              History
-            </Button>
-          ) : historyLink ? (
-            <ButtonLink size="sm" variant="ghost" icon={<History size={14} />} to={historyLink}>
-              History
-            </ButtonLink>
-          ) : null)}
-        {!editing && hasText && variant === "page" && (
-          <Button size="sm" variant="ghost" icon={<Printer size={14} />} onClick={() => window.print()} title="Print or save as PDF">
-            <span className="hidden sm:inline">Print</span>
-          </Button>
-        )}
-        {commentsOn && mode === "compact" && (
-          <Button size="sm" variant="ghost" icon={<MessageSquare size={14} />} onClick={() => setSheetOpen(true)} aria-label={`Comments (${totalOpen} open)`}>
-            {totalOpen}
-          </Button>
-        )}
+        {historyButton}
+        {toolbarNote}
       </div>
     </div>
   );
@@ -824,87 +776,58 @@ export function DocumentView(props: DocumentViewProps) {
     </article>
   );
 
-  const notesLabel = lite ? "notes" : "comments";
   const composer = ref && composing && (
     <NoteComposer
       projectSlug={projectSlug}
       target={ref}
-      noun={noun}
       onDone={(created) => {
         setComposing(false);
         if (created) setActiveId(created.id);
       }}
     />
   );
-  // the page notes (and notes on fields no view shows) at the top of the margin
+  // the comments on the whole page (and on fields no view shows) at the top of the margin
   const LISTED_MAX = 3;
   const listedShown = allListed || listedVisible.length <= LISTED_MAX + 1 ? listedVisible : listedVisible.filter((c, i) => i < LISTED_MAX || c.id === activeId);
   const listedBlock = pageNotes && (
     <div ref={notesRef} className="space-y-2">
       {composer}
-      {lite && listedShown.length > 0 && <p className="text-xs text-muted">On the whole page</p>}
-      {listedShown.map((c) => card(c, { showQuote: true }))}
+      {listedShown.some((c) => !c.anchor) && <p className="text-xs text-muted">On the whole page</p>}
+      {listedShown.filter((c) => !c.anchor).map((c) => card(c))}
+      {listedShown.some((c) => c.anchor) && <p className="text-xs text-muted">On text not shown here</p>}
+      {listedShown.filter((c) => c.anchor).map((c) => card(c, { showQuote: true }))}
       {listedShown.length < listedVisible.length && (
         <button type="button" onClick={() => setAllListed(true)} className="text-xs font-medium text-accent hover:underline">
-          Show {listedVisible.length - listedShown.length} more {listedVisible.length - listedShown.length === 1 ? "note" : "notes"} on the page
+          Show {listedVisible.length - listedShown.length} more {listedVisible.length - listedShown.length === 1 ? "comment" : "comments"}
         </button>
       )}
     </div>
   );
   const hasNotes = openCount + resolvedCount > 0;
-  const marginHeader = lite ? (
-    (hasNotes || pageNotes) && (
-      <div className="docview-noprint mb-2 flex min-h-8 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted">
-        {hasNotes && (
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <MessagesSquare size={14} aria-hidden />
-            {openCount} open {openCount === 1 ? "note" : "notes"}
-          </span>
-        )}
-        {resolvedCount > 0 && (
-          <button type="button" onClick={() => setShowResolved((v) => !v)} className="rounded px-1 py-0.5 whitespace-nowrap hover:bg-subtle hover:text-fg" aria-pressed={showResolved}>
-            {showResolved ? "Hide" : "Show"} resolved ({resolvedCount})
-          </button>
-        )}
-        <span className="ml-auto flex items-center gap-0.5 whitespace-nowrap">
-          {pageNotes && can.comment && !editing && !composing && (
-            <Button size="sm" variant="ghost" icon={<MessageSquarePlus size={14} />} onClick={addNote}>
-              Add a note
-            </Button>
-          )}
-          <button type="button" onClick={() => setCollapsed(true)} className="rounded p-1 hover:bg-subtle hover:text-fg" aria-label="Hide notes" aria-expanded title="Hide notes">
-            <ChevronsRight size={14} aria-hidden />
-          </button>
+  const marginHeader = (hasNotes || pageNotes) && (
+    <div className="docview-noprint mb-2 flex min-h-8 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted">
+      {hasNotes && (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <MessagesSquare size={14} aria-hidden />
+          {openCount} open {openCount === 1 ? "comment" : "comments"}
         </span>
-      </div>
-    )
-  ) : (
-    <div className="docview-noprint mb-2 flex items-center gap-1.5 text-xs text-muted">
-      <MessagesSquare size={14} aria-hidden />
-      <span>{lite ? `${openCount} open ${openCount === 1 ? "note" : "notes"}` : `${openCount} open`}</span>
+      )}
       {resolvedCount > 0 && (
-        <button type="button" onClick={() => setShowResolved((v) => !v)} className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-subtle hover:text-fg" aria-pressed={showResolved}>
-          {showResolved ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
+        <button type="button" onClick={() => setShowResolved((v) => !v)} className="rounded px-1 py-0.5 whitespace-nowrap hover:bg-subtle hover:text-fg" aria-pressed={showResolved}>
           {showResolved ? "Hide" : "Show"} resolved ({resolvedCount})
         </button>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          setCollapsed(true);
-        }}
-        className="ml-auto rounded p-1 hover:bg-subtle hover:text-fg"
-        aria-label={`Hide ${notesLabel}`}
-        aria-expanded
-        title={`Hide ${notesLabel}`}
-      >
-        <ChevronsRight size={14} aria-hidden />
-      </button>
+      <span className="ml-auto flex items-center gap-0.5 whitespace-nowrap">
+        {addNoteButton()}
+        <button type="button" onClick={() => setCollapsed(true)} className="rounded p-1 hover:bg-subtle hover:text-fg" aria-label="Hide comments" aria-expanded title="Hide comments">
+          <ChevronsRight size={14} aria-hidden />
+        </button>
+      </span>
     </div>
   );
 
   const marginCol = commentsOn && mode !== "compact" && (
-    <aside aria-label={lite ? "Notes" : "Comments"} className={clsx("docview-noprint relative min-w-0", collapsed ? "w-9" : "")}>
+    <aside aria-label="Comments" className={clsx("docview-noprint relative min-w-0", collapsed ? "w-9" : "")}>
       {collapsed ? (
         <button
           type="button"
@@ -912,9 +835,9 @@ export function DocumentView(props: DocumentViewProps) {
             setCollapsed(false);
           }}
           className="sticky top-20 flex w-9 flex-col items-center gap-1 rounded-lg border border-line bg-surface py-2 text-xs text-muted shadow-sm hover:text-fg"
-          aria-label={`Show ${notesLabel} (${openCount} open)`}
+          aria-label={`Show comments (${openCount} open)`}
           aria-expanded={false}
-          title={`Show ${notesLabel}`}
+          title="Show comments"
         >
           <ChevronsLeft size={14} aria-hidden />
           <MessageSquare size={14} aria-hidden />
@@ -923,23 +846,21 @@ export function DocumentView(props: DocumentViewProps) {
       ) : (
         <>
           {marginHeader}
-          <div ref={marginRef} className="relative" style={{ minHeight: Math.max(lite ? 0 : rootHeight, ...[...tops].map(([id, t]) => t + (heights.get(id) ?? 110))) }}>
+          <div ref={marginRef} className="relative" style={{ minHeight: Math.max(0, ...[...tops].map(([id, t]) => t + (heights.get(id) ?? 110))) }}>
             {listedBlock}
             {visible.map((c) => {
               const top = tops.get(c.id);
               if (top === undefined || !hits.has(c.id)) return null;
-              return card(c, { style: { position: "absolute", top, left: 0, right: 0, zIndex: activeId === c.id ? 10 : 1 }, refFn: cardRef(c.id) });
+              return card(c, { style: { position: "absolute", top, left: 0, right: 0, zIndex: activeId === c.id ? 10 : 1 }, refFn: cardRef(c.id), showQuote: far.has(c.id) });
             })}
             {draft && hits.has("__draft__") && draftCard({ position: "absolute", top: tops.get("__draft__") ?? 0, left: 0, right: 0, zIndex: 20 }, cardRef("__draft__"))}
             {draft && !hits.has("__draft__") && draftCard()}
-            {!roots.length && !draft && can.comment && hasText && !(lite && (listed.length > 0 || composing || !pageNotes)) && (
-              <p className="text-xs text-muted">{lite ? "Select text to add a note." : "Select text to comment on it."}</p>
-            )}
+            {!roots.length && !draft && can.comment && hasText && pageNotes && !listed.length && !composing && <p className="text-xs text-muted">Select text to comment on it.</p>}
           </div>
           {detached.length > 0 && (
-            <section className="mt-6 space-y-2" aria-label={lite ? "Detached notes" : "Detached comments"}>
-              <SectionTitle>{lite ? "Detached notes" : "Detached comments"} ({detached.length})</SectionTitle>
-              <p className="text-xs text-muted">The text these {notesLabel} were about was changed or removed.</p>
+            <section className="mt-6 space-y-2" aria-label="Detached comments">
+              <SectionTitle>Detached comments ({detached.length})</SectionTitle>
+              <p className="text-xs text-muted">The text these comments were about was changed or removed.</p>
               {detached.map((c) => card(c, { detached: true }))}
             </section>
           )}
@@ -948,74 +869,32 @@ export function DocumentView(props: DocumentViewProps) {
     </aside>
   );
 
-  // the bottom sheet (phones) / drawer (narrow containers)
+  // narrow: the comments as a list below the text, in reading order
   const sorted = [...visible].sort((a, b) => {
     const ra = hits.get(a.id)?.range;
     const rb = hits.get(b.id)?.range;
     if (ra && rb) return ra.compareBoundaryPoints(Range.START_TO_START, rb);
     return ra ? -1 : rb ? 1 : 0;
   });
-  // Lite, narrow: the notes as a list below the text, in reading order
   const belowItems = [...listedVisible, ...sorted];
   const below = notesBelow && (belowItems.length > 0 || !!draft || composing) && (
-    <section ref={belowRef} aria-label="Notes" className="docview-noprint mt-5 space-y-2.5 border-t border-line pt-4">
-      <div className="flex items-center gap-2 text-xs text-muted">
+    <section ref={belowRef} aria-label="Comments" className="docview-noprint mt-5 space-y-2.5 border-t border-line pt-4">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
         <MessagesSquare size={14} aria-hidden />
-        <span>
-          {openCount} open {openCount === 1 ? "note" : "notes"}
+        <span className="whitespace-nowrap">
+          {openCount} open {openCount === 1 ? "comment" : "comments"}
         </span>
         {resolvedCount > 0 && (
-          <button type="button" onClick={() => setShowResolved((v) => !v)} className="ml-auto rounded px-1 py-0.5 hover:bg-subtle hover:text-fg" aria-pressed={showResolved}>
+          <button type="button" onClick={() => setShowResolved((v) => !v)} className="rounded px-1 py-0.5 whitespace-nowrap hover:bg-subtle hover:text-fg" aria-pressed={showResolved}>
             {showResolved ? "Hide" : "Show"} resolved ({resolvedCount})
           </button>
         )}
+        {!composing && !draft && <span className="ml-auto">{addNoteButton()}</span>}
       </div>
       {draft && draftCard()}
       {composer}
       {belowItems.map((c) => card(c, { showQuote: true, detached: !!c.anchor && roots.includes(c) && !hits.has(c.id) }))}
     </section>
-  );
-
-  const sheet = sheetActive && (
-    <div ref={sheetRef} className="docview-noprint fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Comments">
-      <div
-        className="absolute inset-0 bg-black/30"
-        onClick={() => {
-          setSheetOpen(false);
-          setActiveId(null);
-        }}
-      />
-      <div className="docview-sheet absolute inset-x-0 bottom-0 flex max-h-[80vh] flex-col rounded-t-2xl border-t border-line bg-bg shadow-2xl sm:inset-y-0 sm:right-0 sm:left-auto sm:max-h-none sm:w-[26rem] sm:rounded-none sm:border-t-0 sm:border-l">
-        <div className="flex items-center px-4 pt-2.5 pb-1 sm:hidden">
-          <span className="mx-auto h-1 w-10 rounded-full bg-line-strong" aria-hidden />
-        </div>
-        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-          <h2 className="text-sm font-semibold">Comments</h2>
-          <span className="text-xs text-muted">{openCount} open</span>
-          {resolvedCount > 0 && (
-            <button type="button" onClick={() => setShowResolved((v) => !v)} className="text-xs text-accent hover:underline">
-              {showResolved ? "Hide" : "Show"} resolved ({resolvedCount})
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setSheetOpen(false);
-              setActiveId(null);
-            }}
-            className="ml-auto rounded p-1 text-muted hover:bg-subtle hover:text-fg"
-            aria-label="Close comments"
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 pt-3 pb-6">
-          {draft && draftCard()}
-          {sorted.map((c) => card(c, { showQuote: true, detached: !hits.has(c.id) }))}
-          {!sorted.length && !draft && <p className="py-6 text-center text-sm text-muted">{can.comment ? "No comments yet. Select text to comment on it." : "No comments yet."}</p>}
-        </div>
-      </div>
-    </div>
   );
 
   const grid =
@@ -1024,14 +903,11 @@ export function DocumentView(props: DocumentViewProps) {
         ? clsx("grid gap-5", commentsOn ? (collapsed ? "grid-cols-[9rem_minmax(0,1fr)_2.25rem]" : "grid-cols-[9rem_minmax(0,1fr)_15.5rem]") : "grid-cols-[9rem_minmax(0,1fr)_9rem]")
         : clsx("grid gap-6", commentsOn ? (collapsed ? "grid-cols-[11rem_minmax(0,1fr)_2.25rem]" : "grid-cols-[11rem_minmax(0,1fr)_17.5rem]") : "grid-cols-[11rem_minmax(0,1fr)_11rem]")
       : mode === "margin" && commentsOn
-        ? clsx("grid gap-5", collapsed ? "grid-cols-[minmax(0,1fr)_2.25rem]" : lite && width >= 1000 ? "gap-8 grid-cols-[minmax(0,1fr)_17.5rem]" : "grid-cols-[minmax(0,1fr)_15.5rem]")
+        ? clsx("grid gap-5", collapsed ? "grid-cols-[minmax(0,1fr)_2.25rem]" : width >= 1000 ? "gap-8 grid-cols-[minmax(0,1fr)_17.5rem]" : "grid-cols-[minmax(0,1fr)_15.5rem]")
         : "block";
 
   return (
     <div ref={containerRef} className={clsx("docview min-w-0", className)}>
-      {!editing && <EditingWarning viewers={others} meEditing={false} />}
-      {editing && <EditingWarning viewers={others} meEditing />}
-      {(others.some((v) => v.editing) ? <div className="h-3" /> : null)}
       <div className={grid}>
         {mode === "full" && (
           <div className="docview-noprint min-w-0">
@@ -1047,7 +923,6 @@ export function DocumentView(props: DocumentViewProps) {
               left={toolbar.left}
               canComment={commentsOn && can.comment}
               canSuggest={commentsOn && can.comment && !can.guest && suggestOk}
-              noun={noun}
               onComment={() => startDraft("comment")}
               onSuggest={() => startDraft("suggest")}
               onCopyLink={async () => {
@@ -1073,10 +948,9 @@ export function DocumentView(props: DocumentViewProps) {
         {mode === "full" && !commentsOn && <div />}
         {marginCol}
       </div>
-      {sheet}
       {commentsQ.error && !shareToken && (
         <p className="docview-noprint mt-2 text-xs text-danger">
-          {lite ? "Notes" : "Comments"} could not be loaded: {errorMessage(commentsQ.error)}
+          Comments could not be loaded: {errorMessage(commentsQ.error)}
         </p>
       )}
     </div>

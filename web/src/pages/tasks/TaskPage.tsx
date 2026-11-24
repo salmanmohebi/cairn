@@ -1,6 +1,6 @@
-/** One task: description, properties, claim, links, comments and history (module D). */
+/** One task: description, properties, "Assign to me", links, comments and history (module D). */
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
-import { Bot, CalendarDays, Check, ChevronDown, Hand, Pencil, Trash, UserRound } from "lucide-react";
+import { CalendarDays, Check, Pencil, RotateCcw, Trash, UserRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -16,18 +16,15 @@ import {
   ErrorBox,
   Input,
   MentionTextarea,
-  Menu,
   Modal,
   PageSpinner,
   StageBadge,
   StatusBadge,
   TimeAgo,
   formatDate,
-  type MenuItem,
 } from "@/components";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
-import { useLite } from "@/layout/lite";
-import { assigneeFields, assigneeOptions, assigneeValue, DueDate, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
+import { assigneeFields, assigneeOptions, assigneeValue, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
 export default function TaskPage() {
   const slug = useProjectSlug();
@@ -54,7 +51,6 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
   const update = useUpdateTask(slug, key);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [lite] = useLite();
   const { data: me } = useMe();
   const claim = useClaimTask(slug, key);
   const save = (patch: TaskPatch) => update.mutate(patch);
@@ -73,44 +69,12 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
           {task.title}
         </span>
       }
-      badges={
-        <>
-          <StatusBadge status={task.status} />
-          <PriorityBadge priority={task.priority} />
-          <StageBadge stage={task.stage} />
-          <DueDate task={task} />
-        </>
-      }
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1">
           Created by <ActorBadge actor={task.created_by} size="sm" /> <TimeAgo date={task.created_at} />
         </span>
       }
       actions={
-        canWrite && (
-          <>
-            <ClaimButton slug={slug} task={task} />
-            {task.status !== "done" ? (
-              <Button size="md" icon={<Check size={15} />} onClick={() => save({ status: "done" })} loading={update.isPending && update.variables?.status === "done"}>
-                Mark done
-              </Button>
-            ) : (
-              <Button size="md" onClick={() => save({ status: "todo" })}>
-                Reopen
-              </Button>
-            )}
-          </>
-        )
-      }
-      moreItems={
-        canWrite
-          ? [
-              ...(lite ? [] : [{ label: "Edit title and details", icon: <Pencil size={14} />, onClick: () => setEditing(true) }, { divider: true as const }]),
-              { label: "Delete task", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
-            ]
-          : undefined
-      }
-      liteActions={
         canWrite &&
         !editing && (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
@@ -118,60 +82,46 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
           </Button>
         )
       }
-      liteMoreItems={
+      moreItems={
         canWrite
           ? [
               task.status !== "done"
                 ? { label: "Mark done", icon: <Check size={14} />, onClick: () => save({ status: "done" }) }
-                : { label: "Reopen", icon: <Check size={14} />, onClick: () => save({ status: "todo" }) },
+                : { label: "Reopen", icon: <RotateCcw size={14} />, onClick: () => save({ status: "todo" }) },
               ...(me?.user && !mine ? [{ label: "Assign to me", icon: <UserRound size={14} />, onClick: () => claim.mutate({}) }] : []),
+              { label: "Delete task", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
       }
       properties={properties}
-      side={lite ? <EntityHistory projectSlug={slug} entityType="task" entityId={task.id} /> : undefined}
+      side={<EntityHistory projectSlug={slug} entityType="task" entityId={task.id} />}
     >
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       {claim.error && <ErrorBox error={errorMessage(claim.error)} />}
       {editing ? (
         <EditTask slug={slug} task={task} onDone={() => setEditing(false)} />
+      ) : task.body.trim() ? (
+        <DocumentView
+          projectSlug={slug}
+          markdown={task.body}
+          target={{ type: "task", id: task.id }}
+          variant="plain"
+          editable={canWrite}
+          onEdit={(body) => update.mutateAsync({ body })}
+          showEdit={false}
+        />
       ) : (
-        <section className="group relative">
-          {task.body.trim() ? (
-            <DocumentView
-              projectSlug={slug}
-              markdown={task.body}
-              target={{ type: "task", id: task.id }}
-              variant="plain"
-              editable={canWrite}
-              onEdit={(body) => update.mutateAsync({ body })}
-              showEdit={false}
-              lite={lite}
-            />
-          ) : (
-            <div className={lite ? "text-sm text-muted" : "rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-muted"}>
-              No details yet.
-              {canWrite && (
-                <>
-                  {" "}
-                  <button type="button" className="font-medium text-accent hover:underline" onClick={() => setEditing(true)}>
-                    Add details
-                  </button>
-                </>
-              )}
-            </div>
+        <p className="text-sm text-muted">
+          No details yet.
+          {canWrite && (
+            <>
+              {" "}
+              <button type="button" className="font-medium text-accent hover:underline" onClick={() => setEditing(true)}>
+                Add details
+              </button>
+            </>
           )}
-          {canWrite && task.body.trim() && !lite && (
-            <Button size="sm" variant="ghost" icon={<Pencil size={13} />} className="mt-2" onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-          )}
-        </section>
-      )}
-      {!lite && (
-        <div className="border-t border-line pt-6">
-          <EntityHistory projectSlug={slug} entityType="task" entityId={task.id} />
-        </div>
+        </p>
       )}
       <DeleteTaskModal slug={slug} task={task} open={confirmDelete} onClose={() => setConfirmDelete(false)} />
     </EntityPageShell>
@@ -210,51 +160,10 @@ function EditTask({ slug, task, onDone }: { slug: string; task: Task; onDone: ()
   );
 }
 
-/** "Claim" = assign the task to me, or to one of my agents. */
-function ClaimButton({ slug, task }: { slug: string; task: Task }) {
-  const { data: me } = useMe();
-  const { data: assignees } = useAssignees(slug);
-  const claim = useClaimTask(slug, String(task.number));
-  const myId = me?.user?.id;
-  if (!myId) return null;
-  const myAgents = (assignees?.agents ?? []).filter((a) => a.owner.id === myId);
-  const mineNow = task.assignee_user_id === myId && !task.assignee_agent_id;
-  const start = task.status === "backlog" || task.status === "todo";
-  const items: MenuItem[] = [
-    { heading: "Assign to" },
-    { label: mineNow ? "Me (already)" : "Me", icon: <UserRound size={14} />, onClick: () => claim.mutate({}) },
-    ...(start ? [{ label: "Me, and start now", icon: <Hand size={14} />, onClick: () => claim.mutate({ start: true }) }] : []),
-    ...(myAgents.length
-      ? ([{ divider: true }, { heading: "My agents" }] as MenuItem[]).concat(
-          myAgents.map((a) => ({
-            label: task.assignee_agent_id === a.id ? `${a.name} (already)` : a.name,
-            icon: <Bot size={14} />,
-            onClick: () => claim.mutate({ agent_id: a.id }),
-          })),
-        )
-      : []),
-  ];
-  return (
-    <>
-      <Menu
-        label="Claim this task"
-        trigger={
-          <span className="inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-3.5 text-sm font-medium text-accent-fg shadow-sm hover:bg-accent-hover">
-            <Hand size={15} aria-hidden /> Claim <ChevronDown size={14} aria-hidden />
-          </span>
-        }
-        items={items}
-      />
-      {claim.error && <span className="text-xs text-danger">{errorMessage(claim.error)}</span>}
-    </>
-  );
-}
-
-/** The properties box (Full: side column; Lite: status in the header, assignee, priority and due date under the title). */
+/** The properties: status in the header; assignee, priority and due date under the title; the rest in "Details". */
 function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: (p: TaskPatch) => void, saving: boolean): PropertiesPanelProps {
   const { data: assignees } = useAssignees(slug);
   return {
-      title: "Task properties",
       canEdit: canWrite,
       saving,
       rows: [
@@ -265,7 +174,7 @@ function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: 
           value: task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>,
           edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
         },
-        // Lite: the default "normal" priority is not shown under the title (it is in Details)
+        // the default "normal" priority is not shown under the title (it is in Details)
         { label: "Priority", inline: task.priority !== "normal", value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },
         {
           label: "Stage",

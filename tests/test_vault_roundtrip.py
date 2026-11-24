@@ -163,7 +163,6 @@ def test_demo_round_trip(settings: Settings, client, db, tmp_path) -> None:  # n
     db.commit()
     assert _files(pdir) == first, "export after incremental writes must be a no-op"
     assert any(p.startswith("ideas/") for p in first)
-    assert any(p.endswith(".canvas") for p in first)
     assert any(p.startswith("comments/") for p in first)
     assert any(p.startswith("attachments/") for p in first)
     before = snapshot(db, pid)

@@ -47,7 +47,7 @@ Edit `.env`:
 | `CAIRN_BASE_URL` | `https://cairn.example.org` | Public URL: links in agent (MCP) results, invites, secure cookies. |
 | `CAIRN_DOMAIN` | `cairn.example.org` | The domain Caddy gets a certificate for. |
 | `CAIRN_ADMIN_EMAIL` | your e-mail (optional) | While there are no users, only this e-mail may register, and it becomes admin. You can also create the admin with the command in 1.3 (recommended). |
-| `CAIRN_SMTP_*` | your mail server (optional) | E-mail for invites, password reset and the weekly digest. Empty host = no e-mail: people copy invite links by hand. |
+| `CAIRN_SMTP_*` | your mail server (optional) | E-mail for invites and password reset. Empty host = no e-mail: people copy invite links by hand. |
 
 `.env` is read by Docker as-is: one `KEY=value` per line, no quotes, comments on their own lines.
 Never commit `.env`.
@@ -159,7 +159,6 @@ fixed by `docker-compose.yml`, so a value in `.env` cannot move the data off the
 | `CAIRN_MAX_ATTACHMENT_MB` | `10` | Largest figure or PDF people can attach. |
 | `CAIRN_MAX_BODY_MB` | `2` | Largest normal request body. Imports and attachments have their own limits. |
 | `CAIRN_BACKUP_KEEP`, `CAIRN_BACKUP_EVERY_HOURS` | `14`, `24` | The backup service: how many backups to keep, and how often. |
-| `CAIRN_RADAR_ENABLED` | `false` | Literature radar on a schedule (see section 7). |
 | `CAIRN_GITHUB_SYNC_MINUTES` | `10` | Background sync of connected GitHub repos (`0` = only "Sync now"). Needs outgoing access to `api.github.com`. |
 | `CAIRN_GITHUB_API_URL` | `https://api.github.com` | Change only for GitHub Enterprise. |
 | `CAIRN_VAULT_GIT` | `true` | Keep each project folder in git (History, Restore, Push now). |
@@ -371,7 +370,7 @@ container: copy them out before the upgrade with `docker compose cp cairn:/app/d
 rotate-secrets` (it encrypts the saved tokens with the new key). Then remove
 `CAIRN_SECRET_KEY_PREVIOUS`.
 
-## 7. Project folders, git and the radar
+## 7. Project folders and git
 
 Each project is a folder of Markdown files in `/data/vault/<project-slug>/`, and each folder is a
 git repository. Cairn commits every change with the person (or agent) as the author. An owner can
@@ -392,11 +391,8 @@ The folders must belong to the `cairn` user (uid 10001). Cairn's own git command
 system git config, so `safe.directory` does not help them (it only helps when an admin runs git
 by hand in the container).
 
-**Literature radar.** It runs saved paper searches (arXiv, OpenAlex) on a schedule. It is off by
-default because it calls outside services. To turn it on, set `CAIRN_RADAR_ENABLED=true` (and
-optionally `CAIRN_RADAR_TICK_SECONDS=3600`) and run `docker compose up -d`. The server needs
-outgoing access to `export.arxiv.org` and `api.openalex.org`. **Run now** on the Radar page works
-even when the schedule is off.
+The literature radar was removed in 2026-11; `CAIRN_RADAR_ENABLED` and
+`CAIRN_RADAR_TICK_SECONDS` have no effect any more and can be deleted from `.env`.
 
 ## 8. Other proxies
 
@@ -433,5 +429,4 @@ is open). Fictional demo data: `docker compose exec cairn python -m cairn.demo`.
 - [ ] one restore was tested (5.3) before people were invited
 - [ ] sign-up is closed (`CAIRN_SIGNUP_MODE` not set, or `closed`); people join with invite links
 - [ ] e-mail (`CAIRN_SMTP_*`) is set, or you know that invite links are copied by hand
-- [ ] the radar is on or off on purpose
 - [ ] agents connect with `https://cairn.example.org/mcp` (see the Connect page)

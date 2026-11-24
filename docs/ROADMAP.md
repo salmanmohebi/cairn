@@ -173,10 +173,6 @@ Data, results and agents
 - The prompt-injection detector is a simple pattern match: it warns, it blocks nothing.
 - "Since your last session" in `briefing` counts from the agent's own last event; an agent that
   only read sees everything since the start.
-- MCP extras not built yet: `lint_deck`, `hide_from_status`, `set_status_text`,
-  `get_status(format="md")`, and the `event`, `duration`, `figure`, `after` and `keep` options of
-  the deck tools. The aliases `comment_on` and `list_doc_comments` were not added (the tools are
-  `add_anchored_comment` and `list_comments`).
 
 Interface
 - Docs and meetings do not use the new properties panel yet (results and runs use it since
@@ -184,14 +180,6 @@ Interface
   steps did already).
 - The bell menu shows the project slug, not its name (the Inbox shows the name).
 - Inbox Unread / All still uses underline tabs.
-- Marking a talk as given is a button, not automatic. Not built: putting the audience window on
-  the second screen, "follow the presenter", a Beamer export, a server-side Marp CLI, a "since
-  last meeting" deck, and an unhide button per hidden Status item.
-- The deck editor's live preview is off by default; the presenter view reads the saved file.
-- The .pptx export rebuilds slides from the Markdown, not from the theme.
-- Shared decks cannot show images written as relative paths yet (the share API has no image map).
-- Weekly digest lines for trail health and results that need a re-check (PLAN E22) are not in yet.
-- The calendar feed has no rebuttal dates (submissions have only a deadline and a decision date).
 
 ## Ideas and open findings from the last review (2026-11-19)
 
@@ -236,15 +224,10 @@ Still open (small):
 - Readability of some files: `## Raw minutes` repeats the note, annotation files are named by
   id, board files list notes by id only, empty keys on submissions, file names cut mid-word,
   overlapping demo canvas groups, hand-made files get `id:` before `number:`.
-- Story path: a chapter's stage overrides its steps' own stage, several stages are "active" at
-  once, and a stage before a done stage can show "not started". Mark a stage done when a later
-  one is done, and use each step's own stage.
 - MCP: unknown arguments are dropped without a hint (`what=` for `title=`), "did you mean"
   suggests ids instead of slugs, a step that fixes issue #1 is warned about issue #1, `impact`
   answers are large, and a first-session `briefing` lists everything since the start.
-- Navigation: the project name shows three times on Home; Settings and Agents are in the footer
-  and in the header menu; a deck page highlights Docs, not Status.
-- Start here can be read only in the narrow Home column; editing it is under Story → Numbers.
+- Navigation: the project name shows three times on Home.
 - The sidebar project name can run under the header icon at 1280 px, and the sidebar
   background stops at the window height on long pages. Header buttons squeeze long titles on
   result and issue pages.
@@ -252,40 +235,43 @@ Still open (small):
 
 Ideas:
 - One trust chip per result and run (checked / not checked / affected by an open issue / made
-  before a fix) on Results, Status, Story, slides and MCP; require "checked" before "published".
+  before a fix) on Experiments, Home and MCP; require "checked" before "published".
 - Serve each project folder as a git remote from Cairn (smart HTTP with Cairn tokens), so
   `git clone` and the Obsidian Git plugin work without GitHub.
 - Two-way link between meeting action items and tasks (checkbox and task status in sync).
-- "Freeze this status" for a talk or paper (git tag + deck + status.md, read-only link), and
-  simple SVG charts from run metrics on Status and slides.
+- Simple SVG charts from run metrics on Home and Experiments.
 - Smaller MCP tool sets per scope (`/mcp?tools=log`, about 15 tools).
 - Type-aware labels in `status.md` (`issue #5`, `discussion #5`, `D11`) instead of `#5`.
 - Share links: "show team comments" off by default for people outside the team.
 - Notify a result's author (and the person behind an agent) when it is checked or needs a new
   check.
-- A Share button on the deck page, and generated speaker notes (evidence, check status, who
-  checked).
 - The invite "link ready" dialog should show role, e-mail and end date next to the link.
 - Conflict copies in a visible `conflicts/` folder (Obsidian hides `.cairn/`), relation keys as
   `multitext` in `.obsidian/types.json`, and the changed keys in `edited_in_file` events.
 
-## Cairn Lite: left open (2026-11-24)
+## One design: removed parts that could come back (2026-11-24)
 
-Small findings from the Lite review that were not fixed. Full mode is not affected unless said.
+Lite and Full now share one page design; Full only adds 4 sidebar rows (Literature, Submissions,
+Log, Code). These parts were removed because they repeated a core page or a team did not use
+them every week. Their files and DB rows are kept (docs/VAULT.md, "Files of removed parts"), so
+each can come back without a migration:
 
-- Lite Tasks has no "Assigned to me" filter any more (only search). It can still be set by URL
-  (`?assignee=me`) and shows as a removable chip, and Full keeps all filters.
-- Full mode still has one DocumentView per field on Decision, Idea, Issue and Step, with separate
-  margins. This was left on purpose so Full stays as it is today; switching Full to `sections` is
-  a one-line change per page if the owner wants it.
-- The Issue page in Lite still shows the "Affects" box with its "+ Add" button and an
-  always-visible ×. It is less calm than the rest of Lite.
-- The Decision edit form still shows raw `[[wikilink]]` text, with no hint. This was judged
-  acceptable; a hint would also change Full.
-- Full-mode notes on a field in a narrow box (the Issue workaround) open in their own Comments
-  sheet. This is not new. A test script could not reopen resolved notes there; the note itself
-  was saved correctly.
-- In Lite the reproduce checklist (opened with Show) still uses red X icons for the missing
-  checks; a neutral "missing" mark would be calmer.
-- The sidebar top in Lite now holds only the collapse button, so there is a little empty space
-  above the 8 rows.
+- Story (path, map, numbers): the links and `part_of` relations are still there. A smaller "how
+  we got here" view could return on Home.
+- Status page and presentations: Home "Where we stand" uses the same data. Decks are plain Marp
+  files that open in VS Code or Obsidian; "make slides from Where we stand" could return as an
+  export.
+- Brainstorm boards (Obsidian Canvas files), the weekly digest e-mail, the literature radar,
+  reactions, presence, annotations and calendar (`.ics`) feeds.
+- The Log has two filters (time range and who). The old filters (stage, kind, "what did not
+  work", reactions) are gone; failed steps are listed under Experiments › All steps.
+
+Left open:
+- Tasks has no "Assigned to me" filter (only search). It can still be set by URL
+  (`?assignee=me`).
+- The Decision edit form still shows raw `[[wikilink]]` text, with no hint.
+- The reproduce checklist (opened with Show) still uses red X icons for the missing checks; a
+  neutral "missing" mark would be calmer.
+- Literature has no "Suggest a paper" form for people any more: people add papers, and agents
+  suggest them (`add_paper(suggest=true)`). Rejected suggestions have no list in the app; the
+  rows stay in the DB.

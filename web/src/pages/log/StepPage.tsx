@@ -19,7 +19,6 @@ import {
   Modal,
   PageSpinner,
   Select,
-  StageBadge,
   StatusBadge,
   Textarea,
   TimeAgo,
@@ -27,7 +26,6 @@ import {
   type MenuItem,
   typeLabel,
  } from "@/components";
-import { useLite } from "@/layout/lite";
 import { openLogStep } from "@/layout/logStep";
 import { FormFooter, isSubmitShortcut, MoreDetails } from "@/pages/data/MoreDetails";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -175,16 +173,19 @@ export default function StepPage() {
   const [editing, setEditing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !step) return <ErrorBox error={error ?? "Step not found"} />;
 
   const link = commitUrl(step.git_repo, step.git_commit);
   const menu: MenuItem[] = [
-    { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    ...(step.status === "running" ? [{ label: "Finish this step", icon: <Square size={14} />, onClick: () => setFinishing(true) }] : []),
+    {
+      label: "Log the next step",
+      icon: <Footprints size={14} />,
+      onClick: () => openLogStep({ stage: step.stage, run_id: step.run_id ?? undefined, inputs: step.outputs.map((o) => ({ type: o.type, id: o.id, title: o.title })) }),
+    },
     { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "step", id: step.id, title: step.title }] }) },
-    { divider: true },
     { label: "Delete step", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
   ];
 
@@ -193,80 +194,33 @@ export default function StepPage() {
       projectSlug={slug}
       targetType="step"
       targetId={step.id}
-      breadcrumbs={[
-        // Lite hides the Steps page: the breadcrumb starts at Experiments (the sidebar row)
-        lite ? { label: "Experiments", to: `/p/${slug}/experiments` } : { label: "Steps", to: `/p/${slug}/steps` },
-        ...(step.run ? [{ label: step.run.title, to: step.run.url }] : []),
-      ]}
+      // the breadcrumb starts at Experiments (the sidebar row)
+      breadcrumbs={[{ label: "Experiments", to: `/p/${slug}/experiments` }, ...(step.run ? [{ label: step.run.title, to: step.run.url }] : [])]}
       title={step.title}
-      badges={
-        <>
-          <StageBadge stage={step.stage} />
-          <StatusBadge status={step.status} />
-          {step.source !== "web" && <Badge>via {step.source}</Badge>}
-          {step.exit_code !== null && step.exit_code !== 0 && <Badge tone="danger">exit {step.exit_code}</Badge>}
-          <IssueBadge hits={step.open_issues} />
-          <FixedIssueBadge hits={step.fixed_issues} />
-        </>
-      }
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1.5">
           <ActorBadge actor={step.created_by} size="sm" />
           <span>·</span>
           <TimeAgo date={step.started_at ?? step.created_at} />
           {step.duration_s !== null && <span>· took {formatDuration(step.duration_s)}</span>}
+          {step.source !== "web" && <span>· via {step.source}</span>}
+          {step.exit_code !== null && step.exit_code !== 0 && <Badge tone="danger">exit {step.exit_code}</Badge>}
+          <IssueBadge hits={step.open_issues} />
+          <FixedIssueBadge hits={step.fixed_issues} />
         </span>
       }
       actions={
-        canWrite && (
-          <>
-            {step.status === "running" && (
-              <Button variant="primary" icon={<Square size={13} />} onClick={() => setFinishing(true)}>
-                Finish
-              </Button>
-            )}
-            <Button
-              icon={<Footprints size={14} />}
-              title="Log a step that follows this one. Its outputs become the inputs."
-              onClick={() =>
-                openLogStep({
-                  stage: step.stage,
-                  run_id: step.run_id ?? undefined,
-                  inputs: step.outputs.map((o) => ({ type: o.type, id: o.id, title: o.title })),
-                })
-              }
-            >
-              Log next step
-            </Button>
-          </>
-        )
-      }
-      moreItems={canWrite ? (lite ? menu.slice(1) : menu) : undefined}
-      liteActions={
         canWrite && (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
             Edit
           </Button>
         )
       }
-      liteMoreItems={
-        canWrite
-          ? [
-              ...(step.status === "running" ? [{ label: "Finish this step", icon: <Square size={14} />, onClick: () => setFinishing(true) }] : []),
-              {
-                label: "Log the next step",
-                icon: <Footprints size={14} />,
-                onClick: () => openLogStep({ stage: step.stage, run_id: step.run_id ?? undefined, inputs: step.outputs.map((o) => ({ type: o.type, id: o.id, title: o.title })) }),
-              },
-            ]
-          : undefined
-      }
+      moreItems={canWrite ? menu : undefined}
       properties={{
-            title: "Step properties",
             canEdit: canWrite,
             saving: update.isPending,
             rows: [
-              { label: "Stage", inline: true, hidden: lite, value: <StageBadge stage={step.stage} />, edit: { type: "select", value: step.stage, options: STAGES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ stage: v as Stage }) } },
               { label: "Status", value: <StatusBadge status={step.status} />, edit: { type: "select", value: step.status, options: STEP_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as StepStatus }) } },
               {
                 label: "Done on",
@@ -300,67 +254,32 @@ export default function StepPage() {
               { label: "Logged from", value: step.source },
             ],
       }}
-      side={update.error && !lite ? <ErrorBox error={update.error} /> : undefined}
     >
-      {lite && update.error && <ErrorBox error={update.error} />}
+      {update.error && <ErrorBox error={update.error} />}
       <IssuesAlert
         hits={step.open_issues}
         noun="step"
         lead={justLogged ? "Step saved. Please check these issues: your inputs may have a known problem." : undefined}
       />
       <FixedIssuesAlert hits={step.fixed_issues} noun="step" />
-      {lite ? (
-        // Lite: Why and How in one document view (one margin for the notes)
-        <DocumentView
-          projectSlug={slug}
-          markdown=""
-          target={{ type: "step", id: step.id }}
-          variant="plain"
-          editable={canWrite}
-          showEdit={false}
-          lite
-          sections={[
-            {
-              title: <h2 className="mb-2 text-sm font-semibold text-muted">Why</h2>,
-              markdown: step.why,
-              onEdit: (why: string) => update.mutateAsync({ why }),
-              empty: <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>,
-            },
-            ...(step.how ? [{ field: "how", title: <h2 className="mb-2 text-sm font-semibold text-muted">How</h2>, markdown: step.how, onEdit: (how: string) => update.mutateAsync({ how }) }] : []),
-          ]}
-        />
-      ) : (
-      <Section title="Why">
-        {step.why ? (
-          <DocumentView
-            projectSlug={slug}
-            markdown={step.why}
-            target={{ type: "step", id: step.id }}
-            variant="plain"
-            editable={canWrite}
-            onEdit={(why) => update.mutateAsync({ why })}
-            showEdit={false}
-          />
-        ) : (
-          <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>
-        )}
-      </Section>
-      )}
-      {!lite && step.how && (
-        <Section title="How">
-          <DocumentView
-            projectSlug={slug}
-            markdown={step.how}
-            target={{ type: "step", id: step.id }}
-            field="how"
-            variant="plain"
-            editable={canWrite}
-            onEdit={(how) => update.mutateAsync({ how })}
-            showEdit={false}
-            historyHref={null}
-          />
-        </Section>
-      )}
+      {/* Why and How in one document view (one margin for the comments) */}
+      <DocumentView
+        projectSlug={slug}
+        markdown=""
+        target={{ type: "step", id: step.id }}
+        variant="plain"
+        editable={canWrite}
+        showEdit={false}
+        sections={[
+          {
+            title: <h2 className="mb-2 text-sm font-semibold text-muted">Why</h2>,
+            markdown: step.why,
+            onEdit: (why: string) => update.mutateAsync({ why }),
+            empty: <p className="text-sm text-muted">No reason written. The why helps the next person most.</p>,
+          },
+          ...(step.how ? [{ field: "how", title: <h2 className="mb-2 text-sm font-semibold text-muted">How</h2>, markdown: step.how, onEdit: (how: string) => update.mutateAsync({ how }) }] : []),
+        ]}
+      />
       {step.outcome && (
         <Section title="Outcome">
           <Markdown projectSlug={slug}>{step.outcome}</Markdown>
@@ -414,7 +333,7 @@ export default function StepPage() {
             <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
               Cancel
             </Button>
-            <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(step.id, { onSuccess: () => navigate(`/p/${slug}/steps`) })}>
+            <Button variant="danger" loading={del.isPending} onClick={() => del.mutate(step.id, { onSuccess: () => navigate(`/p/${slug}/experiments`) })}>
               Delete
             </Button>
           </>

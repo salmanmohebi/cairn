@@ -45,7 +45,7 @@ from cairn.api.shares import SECTION_TYPES, share_items, share_scope, share_stat
 from cairn.auth import LoginThrottle, sha256_hex, verify_password
 from cairn.config import get_settings
 from cairn.db import SessionLocal, begin_write, get_db, utcnow
-from cairn.models.core import Agent, Attachment, Link, Project, User
+from cairn.models.core import Agent, Attachment, Project, User
 from cairn.models.docs import Comment
 from cairn.models.sharing import Share
 from cairn.permissions import Visibility, remember_visibility
@@ -576,28 +576,6 @@ def _actor_name(db: Session, user_id: str | None, agent_id: str | None) -> str:
     return user.name if user else "someone"
 
 
-def _chapter_items(acc: ShareAccess, token: str, chapter_id: str) -> str:
-    """For a shared chapter: the items that are part of it (only shared ones by name)."""
-    rows = acc.db.scalars(
-        select(Link).where(
-            Link.project_id == acc.project.id,
-            Link.rel == "part_of",
-            Link.dst_type == "chapter",
-            Link.dst_id == chapter_id,
-        )
-    )
-    infos = entities.resolve_many(acc.db, acc.project, [(r.src_type, r.src_id) for r in rows])
-    lines, hidden = [], 0
-    for (t, i), info in sorted(infos.items(), key=lambda kv: kv[1].title.lower()):
-        if acc.allows(t, i):
-            lines.append(f"- [{_md_escape(info.title)}]({item_path(token, t, i)})")
-        else:
-            hidden += 1
-    if hidden:
-        lines.append(f"- {hidden} private item{'s' if hidden != 1 else ''}")
-    return "## In this chapter\n\n" + "\n".join(lines) if lines else ""
-
-
 # --------------------------------------------------------------------------- routes
 
 
@@ -745,99 +723,6 @@ def _with_figures(md: str, atts: list[ShareAttachmentOut]) -> str:
     return _join(md, "\n\n".join(lines))
 
 
-# --------------------------------------------------------------------------- shared decks (P)
-# A shared deck keeps the Marp display settings of its front matter (theme, size, footer, ...)
-# and its figures (`../attachments/<file>` paths) load through the share. Other front matter
-# keys (owner, sources, presented, ...) stay private (P9 least exposure).
-
-DECK_DISPLAY_KEYS = (
-    "marp",
-    "theme",
-    "paginate",
-    "size",
-    "math",
-    "footer",
-    "header",
-    "class",
-    "style",
-)
-_DECK_RE = re.compile(r"^presentations/[^/]+\.md$")
-
-
-def is_deck_path(path: str | None) -> bool:
-    return bool(path) and bool(_DECK_RE.match(path or ""))
-
-
-def _deck_front(project: Project, path: str) -> dict[str, Any]:
-    from cairn.presentations import _front
-
-    text = _read_vault_file(project, path, keep_front=True)
-    return _front(text) if text.startswith("---") else {}
-
-
-def _deck_images(acc: ShareAccess, text: str) -> dict[str, str]:
-    """{image path as written in the deck: attachment id} for figures of the project folder."""
-    import posixpath
-
-    from cairn.presentations import DECKS_DIR, IMAGE_SRC
-    from cairn.vault import context as vctx
-
-    out: dict[str, str] = {}
-    for m in IMAGE_SRC.finditer(text or ""):
-        src = m.group(1)
-        if src in out or re.match(r"^([a-z]+:|/)", src):
-            continue
-        rel = posixpath.normpath(posixpath.join(DECKS_DIR, src))
-        if rel.startswith("..") or not rel.startswith("attachments/"):
-            continue
-        ref = vctx.ref_of_path(acc.db, acc.project.id, rel)
-        if ref and ref[0] == "attachment" and ref[1]:
-            out[src] = ref[1]
-    return out
-
-
-def _shared_decks(acc: ShareAccess) -> list[str]:
-    """Paths of the decks this share names one by one (a deck is shown only when that exact
-    file is shared, see shared_file_ok)."""
-    return sorted({k for t, k in acc.vis.ref_ids if t == "file" and is_deck_path(k)})
-
-
-def _deck_attachment_ids(acc: ShareAccess) -> set[str]:
-    """Attachment ids that a shared deck shows as figures: the share allows those files."""
-    ids: set[str] = set()
-    for path in _shared_decks(acc):
-        ids.update(_deck_images(acc, _read_vault_file(acc.project, path)).values())
-    return ids
-
-
-def _shared_deck_markdown(acc: ShareAccess, path: str, body: str) -> str:
-    """The deck as the shared view shows it: display front matter + body with figure URLs."""
-    import yaml
-
-    images = _deck_images(acc, body)
-    if images:
-
-        def fix(m: re.Match[str]) -> str:
-            src = m.group(1)
-            att_id = images.get(src)
-            if att_id is None:
-                return m.group(0)
-            url = f"/api/share/{acc.token}/attachments/{att_id}"
-            if acc.key:
-                url += f"?k={quote(acc.key, safe='')}"
-            return m.group(0).replace(src, url, 1)
-
-        from cairn.presentations import IMAGE_SRC
-
-        body = IMAGE_SRC.sub(fix, body)
-    fm = _deck_front(acc.project, path)
-    keep = {k: fm[k] for k in DECK_DISPLAY_KEYS if k in fm and isinstance(fm[k], str | int | bool)}
-    if not keep:
-        return body
-    front = yaml.safe_dump(keep, sort_keys=False, allow_unicode=True).strip()
-    return f"---\n{front}\n---\n\n{body.lstrip()}"
-
-
 def _section_of(t: str) -> str:
     from cairn.permissions import section_for_entity
 
@@ -851,12 +736,8 @@ def get_item(entity_type: str, key: str, acc: ShareAccess = Depends(share_access
     token = acc.token
     md, fields = render_item(acc.db, acc.project, t, row)
     md = rewrite_markdown(md, acc, token)
-    if t == "file" and is_deck_path(row.path):
-        md = _shared_deck_markdown(acc, row.path, md)
     atts = _attachments_of(acc, t, row)
     md = _with_figures(md, atts)
-    if t == "chapter":
-        md = _join(md, _chapter_items(acc, token, row.id))
     count = 0
     if acc.share.allow_comments:
         count = len(_comment_rows(acc, t, row.id))
@@ -980,7 +861,7 @@ def get_attachment(att_id: str, acc: ShareAccess = Depends(share_access)) -> Fil
     a = acc.db.scalar(
         select(Attachment).where(Attachment.id == att_id, Attachment.project_id == acc.project.id)
     )
-    if a is None or not (acc.allows("attachment", a.id) or a.id in _deck_attachment_ids(acc)):
+    if a is None or not acc.allows("attachment", a.id):
         raise HTTPException(404, "This file is not part of the link")
     try:
         path = att_service.file_path(a)
@@ -989,103 +870,3 @@ def get_attachment(att_id: str, acc: ShareAccess = Depends(share_access)) -> Fil
     if not path.is_file():
         raise HTTPException(404, "The file is missing")
     return FileResponse(path, media_type=a.content_type, headers=att_service.download_headers(a))
-
-
-# --------------------------------------------------------------------------- story (module M)
-# A share of the Story section shows the story path with zoom, like the Story page: the path of
-# stages (counts and abstracts only), the chapters of a stage, and the items of a chapter. Items
-# that are not shared show as a count ("3 private items"), never by title (P9).
-
-
-class ShareStoryGroupOut(BaseModel):
-    group: Any
-    items: list[Any]
-    hidden: int = 0
-
-
-def _story_access(acc: ShareAccess) -> None:
-    if not acc.vis.section("story"):
-        raise HTTPException(404, "The story is not part of this link")
-
-
-def _share_item(acc: ShareAccess, item: Any) -> Any | None:
-    if not acc.allows(item.type, item.id):
-        return None
-    return item.model_copy(update={"url": item_path(acc.token, item.type, item.id)})
-
-
-def _share_group(acc: ShareAccess, g: Any) -> Any:
-    keys = [x for x in (_share_item(acc, i) for i in g.key_items) if x is not None]
-    return g.model_copy(
-        update={
-            "key_items": keys,
-            "summary": rewrite_markdown(g.summary or "", acc, acc.token),
-            "abstract": _plain_abstract(acc, g.abstract or ""),
-        }
-    )
-
-
-def _plain_abstract(acc: ShareAccess, text: str) -> str:
-    """An abstract is one plain line: wikilinks become their label, or "private item"."""
-
-    def wiki(m: re.Match[str]) -> str:
-        label = (m.group(2) or "").strip()
-        target = m.group(1).strip()
-        etype, key = None, target
-        if ":" in target:
-            t, k = target.split(":", 1)
-            if normalize_type(t):
-                etype, key = normalize_type(t), k.strip()
-        hit = resolve_wikilink(acc.db, acc.project.id, WikiRef(raw=m.group(0), type=etype, key=key))
-        if hit is None:
-            return label or key
-        t, row = hit
-        if not acc.allows(t, _ref_key(t, row)) and not acc.allows(t, row.id):
-            return "private item"
-        return label or entities.entity_title(t, row)
-
-    return WIKILINK.sub(wiki, text)
-
-
-@router.get("/story")
-def share_story(acc: ShareAccess = Depends(share_access)) -> Any:
-    """Level 1 of a shared story: the path of stages (counts and abstracts, no item titles)."""
-    from cairn.api.story import build_story
-
-    _story_access(acc)
-    out = build_story(acc.db, acc.project)
-    stages = [
-        s.model_copy(update={"abstract": _plain_abstract(acc, s.abstract)}) for s in out.stages
-    ]
-    return out.model_copy(update={"stages": stages})
-
-
-@router.get("/story/stages/{stage}")
-def share_story_stage(stage: str, acc: ShareAccess = Depends(share_access)) -> Any:
-    """Level 2: the chapters (and automatic groups) of one stage."""
-    from cairn.api.story import stage_view
-
-    _story_access(acc)
-    out = stage_view(acc.db, acc.project, stage)
-    return out.model_copy(
-        update={
-            "stage": out.stage.model_copy(
-                update={"abstract": _plain_abstract(acc, out.stage.abstract)}
-            ),
-            "chapters": [_share_group(acc, g) for g in out.chapters],
-            "unsorted": [_share_group(acc, g) for g in out.unsorted],
-        }
-    )
-
-
-@router.get("/story/groups/{key}", response_model=ShareStoryGroupOut)
-def share_story_group(key: str, acc: ShareAccess = Depends(share_access)) -> ShareStoryGroupOut:
-    """Level 3: the items of a chapter or group in time order; private ones only as a count."""
-    from cairn.api.story import group_view
-
-    _story_access(acc)
-    out = group_view(acc.db, acc.project, key)
-    items = [x for x in (_share_item(acc, i) for i in out.items) if x is not None]
-    return ShareStoryGroupOut(
-        group=_share_group(acc, out.group), items=items, hidden=len(out.items) - len(items)
-    )

@@ -26,64 +26,14 @@ def setup(db, make_user, make_project, add_member, actor_for):
     return {"ana": ana, "viewer": viewer, "stranger": stranger, "p": p, "idea": idea}
 
 
-def test_reactions_toggle_and_counts(
-    client, new_client, anon_client, login, setup, make_agent_token
-):
+def test_reaction_routes_are_gone(client, login, setup):
+    """Reactions were removed (idea votes and comments replace them)."""
     idea = setup["idea"]
     login(client, setup["ana"])
     url = "/api/projects/pub/reactions"
-    r = client.post(url, json={"target_type": "idea", "target_id": idea.id, "kind": "like"})
-    assert r.status_code == 200, r.text
-    assert r.json()["counts"] == [
-        {
-            "kind": "like",
-            "count": 1,
-            "mine": True,
-            "actors": [{"user": {"id": setup["ana"].id, "name": "Ana"}, "agent": None}],
-        }
-    ]
-    # viewers (members) can react; their agent reacts separately
-    vc = login(new_client(), setup["viewer"])
-    vc.post(url, json={"target_type": "idea", "target_id": "1", "kind": "like"})  # key = number
-    h = make_agent_token(setup["viewer"])
-    anon_client.post(
-        url, headers=h, json={"target_type": "idea", "target_id": idea.id, "kind": "like"}
-    )
-    counts = client.get(f"{url}?target_type=idea&target_id={idea.id}").json()["counts"]
-    assert counts[0]["count"] == 3 and counts[0]["mine"] is True
-    # toggle off
-    client.post(url, json={"target_type": "idea", "target_id": idea.id, "kind": "like"})
-    counts = client.get(f"{url}?target_type=idea&target_id={idea.id}").json()["counts"]
-    assert counts[0]["count"] == 2 and counts[0]["mine"] is False
-    # anonymous can read but not react; non-members cannot react
-    assert anon_client.get(f"{url}?target_type=idea&target_id={idea.id}").status_code == 200
-    assert (
-        anon_client.post(
-            url, json={"target_type": "idea", "target_id": idea.id, "kind": "like"}
-        ).status_code
-        == 401
-    )
-    sc = login(new_client(), setup["stranger"])
-    assert (
-        sc.post(url, json={"target_type": "idea", "target_id": idea.id, "kind": "like"}).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            url, json={"target_type": "idea", "target_id": idea.id, "kind": "love"}
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            url, json={"target_type": "idea", "target_id": "zzz", "kind": "like"}
-        ).status_code
-        == 404
-    )
-    kinds = [
-        e["kind"] for e in client.get("/api/projects/pub/events?kind=reaction.").json()["items"]
-    ]
-    assert kinds.count("reaction.added") == 3 and kinds.count("reaction.removed") == 1
+    body = {"target_type": "idea", "target_id": idea.id, "kind": "like"}
+    assert client.post(url, json=body).status_code in (404, 405)
+    assert client.get(f"{url}?target_type=idea&target_id={idea.id}").status_code in (404, 405)
 
 
 def test_follows(client, new_client, anon_client, login, setup):
@@ -99,11 +49,7 @@ def test_follows(client, new_client, anon_client, login, setup):
         "followers": 1,
     }
     assert client.get(url).json() == {"following": False, "followers": 1}
-    mine = sc.get("/api/follows").json()
-    assert {(f["target_type"], f["title"]) for f in mine} == {
-        (None, "Project 1"),
-        ("idea", "#1 Add snow depth"),
-    }
+    assert sc.get("/api/follows").status_code in (404, 405)  # the "Following" list was removed
     assert sc.post(url, json={}).json() == {"following": False, "followers": 0}
     assert anon_client.post(url, json={}).status_code == 401
     assert sc.post(url, json={"target_type": "idea"}).status_code == 422
@@ -248,7 +194,7 @@ def test_follows_and_notifications_hidden_after_access_is_lost(
     client, new_client, login, setup, db, actor_for
 ):
     """Regression: a former follower (project turned private) or an ex-member must not read live
-    titles or names through /api/follows or /api/notifications."""
+    titles or names through the follows or /api/notifications."""
     idea, p = setup["idea"], setup["p"]
     login(client, setup["ana"])
     sc = login(new_client(), setup["stranger"])
@@ -261,20 +207,19 @@ def test_follows_and_notifications_hidden_after_access_is_lost(
     record_event(db, p.id, actor_for(setup["ana"]), "idea.updated", "idea", idea.id, "Edited", {})
     db.commit()
     assert len(vc.get("/api/notifications").json()["items"]) == 1
-    assert len(sc.get("/api/follows").json()) == 2
 
     assert client.patch("/api/projects/pub", json={"visibility": "private"}).status_code == 200
     r = client.patch(f"/api/projects/pub/ideas/{idea.number}", json={"title": "Secret plan"})
     assert r.status_code == 200, r.text
 
     assert sc.get("/api/projects/pub").status_code == 404
-    assert sc.get("/api/follows").json() == []
+    assert sc.get(f"{url}?target_type=idea&target_id={idea.id}").status_code == 404
     # the viewer is still a member: still sees it
-    assert [f["title"] for f in vc.get("/api/follows").json()] == ["#1 Secret plan"]
+    assert vc.get(f"{url}?target_type=idea&target_id={idea.id}").json()["following"] is True
     # remove the viewer from the project
     r = client.delete(f"/api/projects/pub/members/{setup['viewer'].id}")
     assert r.status_code == 204, r.text
-    assert vc.get("/api/follows").json() == []
+    assert vc.get(f"{url}?target_type=idea&target_id={idea.id}").status_code == 404
     notes = vc.get("/api/notifications").json()
     assert notes == {"items": [], "total": 0}
     assert vc.get("/api/notifications/unread_count").json() == {"count": 0}

@@ -77,10 +77,19 @@ def test_feed_mixed_stream(client, login, seeded, db):
         )
     )
     db.commit()
-    client.post(
-        "/api/projects/priv/reactions",
-        json={"target_type": "finding", "target_id": result.id, "kind": "celebrate"},
+    # an old reaction row (reactions have no routes any more; old rows still show)
+    from cairn.models import Reaction
+
+    db.add(
+        Reaction(
+            project_id=seeded["p"].id,
+            target_type="finding",
+            target_id=result.id,
+            kind="celebrate",
+            user_id=seeded["ana"].id,
+        )
     )
+    db.commit()
     r = client.post(
         "/api/projects/priv/attachments",
         data={"target_type": "finding", "target_id": result.id, "caption": "Loss curve"},

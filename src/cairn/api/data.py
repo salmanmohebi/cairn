@@ -1,4 +1,6 @@
-"""Module A (data): locations, datasets, pointers, issues, annotations.
+"""Module A (data): locations, datasets, pointers, issues.
+
+Annotations have no routes any more (comments and issues replace them); their rows and files stay.
 
 Registered in cairn/app.py with prefix "/api/projects/{slug}".
 
@@ -27,11 +29,6 @@ Routes:
   DELETE /issues/{key}                       owner only (close it instead, normally)
   POST   /issues/{key}/affects               {type, id, note}
   DELETE /issues/{key}/affects/{link_id}
-  GET    /annotations?target_type=&target_id=&include_pointers=
-  POST   /annotations
-  GET    /annotations/{id}
-  PATCH  /annotations/{id}
-  DELETE /annotations/{id}
 
 Impact of an issue: core `GET /api/projects/{slug}/impact/issue/{number}`.
 Pipeline of a dataset: core `GET /api/projects/{slug}/graph?focus=dataset:{id}&rels=...`.
@@ -79,9 +76,6 @@ from cairn.redact import needs_redaction, redact_for
 from cairn.schemas.core import EntityInfoOut, Page, UserRef
 from cairn.schemas.data import (
     AffectsOut,
-    AnnotationIn,
-    AnnotationOut,
-    AnnotationPatch,
     BulkLineError,
     CheckReportIn,
     CheckReportOut,
@@ -483,6 +477,9 @@ def list_datasets(
 def post_dataset(
     body: DatasetIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> DatasetOut:
+    old = existing_by_client_key(ctx.db, Dataset, ctx.project, ctx.actor, body.client_key)
+    if old is not None:  # a retry with the same client_key: no second dataset
+        return dataset_out(ctx.db, old)
     ds = create_dataset(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return dataset_out(ctx.db, ds)
@@ -964,6 +961,9 @@ def list_pointers(
 def post_pointer(
     body: PointerIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
 ) -> PointerOut:
+    old = existing_by_client_key(ctx.db, Pointer, ctx.project, ctx.actor, body.client_key)
+    if old is not None:  # a retry with the same client_key: no second pointer
+        return pointers_out(ctx.db, [old])[0]
     p = add_pointer(ctx.db, ctx.project, ctx.actor, body)
     ctx.db.commit()
     return pointers_out(ctx.db, [p])[0]
@@ -1652,221 +1652,6 @@ def delete_affects(
     _index_issue(db, issue)
     db.commit()
     return issues_out(db, ctx.project, [issue])[0]
-
-
-# =========================================================================== annotations
-
-
-def _index_annotation(db: Session, a: Annotation) -> None:
-    sel = a.selector or {}
-    sel_text = " ".join(
-        str(x)
-        for x in (
-            sel.get("column", ""),
-            " ".join(map(str, sel.get("columns", []) or [])),
-            " ".join(map(str, (sel.get("samples", []) or [])[:200])),
-        )
-        if x
-    )
-    search.index_entity(
-        db,
-        a.project_id,
-        "annotation",
-        a.id,
-        a.label or _short(a.body, 60) or "Annotation",
-        "\n".join(x for x in (a.body, sel_text) if x),
-    )
-
-
-def get_annotation_or_404(db: Session, project_id: str, annotation_id: str) -> Annotation:
-    row = db.scalar(
-        select(Annotation).where(
-            Annotation.project_id == project_id, Annotation.id == annotation_id
-        )
-    )
-    if row is None:
-        raise HTTPException(404, "Annotation not found")
-    return row
-
-
-def annotations_out(db: Session, project: Project, rows: list[Annotation]) -> list[AnnotationOut]:
-    infos = entities.resolve_many(db, project, [(a.target_type, a.target_id) for a in rows])
-    out = []
-    for a in rows:
-        item = AnnotationOut.model_validate(a)
-        item.selector = a.selector or {}
-        info = infos.get((a.target_type, a.target_id))
-        item.target = EntityInfoOut(**info.as_dict()) if info else None
-        out.append(item)
-    return out
-
-
-def _describe_selector(sel: dict[str, Any]) -> str:
-    bits = []
-    if "samples" in sel:
-        bits.append(f"{len(sel['samples'])} samples")
-    if "region" in sel:
-        bits.append("a region")
-    if "time" in sel:
-        bits.append("a time range")
-    if "column" in sel:
-        bits.append(f"column {sel['column']}")
-    if "columns" in sel:
-        bits.append(f"{len(sel['columns'])} columns")
-    return ", ".join(bits)
-
-
-def annotate(db: Session, project: Project, actor: Actor, data: AnnotationIn) -> Annotation:
-    target = _owner_or_404(db, project.id, data.target_type, data.target_id)
-    a = Annotation(
-        project_id=project.id,
-        target_type=data.target_type,
-        target_id=target.id,
-        selector=data.selector,
-        label=data.label,
-        body=data.body,
-        **actor.creator_fields(),
-    )
-    db.add(a)
-    db.flush()
-    what = _describe_selector(data.selector)
-    title = entities.entity_title(data.target_type, target)
-    record_event(
-        db,
-        project.id,
-        actor,
-        "annotation.added",
-        "annotation",
-        a.id,
-        f"Annotated {data.target_type} {_short(title, 60)}"
-        + (f" ({what})" if what else "")
-        + (f": {_short(a.label, 60)}" if a.label else ""),
-        {"target": f"{data.target_type}:{target.id}", "selector": data.selector, "label": a.label},
-        stage="data",
-    )
-    _index_annotation(db, a)
-    return a
-
-
-@router.get("/annotations", response_model=Page[AnnotationOut])
-def list_annotations(
-    target_type: str | None = None,
-    target_id: str | None = Query(None, description="id (or dataset slug)"),
-    include_pointers: bool = Query(
-        False, description="for a dataset or run: also annotations on its pointers"
-    ),
-    page: PageParams = Depends(page_params),
-    ctx: ProjectContext = Depends(project_dep("viewer", "data")),
-) -> Page[AnnotationOut]:
-    db = ctx.db
-    stmt = select(Annotation).where(Annotation.project_id == ctx.project.id)
-    if target_type and target_id:
-        target = _owner_or_404(db, ctx.project.id, target_type, target_id)
-        conds = [and_(Annotation.target_type == target_type, Annotation.target_id == target.id)]
-        if include_pointers and target_type in ("dataset", "run"):
-            conds.append(
-                and_(
-                    Annotation.target_type == "pointer",
-                    Annotation.target_id.in_(
-                        select(Pointer.id).where(
-                            Pointer.owner_type == target_type, Pointer.owner_id == target.id
-                        )
-                    ),
-                )
-            )
-        stmt = stmt.where(or_(*conds))
-    elif target_type:
-        stmt = stmt.where(Annotation.target_type == target_type)
-    stmt = apply_text_filter(stmt, page.q, Annotation.label, Annotation.body)
-    vis = visibility_for(db, ctx.project, ctx.actor)
-    if not vis.full:
-        # a guest: only notes on items shared with them
-        rows = [
-            r
-            for r in db.scalars(stmt.order_by(Annotation.created_at.desc()))
-            if vis.allows("annotation", r.id)
-        ]
-        return Page(
-            items=annotations_out(db, ctx.project, rows[page.offset : page.offset + page.limit]),
-            total=len(rows),
-        )
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = list(
-        db.scalars(
-            stmt.order_by(Annotation.created_at.desc()).limit(page.limit).offset(page.offset)
-        )
-    )
-    return Page(items=annotations_out(db, ctx.project, rows), total=total)
-
-
-@router.post("/annotations", response_model=AnnotationOut, status_code=201)
-def post_annotation(
-    body: AnnotationIn, ctx: ProjectContext = Depends(project_dep("editor", "data"))
-) -> AnnotationOut:
-    a = annotate(ctx.db, ctx.project, ctx.actor, body)
-    ctx.db.commit()
-    return annotations_out(ctx.db, ctx.project, [a])[0]
-
-
-@router.get("/annotations/{annotation_id}", response_model=AnnotationOut)
-def get_annotation(
-    annotation_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
-) -> AnnotationOut:
-    a = get_annotation_or_404(ctx.db, ctx.project.id, annotation_id)
-    return annotations_out(ctx.db, ctx.project, [a])[0]
-
-
-@router.patch("/annotations/{annotation_id}", response_model=AnnotationOut)
-def patch_annotation(
-    annotation_id: str,
-    body: AnnotationPatch,
-    ctx: ProjectContext = Depends(project_dep("editor", "data")),
-) -> AnnotationOut:
-    db = ctx.db
-    a = get_annotation_or_404(db, ctx.project.id, annotation_id)
-    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
-    changed = [k for k, v in changes.items() if getattr(a, k) != v]
-    for k in changed:
-        setattr(a, k, changes[k])
-    if changed:
-        db.flush()
-        record_event(
-            db,
-            ctx.project.id,
-            ctx.actor,
-            "annotation.updated",
-            "annotation",
-            a.id,
-            f"Updated annotation {_short(a.label or a.body, 60) or a.id}",
-            {"changes": changed, "target": f"{a.target_type}:{a.target_id}"},
-            stage="data",
-        )
-        _index_annotation(db, a)
-        db.commit()
-    return annotations_out(db, ctx.project, [a])[0]
-
-
-@router.delete("/annotations/{annotation_id}", status_code=204)
-def delete_annotation(
-    annotation_id: str, ctx: ProjectContext = Depends(project_dep("editor", "data"))
-) -> None:
-    db = ctx.db
-    a = get_annotation_or_404(db, ctx.project.id, annotation_id)
-    record_event(
-        db,
-        ctx.project.id,
-        ctx.actor,
-        "annotation.removed",
-        "annotation",
-        a.id,
-        f"Removed annotation {_short(a.label or a.body, 60) or a.id}",
-        {"target": f"{a.target_type}:{a.target_id}", "label": a.label},
-        stage="data",
-    )
-    remove_links_of(db, Ref("annotation", a.id))
-    search.remove_entity(db, "annotation", a.id)
-    db.delete(a)
-    db.commit()
 
 
 # =========================================================================== trail health

@@ -33,7 +33,6 @@ def test_demo_seed_covers_every_module(settings: Settings, client) -> None:  # n
             "location",
             "pointer",
             "issue",
-            "annotation",
             "step",
             "finding",
             "decision",
@@ -44,11 +43,11 @@ def test_demo_seed_covers_every_module(settings: Settings, client) -> None:  # n
             "paper",
             "suggestion",
             "idea",
-            "board",
-            "note",
             "attachment",
         ):
             assert counts[t] >= 1, t
+        for t in ("annotation", "board", "note", "chapter"):  # removed features: not seeded
+            assert counts[t] == 0, t
         assert counts["dataset"] == 3 and counts["run"] >= 2 and counts["thread"] >= 2
         from cairn.models.data import Issue
 
@@ -66,8 +65,8 @@ def test_demo_seed_covers_every_module(settings: Settings, client) -> None:  # n
 
 
 def test_demo_seed_has_v2_content(settings: Settings, client) -> None:  # noqa: ANN001
-    """SPEC-V2 quality bar: chapters, a submission with review points, a share link, a fictional
-    repo (no network), margin comments with a suggestion, a free file, guests, a digest."""
+    """SPEC-V2 quality bar: a submission with review points, a share link, a fictional repo (no
+    network), margin comments with a suggestion, a free file, guests, "Where we stand"."""
     from pathlib import Path
 
     info = demo.seed(settings)
@@ -75,11 +74,6 @@ def test_demo_seed_has_v2_content(settings: Settings, client) -> None:  # noqa: 
     slug = demo.DEMO_SLUG
     share = client.get(f"/api{info['share_path'].replace('/s/', '/share/', 1)}").json()
     assert share["kind"] == "section" and share["items"]
-    chapters = client.get(f"/api/projects/{slug}/story/chapters").json()
-    assert {c["stage"] for c in chapters} >= {"data", "train", "eval", "write"}
-    assert all(c["summary"] for c in chapters)
-    story = client.get(f"/api/projects/{slug}/story").json()
-    assert any(s["status"] == "active" for s in story["stages"])
     sub = client.get(f"/api/projects/{slug}/submissions").json()["items"][0]
     detail = client.get(f"/api/projects/{slug}/submissions/{sub['id']}").json()
     points = [p for g in detail["reviewers"] for p in g["points"]]
@@ -98,9 +92,10 @@ def test_demo_seed_has_v2_content(settings: Settings, client) -> None:  # noqa: 
     assert any(c.get("suggestion_status") == "open" for c in comments)
     roles = {m["role"] for m in client.get(f"/api/projects/{slug}/members").json()}
     assert {"owner", "editor", "commenter", "guest"} <= roles
-    digest = client.get(f"/api/projects/{slug}/digest").json()
-    assert digest["empty"] is False and digest["results"]
+    status = client.get(f"/api/projects/{slug}/status").json()
+    assert status["summary"] and status["models"]["groups"] and status["questions"]["items"]
+    assert {i["type"] for i in status["questions"]["items"]} == {"thread"}
     folder = Path(settings.vault_dir) / slug
     assert (folder / "notes" / "reading-group.md").is_file()
-    assert any((folder / "story").glob("*.md")) and any((folder / "submissions").glob("*.md"))
+    assert any((folder / "submissions").glob("*.md")) and (folder / "status.md").is_file()
     assert (folder / "repos" / "example-lab__snow-model.md").is_file()

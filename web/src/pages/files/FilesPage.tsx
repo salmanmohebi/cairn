@@ -2,14 +2,15 @@ import clsx from "clsx";
 import { ArrowLeft, Check, Copy, Download, FilePlus, FileText, FolderTree } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { useCanWrite, useProjectSlug } from "@/api/core";
+import { useCanWrite, useProject, useProjectSlug } from "@/api/core";
 import { exportZipUrl, fileUrl, useFileTree, useSaveFile } from "@/api/files";
 import { Button, buttonClass, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner } from "@/components";
 import { FileTree } from "./FileTree";
 import { FileView } from "./FileView";
 
-/** Files (module S): the project folder. Every item is a Markdown file; open one to read it,
- * comment on it, edit its source or see its history. */
+/** All files (Docs › All files): the project folder. Every item is a Markdown file; open one to
+ * read it, comment on it, edit its source or see its history. Files of removed parts (story,
+ * boards, presentations) stay here. The folder path on the server is shown to owners only. */
 export default function FilesPage() {
   const slug = useProjectSlug();
   const params = useParams();
@@ -18,6 +19,7 @@ export default function FilesPage() {
   const [search] = useSearchParams();
   const location = useLocation();
   const canWrite = useCanWrite(slug);
+  const isOwner = useProject(slug).data?.my_role === "owner";
   const [creating, setCreating] = useState(false);
   // old form /files?path=<path>&tab=history (links from the document view): go to /files/<path>
   const queryPath = search.get("path");
@@ -30,6 +32,7 @@ export default function FilesPage() {
     <div>
       <PageHeader
         title="All files"
+        breadcrumbs={[{ label: "Docs", to: `/p/${slug}/docs` }, { label: "All files" }]}
         description="Every item of this project is a plain Markdown file. You can also open the folder in Obsidian or any editor."
         actions={
           <>
@@ -59,7 +62,7 @@ export default function FilesPage() {
           <aside className={clsx("min-w-0 md:block", path ? "hidden" : "block")} aria-label="Folder">
             <div className="md:sticky md:top-4 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-1">
               <FileTree key={slug} slug={slug} items={tree.data.items} selected={path} />
-              {tree.data.folder && <FolderPath folder={tree.data.folder} />}
+              {isOwner && tree.data.folder && <FolderPath folder={tree.data.folder} />}
             </div>
           </aside>
           <section className={clsx("min-w-0", path ? "block" : "hidden md:block")} aria-label="File">

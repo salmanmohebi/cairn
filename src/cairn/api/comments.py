@@ -49,7 +49,7 @@ from sqlalchemy.orm import Session
 
 from cairn import entities, search
 from cairn.auth import Actor, current_actor
-from cairn.db import get_db, utcnow
+from cairn.db import existing_by_client_key, get_db, utcnow
 from cairn.enums import ENTITY_TYPES, ROLE_RANK, EntityType
 from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
@@ -64,7 +64,7 @@ from cairn.permissions import (
     require_project_role,
     section_for_entity,
 )
-from cairn.schemas.core import ActorOut, Page, ReactionCount
+from cairn.schemas.core import ActorOut, ClientKey, Page, ReactionCount
 from cairn.schemas.docs import CommentCountsOut, CommentOut, CommentPatch
 from cairn.wikilinks import sync_mentions
 
@@ -106,6 +106,7 @@ class CommentInV2(BaseModel):
     anchor: AnchorV2 | None = None
     # "Suggest edit": the proposed replacement for anchor.quote (may be empty = delete the text)
     suggestion: str | None = Field(None, max_length=20000)
+    client_key: ClientKey = None
 
     @model_validator(mode="after")
     def _check(self) -> CommentInV2:
@@ -664,6 +665,7 @@ def add_comment(
     suggestion: str | None = None,
     guest_name: str | None = None,
     share_id: str | None = None,
+    client_key: str | None = None,
 ) -> Comment:
     """Add a comment, a reply, or a suggested edit. Checks the target; does not check
     permissions or commit. A guest comment (share link) has actor=None and a guest_name."""
@@ -695,6 +697,7 @@ def add_comment(
         suggestion_status="open" if suggestion is not None else None,
         guest_name=guest_name,
         share_id=share_id,
+        client_key=client_key if actor else None,
         **(actor.creator_fields() if actor else {}),
     )
     db.add(c)
@@ -735,7 +738,7 @@ def add_comment(
         if suggestion is not None
         else "Commented on"
     )
-    summary = f'{verb} {target_type} "{_short(title, 60)}"'
+    summary = f'{verb} {entities.type_word(target_type)} "{_short(title, 60)}"'
     if who:
         summary = f"{who}: {summary[0].lower()}{summary[1:]}"
     record_event(db, project.id, actor, "comment.added", "comment", c.id, summary, payload)
@@ -1096,6 +1099,9 @@ def create_comment(
     db: Session = Depends(get_db),
 ) -> CommentOutV2:
     project, _role = require_commenter(db, slug, actor, body.target_type, body.target_id)
+    old = existing_by_client_key(db, Comment, project, actor, body.client_key)
+    if old is not None:  # a retry with the same client_key: no second comment
+        return comments_out(db, [old], actor)[0]
     c = add_comment(
         db,
         project,
@@ -1106,6 +1112,7 @@ def create_comment(
         parent_id=body.parent_id,
         anchor=body.anchor.as_dict() if body.anchor else None,
         suggestion=body.suggestion,
+        client_key=body.client_key,
     )
     db.commit()
     return comments_out(db, [c], actor)[0]

@@ -1,9 +1,10 @@
 import { useCollapsed } from "@/components/collapse";
 
 /**
- * "Cairn Lite": the simple mode (on by default). Lite shows 8 sidebar rows and calm item pages
- * with notes in the margin; Full shows every part of Cairn. Only the UI changes: data, files,
- * API and agent (MCP) tools are the same in both modes. Remembered per browser.
+ * "Cairn Lite" (on by default): a per-person view switch, remembered per browser. It only
+ * changes the sidebar: Lite shows the 8 main rows, Full Cairn adds Literature, Submissions, Log
+ * and Code. Pages look the same in both modes, and data, files, API and agent tools do not
+ * change. The switch is in the sidebar footer (layout/LiteSwitch.tsx), and nowhere else.
  */
 export const LITE_KEY = "cairn-lite";
 

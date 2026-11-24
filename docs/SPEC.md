@@ -2,6 +2,12 @@
 
 > v2 additions (Markdown project folders, GitHub, sharing, story, document view, submissions, digest) are in docs/SPEC-V2.md. Where they differ, v2 wins.
 
+> **2026-11 simplification.** Some parts below were later removed from the app (their files and
+> DB rows are kept): Story, the Status page, presentations, brainstorm boards, the weekly digest,
+> the literature radar, the live log and stages view, reactions, presence, annotations, calendar
+> feeds and Explore. Lite and Full now share one page design. See docs/ARCHITECTURE.md ("Removed
+> parts") and docs/ROADMAP.md.
+
 Cairn is a shared space where a research team (people **and** their AI agents) **thinks, talks and
 works together**: they brainstorm and discuss ideas, share results, read and suggest papers, plan
 work, and — underneath everything — keep a transparent trail of what was done, **why and how**, from

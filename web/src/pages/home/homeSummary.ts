@@ -82,35 +82,3 @@ export function useSetChecklist(slug: string) {
     },
   });
 }
-
-/** Labels of the "since your last visit" counts, in the order they are shown. */
-export const SINCE_LABELS: [string, string, string][] = [
-  ["results", "new result", "new results"],
-  ["decisions", "decision", "decisions"],
-  ["issues", "new issue", "new issues"],
-  ["ideas", "new idea", "new ideas"],
-  ["discussions", "new discussion", "new discussions"],
-  ["replies", "reply", "replies"],
-  ["comments", "comment", "comments"],
-  ["tasks", "new task", "new tasks"],
-  ["docs", "new doc or meeting", "new docs or meetings"],
-  ["runs", "new run", "new runs"],
-  ["steps", "step", "steps"],
-  ["papers", "new paper", "new papers"],
-];
-
-/** Where each "since" count links to (relative to the project). */
-export const SINCE_LINKS: Record<string, string> = {
-  results: "results",
-  decisions: "decisions",
-  issues: "issues",
-  ideas: "ideas",
-  discussions: "discussions",
-  replies: "discussions",
-  comments: "timeline?kind=talk",
-  tasks: "tasks",
-  docs: "docs",
-  runs: "runs",
-  steps: "steps",
-  papers: "literature",
-};

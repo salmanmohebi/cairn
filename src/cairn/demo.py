@@ -9,14 +9,13 @@ How it works:
   event, search index, notifications.
 - The demo shows every module: data (locations, datasets, pointers, an issue with impact),
   log (steps, runs, results with figures), work (tasks, decisions, a meeting, docs, comments),
-  literature (papers, suggestions, a radar query), think (ideas, a brainstorm board, discussions)
-  and social (reactions, follows, notifications).
-- v2 content: story chapters across the stages (with summaries and items), a paper submission
-  with two reviewers and review points, a connected GitHub repo (fictional, served by an
+  literature (papers, suggestions), ideas and open questions (discussions), and comments,
+  follows and notifications.
+- v2 content: a paper submission with two reviewers and review points, a connected GitHub repo (fictional, served by an
   in-process fake, no network), margin comments and an open suggested edit on a doc, a free
   Markdown file in the project folder, a commenter and a guest with scopes, and a share link
   (its URL is printed at the end). The project folder (vault) is written while seeding.
-- At the end the history is spread over the last two weeks, so the Home feed and the timeline look
+- At the end the history is spread over the last two weeks, so Home and the log look
   like real work. This rewrites the timestamps of this new demo project only, and rebuilds its
   hash chain (`verify_chain` stays ok). It never runs on a project that already has content.
 
@@ -53,8 +52,8 @@ PEOPLE = [
     ("sara@example.org", "Sara Keller", "commenter"),
     ("guest@example.org", "Gabi Guest", "guest"),
 ]
-# what the guest may see (module L): the results, the story, and comments on them
-GUEST_SCOPES = ["results", "story", "comment"]
+# what the guest may see (module L): the results, and comments on them
+GUEST_SCOPES = ["results", "comment"]
 
 # a fictional GitHub repo; the demo never calls the network (see _FakeGitHub)
 DEMO_REPO = "example-lab/snow-model"
@@ -66,8 +65,8 @@ Welcome! This is a **fictional demo project**. Nothing here is real data.
 a small U-Net trained against satellite snow maps.
 
 **Where to start**
-1. Read the latest results on the Home feed.
-2. Look at the open ideas and discussions.
+1. Read "Where we stand" below and the latest results in Experiments.
+2. Look at the open ideas and questions in Ideas.
 3. Check the data issues before you train anything (start with [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
 4. The pipeline is described in [[data-pipeline|Data pipeline]].
 """
@@ -102,11 +101,10 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
 
         add_text_mentions(db, db.get(Project, project_id))
     with session_scope(write=True) as db:
-        # module P: a Status page with pins and one deck made from it
+        # module P: "Where we stand" on Home (a summary and a note on the data)
         from cairn.models import Project
-        from cairn.presentations import demo_status_and_deck
 
-        demo_status_and_deck(db, db.get(Project, project_id))
+        _demo_status(db, db.get(Project, project_id))
     with session_scope(write=True) as db:
         _spread_history(db, project_id)
     from cairn.vault import flush_commits
@@ -120,7 +118,7 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
 def main() -> None:
     import logging
 
-    for name in ("httpx", "mcp", "cairn.radar"):
+    for name in ("httpx", "mcp"):
         logging.getLogger(name).setLevel(logging.WARNING)
     info = seed()
     state = "Created the demo content." if info["created"] else "The demo project already exists."
@@ -261,9 +259,6 @@ class _As:
         )
 
     # small conveniences
-    def react(self, ttype: str, tid: str, kind: str) -> None:
-        self.post("/reactions", {"target_type": ttype, "target_id": tid, "kind": kind})
-
     def follow(self, ttype: str, tid: str) -> None:
         self.post("/follows", {"target_type": ttype, "target_id": tid})
 
@@ -369,7 +364,6 @@ class _Story:
         # v2 (SPEC-V2)
         self.repo()
         self.doc_review()
-        self.story()
         self.submission()
         self.files()
         self.sharing()
@@ -385,7 +379,7 @@ class _Story:
                 "pinned": True,
                 "body": (
                     "Hi all, a few simple rules:\n\n"
-                    "- **Share results early** on the Home feed, even small ones.\n"
+                    "- **Share results early** in Experiments, even small ones.\n"
                     "- **Log the why**: every step and run says why it exists.\n"
                     "- **Data bugs are issues**, so we can see what they break.\n"
                     "- Agents are welcome. They log their work like everyone else.\n\n"
@@ -394,8 +388,6 @@ class _Story:
             },
         )
         self.ids["welcome"] = t
-        self.lena.react("thread", t["id"], "like")
-        self.tom.react("thread", t["id"], "celebrate")
 
     # ---------------------------------------------------------------- 2. data
 
@@ -530,18 +522,11 @@ class _Story:
                 status = "missing"
             results.append({"id": p["id"], "status": status, "meta": meta})
         self.bot.post("/pointers/check", {"results": results})
-        self.tom.post(
-            "/annotations",
-            {
-                "target_type": "dataset",
-                "target_id": sat["id"],
-                "selector": {
-                    "region": {"bbox": [9.5, 46.2, 10.4, 46.9]},
-                    "time": ["2020-03-01", "2020-04-30"],
-                },
-                "label": "Cloudy spring scenes",
-                "body": "Most days in this box are more than half cloudy in March and April.",
-            },
+        self.tom.comment(
+            "dataset",
+            sat["id"],
+            "Cloudy spring scenes: most days in the box 9.5-10.4 E, 46.2-46.9 N are more than "
+            "half cloudy in March and April.",
         )
 
     # ---------------------------------------------------------------- 3. design and code
@@ -611,15 +596,9 @@ class _Story:
     def literature(self) -> None:
         from cairn import metadata_fetch as mf
         from cairn.api.papers import create_paper, create_suggestion
-        from cairn.events import record_event
         from cairn.models.core import Project, User
-        from cairn.models.lit import RadarQuery, Suggestion
         from cairn.schemas.lit import PaperIn, SuggestionIn
 
-        radar = self.lena.post(
-            "/radar",
-            {"query": "snow cover downscaling deep learning", "sources": ["arxiv", "openalex"]},
-        )
         with session_scope(write=True) as db:
             project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
             demo = db.get(User, self.demo_id)
@@ -666,48 +645,6 @@ class _Story:
                     abstract="(Short summary for the demo.) A small CNN learns the mapping from "
                     "low- to high-resolution images end to end.",
                 ),
-            )
-            q = db.get(RadarQuery, radar["id"])
-            found = []
-            for title, reason, score in (
-                (
-                    "Demo paper: Learning snow lines from coarse climate fields",
-                    "Demo entry, not a real paper. Matches: snow, downscaling.",
-                    0.82,
-                ),
-                (
-                    "Demo paper: Gap filling of cloudy snow maps with temporal models",
-                    "Demo entry, not a real paper. Matches: snow cover, deep learning.",
-                    0.64,
-                ),
-            ):
-                s = Suggestion(
-                    project_id=project.id,
-                    title=title,
-                    authors=["A. Example", "B. Example"],
-                    year=2026,
-                    abstract="This is a made-up entry that shows how radar results look.",
-                    source="radar",
-                    radar_query_id=q.id,
-                    reason=reason,
-                    score=score,
-                    status="pending",
-                )
-                db.add(s)
-                db.flush()
-                search.index_entity(db, project.id, "suggestion", s.id, s.title, s.abstract)
-                found.append(s.id)
-            q.last_run_at = datetime.now(UTC)
-            q.last_result = {"new": len(found), "duplicates": 0, "errors": []}
-            record_event(
-                db,
-                project.id,
-                as_lena,
-                "radar.ran",
-                "project",
-                project.id,
-                f'Radar "{q.query}" found {len(found)} new papers',
-                {"radar_query_id": q.id, "suggestion_ids": found, "new": len(found)},
             )
             self.ids["unet_paper"] = unet.id
         # The agent suggests two real, well-known papers; one is rejected later.
@@ -1038,7 +975,7 @@ Attendees: Demo User, Lena Novak, Tom Berger
 ## Discussion
 - Cloud gaps explain most of the spring error (see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
 - The cloud-mask run is clearly better than the baseline.
-- Literature radar is on; two new suggestions to look at.
+- Our agent suggested two new papers to look at.
 
 ## Action items
 - [ ] Tom Berger: ask the data provider about the cloud flag by {due.isoformat()}
@@ -1181,56 +1118,18 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             },
         )
 
-    # ---------------------------------------------------------------- 11. brainstorm
+    # ---------------------------------------------------------------- 11. an idea from a meeting
 
     def brainstorm(self) -> None:
-        demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
-        board = demo.post(
-            "/boards",
+        self.demo.post(
+            "/ideas",
             {
-                "title": "How do we deal with cloud gaps?",
-                "prompt": "Clouds hide up to 40% of the snow maps in spring. What can we do? "
-                "One idea per note.",
-                "votes_per_person": 3,
-            },
-        )
-        bid = board["id"]
-        notes = [
-            (demo, "Mask cloudy pixels in the loss", "Masking", "yellow"),
-            (lena, "Add the cloud flag as an input channel", "Masking", "yellow"),
-            (tom, "Use the day before and after", "Fill in time", "blue"),
-            (lena, "Use a 5-day median", "Fill in time", "blue"),
-            (bot, "Interpolate in time per pixel, then mark filled pixels", "Fill in time", "blue"),
-            (tom, "Use a second satellite with a different overpass time", "Other data", "green"),
-            (bot, "Use radar data, which sees through clouds", "Other data", "green"),
-            (demo, "Predict a cloud-free map directly", "Model", "pink"),
-            (lena, "Train a small model to fill the gaps first", "Model", "pink"),
-        ]
-        ids = []
-        for who, text, cluster, color in notes:
-            ids.append(
-                who.post(
-                    f"/boards/{bid}/notes", {"text": text, "cluster": cluster, "color": color}
-                )["id"]
-            )
-        demo.post(f"/boards/{bid}/arrange")
-        demo.patch(f"/boards/{bid}", {"status": "voting"})
-        for who, picks in (
-            (demo, [0, 2, 3]),
-            (lena, [0, 1, 4]),
-            (tom, [0, 2, 6]),
-        ):
-            for i in picks:
-                who.post(f"/boards/{bid}/notes/{ids[i]}/vote", {"delta": 1})
-        demo.post(
-            f"/boards/{bid}/promote",
-            {
-                "cluster": "Masking",
                 "title": "Mask cloudy pixels everywhere",
                 "body": "Mask clouds in the loss and give the cloud flag to the model as an input.",
+                "motivation": "Clouds hide up to 40% of the snow maps in spring.",
+                "tags": ["clouds"],
             },
         )
-        self.ids["board"] = board
 
     # ---------------------------------------------------------------- 12. discussions
 
@@ -1364,14 +1263,6 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
         demo, lena, tom, bot = self.demo, self.lena, self.tom, self.bot
         main = self.ids["main_result"]
         elev = self.ids["elev_result"]
-        for who, kind in ((demo, "celebrate"), (tom, "like"), (bot, "agree")):
-            who.react("finding", main["id"], kind)
-        for who, kind in ((lena, "idea"), (tom, "like")):
-            who.react("finding", elev["id"], kind)
-        tom.react("idea", self.ids["elevation"]["id"], "like")
-        lena.react("idea", self.ids["gaps"]["id"], "agree")
-        demo.react("finding", self.ids["coarse_result"]["id"], "like")
-        demo.react("thread", self.ids["april"]["id"], "question")
         tom.comment(
             "finding",
             main["id"],
@@ -1460,70 +1351,6 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             "class (forest / open).",
         )
 
-    # ---------------------------------------------------------------- 17. v2: story chapters
-
-    def story(self) -> None:
-        """Chapters across the stages, with summaries and items (module M). Items without a
-        chapter stay in the automatic "not in a chapter" groups."""
-        steps = self.demo.get("/steps", limit=200)["items"]
-        by_stage: dict[str, list[str]] = {}
-        for st in steps:
-            by_stage.setdefault(st.get("stage") or "other", []).append(f"step:{st['id']}")
-        chapters = [
-            (
-                "Get the data ready",
-                "data",
-                "done",
-                "We downloaded the coarse reanalysis, mirrored the satellite snow maps and cut "
-                "256 px training tiles. Cloudy pixels turned out to be a data bug "
-                "([[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).",
-                by_stage.get("data", []) + [f"issue:{self.ids['issue']['id']}"],
-            ),
-            (
-                "Choose the grid and the model",
-                "design",
-                "done",
-                "One 1 km grid (EPSG:3035) for all inputs, and a small U-Net as the baseline.",
-                by_stage.get("design", []) + by_stage.get("code", []),
-            ),
-            (
-                "First training runs",
-                "train",
-                "done",
-                "The baseline trains in 3 hours. Treating cloudy pixels as missing helps a lot.",
-                by_stage.get("train", [])
-                + [f"run:{self.ids['baseline']['id']}", f"run:{self.ids['cloudmask']['id']}"],
-            ),
-            (
-                "Evaluate against the satellite maps",
-                "eval",
-                "active",
-                "Test year 2021: RMSE 0.181 with the cloud mask (0.219 before). Errors are "
-                "largest in April on high ground.",
-                by_stage.get("eval", [])
-                + [
-                    f"finding:{self.ids['main_result']['id']}",
-                    f"finding:{self.ids['elev_result']['id']}",
-                    f"doc:{self.ids['plan']['id']}",
-                ],
-            ),
-            (
-                "Write the workshop paper",
-                "write",
-                "planned",
-                "A 4-page paper for a (fictional) climate ML workshop.",
-                [],
-            ),
-        ]
-        for title, stage, status, summary, refs in chapters:
-            ch = self.lena.post(
-                "/story/chapters",
-                {"title": title, "stage": stage, "status": status, "summary": summary},
-            )
-            self.ids[f"chapter_{stage}"] = ch
-            if refs:
-                self.lena.post("/story/assign", {"refs": refs, "chapter": str(ch["number"])})
-
     # ---------------------------------------------------------------- 18. v2: paper submission
 
     def submission(self) -> None:
@@ -1598,15 +1425,6 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             {"title": "Compare with other downscaling U-Nets (R1.3)"},
         )
         self.ids["submission"] = sub
-        ch = self.ids.get("chapter_write")
-        if ch:
-            self.lena.post(
-                "/story/assign",
-                {
-                    "refs": [f"submission:{sub['id']}", f"doc:{draft['id']}"],
-                    "chapter": str(ch["number"]),
-                },
-            )
 
     # ---------------------------------------------------------------- 19. v2: a free Markdown file
 
@@ -1765,6 +1583,36 @@ class _FakeGitHub:
 
 
 # --------------------------------------------------------------------------- history
+
+
+def _demo_status(db: Session, project: Any) -> None:
+    """status.md for "Where we stand" on Home: a summary, a note on the data and the metric
+    that ranks the runs."""
+    from cairn.auth import FULL_SCOPES, Actor
+    from cairn.models import Membership, User
+    from cairn.status import ConfigIn, build_status, set_config, set_text
+
+    owner = db.scalar(
+        select(User)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.project_id == project.id, Membership.role == "owner")
+        .limit(1)
+    )
+    if owner is None:
+        return
+    actor = Actor(user=owner, scopes=FULL_SCOPES)
+    set_text(
+        db,
+        project,
+        actor,
+        "summary",
+        "The U-Net with snow masks is the best model so far. The data for the first paper is "
+        "final; the open question is the loss for rare heavy-snow days.",
+    )
+    set_text(db, project, actor, "data", "Station data is used only to check the results.")
+    st = build_status(db, project, actor)
+    if st.models.metric:
+        set_config(db, project, actor, ConfigIn(metric=st.models.metric))
 
 
 def _spread_history(db: Session, project_id: str, days: int = 14) -> None:

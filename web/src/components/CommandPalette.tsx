@@ -1,24 +1,20 @@
 /**
  * Cmd-K command palette (module G owns this file). Mounted once in App.tsx.
  * Opens on Cmd/Ctrl-K, on "/" (outside text fields) and on the "cairn:open-palette" window event
- * (see layout/palette.ts). Inside a project it searches that project and lists its pages;
- * elsewhere it searches all your projects. In a project you can write to, it also offers
- * "create" actions: log a step, share a result, new idea, start a discussion, report an issue.
- * In Cairn Lite (layout/lite.ts) it lists only the Lite pages, and "create" offers the "+ New"
- * items (idea, question, task, meeting notes, decision, dataset, doc); item search is the same.
+ * (see layout/palette.ts). Inside a project it searches that project and lists its pages (the
+ * sidebar rows of the mode, from layout/nav.ts, and a few "All …" lists); elsewhere it searches
+ * all your projects. In a project you can write to, "Create" offers the "+ New" items and a
+ * question (layout/newItem.ts).
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Bug, Clock, Compass, CornerDownLeft, FolderOpen, Footprints, Home, Inbox, Lightbulb, LogIn, MessagesSquare, Plus, Search, Settings, Sparkles, Bot, type LucideIcon } from "lucide-react";
+import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, LogIn, Plus, Search, Settings, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
-import { useCanWrite, useMe, useProjects, type SearchHit } from "@/api/core";
-import { useSearch } from "@/api/overview";
-import { openLogStep } from "@/layout/logStep";
-import { openReportIssue } from "@/layout/reportIssue";
+import { useCanWrite, useMe, useProjects, useSearch, type SearchHit } from "@/api/core";
 import { useLite } from "@/layout/lite";
-import { liteNavPages, navPages } from "@/layout/nav";
+import { navPages } from "@/layout/nav";
 import { NEW_ITEMS, QUESTION_ITEM, openNewItem } from "@/layout/newItem";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { typeLabel } from "./EntityLink";
@@ -39,8 +35,8 @@ const groupClass =
  */
 const TYPE_TIER: Record<string, number> = {
   finding: 0, idea: 0, decision: 0, doc: 0, dataset: 0, thread: 0,
-  task: 1, run: 1, step: 1, issue: 1, meeting: 1, paper: 1, chapter: 1, submission: 1,
-  comment: 2, pointer: 2, note: 2, post: 2, annotation: 2, attachment: 2,
+  task: 1, run: 1, step: 1, issue: 1, meeting: 1, paper: 1, submission: 1, file: 1,
+  comment: 2, pointer: 2, attachment: 2, chapter: 3, note: 3, post: 3, annotation: 3, board: 3, deck: 3,
 };
 export function rankHits(hits: SearchHit[]): SearchHit[] {
   return hits
@@ -143,7 +139,7 @@ function Palette({ onClose }: { onClose: () => void }) {
   // the last 3 places opened from the palette (in this project, or anywhere outside projects)
   const recent = useMemo(() => (query.trim() ? [] : readRecent().filter((r) => (slug ? r.slug === slug : !r.slug)).slice(0, 3)), [query, slug]);
 
-  const liteCreates: Action[] =
+  const createActions: Action[] =
     slug && canWrite
       ? [...NEW_ITEMS.slice(0, 1), QUESTION_ITEM, ...NEW_ITEMS.slice(1)].map((it) => ({
           id: `c:new:${it.kind}`,
@@ -154,43 +150,15 @@ function Palette({ onClose }: { onClose: () => void }) {
           keywords: ["new", "create", "add", ...it.keywords],
         }))
       : [];
-  const fullCreates: Action[] =
-    slug && canWrite
-      ? [
-          {
-            id: "c:step",
-            label: "Log a step",
-            icon: Footprints,
-            to: "",
-            run: () => openLogStep(),
-            keywords: ["new", "create", "add", "log", "step", "trace", "what why how"],
-            hint: "what, why, how",
-          },
-          { id: "c:result", label: "Share a result", icon: Sparkles, to: `/p/${slug}?compose=result`, keywords: ["new", "create", "add", "finding", "post"] },
-          { id: "c:idea", label: "New idea", icon: Lightbulb, to: `/p/${slug}?compose=idea`, keywords: ["create", "add", "brainstorm"] },
-          { id: "c:thread", label: "Start a discussion", icon: MessagesSquare, to: `/p/${slug}?compose=thread`, keywords: ["new", "create", "ask", "question", "thread"] },
-          {
-            id: "c:issue",
-            label: "Report an issue",
-            icon: Bug,
-            to: "",
-            run: () => openReportIssue(),
-            keywords: ["new", "create", "add", "issue", "bug", "data bug", "problem", "wrong", "error", "erratum"],
-            hint: "data or code bug",
-          },
-        ]
-      : [];
-  const createActions = lite ? liteCreates : fullCreates;
 
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
-    return (lite ? liteNavPages() : navPages()).map((i) => ({
+    return navPages(lite).map((i) => ({
       id: i.id,
       label: i.label,
       icon: i.icon,
-      to: `/p/${slug}${i.path ? `/${i.path}` : ""}${i.view ? `?view=${i.view}` : ""}`,
+      to: `/p/${slug}${i.path ? `/${i.path}` : ""}`,
       keywords: i.keywords,
-      hint: i.group,
     }));
   }, [slug, lite]);
 
@@ -202,7 +170,6 @@ function Palette({ onClose }: { onClose: () => void }) {
           { id: "g:inbox", label: "Inbox", icon: Inbox, to: "/inbox", keywords: ["notifications"] },
         ]
       : [{ id: "g:login", label: "Log in", icon: LogIn, to: "/login" }]),
-    { id: "g:explore", label: "Explore public projects", icon: Compass, to: "/explore" },
     { id: "g:search", label: "Search all projects", icon: Search, to: "/search" },
     ...(loggedIn
       ? [

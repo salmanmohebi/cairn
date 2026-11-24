@@ -81,13 +81,10 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.papers", "/api/projects/{slug}"),
     # F agents
     ("cairn.api.agents", "/api"),
-    # G overview
-    ("cairn.api.overview", "/api/projects/{slug}/overview"),
     # H imports
     ("cairn.api.imports", "/api/projects/{slug}/import"),
     # I ideas
     ("cairn.api.ideas", "/api/projects/{slug}/ideas"),
-    ("cairn.api.boards", "/api/projects/{slug}/boards"),
     # J talk
     ("cairn.api.threads", "/api/projects/{slug}/threads"),
     ("cairn.api.feed", "/api/projects/{slug}/feed"),
@@ -101,23 +98,15 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.invites", "/api"),
     ("cairn.api.shares", "/api/projects/{slug}/shares"),
     ("cairn.api.share_public", "/api/share/{token}"),
-    # M story
-    ("cairn.api.story", "/api/projects/{slug}/story"),
-    # N document view: presence (comments v2 live in cairn.api.comments)
-    ("cairn.api.presence", "/api/projects/{slug}/presence"),
-    # O extras: submissions, digest, templates, W&B (/projects/{slug}/runs/{id}/wandb, /me/wandb)
+    # O extras: submissions, templates, W&B (/projects/{slug}/runs/{id}/wandb, /me/wandb)
     ("cairn.api.submissions", "/api/projects/{slug}/submissions"),
-    ("cairn.api.digest", "/api/projects/{slug}/digest"),
     ("cairn.api.templates", "/api/templates"),
     ("cairn.api.wandb", "/api"),
-    # P status page and presentations (decks: list/make/add slide/refresh in cairn.api.status;
-    # the final-round deck routes in cairn.api.presentations)
+    # P "Where we stand" (the status summary on Home)
     ("cairn.api.status", "/api/projects/{slug}"),
-    ("cairn.api.presentations", "/api/projects/{slug}"),
-    # Final round: Home summary (C1), account self-service (C6), calendar feeds (C5)
+    # Final round: Home summary (C1), account self-service (C6)
     ("cairn.api.home", "/api/projects/{slug}"),
     ("cairn.api.account", "/api"),
-    ("cairn.api.calendar", "/api"),
 ]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -149,6 +138,7 @@ def _is_v1_schema(engine: Any) -> bool:
 LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("notes", "node_id", "0009"),
     ("users", "disabled_at", "0010"),  # 0011: the final-round hardening migration
+    ("datasets", "client_key", "0011"),  # 0012: client_key on datasets, meetings, pointers, threads
 )
 
 
@@ -279,9 +269,10 @@ HSTS = "max-age=31536000; includeSubDomains"
 
 # Share links and invite links carry a secret in the URL: never send it on as a Referer, never
 # cache the page. (SPA routes and their API routes.)
-SECRET_URL_PREFIXES = ("/s/", "/invite/", "/api/share/", "/api/invites/", "/api/calendar/")
+SECRET_URL_PREFIXES = ("/s/", "/invite/", "/api/share/", "/api/invites/")
 
-# Path segments that are secrets, masked in the access log.
+# Path segments that are secrets, masked in the access log (old calendar feed URLs too: they
+# return 404 now, but their secret must still not reach a log).
 _SECRET_PATH = re.compile(
     r"(/(?:s|invite|api/share|api/invites|api/calendar)/)([^/?#\s]+)", re.IGNORECASE
 )
@@ -522,19 +513,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
-        from cairn import github, radar
-        from cairn.api import digest
+        from cairn import github
         from cairn.vault import engine as vault_engine
 
-        # The radar scheduler starts only when CAIRN_RADAR_ENABLED and CAIRN_BACKGROUND_JOBS are true.
-        # v2: project folder watcher + git committer (S), GitHub sync (K), weekly digest (O).
+        # v2: project folder watcher + git committer (S), GitHub sync (K).
         async with (
             mcp.session_manager.run(),
             session_purger(settings),
-            radar.scheduler(settings),
             vault_engine.lifespan(settings),
             github.scheduler(settings),
-            digest.scheduler(settings),
         ):
             yield
 

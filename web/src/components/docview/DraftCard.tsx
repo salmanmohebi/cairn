@@ -25,12 +25,10 @@ export type DraftCardProps = {
   canSuggest: boolean;
   style?: CSSProperties;
   className?: string;
-  /** "note" in Lite mode, "comment" otherwise (labels only) */
-  noun?: "comment" | "note";
 };
 
 export const DraftCard = forwardRef<HTMLDivElement, DraftCardProps>(function DraftCard(
-  { projectSlug, targetType, targetId, shareToken, guest, draft, onDone, onMode, canSuggest, style, className, noun = "comment" },
+  { projectSlug, targetType, targetId, shareToken, guest, draft, onDone, onMode, canSuggest, style, className },
   ref,
 ) {
   const [text, setText] = useState("");
@@ -62,13 +60,13 @@ export const DraftCard = forwardRef<HTMLDivElement, DraftCardProps>(function Dra
       className={clsx("docview-card rounded-lg border border-accent bg-surface p-3 text-sm shadow-md ring-2 ring-accent/20", className)}
       onClick={(e) => e.stopPropagation()}
       role="dialog"
-      aria-label={suggest ? "Suggest an edit" : noun === "note" ? "New note" : "New comment"}
+      aria-label={suggest ? "Suggest an edit" : "New comment"}
     >
       {canSuggest && (
         <div role="tablist" aria-label="Kind" className="mb-2 flex rounded-md border border-line bg-subtle p-0.5 text-xs">
           {(
             [
-              ["comment", noun === "note" ? "Note" : "Comment", <MessageSquarePlus key="c" size={13} aria-hidden />],
+              ["comment", "Comment", <MessageSquarePlus key="c" size={13} aria-hidden />],
               ["suggest", "Suggest edit", <PenLine key="s" size={13} aria-hidden />],
             ] as const
           ).map(([id, label, icon]) => (
@@ -128,8 +126,8 @@ export const DraftCard = forwardRef<HTMLDivElement, DraftCardProps>(function Dra
             onChange={setText}
             onSubmit={submit}
             onCancel={() => onDone()}
-            placeholder={guest ? `Write a ${noun}…` : noun === "note" ? "Write a note… @mention people, [[link]] things." : "Comment… @mention people, [[link]] things."}
-            label={noun === "note" ? "New note" : "New comment"}
+            placeholder={guest ? "Write a comment…" : "Comment… @mention people, [[link]] things."}
+            label="New comment"
             rows={3}
             autoFocus
           />
@@ -142,7 +140,7 @@ export const DraftCard = forwardRef<HTMLDivElement, DraftCardProps>(function Dra
           Cancel
         </Button>
         <Button size="sm" variant="primary" loading={add.isPending} disabled={!ok} onClick={submit}>
-          {suggest ? "Suggest" : noun === "note" ? "Add note" : "Comment"}
+          {suggest ? "Suggest" : "Comment"}
         </Button>
       </div>
     </div>

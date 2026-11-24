@@ -1,69 +1,69 @@
 # Cairn
 
-Cairn is a shared space where a research team, **people and their AI agents**, thinks, talks and
-works together.
-**Think**: ideas with votes, brainstorm boards, discussions, papers. **Share**: a feed of results
-with figures and linked runs. **Work**: tasks, meetings, decisions, docs.
-**Trace**: underneath it all, a clear trail of what was done, why and how, from the first data
-download to the paper rebuttal. Cairn stores metadata and pointers only. Your data stays where it is.
-The content of each project is a folder of plain Markdown files that you can read and edit with
-any editor.
+Cairn is a shared space where a research team, **people and their AI agents**, plans, discusses
+and records its work: ideas with votes and open questions, tasks, meeting notes, decisions, data
+and its issues, experiments (results, runs and the steps behind them) and docs. Underneath it all
+is a clear trail of what was done, why and how, from the first data download to the paper
+rebuttal. Cairn stores metadata and pointers only. Your data stays where it is. The content of
+each project is a folder of plain Markdown files that you can read and edit with any editor.
 
 A cairn is a pile of stones that hikers leave to mark the trail for the next people.
 
-## Cairn Lite and Full Cairn
+## One design, two menus
 
-Cairn opens in **Cairn Lite**, a simple view for daily work. **Full Cairn** shows every part.
+Every page has one simple design: a title, a status, one line with author and date, one main
+button (usually **Edit**) and one **…** menu for the rest. The 3-5 most useful properties show
+under the title; the others are in a closed **Details** section. Comments sit in the right margin,
+next to the text.
 
-- **Lite**: eight rows in the sidebar (Home, Ideas, Tasks, Meetings, Decisions, Data,
-  Experiments, Docs), one **+ New** menu in the top bar (Idea, Task, Meeting notes, Decision,
-  Dataset, Doc), and calm item pages: a title, a status, one line with author and date, one main
-  button (usually **Edit**) and one **…** menu for the rest. The 3-5 most useful properties show
-  under the title; the others are in a closed **Details** section.
-- **Full**: the grouped sidebar with tabs (Story, Status, Literature, Submissions, Code, Log and
-  more), side columns, reactions and comment threads, as before.
-- **The switch**: "Cairn Lite" in the sidebar footer, in the account menu (top right) and in
-  Account settings › View. The choice is saved in this browser. Pages that Lite does not list stay
-  reachable by URL.
-- **Only the view changes.** The API, the agent (MCP) tools, the Markdown files and the data are
-  the same in both modes.
+- **Cairn Lite** (the default): eight rows in the sidebar: Home, Ideas, Tasks, Meetings,
+  Decisions, Data, Experiments, Docs.
+- **Full Cairn**: the same eight rows, plus Literature, Submissions, Log and Code.
+- **The switch**: "Cairn Lite" in the sidebar footer. The choice is saved in this browser. The
+  four Full pages also open by URL in Lite.
+- **Only the menu changes.** The pages, the API, the agent (MCP) tools, the Markdown files and
+  the data are the same in both.
 
-**Notes in the margin.** Decisions, meeting minutes, datasets, tasks, ideas, results, runs,
-issues and docs show their text like a shared document, with notes in the right margin. Select
-text to add a note to that passage, or press **Add a note** for a note on the whole page. On a
-phone the notes are listed below the text. Notes are normal Cairn comments (the same API, MCP
-tools and `comments/` files), so comments made before Lite show up as notes too.
+The top bar is the same everywhere: project switcher, Search, **+ New** (Idea, Task, Meeting
+notes, Decision, Dataset, Issue, Result, Doc), notifications and your account menu (Help, Theme).
 
-## What is new in v2
+**Comments in the margin.** Decisions, meeting minutes, datasets, tasks, ideas, results, runs,
+issues and docs show their text like a shared document, with comments in the right margin. Select
+text to comment on that passage, or press **Add a comment** for the whole page. On a phone the
+comments are listed below the text. They are normal Cairn comments (the same API, MCP tools and
+`comments/` files).
+
+## What Cairn does
 
 - **Plain Markdown files.** Every project is a folder of `.md` files in a git repository. The
   files are the truth; the database is an index that Cairn can build again from them. Open the
   folder in Obsidian or VS Code, edit a file, and Cairn picks up the change. Every change is a git
   commit, with a side-by-side diff and Restore in **History**. See [docs/VAULT.md](docs/VAULT.md).
-- **Story.** The path from data to release (data, design, code, train, eval, write, submit,
-  review, release) with "you are here". Zoom in from a stage to its chapters, and from a chapter
-  to every step. It works with no setup; you can name chapters later.
-- **Document view.** Docs, meeting notes and files read like a page, with comments in the right
-  margin. Select text to comment, suggest an edit (accept or reject it), or copy a link to it.
-  Edit in place with a live-preview editor.
+- **Home** shows where the project stands (summary, data in use, best results, open questions),
+  what needs you, and what changed.
+- **Experiments.** `cairn run` makes a run, logs the step (command, git commit, exit code) and
+  marks the run done or failed. Results link to the runs behind them.
+- **Checked results.** Ask a teammate to check a result. Only a person who is not the author can
+  mark it checked, and a result built on data with a new issue shows "Needs a new check".
+- **Data and issues.** Datasets with their lineage and data locations; an issue lists every run,
+  result and dataset it affects.
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a
   guest sees only the parts or items you choose). **Share links** show one item, one part or a
   hand-picked set to people with no account, with optional comments, password and end date.
-- **GitHub.** Connect several repos per project: issues, pull requests, commits and README in
-  Cairn. Create a GitHub issue from a Cairn item, or import a GitHub issue.
-- **Submissions.** Track papers: venue, deadline, status, review points per reviewer, your
-  answers, and "Export rebuttal as Markdown".
-- **This week.** A digest of any period: results, decisions, issues, ideas, steps and who did
-  what. Optional weekly e-mail.
-- **Status and presentations.** One page with the current situation (data in use, best runs
-  against their baseline, checked results, open questions), kept in `status.md`. **Make
-  presentation** turns it into a draft slide deck (a Marp Markdown file) with tables that you
-  can refresh from the data later; present it with a presenter view, or share it with a link.
-- **Checked results.** Ask a teammate to check a result. Only a person who is not the author can
-  mark it checked, and a result built on data with a new issue shows "Needs a new check".
+- **Full Cairn rows.** **Literature** (papers, with suggested papers from people and agents),
+  **Submissions** (venue, deadline, review points and your answers, "Export rebuttal as
+  Markdown"), **Log** (everything that happened, day by day) and **Code** (GitHub repos; connect
+  one in Project settings › GitHub).
 - **Agent tokens with limits.** Log work (add only), Full access or Read only, for all projects
   or only some; pause or revoke an agent at any time.
 - Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
+
+**Removed in the simplification (data kept).** Story (path, map, numbers), the Status page,
+presentations, brainstorm boards, the weekly digest ("This week"), the literature radar, the live
+log and stages view, reactions, presence, annotations and calendar feeds are gone from the app.
+Their Markdown files stay in the project folder (visible under **Docs › All files**), their
+database tables stay, and old URLs open the page that holds them now (for example `/status` and
+`/story` open Home, `/boards` opens Ideas, `/presentations` opens the presentations folder).
 
 ## Quick start (local)
 
@@ -123,11 +123,12 @@ uv tool install .            # from a clone of this repo; installs the `cairn` c
 cairn login --url https://cairn.example.org --project snow-demo   # asks for a token
 cairn whoami
 
-# run a command and log it as a step (what, why, how, inputs, outputs, git commit, exit code)
+# run a command as a run in Experiments: logs the step (what, why, how, inputs, outputs,
+# git commit, exit code) and marks the run done or failed
 cairn run -m "Masks had NaN borders, so we clip them" --stage data \
   --title "Clip snow masks" --in dataset:snow-daily -- python scripts/clip_masks.py
 
-cairn log                                    # read the timeline
+cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily
 cairn import minutes notes/meetings.md       # also: papers, git, hydra, manifest
 cairn check                                  # check that data pointers still exist
@@ -141,14 +142,14 @@ All commands: [docs/cli.md](docs/cli.md).
   (the contract; v2 wins where they differ)
 - [docs/VAULT.md](docs/VAULT.md): the project folders: file format, safe hand edits, rebuild
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organized
-- [docs/DESIGN.md](docs/DESIGN.md): the design system and the Cairn Lite rules for new pages
+- [docs/DESIGN.md](docs/DESIGN.md): the design system and the rules for new pages
 - [docs/DEPLOY.md](docs/DEPLOY.md): run Cairn on a server with a domain, backups
 - [docs/AGENTS.md](docs/AGENTS.md): how agents should log their work, and the MCP tools
 - [docs/cli.md](docs/cli.md): the `cairn` CLI, importers and the data checker
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
 
-The in-app guide (**How Cairn works**, at `/guide`, also in the account menu) explains the
-features for new team members.
+The in-app guide (**How Cairn works**, at `/guide`, also under Help in the account menu)
+explains the sidebar and the agents for new team members.
 
 Settings are environment variables with the `CAIRN_` prefix; see [.env.example](.env.example).

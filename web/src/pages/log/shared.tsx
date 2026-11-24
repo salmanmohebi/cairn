@@ -11,7 +11,6 @@ import { api, errorMessage } from "@/api/client";
 import { ENTITY_TYPES, STAGES, type EntityInfo, type EntityType, type Page, type SearchHit, type Stage } from "@/api/core";
 import { STEP_STATUSES, useLogStep, type RefInput, type StepStatus } from "@/api/log";
 import { Button, ErrorBox, Field, Input, Modal, Select, Textarea, typeLabel } from "@/components";
-import type { SelectProps } from "@/components/Select";
 
 // ---------------------------------------------------------------- formatting
 
@@ -71,15 +70,6 @@ export function CodeLine({ children }: { children: string }) {
       >
         <Copy size={13} />
       </button>
-    </div>
-  );
-}
-
-/** A select for filter bars: shares the row on phones, fixed width (e.g. "sm:w-36") on larger screens. */
-export function FilterSelect({ width, ...props }: SelectProps & { width: string }) {
-  return (
-    <div className={clsx("min-w-[9rem] flex-1 sm:flex-none", width)}>
-      <Select {...props} />
     </div>
   );
 }

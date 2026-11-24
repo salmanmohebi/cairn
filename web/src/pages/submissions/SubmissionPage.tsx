@@ -13,7 +13,6 @@ import {
   FileText,
   Link2,
   ListPlus,
-  MessageSquareQuote,
   Pencil,
   Plus,
   Trash,
@@ -54,7 +53,6 @@ import {
   Badge,
   Button,
   ButtonLink,
-  DocumentView,
   EmptyState,
   EntityPageShell,
   ErrorBox,
@@ -65,20 +63,17 @@ import {
   Modal,
   PageSpinner,
   Select,
-  Tabs,
+  StatusBadge,
   Textarea,
   TimeAgo,
   formatDate,
-  useTabParam,
   type MenuItem,
   typeLabel,
  } from "@/components";
-import { useLite } from "@/layout/lite";
 import { EntityPicker } from "@/pages/data/EntityPicker";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
-import { DeadlineChip, PointStatusBadge, ProgressBar, statusOptions, SubmissionFormModal, SubmissionStatusBadge } from "./shared";
+import { DeadlineChip, PointStatusBadge, ProgressBar, statusOptions, SubmissionFormModal } from "./shared";
 
-const SUBMISSION_LINK_TYPES: EntityType[] = ["repo", "task", "run", "doc", "finding", "decision", "issue", "dataset", "paper", "chapter"];
+const SUBMISSION_LINK_TYPES: EntityType[] = ["repo", "task", "run", "doc", "finding", "decision", "issue", "dataset", "paper"];
 const POINT_LINK_TYPES: EntityType[] = ["task", "run", "finding", "doc", "decision", "issue", "step"];
 
 export default function SubmissionPage() {
@@ -104,13 +99,14 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
   const { data: project } = useProject(slug);
   const isOwner = project?.my_role === "owner";
   const update = useUpdateSubmission(slug, s.id);
-  const [tab, setTab] = useTabParam("rebuttal");
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [pasting, setPasting] = useState(false);
+  const dateText = (d: string | null) => (d ? formatDate(d + "T00:00:00") : undefined);
 
   const menu: MenuItem[] = [
     { label: "Edit details", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
-    ...(isOwner ? ([{ divider: true }, { label: "Delete submission", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
+    ...(isOwner ? ([{ label: "Delete submission", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
   ];
 
   return (
@@ -118,57 +114,53 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
       projectSlug={slug}
       targetType="submission"
       targetId={s.id}
-      breadcrumbs={[{ label: "Submissions", to: `/p/${slug}/submissions` }, { label: s.title }]}
+      breadcrumbs={[{ label: "Submissions", to: `/p/${slug}/submissions` }, { label: "Submission" }]}
       title={s.title}
-      badges={
-        <>
-          <SubmissionStatusBadge status={s.status} />
-          <DeadlineChip deadline={s.deadline} daysLeft={s.days_left} status={s.status} />
-        </>
-      }
       subtitle={
-        <span className="inline-flex flex-wrap items-center gap-1">
+        <span className="inline-flex flex-wrap items-center gap-x-2">
           {s.venue && (
-            <span className="font-medium text-fg">
+            <span className="text-fg">
               {s.venue}
               {s.track && ` · ${s.track}`}
             </span>
           )}
-          {s.venue && <span aria-hidden>·</span>}
-          Added by <ActorBadge actor={s.created_by} size="sm" /> <TimeAgo date={s.created_at} />
+          <DeadlineChip deadline={s.deadline} daysLeft={s.days_left} status={s.status} />
         </span>
       }
       actions={
         canWrite && (
-          <>
-            <Select
-              aria-label="Status"
-              value={s.status}
-              onChange={(e) => update.mutate({ status: e.target.value as SubmissionStatus })}
-              options={statusOptions}
-              wrapperClassName="w-40"
-              disabled={update.isPending}
-            />
-          </>
+          <Button variant="primary" icon={<ClipboardPaste size={15} />} onClick={() => setPasting(true)}>
+            Paste a review
+          </Button>
         )
       }
       moreItems={canWrite ? menu : undefined}
+      properties={{
+        canEdit: canWrite,
+        saving: update.isPending,
+        rows: [
+          { label: "Status", value: <StatusBadge status={s.status} />, edit: { type: "select", value: s.status, options: statusOptions, onChange: (v) => update.mutate({ status: v as SubmissionStatus }) } },
+          { label: "Deadline", inline: false, value: dateText(s.deadline), edit: { type: "date", value: s.deadline ?? "", onChange: (v) => update.mutate({ deadline: v || null }) } },
+          { label: "Venue", edit: { type: "text", value: s.venue, placeholder: "e.g. NeurIPS", onChange: (v) => update.mutate({ venue: v.trim() }) } },
+          { label: "Track", hidden: !s.track && !canWrite, edit: { type: "text", value: s.track, placeholder: "e.g. Datasets", onChange: (v) => update.mutate({ track: v.trim() }) } },
+          { label: "Decision", value: dateText(s.decision_date), edit: { type: "date", value: s.decision_date ?? "", onChange: (v) => update.mutate({ decision_date: v || null }) } },
+          { label: "arXiv", hidden: !s.arxiv_url, value: <OutLink href={s.arxiv_url} /> },
+          { label: "OpenReview", hidden: !s.openreview_url, value: <OutLink href={s.openreview_url} /> },
+          {
+            label: "Added",
+            value: (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <ActorBadge actor={s.created_by} size="sm" /> <TimeAgo date={s.created_at} />
+              </span>
+            ),
+          },
+        ],
+      }}
       side={<SubmissionSide slug={slug} s={s} canWrite={canWrite} />}
     >
       <ErrorBox error={update.error} />
-      <Tabs
-        tabs={[
-          { id: "rebuttal", label: "Reviews and rebuttal", count: s.progress.total },
-          { id: "notes", label: "Notes" },
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-      {tab === "notes" ? (
-        <NotesTab slug={slug} s={s} canWrite={canWrite} />
-      ) : (
-        <RebuttalTab slug={slug} s={s} canWrite={canWrite} />
-      )}
+      <RebuttalSection slug={slug} s={s} canWrite={canWrite} pasting={pasting} setPasting={setPasting} />
+      <NotesSection slug={slug} s={s} canWrite={canWrite} />
 
       {editing && (
         <SubmissionFormModal
@@ -187,6 +179,23 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
   );
 }
 
+function OutLink({ href }: { href: string }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
+      open <ExternalLink size={12} aria-hidden />
+    </a>
+  );
+}
+
+function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
+  return (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-sm font-semibold text-muted">{children}</h2>
+      {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- side column
 
 function SubmissionSide({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
@@ -195,42 +204,10 @@ function SubmissionSide({ slug, s, canWrite }: { slug: string; s: SubmissionDeta
   const [choosingDoc, setChoosingDoc] = useState(false);
   const [linking, setLinking] = useState(false);
   const docs = useDocs(slug, { limit: 200, sort: "title" });
-  const dateText = (d: string | null) => (d ? formatDate(d + "T00:00:00") : <span className="text-muted">—</span>);
   return (
     <>
-      <PropertiesPanel
-        title="Submission properties"
-        canEdit={canWrite}
-        saving={update.isPending}
-        rows={[
-          { label: "Status", value: <SubmissionStatusBadge status={s.status} />, edit: { type: "select", value: s.status, options: statusOptions, onChange: (v) => update.mutate({ status: v as SubmissionStatus }) } },
-          { label: "Venue", edit: { type: "text", value: s.venue, placeholder: "e.g. NeurIPS", onChange: (v) => update.mutate({ venue: v.trim() }) } },
-          { label: "Track", hidden: !s.track && !canWrite, edit: { type: "text", value: s.track, placeholder: "e.g. Datasets", onChange: (v) => update.mutate({ track: v.trim() }) } },
-          { label: "Deadline", value: s.deadline ? dateText(s.deadline) : undefined, edit: { type: "date", value: s.deadline ?? "", onChange: (v) => update.mutate({ deadline: v || null }) } },
-          { label: "Decision", value: s.decision_date ? dateText(s.decision_date) : undefined, edit: { type: "date", value: s.decision_date ?? "", onChange: (v) => update.mutate({ decision_date: v || null }) } },
-          {
-            label: "arXiv",
-            hidden: !s.arxiv_url,
-            value: (
-              <a href={s.arxiv_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
-                open <ExternalLink size={12} aria-hidden />
-              </a>
-            ),
-          },
-          {
-            label: "OpenReview",
-            hidden: !s.openreview_url,
-            value: (
-              <a href={s.openreview_url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
-                open <ExternalLink size={12} aria-hidden />
-              </a>
-            ),
-          },
-        ]}
-      />
-
       <section>
-        <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Paper</h3>
+        <h3 className="mb-1.5 text-sm font-semibold text-muted">Paper doc</h3>
         {s.paper_doc ? (
           <div className="flex items-center justify-between gap-2 text-sm">
             <Link to={s.paper_doc.url} className="inline-flex min-w-0 items-center gap-1.5 text-accent hover:underline">
@@ -268,10 +245,10 @@ function SubmissionSide({ slug, s, canWrite }: { slug: string; s: SubmissionDeta
       </section>
 
       <section>
-        <h3 className="mb-1.5 flex items-center justify-between text-xs font-semibold tracking-wide text-muted uppercase">
+        <h3 className="mb-1.5 flex items-center justify-between text-sm font-semibold text-muted">
           Linked
           {canWrite && !linking && (
-            <button type="button" className="text-xs font-normal tracking-normal text-accent normal-case hover:underline" onClick={() => setLinking(true)}>
+            <button type="button" className="text-xs font-normal text-accent hover:underline" onClick={() => setLinking(true)}>
               Add
             </button>
           )}
@@ -323,61 +300,61 @@ function LinkedList({ items, onRemove, empty }: { items: LinkedRef[]; onRemove?:
 
 // ---------------------------------------------------------------- notes
 
-function NotesTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
+function NotesSection({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
   const update = useUpdateSubmission(slug, s.id);
-  const [lite] = useLite();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(s.notes);
   useEffect(() => setText(s.notes), [s.notes]);
-  if (editing) {
-    return (
-      <div className="space-y-3">
-        <MentionTextarea projectSlug={slug} label="Notes" rows={10} value={text} onChange={(e) => setText(e.target.value)} hint={<>Markdown works. <FormattingHelp /></>} autoFocus />
-        <ErrorBox error={update.error} />
-        <div className="flex justify-end gap-2">
-          <Button onClick={() => setEditing(false)}>Cancel</Button>
-          <Button variant="primary" loading={update.isPending} onClick={() => update.mutate({ notes: text }, { onSuccess: () => setEditing(false) })}>
-            Save notes
-          </Button>
-        </div>
-      </div>
-    );
-  }
-  if (!s.notes.trim()) {
-    return (
-      <EmptyState
-        title="No notes yet"
-        action={
-          canWrite && (
-            <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
-              Write notes
+  return (
+    <section aria-labelledby="submission-notes">
+      <SectionTitle
+        right={
+          canWrite &&
+          !editing && (
+            <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => setEditing(true)}>
+              {s.notes.trim() ? "Edit notes" : "Write notes"}
             </Button>
           )
         }
       >
-        Page limit, format rules, who submits, the plan for the rebuttal: anything the team should know.
-      </EmptyState>
-    );
-  }
-  return (
-    <div className="space-y-2">
-      {canWrite && (
-        <div className="flex justify-end">
-          <Button size="sm" icon={<Pencil size={13} />} onClick={() => setEditing(true)}>
-            Edit notes
-          </Button>
+        <span id="submission-notes">Notes</span>
+      </SectionTitle>
+      {editing ? (
+        <div className="space-y-3">
+          <MentionTextarea projectSlug={slug} aria-label="Notes" rows={10} value={text} onChange={(e) => setText(e.target.value)} hint={<>Markdown works. <FormattingHelp /></>} autoFocus />
+          <ErrorBox error={update.error} />
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setEditing(false)}>Cancel</Button>
+            <Button variant="primary" loading={update.isPending} onClick={() => update.mutate({ notes: text }, { onSuccess: () => setEditing(false) })}>
+              Save notes
+            </Button>
+          </div>
         </div>
+      ) : s.notes.trim() ? (
+        <Markdown projectSlug={slug}>{s.notes}</Markdown>
+      ) : (
+        <p className="text-sm text-muted">No notes yet. Page limit, format rules, who submits, the plan for the rebuttal: anything the team should know.</p>
       )}
-      <DocumentView projectSlug={slug} markdown={s.notes} target={{ type: "submission", id: s.id }} editable={canWrite} onEdit={(md) => update.mutateAsync({ notes: md })} lite={lite} />
-    </div>
+    </section>
   );
 }
 
 // ---------------------------------------------------------------- rebuttal
 
-function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
+function RebuttalSection({
+  slug,
+  s,
+  canWrite,
+  pasting,
+  setPasting,
+}: {
+  slug: string;
+  s: SubmissionDetail;
+  canWrite: boolean;
+  pasting: boolean;
+  setPasting: (v: boolean) => void;
+}) {
   const [adding, setAdding] = useState(false);
-  const [pasting, setPasting] = useState(false);
   const [reviewer, setReviewer] = useState("");
   const [onlyOpen, setOnlyOpen] = useState(false);
   const location = useLocation();
@@ -406,64 +383,62 @@ function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail;
     [s.reviewers, reviewer, onlyOpen],
   );
   const nextReviewer = s.reviewers.length ? s.reviewers[s.reviewers.length - 1].reviewer : "R1";
+  const modals = (
+    <>
+      <AddPointModal slug={slug} s={s} open={adding} onClose={() => setAdding(false)} defaultReviewer={reviewer || nextReviewer} />
+      <PasteReviewModal slug={slug} s={s} open={pasting} onClose={() => setPasting(false)} />
+    </>
+  );
 
   if (s.progress.total === 0) {
     return (
-      <>
-        <EmptyState
-          icon={<MessageSquareQuote />}
-          title="No review points yet"
-          action={
+      <section aria-labelledby="submission-reviews">
+        <SectionTitle
+          right={
             canWrite && (
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button variant="primary" icon={<ClipboardPaste size={15} />} onClick={() => setPasting(true)}>
-                  Paste a review
-                </Button>
-                <Button icon={<Plus size={15} />} onClick={() => setAdding(true)}>
-                  Add one point
-                </Button>
-              </div>
+              <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>
+                Add one point
+              </Button>
             )
           }
         >
-          When the reviews come in, paste each review here. Cairn splits it into points (R1.1, R1.2, …) so the team can answer them one by one.
-        </EmptyState>
-        <AddPointModal slug={slug} s={s} open={adding} onClose={() => setAdding(false)} defaultReviewer={nextReviewer} />
-        <PasteReviewModal slug={slug} s={s} open={pasting} onClose={() => setPasting(false)} />
-      </>
+          <span id="submission-reviews">Reviews and rebuttal</span>
+        </SectionTitle>
+        <p className="text-sm text-muted">
+          No review points yet. When the reviews come in, use <b className="font-medium text-fg">Paste a review</b>: Cairn splits each review into points (R1.1, R1.2, …) so the team can answer them one by
+          one.
+        </p>
+        {modals}
+      </section>
     );
   }
 
   return (
-    <div className="space-y-5">
-      <div className="rounded-lg border border-line bg-surface p-4 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold text-fg">Progress</h2>
-            <ProgressBar progress={s.progress} className="mt-2" />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {canWrite && (
-              <>
-                <Button size="sm" icon={<Plus size={14} />} onClick={() => setAdding(true)}>
+    <section aria-labelledby="submission-reviews" className="space-y-5">
+      <div>
+        <SectionTitle
+          right={
+            <>
+              {canWrite && (
+                <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>
                   Add point
                 </Button>
-                <Button size="sm" icon={<ClipboardPaste size={14} />} onClick={() => setPasting(true)}>
-                  Paste a review
-                </Button>
-              </>
-            )}
-            <ExportMenu slug={slug} s={s} canWrite={canWrite} />
-          </div>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+              )}
+              <ExportMenu slug={slug} s={s} canWrite={canWrite} />
+            </>
+          }
+        >
+          <span id="submission-reviews">Reviews and rebuttal</span>
+        </SectionTitle>
+        <ProgressBar progress={s.progress} />
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <FilterChip active={!reviewer} onClick={() => setReviewer("")}>
             All reviewers
           </FilterChip>
           {s.reviewers.map((g) => (
             <FilterChip key={g.reviewer} active={reviewer === g.reviewer} onClick={() => setReviewer(reviewer === g.reviewer ? "" : g.reviewer)}>
               {g.reviewer}
-              <span className="text-meta">
+              <span>
                 {g.progress.addressed}/{g.progress.total}
               </span>
             </FilterChip>
@@ -476,14 +451,14 @@ function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail;
       </div>
 
       {groups.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line px-4 py-8 text-center text-sm text-muted">All points here are answered. Nice work.</p>
+        <p className="border-y border-line py-4 text-sm text-muted">All points here are answered.</p>
       ) : (
         groups.map((g) => (
           <section key={g.reviewer} aria-labelledby={`reviewer-${g.reviewer}`}>
             <div className="mb-2 flex items-center justify-between gap-3">
-              <h2 id={`reviewer-${g.reviewer}`} className="text-base font-semibold text-fg">
+              <h3 id={`reviewer-${g.reviewer}`} className="text-base font-semibold text-fg">
                 Reviewer {g.reviewer}
-              </h2>
+              </h3>
               <span className="text-xs text-muted">
                 {g.progress.addressed} of {g.progress.total} answered
               </span>
@@ -498,9 +473,8 @@ function RebuttalTab({ slug, s, canWrite }: { slug: string; s: SubmissionDetail;
           </section>
         ))
       )}
-      <AddPointModal slug={slug} s={s} open={adding} onClose={() => setAdding(false)} defaultReviewer={reviewer || nextReviewer} />
-      <PasteReviewModal slug={slug} s={s} open={pasting} onClose={() => setPasting(false)} />
-    </div>
+      {modals}
+    </section>
   );
 }
 
@@ -585,15 +559,13 @@ function PointCard({ slug, s, p, canWrite, highlighted }: { slug: string; s: Sub
     { divider: true },
     { label: "Delete the point", icon: <Trash size={14} />, danger: true, onClick: () => window.confirm(`Delete ${p.label}?`) && del.mutate(p.id) },
   ];
-  const done = p.status === "done" || p.status === "wont_address";
-
+  
   return (
     <article
       id={`point-${p.id}`}
       className={clsx(
         "scroll-mt-24 rounded-lg border bg-surface shadow-xs transition-shadow",
         highlighted ? "border-accent ring-2 ring-accent/30" : "border-line",
-        done && !highlighted && "opacity-90",
       )}
     >
       <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -626,7 +598,7 @@ function PointCard({ slug, s, p, canWrite, highlighted }: { slug: string; s: Sub
         </div>
       </header>
       <div className="space-y-3 px-4 py-3">
-        <blockquote className="border-l-4 border-line-strong pl-3 text-sm whitespace-pre-wrap text-muted">{p.quote}</blockquote>
+        <blockquote className="border-l-4 border-line-strong pl-3 text-sm whitespace-pre-wrap text-fg/90">{p.quote}</blockquote>
         {writing ? (
           <div
             className="space-y-2"
@@ -648,8 +620,8 @@ function PointCard({ slug, s, p, canWrite, highlighted }: { slug: string; s: Sub
             </div>
           </div>
         ) : p.response.trim() ? (
-          <div className="group relative rounded-md bg-subtle/60 px-3 py-2">
-            <p className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Our response</p>
+          <div className="group relative rounded-md bg-subtle px-3 py-2">
+            <p className="mb-1 text-xs font-semibold text-fg">Our response</p>
             <Markdown projectSlug={slug}>{p.response}</Markdown>
             {canWrite && (
               <button type="button" className="absolute top-2 right-2 inline-flex items-center gap-1 text-xs text-muted hover:text-fg" onClick={() => setWriting(true)}>

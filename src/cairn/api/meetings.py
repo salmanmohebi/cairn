@@ -3,7 +3,6 @@
 Routes:
   GET    ""                      list (?q=&limit=&offset=), newest first
   GET    "/template"             {notes: "..."}: the Markdown template for new meeting notes
-  POST   "/parse"                {raw}: read pasted minutes (date, title, attendees, items); no write
   POST   ""                      create {date?, title?, attendees?, notes?, raw?, from_template?}
   GET    "/{id}"                 one meeting with the tasks and decisions extracted from it
   PATCH  "/{id}"                 {date?, title?, attendees?, notes?, raw?}
@@ -37,13 +36,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from cairn import search
 from cairn.auth import Actor, current_actor
-from cairn.db import PageParams, get_db, next_number, page_params
+from cairn.db import PageParams, existing_by_client_key, get_db, next_number, page_params
 from cairn.entities import entity_url
 from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
@@ -523,6 +521,7 @@ def _base_fields(m: Meeting) -> dict[str, Any]:
         "title": m.title,
         "attendees": list(m.attendees or []),
         "has_raw": bool((m.raw or "").strip()),
+        "client_key": m.client_key,
     }
 
 
@@ -618,6 +617,7 @@ def create_meeting(
     notes: str | None = None,
     raw: str = "",
     from_template: bool = False,
+    client_key: str | None = None,
 ) -> Meeting:
     """Create a meeting. With `raw` minutes, missing date/title/attendees/notes come from it."""
     parsed = parse_minutes(raw) if raw.strip() else None
@@ -634,6 +634,7 @@ def create_meeting(
         ],
         notes=notes,
         raw=raw or "",
+        client_key=client_key,
         **(actor.creator_fields() if actor else {}),
     )
     db.add(m)
@@ -909,18 +910,6 @@ def _create_decision(
 # --------------------------------------------------------------------------- routes
 
 
-class ParseIn(BaseModel):
-    raw: str
-
-
-class ParseOut(BaseModel):
-    date: dt.date | None
-    title: str
-    attendees: list[str]
-    notes: str
-    items: list[ParsedItemOut]
-
-
 @router.get("", response_model=Page[MeetingListItem])
 def list_meetings(
     slug: str,
@@ -957,43 +946,6 @@ def template(
     return {"notes": TEMPLATE}
 
 
-@router.post("/parse", response_model=ParseOut)
-def parse(
-    slug: str,
-    body: ParseIn,
-    actor: Actor = Depends(current_actor),
-    db: Session = Depends(get_db),
-) -> ParseOut:
-    """Preview what Cairn reads from pasted minutes. Nothing is saved."""
-    project = require_project_role(db, slug, actor, "viewer", section="meetings")
-    members = _members(db, project.id) if not actor.is_anonymous else []
-    handles = _member_handles(db, project.id, members)
-    parsed = parse_minutes(body.raw, [u.name for u in members] + list(handles))
-    items = []
-    for it in parsed.items:
-        member = match_member(it.owner_guess, members) if it.type == "task" else None
-        if member is None and it.type == "task" and it.owner_guess:
-            member = handles.get(it.owner_guess.lstrip("@").lower())
-        items.append(
-            ParsedItemOut(
-                type=it.type,
-                title=it.title,
-                line=it.line,
-                owner_guess=it.owner_guess,
-                assignee={"id": member.id, "name": member.name} if member else None,
-                due_date=it.due_date,
-                done=it.done,
-            )
-        )
-    return ParseOut(
-        date=parsed.date,
-        title=parsed.title,
-        attendees=parsed.attendees,
-        notes=parsed.notes,
-        items=items,
-    )
-
-
 @router.post("", response_model=MeetingOut, status_code=201)
 def create_meeting_route(
     slug: str,
@@ -1002,6 +954,9 @@ def create_meeting_route(
     db: Session = Depends(get_db),
 ) -> MeetingOut:
     project = require_project_role(db, slug, actor, "editor", section="meetings")
+    old = existing_by_client_key(db, Meeting, project, actor, body.client_key)
+    if old is not None:  # a retry with the same client_key: no second meeting
+        return meeting_out(db, project, old)
     m = create_meeting(
         db,
         project,
@@ -1012,6 +967,7 @@ def create_meeting_route(
         notes=body.notes,
         raw=body.raw,
         from_template=body.from_template,
+        client_key=body.client_key,
     )
     db.commit()
     return meeting_out(db, project, m)

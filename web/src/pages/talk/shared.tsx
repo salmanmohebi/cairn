@@ -2,14 +2,13 @@
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import { typeLabel } from "@/components/EntityLink";
 import clsx from "clsx";
-import { CircleCheckBig, CircleQuestionMark, FlaskConical, Lock, Megaphone, MessageSquare, MessagesSquare, Pin, Scale, Search, Vote, type LucideIcon } from "lucide-react";
+import { CircleQuestionMark, FlaskConical, Megaphone, MessageSquare, Search, Vote, type LucideIcon } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { errorMessage } from "@/api/client";
 import { useMe, useProject } from "@/api/core";
 import { CATEGORY_LABELS, THREAD_CATEGORIES, useCreateThread, type Thread, type ThreadCategory } from "@/api/talk";
-import { ActorBadge, Avatar } from "@/components/ActorBadge";
-import { Badge } from "@/components/Badge";
+import { Avatar } from "@/components/ActorBadge";
 import { Button } from "@/components/Button";
 import { EntityLink } from "@/components/EntityLink";
 import { ErrorBox } from "@/components/ErrorBox";
@@ -17,7 +16,7 @@ import { Input } from "@/components/Input";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Modal } from "@/components/Modal";
 import { Select } from "@/components/Select";
-import { TimeAgo } from "@/components/TimeAgo";
+import { StatusBadge } from "@/components/StatusBadge";
 
 export const CATEGORY_META: Record<ThreadCategory, { icon: LucideIcon; tone: string; hint: string }> = {
   question: { icon: CircleQuestionMark, tone: "text-violet bg-violet-soft", hint: "Ask the team something" },
@@ -28,6 +27,13 @@ export const CATEGORY_META: Record<ThreadCategory, { icon: LucideIcon; tone: str
   review: { icon: Search, tone: "text-accent bg-accent-soft", hint: "Ask for a review" },
 };
 
+/** The kinds people can choose for a new discussion. "Result" and "Review" are offered only to
+ * keep an old thread's kind (the backend still accepts them). */
+const CHOOSABLE: ThreadCategory[] = ["question", "proposal", "announcement", "general"];
+export function threadCategoryOptions(current?: ThreadCategory) {
+  return THREAD_CATEGORIES.filter((c) => CHOOSABLE.includes(c) || c === current).map((c) => ({ value: c, label: CATEGORY_LABELS[c] }));
+}
+
 export function CategoryIcon({ category, size = 32 }: { category: ThreadCategory; size?: number }) {
   const meta = CATEGORY_META[category] ?? CATEGORY_META.general;
   return (
@@ -37,11 +43,9 @@ export function CategoryIcon({ category, size = 32 }: { category: ThreadCategory
   );
 }
 
+/** The status of a discussion, in the same calm style as every other status (dot + word). */
 export function ThreadStatusBadge({ status }: { status: Thread["status"] }) {
-  if (status === "open") return <Badge tone="info">open</Badge>;
-  if (status === "answered") return <Badge tone="ok" icon={<CircleCheckBig size={11} />}>answered</Badge>;
-  if (status === "resolved") return <Badge tone="ok" icon={<CircleCheckBig size={11} />}>resolved</Badge>;
-  return <Badge icon={<Lock size={11} />}>closed</Badge>;
+  return <StatusBadge status={status} />;
 }
 
 /** What the current viewer may do in this project's discussions. */
@@ -70,48 +74,6 @@ export function Participants({ actors, max = 4 }: { actors: Thread["participants
       ))}
       {actors.length > max && <span className="flex h-5 items-center rounded-full bg-subtle px-1.5 text-meta text-muted ring-2 ring-surface">+{actors.length - max}</span>}
     </span>
-  );
-}
-
-/** One row in a list of discussions. */
-export function ThreadRow({ slug, t, showTarget = true }: { slug: string; t: Thread; showTarget?: boolean }) {
-  return (
-    <li className="flex gap-3 px-4 py-3 hover:bg-subtle/60">
-      <CategoryIcon category={t.category} />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {t.pinned && <Pin size={13} className="text-accent" aria-label="Pinned" />}
-          <Link to={`/p/${slug}/discussions/${t.number}`} className="min-w-0 font-medium text-fg hover:text-accent">
-            {t.title}
-          </Link>
-          <ThreadStatusBadge status={t.status} />
-          {t.resolved_decision && (
-            <Badge tone="violet" icon={<Scale size={11} />}>
-              decision
-            </Badge>
-          )}
-        </div>
-        {t.excerpt && <p className="mt-0.5 line-clamp-2 text-sm text-muted">{t.excerpt}</p>}
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          <span>
-            #{t.number} · {CATEGORY_LABELS[t.category]}
-          </span>
-          <ActorBadge actor={t.created_by} size="sm" />
-          {showTarget && t.target && (
-            <span className="inline-flex min-w-0 items-center gap-1">
-              about <EntityLink projectSlug={slug} type={t.target.type} id={t.target.id} label={t.target.title} showType />
-            </span>
-          )}
-          <span className="inline-flex items-center gap-1">
-            <MessagesSquare size={12} aria-hidden /> {t.reply_count} {t.reply_count === 1 ? "reply" : "replies"}
-          </span>
-          <TimeAgo date={t.last_activity_at} />
-        </div>
-      </div>
-      <div className="hidden shrink-0 sm:block">
-        <Participants actors={t.participants} />
-      </div>
-    </li>
   );
 }
 
@@ -169,7 +131,7 @@ export function NewThreadForm({
           label="Kind"
           value={category}
           onChange={(e) => setCategory(e.target.value as ThreadCategory)}
-          options={THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] }))}
+          options={threadCategoryOptions()}
         />
       </div>
       <MentionTextarea

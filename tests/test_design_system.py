@@ -10,8 +10,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "web" / "src"
 
@@ -51,11 +49,6 @@ def test_meta_size_has_no_odd_arbitrary_sizes():
     assert hits == [], "\n".join(hits)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="pages/ideas (lane L7b) still use raw note colors; the swap to note-card/note-<color> "
-    "classes from index.css is listed in the L7a report for the integration step",
-)
 def test_no_raw_palette_colors_outside_index_css():
     hits = _hits(RAW_COLOR, skip_css=True)
     assert hits == [], "use a token from web/src/index.css:\n" + "\n".join(hits)
@@ -85,8 +78,7 @@ def test_tokens_exist_in_index_css():
     ):
         assert pair in dark, pair
     assert "@media (prefers-reduced-motion: reduce)" in css
-    for color in ("yellow", "blue", "green", "pink", "purple", "orange", "gray"):
-        assert f".note-{color} {{" in css, color
+    assert ".note-card" not in css  # the sticky-note colors went with the removed boards
 
 
 def test_read_views_do_not_import_heavy_libraries_statically():
@@ -113,22 +105,31 @@ def test_modal_and_palette_use_the_focus_trap():
     for rel in (
         "components/Modal.tsx",
         "components/CommandPalette.tsx",
-        "components/DocumentView.tsx",
     ):
         assert "useFocusTrap(" in (SRC / rel).read_text(encoding="utf-8"), rel
     modal = (SRC / "components/Modal.tsx").read_text(encoding="utf-8")
     assert "aria-labelledby" in modal
 
 
-def test_entity_shell_has_one_more_menu_with_add_to_deck():
-    # PLAN B5: "Add to presentation" and "Create a GitHub issue" live in the one "…" header menu
+def test_entity_shell_has_one_more_menu_without_decks():
+    # one "…" header menu: Share with a link, Create a GitHub issue and the page's own items.
+    # Presentations were removed, so there is no "Add to presentation" any more.
     shell = (SRC / "components/EntityPageShell.tsx").read_text(encoding="utf-8")
-    assert "<ShareButton {...target} />" in shell
-    assert "useAddToDeckAction(target)" in shell
+    assert "useShareAction(target)" in shell
     assert "useGitHubIssueAction(target)" in shell
     assert 'label="More actions"' in shell
-    # exactly one "Add to presentation" entry: the old slot is not rendered a second time
-    assert "<PresentationButton" not in shell
-    assert "<AddToDeckButton" not in shell
-    deck = (SRC / "components/slots/AddToDeckButton.tsx").read_text(encoding="utf-8")
-    assert "export function useAddToDeckAction" in deck
+    for gone in ("useAddToDeckAction", "<PresentationButton", "<AddToDeckButton", "ChapterChip"):
+        assert gone not in shell, gone
+    for rel in (
+        "components/slots/AddToDeckButton.tsx",
+        "components/slots/PresentationButton.tsx",
+        "components/slots/ChapterChip.tsx",
+    ):
+        assert not (SRC / rel).exists(), rel
+
+
+def test_no_deck_libraries():
+    pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
+    assert "@marp-team/marp-core" not in pkg and "pptxgenjs" not in pkg
+    assert "mathjax" not in (ROOT / "web" / "vite.config.ts").read_text(encoding="utf-8")
+    assert '"test": "npm run typecheck && npm run check:design"' in pkg

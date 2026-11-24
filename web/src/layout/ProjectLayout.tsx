@@ -1,7 +1,7 @@
 import { Archive } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { Link, Navigate, Outlet, useLocation, useParams, useSearchParams } from "react-router";
+import { Navigate, Outlet, useLocation, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useProject } from "@/api/core";
 import { useProjectLive } from "@/api/live";
@@ -16,7 +16,7 @@ import { useLite } from "./lite";
 import { LogStepHost } from "./LogStepHost";
 import { NewItemHost } from "./NewItemHost";
 import { ReportIssueHost } from "./ReportIssueHost";
-import { currentTabs, guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, tabHref, visibleLiteNav, visibleNav } from "./nav";
+import { guestBlocked, isLimitedGuest, relPath, scopeRefs, scopeSections, visibleNav } from "./nav";
 import { Sidebar } from "./Sidebar";
 import { MAIN_ID, SkipLink } from "./SkipLink";
 import { useFocusTrap } from "@/components/focusTrap";
@@ -59,7 +59,7 @@ export function ProjectLayout() {
       {error && (
         <main id={MAIN_ID} tabIndex={-1} className="mx-auto max-w-xl px-4 py-16 outline-none">
           {error instanceof ApiError && error.status === 404 ? (
-            <EmptyState title="Project not found" action={<ButtonLink to="/explore">Explore public projects</ButtonLink>}>
+            <EmptyState title="Project not found" action={<ButtonLink to="/">Your projects</ButtonLink>}>
               This project does not exist, or it is private and you are not a member. Try logging in.
             </EmptyState>
           ) : (
@@ -95,7 +95,6 @@ export function ProjectLayout() {
                   <span>This project is archived. It is read-only.</span>
                 </div>
               )}
-              <SectionTabs project={project} pathname={location.pathname} />
               <Suspense fallback={<PageSpinner />}>
                 <GuestGate project={project} pathname={location.pathname}>
                   <Outlet />
@@ -109,37 +108,6 @@ export function ProjectLayout() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Tabs of a sidebar row with several pages (SPEC-V2 U.3: Home = Feed / This week, Story = Path /
- * Map / Numbers, ...). Shown only on those pages, not on the item pages below them. Cairn Lite has
- * no tabs: its pages link to the few other pages they need. */
-function SectionTabs({ project, pathname }: { project: ProjectV2; pathname: string }) {
-  const [params] = useSearchParams();
-  const [lite] = useLite();
-  const base = `/p/${project.slug}`;
-  const hit = currentTabs(visibleNav(project), relPath(pathname, base), params.get("view"));
-  if (!hit || lite) return null;
-  return (
-    <nav aria-label={hit.item.label} className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
-      {hit.item.tabs!.map((t) => {
-        const active = t === hit.active;
-        return (
-          <Link
-            key={`${t.path}:${t.view ?? ""}`}
-            to={tabHref(base, t)}
-            aria-current={active ? "page" : undefined}
-            className={clsx(
-              "-mb-px inline-flex items-center border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors",
-              active ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
-            )}
-          >
-            {t.label}
-          </Link>
-        );
-      })}
-    </nav>
   );
 }
 
@@ -159,8 +127,8 @@ function GuestGate({ project, pathname, children }: { project: ProjectV2; pathna
     );
   }
   if (!atHome || !isLimitedGuest(project) || scopeSections(project.my_scopes).has("home")) return <>{children}</>;
-  // in Lite, the first shared row of the Lite sidebar (a guest must land on a page they can see there)
-  const first = (lite ? visibleLiteNav(project) : visibleNav(project).flatMap((g) => g.items)).find((it) => it.section);
+  // the first shared row of the sidebar (a guest must land on a page they can see there)
+  const first = visibleNav(project, lite).find((it) => it.section);
   if (first) return <Navigate replace to={`${base}/${first.path}`} />;
   const refs = scopeRefs(project.my_scopes);
   return (

@@ -1,7 +1,7 @@
 /** Shared pieces for the ideas and brainstorm pages (module I). */
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
-import { ChevronDown, ChevronUp, Gauge, ShieldAlert } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { errorMessage } from "@/api/client";
 import { useMembers, useMe } from "@/api/core";
@@ -15,11 +15,9 @@ import {
   type Effort,
   type Idea,
   type IdeaInput,
-  type IdeaStatus,
-  type NoteColor,
   type Risk,
 } from "@/api/ideas";
-import { Badge, Button, ErrorBox, Input, MentionTextarea, Modal, Select } from "@/components";
+import { Button, ErrorBox, Input, MentionTextarea, Modal, Select } from "@/components";
 
 // ---------------------------------------------------------------- votes
 
@@ -63,25 +61,6 @@ export function VoteControl({ slug, idea, canVote, compact }: { slug: string; id
 }
 
 // ---------------------------------------------------------------- badges
-
-export function EffortBadge({ effort }: { effort: Effort | null }) {
-  if (!effort) return null;
-  return (
-    <Badge tone="neutral" icon={<Gauge size={11} />} title="Effort">
-      {EFFORT_LABELS[effort]} effort
-    </Badge>
-  );
-}
-
-export function RiskBadge({ risk }: { risk: Risk | null }) {
-  if (!risk) return null;
-  const tone = risk === "high" ? "danger" : risk === "medium" ? "warn" : "neutral";
-  return (
-    <Badge tone={tone} icon={<ShieldAlert size={11} />} title="Risk">
-      {RISK_LABELS[risk]} risk
-    </Badge>
-  );
-}
 
 export function TagChips({ tags, onClick, active }: { tags: string[]; onClick?: (tag: string) => void; active?: string }) {
   if (!tags.length) return null;
@@ -239,27 +218,6 @@ export function NewIdeaModal({ slug, open, onClose, onCreated, parent, initialTi
       </form>
     </Modal>
   );
-}
-
-// ---------------------------------------------------------------- sticky note colors
-
-/**
- * Sticky note colors (B2): the `.note-card` / `.note-swatch` classes and the per-color tokens live in
- * index.css (light: a colored card; dark: a soft background with a 3 px colored left border).
- */
-const note = (color: NoteColor, label: string) => ({ card: `note-card note-${color}`, dot: `note-swatch note-${color}`, label });
-export const NOTE_STYLES: Record<NoteColor, { card: string; dot: string; label: string }> = {
-  yellow: note("yellow", "Yellow"),
-  blue: note("blue", "Blue"),
-  green: note("green", "Green"),
-  pink: note("pink", "Pink"),
-  purple: note("purple", "Purple"),
-  orange: note("orange", "Orange"),
-  gray: note("gray", "Gray"),
-};
-
-export function isIdeaStatus(s: string): s is IdeaStatus {
-  return (IDEA_STATUSES as readonly string[]).includes(s);
 }
 
 /** True while <html> has the "dark" class (the app theme). */

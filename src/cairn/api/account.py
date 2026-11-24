@@ -561,7 +561,7 @@ def user_for_reset_token(db: Session, token: str, now: float | None = None) -> U
 
 
 def _send_reset_email(to: str, link: str) -> None:
-    from cairn.api.digest import send_email
+    from cairn.mail import send_email
 
     text = (
         "Someone asked to reset the password of your Cairn account.\n\n"

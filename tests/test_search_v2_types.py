@@ -24,8 +24,6 @@ def test_picker_types_are_searchable(db, make_user, make_project, new_client, lo
     make_project(lena, slug="lab", name="Snow lab")
     c = login(new_client(), lena)
 
-    r = c.post(f"{P}/story/chapters", json={"title": "Glacier masks", "stage": "data"})
-    assert r.status_code == 201, r.text
     r = c.post(f"{P}/repos", json={"repo": "example-lab/glacier-code", "sync": False})
     assert r.status_code == 201, r.text
     r = c.put(
@@ -36,9 +34,9 @@ def test_picker_types_are_searchable(db, make_user, make_project, new_client, lo
     r = c.post(f"{P}/submissions", json={"title": "Glacier paper", "venue": "Example conf"})
     assert r.status_code == 201, r.text
 
-    r = c.get(f"{P}/search", params={"q": "glacier", "types": "chapter,submission,repo,file"})
+    r = c.get(f"{P}/search", params={"q": "glacier", "types": "submission,repo,file"})
     assert r.status_code == 200, r.text
     hits = r.json()["items"]
     found = {h["type"] for h in hits}
-    assert {"chapter", "repo", "file", "submission"} <= found, hits
+    assert {"repo", "file", "submission"} <= found, hits
     assert all(h["title"] and h["url"] for h in hits)

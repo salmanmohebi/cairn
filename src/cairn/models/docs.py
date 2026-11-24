@@ -39,8 +39,9 @@ class DocVersion(IdTimestampMixin, Base):
     message: Mapped[str] = mapped_column(String(300), default="")  # short "what changed" note
 
 
-class Meeting(ProjectScopedMixin, Base):
+class Meeting(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "meetings"
+    __table_args__ = (client_key_index("meetings"),)
 
     date: Mapped[date] = mapped_column(Date)
     title: Mapped[str] = mapped_column(String(300), default="")

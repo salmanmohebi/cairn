@@ -117,8 +117,6 @@ function keysFor(slug: string, entityType: string, kinds: Set<string> = new Set(
       return [[...p, "threads"]];
     case "comment":
       return [[...p, "comments"], [...p, "threads"]];
-    case "reaction":
-      return [[...p, "reactions"]];
     case "step":
     case "run":
     case "finding": {

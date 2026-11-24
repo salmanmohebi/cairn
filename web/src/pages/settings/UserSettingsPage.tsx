@@ -1,19 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, Bot, CalendarDays, Download, KeyRound, LogOut, MonitorSmartphone, Trash2 } from "lucide-react";
+import { Download, KeyRound, LogOut, MonitorSmartphone, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
 import { api, apiUrl } from "@/api/client";
-import { qk, useMe, useProjects } from "@/api/core";
-import { FollowButton } from "@/components/FollowButton";
-import { useUpdateMe } from "@/api/overview";
-import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, Spinner, TimeAgo, formatDate, typeLabel } from "@/components";
-import { useLite } from "@/layout/lite";
-import { SwitchTrack } from "@/layout/LiteSwitch";
-import { CopyButton } from "@/pages/agents/shared";
+import { qk, useMe, useUpdateMe } from "@/api/core";
+import { Avatar, Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Spinner, TimeAgo, formatDate } from "@/components";
 import { GitHubTokenCard } from "./slots/GitHubTokenCard";
 import { WandbKeyCard } from "./slots/WandbKeyCard";
 
-/** Account settings: name, password, sessions, calendar link, what you follow, your data. */
+/** Account settings: profile (name), password, sessions, connections (GitHub, W&B) and your data. */
 export default function UserSettingsPage() {
   const { data: me, isLoading } = useMe();
   if (isLoading) return <PageSpinner />;
@@ -21,7 +16,7 @@ export default function UserSettingsPage() {
   const user = me.user;
   return (
     <div className="max-w-2xl space-y-6">
-      <PageHeader title="Account settings" description="Your name, password, sessions, calendar link and your data." />
+      <PageHeader title="Account settings" description="Your name, password, sessions, connections and your data." />
       <div className="flex items-center gap-3">
         <Avatar name={user.name} size={44} />
         <div className="min-w-0">
@@ -35,22 +30,16 @@ export default function UserSettingsPage() {
       {me.agent && (
         <ErrorBox error={`You are signed in as the agent ${me.agent.name}. Agents cannot change the account.`} />
       )}
-      <LiteCard />
       <NameCard name={user.name} />
       <PasswordCard />
       {!me.agent && <SessionsCard />}
-      {/* v2 slots: GitHub token (K), W&B key (O) */}
-      <GitHubTokenCard />
-      <WandbKeyCard />
-      {!me.agent && <CalendarCard />}
-      <FollowsCard />
-      <Link to="/agents" className="group flex items-start gap-3 rounded-lg border border-line bg-surface p-4 shadow-xs transition hover:border-line-strong hover:shadow-sm">
-        <Bot size={18} className="mt-0.5 text-muted" />
-        <div>
-          <p className="font-medium text-fg group-hover:text-accent">Agents and API tokens</p>
-          <p className="text-sm text-muted">Create tokens for your agents and the CLI, and revoke them.</p>
-        </div>
-      </Link>
+      <section aria-labelledby="connections" className="space-y-4">
+        <h2 id="connections" className="text-section text-fg">
+          Connections
+        </h2>
+        <GitHubTokenCard />
+        <WandbKeyCard />
+      </section>
       {!me.agent && <YourDataCard />}
       <p className="text-center text-xs text-muted">
         <Link to="/privacy" className="hover:text-fg hover:underline">
@@ -62,35 +51,6 @@ export default function UserSettingsPage() {
         </Link>
       </p>
     </div>
-  );
-}
-
-/** The "Cairn Lite" switch (layout/lite.ts), the same as in the sidebar and the account menu. */
-function LiteCard() {
-  const [lite, setLite] = useLite();
-  return (
-    <Card title="View">
-      <div className="flex items-start justify-between gap-4">
-        <div id="lite-desc" className="min-w-0 text-sm text-muted">
-          <p className="font-medium text-fg">Cairn Lite</p>
-          <p className="mt-0.5">
-            A simple view with the main parts only: Home, Ideas, Tasks, Meetings, Decisions, Data, Experiments and Docs, and notes next to the text. Turn it off to see every part of Cairn. Your data is
-            the same in both views. Saved in this browser.
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={lite}
-          aria-label="Cairn Lite"
-          aria-describedby="lite-desc"
-          onClick={() => setLite(!lite)}
-          className="mt-1 shrink-0 rounded-full p-1"
-        >
-          <SwitchTrack on={lite} decorative className="scale-125" />
-        </button>
-      </div>
-    </Card>
   );
 }
 
@@ -217,45 +177,6 @@ function PasswordCard() {
   );
 }
 
-type MyFollow = { id: string; project_slug: string; target_type: string | null; target_id: string | null; title: string; url: string };
-
-/** Projects and things you follow (you get notifications for them). */
-function FollowsCard() {
-  const { data, isLoading, error } = useQuery({ queryKey: ["follows", "mine"], queryFn: () => api.get<MyFollow[]>("/follows") });
-  return (
-    <Card title={`Following${data ? ` · ${data.length}` : ""}`} flush>
-      {isLoading && (
-        <div className="flex justify-center p-4">
-          <Spinner />
-        </div>
-      )}
-      {error && <ErrorBox error={error} className="m-4" />}
-      {data && data.length === 0 && (
-        <EmptyState icon={<Bell />} title="You follow nothing yet" className="py-6">
-          Use the Follow button on a project or on any page to get notified about it.
-        </EmptyState>
-      )}
-      {data && data.length > 0 && (
-        <ul className="divide-y divide-line">
-          {data.map((f) => (
-            <li key={f.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-              <div className="min-w-0">
-                <Link to={f.url} className="block truncate text-sm font-medium text-fg hover:text-accent">
-                  {f.title}
-                </Link>
-                <p className="truncate text-xs text-muted">
-                  {f.target_type ? `${typeLabel(f.target_type)} in ${f.project_slug}` : "whole project"}
-                </p>
-              </div>
-              <FollowButton projectSlug={f.project_slug} targetType={f.target_type ?? undefined} targetId={f.target_id ?? undefined} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
 // --------------------------------------------------------------------------- sessions (PLAN C6)
 
 type SessionRow = { id: string; created_at: string; expires_at: string; current: boolean };
@@ -333,93 +254,6 @@ function SessionsCard() {
 }
 
 // --------------------------------------------------------------------------- calendar feed (PLAN C5)
-
-type FeedRow = { id: string; project: string | null; project_name: string | null; created_at: string; url?: string | null; webcal_url?: string | null };
-
-/** A private calendar link: your due tasks, paper deadlines and meetings in your calendar app. */
-function CalendarCard() {
-  const qc = useQueryClient();
-  const feeds = useQuery({ queryKey: ["me", "calendar-feeds"], queryFn: () => api.get<FeedRow[]>("/me/calendar-feeds") });
-  const projects = useProjects("mine");
-  const [project, setProject] = useState("");
-  const [fresh, setFresh] = useState<FeedRow | null>(null);
-  const create = useMutation({
-    mutationFn: () => api.post<FeedRow>("/me/calendar-feeds", { project: project || null }),
-    onSuccess: (f) => {
-      setFresh(f);
-      qc.invalidateQueries({ queryKey: ["me", "calendar-feeds"] });
-    },
-  });
-  const revoke = useMutation({
-    mutationFn: (id: string) => api.del(`/me/calendar-feeds/${id}`),
-    onSuccess: (_r, id) => {
-      if (fresh?.id === id) setFresh(null);
-      qc.invalidateQueries({ queryKey: ["me", "calendar-feeds"] });
-    },
-  });
-  const memberProjects = (projects.data?.items ?? []).filter((p) => p.my_role && p.my_role !== "guest");
-  const rows = feeds.data ?? [];
-  return (
-    <Card title="Calendar">
-      <div className="space-y-4">
-        <p className="text-sm text-muted">
-          Subscribe in your calendar app (Google Calendar, Outlook, Apple Calendar) to see your tasks with a due date, paper deadlines and meetings. The link is
-          private: anyone who has it can see these dates.
-        </p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <Select
-            label="Which projects"
-            wrapperClassName="min-w-0 flex-1"
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-            options={[{ value: "", label: "All my projects" }, ...memberProjects.map((p) => ({ value: p.slug, label: p.name }))]}
-          />
-          <Button icon={<CalendarDays size={15} />} loading={create.isPending} onClick={() => create.mutate()}>
-            Make a calendar link
-          </Button>
-        </div>
-        <ErrorBox error={create.error || revoke.error || feeds.error} />
-        {fresh?.url && (
-          <div role="status" className="space-y-2 rounded-md border border-ok/30 bg-ok-soft p-3 text-sm">
-            <p className="font-medium text-fg">Copy this link now. It is shown only once.</p>
-            <div className="flex min-w-0 items-center gap-2">
-              <code className="min-w-0 flex-1 truncate rounded bg-surface px-2 py-1 text-xs">{fresh.url}</code>
-              <CopyButton text={fresh.url} label="Copy link" />
-            </div>
-            <p className="text-muted">
-              In your calendar app choose “Subscribe to calendar” or “From URL” and paste it.
-              {fresh.webcal_url && (
-                <>
-                  {" "}
-                  Or{" "}
-                  <a href={fresh.webcal_url} className="font-medium text-accent underline">
-                    open it in your calendar app
-                  </a>
-                  .
-                </>
-              )}
-            </p>
-          </div>
-        )}
-        {rows.length > 0 && (
-          <ul className="divide-y divide-line rounded-md border border-line">
-            {rows.map((f) => (
-              <li key={f.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                <span className="min-w-0 truncate text-fg">
-                  {f.project_name ?? "All my projects"} <span className="text-muted">· made {formatDate(f.created_at)}</span>
-                </span>
-                <Button size="sm" variant="ghost" loading={revoke.isPending && revoke.variables === f.id} onClick={() => revoke.mutate(f.id)}>
-                  Turn off
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {rows.length > 0 && <p className="text-xs text-muted">Making a new link for the same projects turns the old one off.</p>}
-      </div>
-    </Card>
-  );
-}
 
 // --------------------------------------------------------------------------- your data (PLAN C6)
 

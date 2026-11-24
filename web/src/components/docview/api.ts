@@ -1,8 +1,8 @@
 /**
  * API calls of the document view (module N): comments v2 (anchors with heading_path,
- * suggested edits, guest comments in share links), the doc context, and presence.
+ * suggested edits, guest comments in share links) and the doc context.
  *
- * Inside a project:  /api/projects/{slug}/comments..., /comments/context, /presence
+ * Inside a project:  /api/projects/{slug}/comments..., /comments/context
  * Inside a share link (module L, api/share_public.py): GET /api/share/{token}/comments gives a
  * list of {id, parent_id, anchor, body, author: {name, kind}, created_at, resolved}; POST adds a
  * visitor comment {target_type, target_id, body, guest_name, anchor?, parent_id?}. Share calls
@@ -11,7 +11,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/api/client";
 import { getShareKey } from "@/api/sharing";
-import type { ActorRef, Page, ReactionCount } from "@/api/core";
+import type { Page } from "@/api/core";
 import { docKeys, type Comment } from "@/api/docs";
 import type { Anchor } from "./anchors";
 
@@ -22,7 +22,6 @@ export type DocComment = Omit<Comment, "anchor"> & {
   external?: boolean;
   suggestion?: string | null;
   suggestion_status?: "open" | "accepted" | "rejected" | null;
-  reactions?: ReactionCount[];
 };
 
 export type DocContext = {
@@ -39,8 +38,6 @@ export type DocContext = {
   can_accept: boolean;
 };
 
-export type PresenceViewer = { actor: ActorRef; editing: boolean; since: number; last_seen: number; me: boolean };
-export type Presence = { target: string; viewers: PresenceViewer[]; ttl_seconds: number };
 
 /** (target_type, target_id) of a DocumentView target: an entity or a project-folder file. */
 export function targetRef(target: { type: string; id: string } | { path: string }): { type: string; id: string } {
@@ -117,7 +114,6 @@ function fromShare(c: ShareCommentOut, type: string, id: string): DocComment {
     external,
     suggestion: null,
     suggestion_status: null,
-    reactions: [],
   };
 }
 
@@ -214,23 +210,4 @@ export function useAcceptSuggestion(slug: string, type: string, id: string) {
       qc.invalidateQueries({ queryKey: ["project", slug] });
     },
   });
-}
-
-// ---------------------------------------------------------------- presence
-
-export function presenceTarget(type: string, id: string): string {
-  return `${type}:${id}`;
-}
-
-export function sendPresence(slug: string, target: string, editing: boolean, clientId: string) {
-  return api.post<Presence>(`/projects/${slug}/presence`, { target, editing, client_id: clientId });
-}
-
-export function leavePresence(slug: string, target: string, clientId: string) {
-  const qs = new URLSearchParams({ target, client_id: clientId });
-  try {
-    void fetch(`/api/projects/${slug}/presence?${qs}`, { method: "DELETE", credentials: "same-origin", keepalive: true });
-  } catch {
-    /* the 20 s TTL cleans up */
-  }
 }

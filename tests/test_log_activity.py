@@ -1,4 +1,4 @@
-"""Module B (log): timeline, lifecycle swimlanes, activity and the SSE stream."""
+"""Module B (log): the timeline (Log) and the SSE stream."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -91,58 +91,16 @@ def test_timeline_groups_and_filters(client, anon_client, login, setup, make_age
     assert rest["count"] >= 2 and rest["next_before"] is None
 
 
-def test_lifecycle_swimlanes(client, login, setup):
+def test_stages_and_live_activity_routes_are_gone(client, login, setup):
+    """Log › Stages and Log › Live were removed; the timeline and the stream stay."""
     login(client, setup["ana"])
-    t = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)  # a Monday
-    client.post(
-        "/api/projects/priv/steps", json={"title": "a", "stage": "data", "started_at": _iso(t)}
-    )
-    client.post(
-        "/api/projects/priv/steps",
-        json={
-            "title": "b",
-            "stage": "data",
-            "status": "failed",
-            "started_at": _iso(t + timedelta(days=8)),
-        },
-    )
-    client.post("/api/projects/priv/steps/start", json={"title": "c", "stage": "train"})
-    r = client.get("/api/projects/priv/timeline/stages", params={"bucket": "week"}).json()
-    assert [lane["stage"] for lane in r["lanes"]][:3] == ["data", "design", "code"]
-    data = r["lanes"][0]
-    assert data["steps"] == 2 and data["done"] == 1 and data["failed"] == 1
-    assert r["buckets"][0] == "2026-03-02" and data["counts"][0] == 1 and data["counts"][1] == 1
-    train = next(lane for lane in r["lanes"] if lane["stage"] == "train")
-    assert train["running"] == 1 and train["recent"][0]["title"] == "c"
-    assert len(data["counts"]) == len(r["buckets"])
-    assert (
-        client.get("/api/projects/priv/timeline/stages", params={"bucket": "month"}).status_code
-        == 200
-    )
-    assert (
-        client.get("/api/projects/priv/timeline/stages", params={"bucket": "year"}).status_code
-        == 422
-    )
-
-
-def test_activity_and_active_now(client, anon_client, login, setup, make_agent_token):
-    login(client, setup["ana"])
-    client.post("/api/projects/priv/runs", json={"name": "r1"})
-    h = make_agent_token(setup["ana"])
-    anon_client.post("/api/projects/priv/steps", headers=h, json={"title": "Agent step"})
-    a = client.get("/api/projects/priv/activity").json()
-    assert a["last_seq"] == a["items"][0]["event"]["seq"]
-    assert a["items"][0]["entity"]["title"] == "Agent step"
-    names = [
-        (x["actor"]["user"]["name"], (x["actor"]["agent"] or {}).get("name")) for x in a["active"]
-    ]
-    assert ("Ana", "claude-code") in names and ("Ana", None) in names
-    only_agents = client.get("/api/projects/priv/activity", params={"actor_kind": "agent"}).json()
-    assert all(i["event"]["actor"]["agent"] for i in only_agents["items"])
+    assert client.get("/api/projects/priv/timeline/stages").status_code == 404
+    assert client.get("/api/projects/priv/activity").status_code == 404
+    assert client.get("/api/projects/priv/timeline").status_code == 200
 
 
 def test_permissions(new_client, anon_client, login, setup, client):
-    for path in ("timeline", "timeline/stages", "activity", "activity/stream?max_s=0.5"):
+    for path in ("timeline", "activity/stream?max_s=0.5"):
         assert anon_client.get(f"/api/projects/priv/{path}").status_code == 404
         oc = login(new_client(), setup["out"])
         assert oc.get(f"/api/projects/priv/{path}").status_code == 404
@@ -153,7 +111,6 @@ def test_permissions(new_client, anon_client, login, setup, client):
     client.post("/api/projects/pub/steps", json={"title": "Public step"})
     tl = anon_client.get("/api/projects/pub/timeline").json()
     assert any(i["summary"] == "Public step" for d in tl["days"] for i in d["items"])
-    assert anon_client.get("/api/projects/pub/activity").status_code == 200
 
 
 def _read_sse(client, url, **kw):

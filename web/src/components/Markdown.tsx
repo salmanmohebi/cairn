@@ -67,11 +67,6 @@ function useLazyPlugins(text: string) {
   return { katex: needMath ? lazyPlugins.katex : null, highlight: needCode ? lazyPlugins.highlight : null };
 }
 
-/** For tests and pages that know they will show math or code soon (e.g. a deck): start loading now. */
-export function preloadMarkdownPlugins(): Promise<unknown> {
-  return Promise.all([loadKatex(), loadHighlight()]);
-}
-
 /**
  * Safe Markdown (module N owns this file): GitHub flavour, no raw HTML (it is dropped), safe URLs
  * only, KaTeX math ($…$, $$…$$; trust off), code highlighting, Mermaid diagrams (```mermaid,

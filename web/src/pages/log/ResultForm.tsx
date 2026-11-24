@@ -3,11 +3,13 @@ import { ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, errorMessage } from "@/api/client";
-import { STAGES, type Attachment, type Stage } from "@/api/core";
+import type { Attachment, Stage } from "@/api/core";
 import { RESULT_STATUSES, RESULT_STATUS_HELP, useCreateResult, useUpdateResult, type Result, type ResultStatus } from "@/api/log";
 import { Button, ErrorBox, Input, Modal, Select, Textarea } from "@/components";
 import { RefPicker, pickedFromInfo, toRefs, type PickedRef } from "./shared";
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
+
+const RESULT_LABELS: Record<ResultStatus, string> = { draft: "Draft", checked: "Checked", published: "Published", retracted: "Retracted" };
 
 const FIGURE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,application/pdf";
 
@@ -38,7 +40,9 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
   const m = result ? update : create;
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [status, setStatus] = useState<ResultStatus>("draft");
+  // a person shares a result to be seen: Published by default (agents with a log-only token make drafts)
+  const [status, setStatus] = useState<ResultStatus>("published");
+  // the stage is kept as it is (no field for it any more)
   const [stage, setStage] = useState<string>("");
   const [evidence, setEvidence] = useState<PickedRef[]>([]);
   const [files, setFiles] = useState<{ file: File; caption: string; preview: string }[]>([]);
@@ -49,7 +53,7 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
     if (!open) return;
     setTitle(result?.title ?? "");
     setBody(result?.body ?? "");
-    setStatus(result?.status ?? "draft");
+    setStatus(result?.status ?? "published");
     setStage(result?.stage ?? "");
     setEvidence(result ? pickedFromInfo(result.evidence) : (defaults?.evidence ?? []));
     filesRef.current.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
@@ -165,17 +169,15 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
           </div>
         )}
         <RefPicker projectSlug={projectSlug} label="Evidence" hint="Runs, datasets, ideas or papers that support the claim." value={evidence} onChange={setEvidence} />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Select
-            label="Status"
-            hint={result?.status === "checked" ? undefined : "A teammate marks it checked on the result page."}
-            value={status}
-            onChange={(e) => setStatus(e.target.value as ResultStatus)}
-            // "checked" is set by a teammate with a note on the result page (decision D5)
-            options={RESULT_STATUSES.filter((s) => s !== "checked" || result?.status === "checked").map((s) => ({ value: s, label: `${s} — ${RESULT_STATUS_HELP[s]}` }))}
-          />
-          <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value)} options={[{ value: "", label: "No stage" }, ...STAGES.map((s) => ({ value: s, label: s }))]} />
-        </div>
+        <Select
+          label="Status"
+          wrapperClassName="sm:max-w-xs"
+          hint={result?.status === "checked" ? undefined : "A teammate marks it checked on the result page."}
+          value={status}
+          onChange={(e) => setStatus(e.target.value as ResultStatus)}
+          // "checked" is set by a teammate with a note on the result page (decision D5)
+          options={RESULT_STATUSES.filter((s) => s !== "checked" || result?.status === "checked").map((s) => ({ value: s, label: `${RESULT_LABELS[s]}: ${RESULT_STATUS_HELP[s].toLowerCase()}` }))}
+        />
         {m.error && <ErrorBox error={errorMessage(m.error)} />}
         {uploadErrors.length > 0 && <ErrorBox title="The result was saved, but some figures were not uploaded" error={uploadErrors.join("\n")} />}
         <button type="submit" hidden />

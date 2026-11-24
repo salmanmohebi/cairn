@@ -1,5 +1,5 @@
 /**
- * The small toolbar shown above selected text: Comment (Lite: "Add note"), Suggest edit, Copy link to here.
+ * The small toolbar shown above selected text: Comment, Suggest edit, Copy link to here.
  */
 import { Check, Link2, MessageSquarePlus, PenLine } from "lucide-react";
 import { useState } from "react";
@@ -12,11 +12,9 @@ export type ToolbarProps = {
   onComment: () => void;
   onSuggest: () => void;
   onCopyLink: () => Promise<void> | void;
-  /** "note" in Lite mode ("Add note"), "comment" otherwise */
-  noun?: "comment" | "note";
 };
 
-export function SelectionToolbar({ top, left, canComment, canSuggest, onComment, onSuggest, onCopyLink, noun = "comment" }: ToolbarProps) {
+export function SelectionToolbar({ top, left, canComment, canSuggest, onComment, onSuggest, onCopyLink }: ToolbarProps) {
   const [copied, setCopied] = useState(false);
   const btn = "inline-flex items-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium text-bg hover:bg-white/15 focus-visible:outline-2";
   return (
@@ -29,7 +27,7 @@ export function SelectionToolbar({ top, left, canComment, canSuggest, onComment,
     >
       {canComment && (
         <button type="button" className={btn} onClick={onComment}>
-          <MessageSquarePlus size={14} aria-hidden /> {noun === "note" ? "Add a note" : "Comment"}
+          <MessageSquarePlus size={14} aria-hidden /> Comment
         </button>
       )}
       {canSuggest && (

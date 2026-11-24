@@ -1,16 +1,12 @@
 /**
- * Which targets have a DocumentView with margin comments on screen now. CommentsPanel (the list
- * under entity pages) uses it to leave out comments on the text, which the margin already shows.
- *
- * Lite mode ("notes in the margin") also needs to know:
+ * What the DocumentViews on screen show, per target:
  * - which Markdown fields of a target are on screen (`registerField`), so the view that lists the
- *   page notes can also list notes on a field that no view shows (nothing disappears);
- * - whether a view lists the page notes (`registerPageNotes`), so EntityPageShell shows its own
- *   notes list only when no document view does.
+ *   page comments can also list comments on a field that no view shows (nothing disappears);
+ * - whether a view lists the page comments (`registerPageNotes`), so EntityPageShell shows its own
+ *   comments list only when no document view does.
  */
 import { useMemo, useSyncExternalStore } from "react";
 
-const counts = new Map<string, number>();
 const fields = new Map<string, Map<string, number>>();
 const pageNotes = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -29,15 +25,6 @@ function bump(map: Map<string, number>, key: string, by: number) {
 function changed() {
   fieldSnapshots.clear();
   listeners.forEach((l) => l());
-}
-
-export function registerMargin(key: string): () => void {
-  bump(counts, key, 1);
-  changed();
-  return () => {
-    bump(counts, key, -1);
-    changed();
-  };
 }
 
 /** A view of `key` shows the Markdown field `field` (MAIN_FIELD for the main one). */
@@ -66,14 +53,6 @@ export function registerPageNotes(key: string): () => void {
 function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
-}
-
-export function useHasMargin(key: string): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () => counts.has(key),
-    () => false,
-  );
 }
 
 export function useHasPageNotes(key: string): boolean {

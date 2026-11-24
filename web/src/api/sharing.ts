@@ -5,52 +5,51 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./client";
 import { qk, type ActorRef, type Me, type Page, type Project, type Role, type UserRef } from "./core";
-import type { StageView, Story, StoryGroup, StoryItem } from "./story";
 
 // ---------------------------------------------------------------- types
 
-/** Parts of a project a guest can be given (SPEC-V2 L). */
+/** Parts of a project a guest can be given, in the order of the sidebar (the last 4 are Full
+ * Cairn rows). Old scopes ("story", "boards") stay valid; they are only no longer offered. */
 export const SECTIONS = [
   "home",
-  "story",
   "ideas",
-  "boards",
   "discussions",
-  "literature",
-  "results",
   "tasks",
   "meetings",
   "decisions",
-  "docs",
-  "files",
   "data",
   "issues",
+  "results",
   "runs",
   "steps",
-  "repos",
+  "docs",
+  "files",
+  "literature",
   "submissions",
+  "repos",
 ] as const;
 export type Section = (typeof SECTIONS)[number];
 
-export const SECTION_LABELS: Record<Section, string> = {
+export const SECTION_LABELS: Record<string, string> = {
   home: "Home and Start here",
-  story: "Story",
   ideas: "Ideas",
-  boards: "Brainstorm boards",
-  discussions: "Discussions",
-  literature: "Literature",
-  results: "Results",
+  discussions: "Questions",
   tasks: "Tasks",
   meetings: "Meetings",
   decisions: "Decisions",
-  docs: "Docs",
-  files: "Files",
   data: "Data",
   issues: "Issues",
+  results: "Results",
   runs: "Runs",
   steps: "Steps",
-  repos: "Repos",
+  docs: "Docs",
+  files: "All files",
+  literature: "Literature",
   submissions: "Submissions",
+  repos: "Code",
+  // old scopes that may still be stored
+  story: "Story",
+  boards: "Brainstorm boards",
 };
 
 /** The scope flag that lets a guest comment. */
@@ -455,34 +454,6 @@ export function useAddShareComment(token: string, key: string, type: string, id:
       qc.invalidateQueries({ queryKey: sk.shareComments(token, key, type, id) });
       qc.invalidateQueries({ queryKey: ["share", token, "item"] });
     },
-  });
-}
-
-// ---------------------------------------------------------------- shared story (links of the Story part)
-
-/** Level 3 of a shared story: the items you may see, and how many others are private. */
-export type ShareStoryGroup = { group: StoryGroup; items: StoryItem[]; hidden: number };
-
-export function useShareStory(token: string, key: string, enabled: boolean) {
-  return useQuery({ queryKey: ["share", token, "story", key] as const, queryFn: () => shareFetch<Story>(token, key, "/story"), enabled, retry: false });
-}
-
-export function useShareStoryStage(token: string, key: string, stage: string | null) {
-  return useQuery({
-    queryKey: ["share", token, "story", key, "stage", stage ?? ""] as const,
-    queryFn: () => shareFetch<StageView>(token, key, `/story/stages/${encodeURIComponent(stage ?? "")}`),
-    enabled: !!stage,
-    retry: false,
-    placeholderData: keepPreviousData,
-  });
-}
-
-export function useShareStoryGroup(token: string, key: string, group: string | null) {
-  return useQuery({
-    queryKey: ["share", token, "story", key, "group", group ?? ""] as const,
-    queryFn: () => shareFetch<ShareStoryGroup>(token, key, `/story/groups/${encodeURIComponent(group ?? "")}`),
-    enabled: !!group,
-    retry: false,
   });
 }
 

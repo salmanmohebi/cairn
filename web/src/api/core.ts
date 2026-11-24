@@ -2,7 +2,7 @@
  * Core API types and React Query hooks (core owns this file).
  * Module files (api/<module>.ts) import shared types from here.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { api, ApiError, type QueryParams } from "./client";
 
@@ -50,15 +50,11 @@ export const ENTITY_LABELS: Record<EntityType, string> = {
 export const RELS = ["derived_from", "produced_by", "affects", "fixes", "mentions", "evidence", "relates", "part_of", "tracks"] as const;
 export type Rel = (typeof RELS)[number];
 
-export const REACTION_KINDS = ["like", "idea", "question", "agree", "disagree", "celebrate"] as const;
-export type ReactionKind = (typeof REACTION_KINDS)[number];
-
 export type User = { id: string; email: string; name: string; is_admin: boolean; created_at: string; disabled_at?: string | null };
 export type Me = { user: User | null; agent: AgentRef | null; scopes: string[] };
 
 /** Role ladder (v2): guest < viewer < commenter < editor < owner. A guest sees only its scopes. */
 export type Role = "owner" | "editor" | "commenter" | "viewer" | "guest";
-export const ROLE_RANK: Record<Role, number> = { guest: 1, viewer: 1, commenter: 2, editor: 3, owner: 4 };
 export type Project = {
   id: string;
   slug: string;
@@ -144,8 +140,6 @@ export type GraphNode = { id: string; type: EntityType; entity_id: string; title
 export type GraphEdge = { id: string; source: string; target: string; rel: Rel };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 
-export type ReactionCount = { kind: ReactionKind; count: number; mine: boolean; actors: ActorRef[] };
-export type Reactions = { target_type: string; target_id: string; counts: ReactionCount[] };
 export type FollowState = { following: boolean; followers: number };
 export type Attachment = EntityBase & {
   target_type: string;
@@ -179,7 +173,6 @@ export const qk = {
   events: (slug: string, params?: QueryParams) => ["project", slug, "events", params ?? {}] as const,
   entity: (slug: string, type: string, id: string) => ["project", slug, "entity", type, id] as const,
   links: (slug: string, type: string, id: string) => ["project", slug, "links", type, id] as const,
-  reactions: (slug: string, type: string, id: string) => ["project", slug, "reactions", type, id] as const,
   follow: (slug: string, type?: string, id?: string) => ["project", slug, "follow", type ?? "", id ?? ""] as const,
   attachments: (slug: string, type: string, id: string) => ["project", slug, "attachments", type, id] as const,
   notifications: ["notifications"] as const,
@@ -196,15 +189,6 @@ export function useMe() {
 export function useProjectSlug(): string {
   const { slug } = useParams();
   return slug ?? "";
-}
-
-/** Can people sign up on this server? When not, new people join through invite links (U.2). */
-export function useAuthOptions() {
-  return useQuery({
-    queryKey: ["auth", "options"] as const,
-    queryFn: () => api.get<{ signup_open: boolean }>("/auth/options"),
-    staleTime: 5 * 60_000,
-  });
 }
 
 export function useProject(slug: string | undefined) {
@@ -308,5 +292,81 @@ export function useAttachments(slug: string, type: string, id: string) {
     queryKey: qk.attachments(slug, type, id),
     queryFn: () => api.get<Page<Attachment>>(`/projects/${slug}/attachments`, { target_type: type, target_id: id }),
     enabled: !!slug && !!type && !!id,
+  });
+}
+
+// ---------------------------------------------------------------- project settings
+
+export type ProjectPatch = Partial<Pick<Project, "name" | "description" | "visibility" | "start_here" | "slug">>;
+
+export function useUpdateProject(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ProjectPatch) => api.patch<Project>(`/projects/${slug}`, body),
+    onSuccess: (p) => {
+      qc.setQueryData(qk.project(p.slug), p);
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      qc.invalidateQueries({ queryKey: qk.project(slug) });
+    },
+  });
+}
+
+export function useDeleteProject(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.del(`/projects/${slug}`),
+    onSuccess: () => {
+      qc.removeQueries({ queryKey: ["project", slug] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
+/** Archive (read-only) or unarchive a project. Owner only. */
+export function useArchiveProject(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (archived: boolean) => api.post<Project>(`/projects/${slug}/${archived ? "archive" : "unarchive"}`),
+    onSuccess: (p) => {
+      qc.setQueryData(qk.project(p.slug), p);
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      qc.invalidateQueries({ queryKey: ["project", slug] });
+    },
+  });
+}
+
+// ---------------------------------------------------------------- account
+
+export function useUpdateMe() {
+  const qc = useQueryClient();
+  return useMutation({
+    /** With a new password, other browser sessions end; `revoke_tokens` also revokes all API tokens. */
+    mutationFn: (body: { name?: string; password?: string; current_password?: string; revoke_tokens?: boolean }) => api.patch<Me>("/me", body),
+    onSuccess: (me, body) => {
+      qc.setQueryData(qk.me, me);
+      // Token lists live under ["agents", ...] (see api/agents.ts).
+      if (body.revoke_tokens) qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+// ---------------------------------------------------------------- search
+
+export type SearchParams = { q: string; types?: string[]; limit?: number; offset?: number; includePublic?: boolean };
+
+/** Search one project (slug given) or all your projects (slug empty). */
+export function useSearch(slug: string | undefined, p: SearchParams) {
+  const q = p.q.trim();
+  return useQuery({
+    queryKey: ["search", slug ?? "", q, p.types ?? [], p.limit ?? 20, p.offset ?? 0, !!p.includePublic],
+    queryFn: ({ signal }) =>
+      api.get<Page<SearchHit>>(
+        slug ? `/projects/${slug}/search` : "/search",
+        { q, types: p.types, limit: p.limit ?? 20, offset: p.offset ?? 0, include_public: slug ? undefined : p.includePublic || undefined },
+        signal,
+      ),
+    enabled: q.length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: 10_000,
   });
 }

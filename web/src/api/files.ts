@@ -25,7 +25,6 @@ export type SaveResult = { path: string; sha256: string; created: boolean; entit
 
 export type FileCommit = { sha: string; author: string; date: string; message: string };
 export type FileHistory = { path: string; git: boolean; items: FileCommit[] };
-export type FileAt = { path: string; sha: string; content: string };
 
 export type DiffRow = { kind: "same" | "add" | "del" | "change"; left_no: number | null; left: string | null; right_no: number | null; right: string | null };
 export type FileDiff = { path: string; from_sha: string | null; to_sha: string | null; unified: string; rows: DiffRow[]; added: number; removed: number };
@@ -58,7 +57,6 @@ export const fileKeys = {
   tree: (slug: string) => ["files", slug, "tree"] as const,
   raw: (slug: string, path: string) => ["files", slug, "raw", path] as const,
   history: (slug: string, path: string) => ["files", slug, "history", path] as const,
-  at: (slug: string, path: string, sha: string) => ["files", slug, "at", path, sha] as const,
   diff: (slug: string, path: string, from: string, to: string) => ["files", slug, "diff", path, from, to] as const,
   entity: (slug: string, type: string, id: string) => ["files", slug, "entity", type, id] as const,
   status: (slug: string) => ["vault", slug, "status"] as const,
@@ -87,10 +85,6 @@ export function useSaveFile(slug: string) {
 
 export function useFileHistory(slug: string, path: string | null) {
   return useQuery({ queryKey: fileKeys.history(slug, path ?? ""), queryFn: () => api.get<FileHistory>(`${base(slug)}/history`, { path }), enabled: !!path });
-}
-
-export function useFileAt(slug: string, path: string, sha: string | null) {
-  return useQuery({ queryKey: fileKeys.at(slug, path, sha ?? ""), queryFn: () => api.get<FileAt>(`${base(slug)}/at`, { path, sha }), enabled: !!sha });
 }
 
 /** Diff from `from` to `to` (a commit sha, or "current" for the file as it is now). */

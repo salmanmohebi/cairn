@@ -37,28 +37,6 @@
   --c-info-soft: #e8effc;
   --c-violet: #6b3fb8;
   --c-violet-soft: #f1ebfb;
-  /* Brainstorm sticky notes: background, border, text (the only place with these hues) */
-  --c-note-yellow-bg: #fef3c7;
-  --c-note-yellow-line: #fcd34d;
-  --c-note-yellow-fg: #451a03;
-  --c-note-blue-bg: #e0f2fe;
-  --c-note-blue-line: #7dd3fc;
-  --c-note-blue-fg: #082f49;
-  --c-note-green-bg: #d1fae5;
-  --c-note-green-line: #6ee7b7;
-  --c-note-green-fg: #022c22;
-  --c-note-pink-bg: #fce7f3;
-  --c-note-pink-line: #f9a8d4;
-  --c-note-pink-fg: #500724;
-  --c-note-purple-bg: #ede9fe;
-  --c-note-purple-line: #c4b5fd;
-  --c-note-purple-fg: #2e1065;
-  --c-note-orange-bg: #ffedd5;
-  --c-note-orange-line: #fdba74;
-  --c-note-orange-fg: #431407;
-  --c-note-gray-bg: #f5f5f4;
-  --c-note-gray-line: #d6d3d1;
-  --c-note-gray-fg: #1c1917;
 }
 
 .dark {
@@ -84,28 +62,6 @@
   --c-info-soft: #172640;
   --c-violet: #c0a3f0;
   --c-violet-soft: #281d3d;
-  /* dark notes: a soft tinted background and a 3 px colored left border (see .note-card) */
-  --c-note-yellow-bg: #2a2416;
-  --c-note-yellow-line: #d9a93a;
-  --c-note-yellow-fg: #f5ecd6;
-  --c-note-blue-bg: #17242e;
-  --c-note-blue-line: #4fa6d8;
-  --c-note-blue-fg: #dcebf5;
-  --c-note-green-bg: #172a22;
-  --c-note-green-line: #45b583;
-  --c-note-green-fg: #d8f0e4;
-  --c-note-pink-bg: #2c1b25;
-  --c-note-pink-line: #d6729f;
-  --c-note-pink-fg: #f5dde9;
-  --c-note-purple-bg: #241d33;
-  --c-note-purple-line: #9b7fe0;
-  --c-note-purple-fg: #ebe3fa;
-  --c-note-orange-bg: #2d2015;
-  --c-note-orange-line: #e08a43;
-  --c-note-orange-fg: #f7e6d6;
-  --c-note-gray-bg: #252422;
-  --c-note-gray-line: #8a857d;
-  --c-note-gray-fg: #ebe9e5;
   color-scheme: dark;
 }
 
@@ -209,56 +165,6 @@ body {
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
-}
-
-/* Brainstorm sticky notes (B2). Light: a colored card. Dark: soft background + 3 px left border. */
-.note-card {
-  background: var(--note-bg);
-  border: 1px solid var(--note-line);
-  color: var(--note-fg);
-}
-.dark .note-card {
-  border-color: var(--c-line);
-  border-left: 3px solid var(--note-line);
-}
-/* the small color dot of a note (color picker, lists) */
-.note-swatch {
-  background: var(--note-line);
-}
-.note-yellow {
-  --note-bg: var(--c-note-yellow-bg);
-  --note-line: var(--c-note-yellow-line);
-  --note-fg: var(--c-note-yellow-fg);
-}
-.note-blue {
-  --note-bg: var(--c-note-blue-bg);
-  --note-line: var(--c-note-blue-line);
-  --note-fg: var(--c-note-blue-fg);
-}
-.note-green {
-  --note-bg: var(--c-note-green-bg);
-  --note-line: var(--c-note-green-line);
-  --note-fg: var(--c-note-green-fg);
-}
-.note-pink {
-  --note-bg: var(--c-note-pink-bg);
-  --note-line: var(--c-note-pink-line);
-  --note-fg: var(--c-note-pink-fg);
-}
-.note-purple {
-  --note-bg: var(--c-note-purple-bg);
-  --note-line: var(--c-note-purple-line);
-  --note-fg: var(--c-note-purple-fg);
-}
-.note-orange {
-  --note-bg: var(--c-note-orange-bg);
-  --note-line: var(--c-note-orange-line);
-  --note-fg: var(--c-note-orange-fg);
-}
-.note-gray {
-  --note-bg: var(--c-note-gray-bg);
-  --note-line: var(--c-note-gray-line);
-  --note-fg: var(--c-note-gray-fg);
 }
 
 /*

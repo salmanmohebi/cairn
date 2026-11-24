@@ -25,22 +25,24 @@ export function useCheckBlocker(result: Result): string | null {
 }
 
 /**
- * Cairn Lite: the check actions as "…" menu items (with their dialogs), and one quiet line
- * ("Checked by Tom · 2 days ago" or "Needs a new check") instead of the boxes.
+ * The check action as ONE "…" menu item (with its dialog): "Check this result" (or "Check
+ * again") for a teammate who may check it, "Request a check" for everyone else (the author, agents).
  */
-export function useCheckActions(slug: string, result: Result | undefined, canWrite: boolean): { items: MenuItem[]; modals: React.ReactNode } {
+export function useCheckActions(slug: string, result: Result | undefined, canWrite: boolean): { items: MenuItem[]; modals: React.ReactNode; canCheck: boolean; startCheck: () => void } {
   const { data: me } = useMe();
   const [checking, setChecking] = useState(false);
   const [asking, setAsking] = useState(false);
-  if (!result) return { items: [], modals: null };
+  const startCheck = () => setChecking(true);
+  if (!result) return { items: [], modals: null, canCheck: false, startCheck };
   // the same rules as useCheckBlocker (a teammate who did not write it, not an agent)
   const blocker = !me?.user || me.agent || result.created_by.user?.id === me.user.id ? "blocked" : null;
   const checked = result.status === "checked" || !!result.checked_at;
   const items: MenuItem[] =
     canWrite && result.status !== "retracted"
       ? [
-          ...(blocker === null ? [{ label: checked ? "Check again" : "Check this result", icon: <BadgeCheck size={14} />, onClick: () => setChecking(true) }] : []),
-          { label: "Request a check", icon: <UserCheck size={14} />, onClick: () => setAsking(true) },
+          blocker === null
+            ? { label: checked ? "Check again" : "Check this result", icon: <BadgeCheck size={14} />, onClick: () => setChecking(true) }
+            : { label: "Request a check", icon: <UserCheck size={14} />, onClick: () => setAsking(true) },
         ]
       : [];
   const modals = (
@@ -49,10 +51,11 @@ export function useCheckActions(slug: string, result: Result | undefined, canWri
       <RequestCheckModal slug={slug} result={result} open={asking} onClose={() => setAsking(false)} />
     </>
   );
-  return { items, modals };
+  return { items, modals, canCheck: blocker === null, startCheck };
 }
 
-export function LiteCheckLine({ result }: { result: Result }) {
+/** One quiet line: "Checked by Tom · 2 days ago: reran the eval" or "Needs a new check". */
+export function CheckLine({ result }: { result: Result }) {
   const checked = result.status === "checked" || !!result.checked_at;
   if (result.needs_recheck)
     return (
@@ -74,68 +77,6 @@ export function LiteCheckLine({ result }: { result: Result }) {
       )}
       {result.check_note && <span className="break-words text-fg">: {result.check_note}</span>}
     </p>
-  );
-}
-
-/** "Checked by Tom · 2 days ago: reran unet-cloudmask", the re-check warning, and the buttons. */
-export function CheckPanel({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
-  const blocker = useCheckBlocker(result);
-  const [checking, setChecking] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const checked = result.status === "checked" || !!result.checked_at;
-  const canCheck = canWrite && blocker === null && result.status !== "retracted";
-  const buttons = canWrite && result.status !== "retracted" && (
-    <div className="flex flex-wrap gap-2">
-      {canCheck && (
-        <Button size="sm" icon={<BadgeCheck size={14} />} onClick={() => setChecking(true)}>
-          {checked ? "Check again" : "Check this result"}
-        </Button>
-      )}
-      <Button size="sm" variant="ghost" icon={<UserCheck size={14} />} onClick={() => setAsking(true)}>
-        Request a check
-      </Button>
-    </div>
-  );
-  return (
-    <>
-      {result.needs_recheck && (
-        <div role="alert" className="flex flex-wrap items-start gap-3 rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" />
-          <div className="min-w-0 flex-1">
-            <div className="font-medium text-warn">Needs a new check</div>
-            <p className="text-fg">An issue about its evidence was opened or fixed after it was checked.</p>
-          </div>
-          {buttons}
-        </div>
-      )}
-      {checked && result.checked_by ? (
-        <div className="flex flex-wrap items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm">
-          <BadgeCheck size={16} className="mt-0.5 shrink-0 text-ok" aria-hidden />
-          <p className="min-w-0 flex-1 text-fg">
-            <span className="font-medium">Checked by {result.checked_by.name}</span>
-            {result.checked_at && (
-              <span className="text-muted">
-                {" "}
-                · <TimeAgo date={result.checked_at} />
-              </span>
-            )}
-            {result.check_note && <span className="break-words">: {result.check_note}</span>}
-          </p>
-          {!result.needs_recheck && buttons}
-        </div>
-      ) : (
-        !result.needs_recheck &&
-        canWrite &&
-        result.status !== "retracted" && (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-line px-4 py-2.5 text-sm">
-            <span className="min-w-0 flex-1 text-muted">Not checked yet. A teammate who did not write it can check it.</span>
-            {buttons}
-          </div>
-        )
-      )}
-      <CheckModal slug={slug} result={result} open={checking} onClose={() => setChecking(false)} />
-      <RequestCheckModal slug={slug} result={result} open={asking} onClose={() => setAsking(false)} />
-    </>
   );
 }
 

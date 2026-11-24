@@ -1,17 +1,15 @@
 """Lane L8 (final round): plain text for wikilinks (B4), reaction words (B4), BibTeX export and
-citekeys (C5), calendar feed (C5), account self-service and password reset (C6)."""
+citekeys (C5), account self-service and password reset (C6)."""
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select
 
 from cairn.api import account as account_api
-from cairn.models.account import CalendarFeed
 from cairn.models.core import ApiToken, Event, Membership, User, UserSession
 from cairn.wikilinks import to_plain_text
 
@@ -110,26 +108,6 @@ def test_thread_excerpt_and_search_snippet_are_plain(lab):
     assert snippets and all("[[" not in s and "dataset:" not in s for s in snippets)
 
 
-def test_reaction_event_uses_ui_words(lab, db):
-    c, slug = lab["client"], "lab"
-    r = c.post(f"/api/projects/{slug}/findings", json={"title": "Masks help"})
-    assert r.status_code == 201, r.text
-    fid = r.json()["id"]
-    r = c.post(
-        f"/api/projects/{slug}/reactions",
-        json={"target_type": "finding", "target_id": fid, "kind": "question"},
-    )
-    assert r.status_code == 200, r.text
-    ev = db.scalar(select(Event).where(Event.kind == "reaction.added"))
-    assert ev.summary.startswith("Has a question about Result")
-    from cairn.api.social import reaction_summary
-
-    assert reaction_summary("like", "thread", "Which loss?") == 'Liked Discussion "Which loss?"'
-    assert reaction_summary("agree", "finding", "x") == 'Agreed with Result "x"'
-    assert reaction_summary("celebrate", "idea", "x").startswith("Celebrated ")
-    assert reaction_summary("idea", "doc", "x").startswith("Got an idea from ")
-
-
 # --------------------------------------------------------------------------- C5 BibTeX
 
 
@@ -208,114 +186,14 @@ def test_export_bib_needs_access(lab, anon_client):
     assert anon_client.get("/api/projects/lab/papers/export.bib").status_code in (401, 403, 404)
 
 
-# --------------------------------------------------------------------------- C5 calendar
+# --------------------------------------------------------------------------- C5 calendar (removed)
 
 
-def test_calendar_feed(lab, anon_client, db):
-    c, slug = lab["client"], "lab"
-    ann, bob = lab["ann"], lab["bob"]
-    due = date.today() + timedelta(days=5)
-    r = c.post(
-        f"/api/projects/{slug}/tasks",
-        json={
-            "title": "Fix the loader; then, rerun",
-            "due_date": due.isoformat(),
-            "assignee_user_id": ann.id,
-        },
-    )
-    assert r.status_code == 201, r.text
-    c.post(
-        f"/api/projects/{slug}/tasks",
-        json={"title": "Bob's task", "due_date": due.isoformat(), "assignee_user_id": bob.id},
-    )
-    c.post(
-        f"/api/projects/{slug}/tasks",
-        json={
-            "title": "Done task",
-            "due_date": due.isoformat(),
-            "assignee_user_id": ann.id,
-            "status": "done",
-        },
-    )
-    r = c.post(
-        f"/api/projects/{slug}/submissions",
-        json={"title": "Cloud paper", "venue": "ICLR", "deadline": due.isoformat()},
-    )
-    assert r.status_code == 201, r.text
-    r = c.post(f"/api/projects/{slug}/meetings", json={"title": "Weekly", "date": due.isoformat()})
-    assert r.status_code == 201, r.text
-
-    r = c.post("/api/me/calendar-feeds", json={"project": None})
-    assert r.status_code == 201, r.text
-    feed = r.json()
-    assert feed["url"].startswith("http://testserver/api/calendar/") and feed["url"].endswith(
-        ".ics"
-    )
-    assert feed["webcal_url"].startswith("webcal://testserver/")
-    path = feed["url"].removeprefix("http://testserver")
-
-    r = anon_client.get(path)
-    assert r.status_code == 200, r.text
-    assert r.headers["content-type"].startswith("text/calendar")
-    assert r.headers["cache-control"] == "no-store"
-    events = parse_ics(r.text)
-    summaries = sorted(e["SUMMARY"] for e in events)
-    assert summaries == [
-        "Deadline: Cloud paper (ICLR)",
-        "Due: #1 Fix the loader\\; then\\, rerun",
-        "Meeting: Weekly",
-    ]
-    for e in events:
-        assert e["DTSTART;VALUE=DATE"] == due.strftime("%Y%m%d")
-        assert e["URL"].startswith("http://testserver/p/lab/")
-
-    # the secret is stored only as a hash; the list never shows the URL again
-    secret = path.rsplit("/", 1)[1].removesuffix(".ics")
-    assert db.scalar(select(CalendarFeed.secret_hash)) != secret
-    listed = c.get("/api/me/calendar-feeds").json()
-    assert len(listed) == 1 and listed[0]["url"] is None
-
-    # a new link replaces the old one; revoke turns it off
-    r2 = c.post("/api/me/calendar-feeds", json={"project": None}).json()
-    assert anon_client.get(path).status_code == 404
-    path2 = r2["url"].removeprefix("http://testserver")
-    assert anon_client.get(path2).status_code == 200
-    assert c.delete(f"/api/me/calendar-feeds/{r2['id']}").status_code == 204
-    r = anon_client.get(path2)
-    assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
+def test_calendar_feed_routes_are_gone(lab, anon_client):
+    c = lab["client"]
+    assert c.post("/api/me/calendar-feeds", json={"project": None}).status_code in (404, 405)
+    assert c.get("/api/me/calendar-feeds").status_code in (404, 405)
     assert anon_client.get("/api/calendar/not-a-real-secret.ics").status_code == 404
-
-
-def test_calendar_feed_for_one_project_and_access(lab, make_project, anon_client):
-    c = lab["client"]
-    make_project(lab["ann"], slug="other", name="Other")
-    assert c.post("/api/me/calendar-feeds", json={"project": "nope"}).status_code == 404
-    r = c.post("/api/me/calendar-feeds", json={"project": "other"})
-    assert r.status_code == 201 and r.json()["project"] == "other"
-    text = anon_client.get(r.json()["url"].removeprefix("http://testserver")).text
-    assert "X-WR-CALNAME:Cairn: Other" in text
-    assert anon_client.post("/api/me/calendar-feeds", json={}).status_code == 401
-
-
-def test_calendar_feed_rate_limit(lab, app, anon_client):
-    c = lab["client"]
-    url = c.post("/api/me/calendar-feeds", json={}).json()["url"].removeprefix("http://testserver")
-    app.state.rate_limiter.set_limit("calendar_feed", 2, 3600)
-    assert anon_client.get(url).status_code == 200
-    assert anon_client.get(url).status_code == 200
-    assert anon_client.get(url).status_code == 429
-
-
-def test_ics_folding_of_long_lines():
-    from cairn.api.calendar import fold
-
-    line = "SUMMARY:" + "é" * 80
-    folded = fold(line)
-    assert all(len(part.encode()) <= 75 for part in folded.split("\r\n"))
-    assert folded.replace("\r\n ", "") == line
-
-
-# --------------------------------------------------------------------------- C6 account
 
 
 def test_sessions_list_and_log_out_everywhere(lab, new_client, login, db):
@@ -369,7 +247,6 @@ def test_delete_account(lab, new_client, login, make_user_token, client, db):
     bc = login(new_client(), bob)
     bc.post("/api/projects/lab/findings", json={"title": "Bob's result"})
     token = make_user_token(bob)
-    feed = bc.post("/api/me/calendar-feeds", json={}).json()
     # wrong password
     r = bc.post("/api/me/delete", json={"password": "wrong-password"})
     assert r.status_code == 400
@@ -382,13 +259,12 @@ def test_delete_account(lab, new_client, login, make_user_token, client, db):
     assert db.scalar(select(UserSession).where(UserSession.user_id == bob.id)) is None
     assert db.scalar(select(Membership).where(Membership.user_id == bob.id)) is None
     assert all(t.revoked_at for t in db.scalars(select(ApiToken).where(ApiToken.user_id == bob.id)))
-    # login fails, the token fails, the calendar link is gone
+    # login fails, the token fails
     r = new_client().post(
         "/api/auth/login", json={"email": "bob@example.org", "password": "password123"}
     )
     assert r.status_code == 401
     assert client.get("/api/me", headers=token).status_code == 401
-    assert new_client().get(feed["url"].removeprefix("http://testserver")).status_code == 404
     # the past work stays, under "Former member"; the event chain stays valid
     items = lab["client"].get("/api/projects/lab/findings").json()["items"]
     mine = [f for f in items if f["title"] == "Bob's result"]
@@ -407,7 +283,7 @@ def mail(settings, monkeypatch):
     sent: list[tuple[str, str, str]] = []
     settings.smtp_host = "smtp.example.org"
     monkeypatch.setattr(
-        "cairn.api.digest.send_email",
+        "cairn.mail.send_email",
         lambda to, subject, text, settings=None: sent.append((to, subject, text)),
     )
     return sent

@@ -116,6 +116,12 @@ def _clean_fts_snippet(snip: str) -> str:
     return (lead + text + tail) if text else ""
 
 
+# Types of removed parts (boards and their sticky notes, story chapters). Their rows can still be
+# in the index; a search without explicit types leaves them out (their files stay in All files).
+# ("post" stays: it is also a reply in a discussion.)
+HIDDEN_TYPES = ("board", "note", "chapter")
+
+
 def search(
     db: Session,
     project_ids: str | list[str],
@@ -134,7 +140,14 @@ def search(
     params: dict[str, Any] = {f"p{i}": pid for i, pid in enumerate(project_ids)}
     pid_sql = "project_id IN (" + ", ".join(f":p{i}" for i in range(len(project_ids))) + ")"
     type_sql = ""
-    if entity_types:
+    if not entity_types:
+        params.update({f"h{i}": t for i, t in enumerate(HIDDEN_TYPES)})
+        type_sql = (
+            " AND entity_type NOT IN ("
+            + ", ".join(f":h{i}" for i in range(len(HIDDEN_TYPES)))
+            + ")"
+        )
+    else:
         params.update({f"t{i}": t for i, t in enumerate(entity_types)})
         type_sql = (
             " AND entity_type IN (" + ", ".join(f":t{i}" for i in range(len(entity_types))) + ")"

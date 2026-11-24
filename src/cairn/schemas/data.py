@@ -110,6 +110,7 @@ class DatasetIn(BaseModel):
     version: str = Field("", max_length=100)
     status: DatasetStatus = "active"
     card: DatasetCard = Field(default_factory=DatasetCard)
+    client_key: ClientKey = None
 
 
 class DatasetPatch(BaseModel):
@@ -134,6 +135,7 @@ class DatasetOut(EntityOut):
     version: str
     status: str
     card: dict[str, Any]
+    client_key: str | None = None
     pointer_count: int = 0
     open_issue_count: int = 0
     annotation_count: int = 0
@@ -156,6 +158,7 @@ class PointerIn(BaseModel):
     meta: dict[str, Any] = {}
     status: PointerStatus = "unknown"
     note: str = ""
+    client_key: ClientKey = None
 
 
 class PointerPatch(BaseModel):
@@ -202,6 +205,7 @@ class PointerOut(EntityOut):
     status: str
     last_checked_at: datetime | None
     note: str
+    client_key: str | None = None
 
 
 class BulkLineError(BaseModel):

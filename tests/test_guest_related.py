@@ -196,14 +196,15 @@ def test_decks_and_status_md_need_an_exact_file_share(db, lab, new_client) -> No
         c.post("/api/projects/lab/findings", json={"title": "Secret result PLUGH", "body": "b"}),
         201,
     )
+    # an old deck file (decks have no pages any more) and status.md quote the result
+    deck_text = f"---\nmarp: true\n---\n\n# Group\n\n[[finding:{f['id']}|Secret result PLUGH]]\n"
     _ok(
-        c.post(
-            "/api/projects/lab/presentations",
-            json={"title": "Group", "source": "refs", "refs": [f"finding:{f['id']}"]},
-        ),
-        201,
+        c.put(
+            "/api/projects/lab/files/raw",
+            json={"path": "presentations/group.md", "content": deck_text},
+        )
     )
-    _ok(c.post("/api/projects/lab/status/pins", json={"ref": f"finding:{f['id']}"}))
+    _ok(c.put("/api/projects/lab/status/text", json={"section": "summary", "text": "PLUGH holds."}))
     _ok(
         c.put(
             "/api/projects/lab/files/raw",
@@ -236,15 +237,11 @@ def test_decks_and_status_md_need_an_exact_file_share(db, lab, new_client) -> No
         assert r.status_code == 404, (path, r.text)
     tree = json.dumps(_ok(g.get("/api/projects/lab/files/tree")))
     assert "presentations/group.md" not in tree and "status.md" not in tree
-    assert _ok(g.get("/api/projects/lab/presentations")) == []
     hits = _ok(g.get("/api/projects/lab/search?q=PLUGH"))
     assert hits["items"] == []
     # the deck shared by name is fine
     _scopes(db, lab, ["files", "file:presentations/group.md"])
     assert g.get("/api/projects/lab/files/raw?path=presentations/group.md").status_code == 200
-    assert [d["path"] for d in _ok(g.get("/api/projects/lab/presentations"))] == [
-        "presentations/group.md"
-    ]
 
 
 # --------------------------------------------------------------- git commit messages

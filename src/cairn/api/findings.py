@@ -508,6 +508,17 @@ def add_evidence(
     f = _get(db, project, finding_id)
     [ref] = resolve_refs(db, project, [body], "Evidence")
     _check_evidence([ref], f.id)
+    already = db.scalar(
+        select(Link.id).where(
+            Link.src_type == "finding",
+            Link.src_id == f.id,
+            Link.rel == "evidence",
+            Link.dst_type == ref.type,
+            Link.dst_id == ref.id,
+        )
+    )
+    if already is not None:  # the same evidence again: nothing changes, no second event
+        return finding_out(db, project, f)
     try:
         add_link(db, project.id, actor, ("finding", f.id), "evidence", ref, record=False)
     except LinkError as e:

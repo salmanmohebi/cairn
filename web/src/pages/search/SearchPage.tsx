@@ -2,18 +2,17 @@ import clsx from "clsx";
 import { ChevronLeft, ChevronRight, Search as SearchIcon, SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { useMe, useProjects, type EntityType, type SearchHit } from "@/api/core";
-import { useSearch } from "@/api/overview";
+import { useMe, useProjects, useSearch, type EntityType, type SearchHit } from "@/api/core";
 import { Badge, Button, EmptyState, ErrorBox, Input, PageHeader, Spinner, typeLabel } from "@/components";
+import { useLite } from "@/layout/lite";
 import { Highlight } from "./Highlight";
 
 const PAGE = 20;
 
-/** Types people search for most, in the order of the project sidebar. */
-const SEARCH_TYPES: EntityType[] = [
-  "idea", "board", "note", "thread", "post", "paper", "finding", "task", "decision", "meeting", "doc", "comment",
-  "dataset", "issue", "location", "run", "step", "project",
-];
+/** Type chips: the types of the sidebar rows, in their order (Full Cairn adds papers and
+ * submissions). Hits of other types (old boards, chapters, decks) still show without a chip. */
+const SEARCH_TYPES: EntityType[] = ["idea", "thread", "task", "meeting", "decision", "dataset", "issue", "finding", "run", "step", "doc", "file", "comment"];
+const FULL_TYPES: EntityType[] = ["paper", "submission"];
 
 /**
  * Search page. In a project (/p/:slug/search) it searches that project; at /search it searches all
@@ -28,6 +27,8 @@ export default function SearchPage() {
   const offset = Math.max(0, Number(params.get("offset") ?? 0) || 0);
   const includePublic = params.get("public") === "1" || (!!me && !me.user);
   const [draft, setDraft] = useState(q);
+  const [lite] = useLite();
+  const chipTypes = lite ? SEARCH_TYPES : [...SEARCH_TYPES, ...FULL_TYPES];
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => setDraft(q), [q]);
@@ -80,7 +81,7 @@ export default function SearchPage() {
       </form>
 
       <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Filter by type">
-        {SEARCH_TYPES.map((t) => {
+        {chipTypes.map((t) => {
           const on = types.includes(t);
           return (
             <button

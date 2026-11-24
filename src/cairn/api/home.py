@@ -330,7 +330,7 @@ def _checklist(db: Session, project: Project, role: str | None) -> Checklist:
             key="start_here",
             label="Write the Start here",
             done=bool((project.start_here or "").strip()),
-            url=f"{base}/overview?edit=start-here",
+            url=f"{base}?edit=start-here",
         ),
         ChecklistItem(
             key="invite",
@@ -348,13 +348,13 @@ def _checklist(db: Session, project: Project, role: str | None) -> Checklist:
             key="agent",
             label="Connect your agent",
             done=agent_ready,
-            url=f"{base}/agents/connect",
+            url=f"/agents/connect?project={project.slug}",
         ),
         ChecklistItem(
             key="result",
             label="Share a first result",
             done=results > 0,
-            url=f"{base}?compose=result",
+            url=f"{base}/experiments?new=result",
         ),
     ]
     done = sum(1 for i in items if i.done)

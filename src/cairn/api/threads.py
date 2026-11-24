@@ -32,7 +32,15 @@ from sqlalchemy.orm import Session
 
 from cairn import entities, search
 from cairn.auth import Actor, current_actor
-from cairn.db import PageParams, get_db, get_in_project, next_number, page_params, utcnow
+from cairn.db import (
+    PageParams,
+    existing_by_client_key,
+    get_db,
+    get_in_project,
+    next_number,
+    page_params,
+    utcnow,
+)
 from cairn.enums import ENTITY_TYPES, ROLE_RANK
 from cairn.events import record_event
 from cairn.links import Ref, add_link, remove_links_of
@@ -289,6 +297,7 @@ def start_thread(db: Session, project: Project, actor: Actor, data: ThreadIn) ->
         target_type=data.target_type if target is not None else None,
         target_id=target.id if target is not None else None,
         last_activity_at=utcnow(),
+        client_key=data.client_key,
         **actor.creator_fields(),
     )
     db.add(t)
@@ -584,6 +593,9 @@ def create_thread(
     project, role = require_participant(db, slug, actor)
     if body.pinned and not _is_editor(role):
         raise HTTPException(403, "Only editors can pin discussions")
+    old = existing_by_client_key(db, Thread, project, actor, body.client_key)
+    if old is not None:  # a retry with the same client_key: no second discussion
+        return thread_detail(db, project, old)
     t = start_thread(db, project, actor, body)
     db.commit()
     return thread_detail(db, project, t)

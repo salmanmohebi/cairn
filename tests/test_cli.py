@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from typer.testing import CliRunner
 
 from cairn import cli
@@ -327,3 +327,95 @@ def test_commands_need_login_and_project(runner, make_user, make_agent_token):
     invoke(runner, "login", "--url", URL, "--token", tok.token)
     res = invoke(runner, "log", code=1)
     assert "No project" in res.output
+
+
+def test_run_makes_a_run_with_status_metrics_and_python(runner, setup, db, tmp_path, monkeypatch):
+    """`cairn run` registers a run (shown in Experiments), links its step, sets done/failed from
+    the exit code, saves the metrics the command writes, and records the command's Python."""
+    from cairn.models.log import Run
+
+    _owner, project, _tok = setup
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    script = (
+        "import json, os, sys; "
+        "json.dump({'rmse': 0.81}, open(os.environ['CAIRN_METRICS_FILE'], 'w')); "
+        "print(sys.version_info[:2])"
+    )
+    res = runner.invoke(
+        cli.app,
+        ["run", "-m", "Baseline", "--title", "baseline", "--", sys.executable, "-c", script],
+    )
+    assert res.exit_code == 0, res.output
+    db.rollback()
+    run = db.scalar(select(Run).where(Run.project_id == project.id))
+    assert run is not None and run.name == "baseline" and run.intent == "Baseline"
+    assert run.status == "done" and run.started_at is not None and run.ended_at is not None
+    assert run.metrics == {"rmse": 0.81}
+    want = ".".join(str(x) for x in sys.version_info[:3])
+    assert run.environment["python"] == want
+    step = db.scalar(select(Step).where(Step.project_id == project.id))
+    assert step.run_id == run.id and step.status == "done" and step.env["python"] == want
+    assert f"/p/demo/runs/{run.id}" in res.output
+
+    # a failing command: the run is failed; --metrics reads a file the command wrote
+    out = tmp_path / "m.json"
+    script = f"import json, sys; json.dump({{'loss': 2.5}}, open({str(out)!r}, 'w')); sys.exit(2)"
+    res = runner.invoke(
+        cli.app,
+        ["run", "--title", "bad", "--metrics", str(out), "--", sys.executable, "-c", script],
+    )
+    assert res.exit_code == 2, res.output
+    db.rollback()
+    bad = db.scalar(select(Run).where(Run.name == "bad"))
+    assert bad.status == "failed" and bad.metrics == {"loss": 2.5}
+
+
+def test_run_no_run_only_logs_a_step(runner, setup, db, tmp_path, monkeypatch):
+    from cairn.models.log import Run
+
+    monkeypatch.chdir(tmp_path)
+    invoke(runner, "run", "--no-run", "--title", "prep", "--", sys.executable, "-c", "pass")
+    db.rollback()
+    assert db.scalar(select(Run)) is None
+    step = db.scalar(select(Step).where(Step.title == "prep"))
+    assert step.run_id is None and step.stage == "other" and step.status == "done"
+    invoke(runner, "run", "--no-run", "--run", "x", "--", "true", code=1)
+
+
+def test_experiment_python_prefers_the_project_env(tmp_path, monkeypatch):
+    """The Python of the experiment, not the CLI's: the command's interpreter, then .venv, then
+    .python-version."""
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    want = ".".join(str(x) for x in sys.version_info[:3])
+    assert cli.experiment_python(tmp_path, [sys.executable, "x.py"]) == want
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    fake = venv / "python"
+    fake.write_text("#!/bin/sh\necho 'Python 3.9.18'\n")
+    fake.chmod(0o755)
+    assert cli.experiment_python(tmp_path, ["uv", "run", "train.py"]) == "3.9.18"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / ".python-version").write_text("3.11\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert cli.experiment_python(other, ["bash", "train.sh"]) == "3.11"
+    assert cli.experiment_python(tmp_path / "missing", ["bash", "x"]) is None
+
+
+def test_run_attached_to_an_existing_run_keeps_its_status(runner, setup, db, tmp_path, monkeypatch):
+    from cairn.models.log import Run
+
+    _owner, project, _tok = setup
+    monkeypatch.chdir(tmp_path)
+    row = Run(project_id=project.id, name="sweep-1", status="running")
+    db.add(row)
+    db.commit()
+    script = "import json, os; json.dump({'acc': 0.9}, open(os.environ['CAIRN_METRICS_FILE'], 'w'))"
+    invoke(runner, "run", "--run", row.id, "--", sys.executable, "-c", script)
+    db.rollback()
+    db.expire_all()
+    run = db.get(Run, row.id)
+    assert run.status == "running" and run.metrics == {"acc": 0.9}
+    assert db.scalar(select(Step).where(Step.run_id == row.id)) is not None
+    assert db.scalar(select(func.count()).select_from(Run)) == 1  # no second run

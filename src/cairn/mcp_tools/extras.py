@@ -1,19 +1,16 @@
-"""MCP tools of module O (SPEC-V2 O): paper submissions and review points, the weekly digest.
+"""MCP tools of module O (SPEC-V2 O): paper submissions and review points.
 
-Tools: list_submissions, get_submission, add_review_point, draft_response, update_review_point,
-get_digest, save_digest_as_doc.
+Tools: list_submissions, get_submission, add_review_point, draft_response, update_review_point.
 """
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from cairn import entities
-from cairn.api import digest as digest_service
 from cairn.api import submissions as sub_service
 from cairn.enums import ReviewCategory, ReviewPointStatus
 from cairn.mcp_tools import (
@@ -252,95 +249,6 @@ def update_review_point(
     if not fields and not link_to:
         raise ToolFailed("Nothing to change: give status, category, quote, response or link_to.")
     return _point_dict(db, p, s, pt)
-
-
-def _range(since: str | None, until: str | None, days: int | None) -> tuple[date, date]:
-    def parse(value: str | None, name: str) -> date | None:
-        if not value:
-            return None
-        try:
-            return date.fromisoformat(value.strip()[:10])
-        except ValueError:
-            raise ToolFailed(f"Bad {name}: use a date like 2026-11-18") from None
-
-    try:
-        return digest_service.resolve_range(parse(since, "since"), parse(until, "until"), days)
-    except HTTPException as e:
-        raise ToolFailed(str(e.detail)) from None
-
-
-@tool(write=False, title="Weekly digest")
-def get_digest(
-    db: Session,
-    actor: Actor,
-    project: str,
-    since: str | None = None,
-    until: str | None = None,
-    days: int | None = None,
-    format: str = "json",
-) -> dict[str, Any]:
-    """What happened in a project in a period (default: the last 7 days): new results,
-    decisions, issues opened and fixed, ideas, steps per stage, who did what (people and
-    agents) and upcoming deadlines. Made only from the project log. Use it to write a short
-    narrative for the team, then save it with save_digest_as_doc.
-
-    Args:
-        project: the project slug.
-        since: first day, e.g. 2026-11-11 (default: 7 days before `until`).
-        until: last day (default: today).
-        days: length of the period when only one end is given.
-        format: "json" (default) or "markdown" (adds a ready-to-read "markdown" field).
-    """
-    p = digest_service.check_access(db, project.strip(), actor)
-    first, last = _range(since, until, days)
-    d = digest_service.build_digest(db, p, actor, first, last)
-    out: dict[str, Any] = d.model_dump(mode="json")
-    for key in ("results", "decisions", "issues_opened", "issues_fixed", "ideas", "submissions"):
-        for item in out[key]:
-            item["url"] = absolute_url(item["url"])
-    for stage in out["steps_by_stage"]:
-        for item in stage["steps"]:
-            item["url"] = absolute_url(item["url"])
-    for item in out["deadlines"]:
-        item["url"] = absolute_url(item["url"])
-    out["page_url"] = absolute_url(f"/p/{p.slug}/digest?since={first}&until={last}")
-    if format == "markdown":
-        out["markdown"] = digest_service.digest_markdown(d)
-    return out
-
-
-@tool(write=True, title="Save a digest as a doc")
-def save_digest_as_doc(
-    db: Session,
-    actor: Actor,
-    project: str,
-    body: str = "",
-    title: str = "",
-    since: str | None = None,
-    until: str | None = None,
-) -> dict[str, Any]:
-    """Save a weekly digest as a doc (kind "report"), so the team can read and comment on it.
-    Give `body` with your narrative (Markdown); leave it empty to save the generated digest.
-
-    Args:
-        project: the project slug.
-        body: the text of the doc (Markdown). Empty = the generated digest of the period.
-        title: the doc title (default "Digest <since> to <until>").
-        since, until: the period (default: the last 7 days).
-    """
-    p = project_for(db, actor, project, "editor", section="docs")
-    first, last = _range(since, until, None)
-    doc = _call(
-        digest_service.save_digest_doc,
-        db,
-        p,
-        actor,
-        first,
-        last,
-        title=title or None,
-        body=body or None,
-    )
-    return info(db, p, "doc", doc, slug=doc.slug)
 
 
 def register(mcp: Any) -> None:

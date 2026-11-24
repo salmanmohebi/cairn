@@ -353,3 +353,22 @@ def get_or_404(db: Session, model: Any, project_id: str, key: str, what: str | N
     if row is None:
         raise HTTPException(404, f"{what or model.__name__} not found")
     return row
+
+
+def existing_by_client_key(
+    db: Session, model: Any, project: Any, actor: Any, key: str | None
+) -> Any | None:
+    """The row this actor already made with this `client_key` (a retry), or None.
+
+    Keys are per project and per agent (an agent token), or per person (no agent). The DB has
+    a unique index for agents; the REST create routes return the old row instead of failing."""
+    if not key or actor is None:
+        return None
+    stmt = select(model).where(model.project_id == project.id, model.client_key == key)
+    if actor.agent_id is not None:
+        stmt = stmt.where(model.created_by_agent_id == actor.agent_id)
+    else:
+        stmt = stmt.where(
+            model.created_by_agent_id.is_(None), model.created_by_user_id == actor.user_id
+        )
+    return db.scalar(stmt.limit(1))

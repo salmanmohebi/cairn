@@ -1,11 +1,11 @@
-"""Social API (core): reactions, follows, attachments, notifications. Prefix: /api.
+"""Social API (core): follows, attachments, notifications. Prefix: /api.
+
+Reactions have no routes any more (idea votes and comments replace them); their rows stay and
+reaction counts still show on old comments.
 
 Routes:
-  GET    /api/projects/{slug}/reactions?target_type=&target_id=     counts per kind (+ mine)
-  POST   /api/projects/{slug}/reactions   {target_type, target_id, kind}   toggle; returns counts
   GET    /api/projects/{slug}/follows?target_type=&target_id=       {following, followers}
   POST   /api/projects/{slug}/follows     {target_type?, target_id?}       toggle (none = project)
-  GET    /api/follows                                                my follows (all projects)
   POST   /api/projects/{slug}/attachments  multipart: file, target_type, target_id, caption
   GET    /api/projects/{slug}/attachments?target_type=&target_id=
   GET    /api/projects/{slug}/attachments/{id}
@@ -17,9 +17,9 @@ Routes:
   POST   /api/notifications/read          {ids: [...] | null = all}
   POST   /api/notifications/{id}/read
 
-Who may do what: reactions need project membership (any role) and a write token; follows need only
-read access (you may follow a public project); attachments need the editor role. Reactions and
-attachments record events; follows and notification reads are personal state and do not.
+Who may do what: follows need only read access (you may follow a public project); attachments need
+the editor role. Attachments record events; follows and notification reads are personal state and
+do not.
 """
 
 from __future__ import annotations
@@ -38,17 +38,15 @@ from cairn.auth import Actor, current_actor, require_user, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
-from cairn.models.core import Attachment, Follow, Notification, Project, Reaction, actor_dict
+from cairn.models.core import Attachment, Follow, Notification, Project
 from cairn.permissions import (
     PROJECT_WIDE,
-    require_comment_access,
     require_project_role,
     section_for_entity,
     visibility_for,
     visible_to,
 )
 from cairn.schemas.core import (
-    ActorOut,
     AttachmentOut,
     EventOut,
     FollowIn,
@@ -56,9 +54,6 @@ from cairn.schemas.core import (
     MarkReadIn,
     NotificationOut,
     Page,
-    ReactionCount,
-    ReactionIn,
-    ReactionsOut,
 )
 
 router = APIRouter(tags=["social"])
@@ -71,179 +66,6 @@ def _target_or_404(db: Session, project: Project, target_type: str, target_id: s
     if row is None:
         raise HTTPException(404, "Target not found in this project")
     return row
-
-
-# --------------------------------------------------------------------------- words (PLAN B4)
-
-# The names people see in the UI for entity types (the same as typeLabel() in EntityLink.tsx).
-TYPE_LABELS: dict[str, str] = {
-    "finding": "Result",
-    "thread": "Discussion",
-    "post": "Feed post",
-    "note": "Sticky note",
-    "pointer": "Data file",
-    "location": "Data location",
-    "github_issue": "GitHub issue",
-    "review_point": "Review point",
-}
-
-# "Lena liked Result “…”": one verb per reaction kind.
-REACTION_VERBS: dict[str, str] = {
-    "like": "liked",
-    "agree": "agreed with",
-    "disagree": "disagreed with",
-    "celebrate": "celebrated",
-    "question": "has a question about",
-    "idea": "got an idea from",
-}
-
-
-def type_label(entity_type: str | None) -> str:
-    """The UI name of an entity type: finding -> "Result", thread -> "Discussion"."""
-    if not entity_type:
-        return ""
-    return TYPE_LABELS.get(entity_type, entity_type.replace("_", " ").capitalize())
-
-
-def reaction_summary(kind: str, entity_type: str, title: str, *, removed: bool = False) -> str:
-    """Event summary for a reaction, e.g. 'Liked Result "Loss drops with masks"' or
-    'Has a question about Discussion "#4 Which loss?"'. Used by the API and the MCP tools."""
-    what = f'{type_label(entity_type)} "{title}"' if title else type_label(entity_type)
-    verb = REACTION_VERBS.get(kind, f"reacted {kind} to")
-    if removed:
-        return f"Removed the {kind} reaction from {what}"
-    return f"{verb[:1].upper()}{verb[1:]} {what}"
-
-
-# --------------------------------------------------------------------------- reactions
-
-
-def reaction_counts(
-    db: Session, project_id: str, target_type: str, target_id: str, actor: Actor
-) -> ReactionsOut:
-    """Counts per kind for one target, with `mine` for the current actor (user + agent)."""
-    rows = list(
-        db.scalars(
-            select(Reaction)
-            .where(
-                Reaction.project_id == project_id,
-                Reaction.target_type == target_type,
-                Reaction.target_id == target_id,
-            )
-            .order_by(Reaction.created_at)
-        )
-    )
-    from cairn.models.core import Agent, User
-
-    users = (
-        {u.id: u for u in db.scalars(select(User).where(User.id.in_({r.user_id for r in rows})))}
-        if rows
-        else {}
-    )
-    agent_ids = {r.agent_id for r in rows if r.agent_id}
-    agents = (
-        {a.id: a for a in db.scalars(select(Agent).where(Agent.id.in_(agent_ids)))}
-        if agent_ids
-        else {}
-    )
-    by_kind: dict[str, ReactionCount] = {}
-    for r in rows:
-        c = by_kind.setdefault(r.kind, ReactionCount(kind=r.kind, count=0, mine=False, actors=[]))
-        c.count += 1
-        c.actors.append(
-            ActorOut.model_validate(
-                actor_dict(users.get(r.user_id), agents.get(r.agent_id) if r.agent_id else None)
-            )
-        )  # type: ignore[arg-type]
-        if actor.user_id and r.user_id == actor.user_id and r.agent_id == actor.agent_id:
-            c.mine = True
-    return ReactionsOut(target_type=target_type, target_id=target_id, counts=list(by_kind.values()))
-
-
-@router.get("/projects/{slug}/reactions", response_model=ReactionsOut)
-def get_reactions(
-    slug: str,
-    target_type: str,
-    target_id: str,
-    actor: Actor = Depends(current_actor),
-    db: Session = Depends(get_db),
-) -> ReactionsOut:
-    project = require_project_role(
-        db, slug, actor, "viewer", section=section_for_entity(target_type)
-    )
-    row = _target_or_404(db, project, target_type, target_id)
-    return reaction_counts(db, project.id, target_type, row.id, actor)
-
-
-@router.post("/projects/{slug}/reactions", response_model=ReactionsOut)
-def toggle_reaction(
-    slug: str,
-    body: ReactionIn,
-    actor: Actor = Depends(current_actor),
-    db: Session = Depends(get_db),
-) -> ReactionsOut:
-    """Add the reaction, or remove it if the actor already has it."""
-    project, _role = require_comment_access(
-        db,
-        slug,
-        actor,
-        section=section_for_entity(body.target_type),
-        login_message="Please log in to react",
-        member_message="Only project members can react",
-        ref=(body.target_type, body.target_id),
-    )
-    row = _target_or_404(db, project, body.target_type, body.target_id)
-    agent_cond = (
-        Reaction.agent_id.is_(None)
-        if actor.agent_id is None
-        else Reaction.agent_id == actor.agent_id
-    )
-    existing = db.scalar(
-        select(Reaction).where(
-            Reaction.target_type == body.target_type,
-            Reaction.target_id == row.id,
-            Reaction.kind == body.kind,
-            Reaction.user_id == actor.user_id,
-            agent_cond,
-        )
-    )
-    title = entities.entity_title(body.target_type, row)
-    if existing is not None:
-        db.delete(existing)
-        record_event(
-            db,
-            project.id,
-            actor,
-            "reaction.removed",
-            body.target_type,
-            row.id,
-            reaction_summary(body.kind, body.target_type, title, removed=True),
-            {"kind": body.kind},
-        )
-    else:
-        db.add(
-            Reaction(
-                project_id=project.id,
-                target_type=body.target_type,
-                target_id=row.id,
-                kind=body.kind,
-                user_id=actor.user_id,
-                agent_id=actor.agent_id,
-            )
-        )
-        db.flush()
-        record_event(
-            db,
-            project.id,
-            actor,
-            "reaction.added",
-            body.target_type,
-            row.id,
-            reaction_summary(body.kind, body.target_type, title),
-            {"kind": body.kind},
-        )
-    db.commit()
-    return reaction_counts(db, project.id, body.target_type, row.id, actor)
 
 
 # --------------------------------------------------------------------------- follows
@@ -321,48 +143,6 @@ def toggle_follow(
         )
     db.commit()
     return _follow_state(db, project.id, actor, body.target_type, target_id)
-
-
-class MyFollowOut(BaseModel):
-    id: str
-    project_slug: str
-    target_type: str | None
-    target_id: str | None
-    title: str
-    url: str
-
-
-@router.get("/follows", response_model=list[MyFollowOut])
-def my_follows(
-    actor: Actor = Depends(require_user), db: Session = Depends(get_db)
-) -> list[MyFollowOut]:
-    out: list[MyFollowOut] = []
-    for f in db.scalars(
-        select(Follow)
-        .where(Follow.user_id == actor.user_id, visible_to(Follow.project_id, actor.user_id))
-        .order_by(Follow.created_at.desc())
-    ):
-        project = db.get(Project, f.project_id)
-        if project is None:
-            continue
-        if f.target_type is None:
-            title, url = project.name, f"/p/{project.slug}"
-        else:
-            info = entities.resolve(db, project, f.target_type, f.target_id or "")
-            if info is None:
-                continue
-            title, url = info.title, info.url
-        out.append(
-            MyFollowOut(
-                id=f.id,
-                project_slug=project.slug,
-                target_type=f.target_type,
-                target_id=f.target_id,
-                title=title,
-                url=url,
-            )
-        )
-    return out
 
 
 # --------------------------------------------------------------------------- attachments

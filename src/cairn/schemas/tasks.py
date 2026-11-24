@@ -159,6 +159,8 @@ class DecisionIn(BaseModel):
     source_meeting_id: str | None = None
     # id or number of an older decision that this one replaces (it becomes "superseded")
     supersedes: str | None = None
+    # related items to link at create time, as "type:key" (e.g. "issue:12", "run:<id>")
+    links: list[str] = Field(default_factory=list, max_length=50)
     client_key: ClientKey = None
 
     @field_validator("title")

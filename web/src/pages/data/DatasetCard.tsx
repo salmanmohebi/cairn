@@ -1,8 +1,8 @@
-import { CircleAlert, Pencil, Plus, Trash } from "lucide-react";
+import { Plus, Trash } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { CardVariable, Dataset, DatasetCard } from "@/api/data";
+import type { Dataset, DatasetCard } from "@/api/data";
 import { useUpdateDataset } from "@/api/data";
-import { Badge, Button, Card, EmptyState, ErrorBox, Input, Markdown, Table, Textarea } from "@/components";
+import { Badge, Button, Card, ErrorBox, Input, Markdown, Textarea } from "@/components";
 
 const KNOWN = new Set(["summary", "variables", "temporal_coverage", "spatial_coverage", "resolution", "format", "size", "keywords", "citation", "creators", "known_limitations"]);
 
@@ -15,169 +15,108 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Full: the "Card" box with its edit button; Lite: the rows with a quiet heading, no box. */
-function CardBox({ lite, editBtn, children }: { lite?: boolean; editBtn: ReactNode; children: ReactNode }) {
-  if (!lite)
-    return (
-      <Card title="Card" actions={editBtn}>
-        {children}
-      </Card>
-    );
-  return (
-    <section>
-      <h2 className="mb-1 text-sm font-semibold text-muted">About the data</h2>
-      {children}
-    </section>
-  );
-}
-
 function isEmptyCard(card: DatasetCard): boolean {
   return Object.entries(card).every(([, v]) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0));
 }
 
-/** Read view of the dataset card (Croissant-like fields). */
-export function DatasetCardView({ dataset, projectSlug, canWrite, onEdit, lite }: { dataset: Dataset; projectSlug: string; canWrite: boolean; onEdit: () => void; lite?: boolean }) {
+/**
+ * Read view of the dataset card (Croissant-like fields) as plain rows under a quiet heading.
+ * The description is the page's text body (DatasetPage), so it is not repeated here. An empty
+ * card shows nothing: "Edit the card" is in the page's "…" menu.
+ */
+export function DatasetCardView({ dataset, projectSlug }: { dataset: Dataset; projectSlug: string }) {
   const card = dataset.card ?? {};
   const vars = card.variables ?? [];
   const tc = card.temporal_coverage ?? {};
   const sc = card.spatial_coverage ?? {};
   const res = card.resolution ?? {};
   const extra = Object.entries(card).filter(([k]) => !KNOWN.has(k));
-  // Lite: no second edit button ("Edit the card" is in the "…" menu)
-  const editBtn = canWrite && !lite && (
-    <Button size="sm" icon={<Pencil size={14} />} onClick={onEdit}>
-      Edit card
-    </Button>
-  );
+  // the summary is the text body when there is no description; do not show it twice
+  const summary = card.summary?.trim() && dataset.description.trim() && card.summary.trim() !== dataset.description.trim() ? card.summary : "";
+  const shown: DatasetCard = { ...card, summary };
+  if (isEmptyCard(shown)) return null;
+  const aboutEmpty = isEmptyCard({ ...shown, known_limitations: "", variables: [] });
 
   return (
     <div className="space-y-6">
-      {dataset.description && (
-        <Markdown projectSlug={projectSlug}>{dataset.description}</Markdown>
+      {card.known_limitations && (
+        <section>
+          <h2 className="mb-2 text-sm font-semibold text-muted">Known limitations</h2>
+          <div className="border-l-2 border-warn pl-4 text-fg">
+            <Markdown projectSlug={projectSlug} compact>
+              {card.known_limitations}
+            </Markdown>
+          </div>
+        </section>
       )}
-      {isEmptyCard(card) ? (
-        lite ? (
-          canWrite ? (
-            <p className="text-sm text-muted">
-              No card yet: what is in the data, coverage, resolution, known limits.{" "}
-              <button type="button" onClick={onEdit} className="font-medium text-accent hover:underline">
-                Write the card
-              </button>
-            </p>
-          ) : null
-        ) : (
-        <EmptyState title="The card is empty" action={editBtn || undefined}>
-          A dataset card says what is in the data: variables and units, time and space coverage, resolution and known limits. It helps the next person use the data right.
-        </EmptyState>
-        )
-      ) : (
-        <>
-          {card.known_limitations && (lite ? (
-            <section>
-              <h2 className="mb-2 text-sm font-semibold text-muted">Known limitations</h2>
-              <div className="border-l-2 border-warn pl-4 text-fg">
+      {!aboutEmpty && (
+        <section>
+          <h2 className="mb-1 text-sm font-semibold text-muted">About the data</h2>
+          <dl>
+            {summary && (
+              <Row label="Summary">
                 <Markdown projectSlug={projectSlug} compact>
-                  {card.known_limitations}
+                  {summary}
                 </Markdown>
-              </div>
-            </section>
-          ) : (
-            <div className="rounded-lg border border-warn/40 bg-warn-soft p-4">
-              <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-warn">
-                <CircleAlert size={15} aria-hidden /> Known limitations
-              </p>
-              <div className="text-fg">
-                <Markdown projectSlug={projectSlug} compact>
-                  {card.known_limitations}
-                </Markdown>
-              </div>
-            </div>
-          ))}
-          <CardBox lite={lite} editBtn={editBtn}>
-            <dl className={lite ? "" : "divide-y divide-line"}>
-              {card.summary && (
-                <Row label="Summary">
-                  <Markdown projectSlug={projectSlug} compact>
-                    {card.summary}
-                  </Markdown>
-                </Row>
-              )}
-              {(tc.start || tc.end || tc.description) && (
-                <Row label="Time coverage">
-                  {(tc.start || tc.end) && (
-                    <span className="font-mono">
-                      {tc.start || "…"} → {tc.end || "…"}
-                    </span>
-                  )}
-                  {tc.description && <p className="text-muted">{tc.description}</p>}
-                </Row>
-              )}
-              {(sc.bbox?.length || sc.crs || sc.description) && (
-                <Row label="Space coverage">
-                  {sc.bbox?.length === 4 && <span className="font-mono">W {sc.bbox[0]} · S {sc.bbox[1]} · E {sc.bbox[2]} · N {sc.bbox[3]}</span>}
-                  {sc.crs && <span className="ml-2 text-muted">{sc.crs}</span>}
-                  {sc.description && <p className="text-muted">{sc.description}</p>}
-                </Row>
-              )}
-              {(res.spatial || res.temporal) && (
-                <Row label="Resolution">
-                  {[res.spatial && `${res.spatial} (space)`, res.temporal && `${res.temporal} (time)`].filter(Boolean).join(" · ")}
-                </Row>
-              )}
-              {card.format && <Row label="Format">{card.format}</Row>}
-              {card.size && <Row label="Size">{card.size}</Row>}
-              {!!card.keywords?.length && (
-                <Row label="Keywords">
-                  <span className="flex flex-wrap gap-1">
-                    {card.keywords.map((k) => (
-                      <Badge key={k}>{k}</Badge>
-                    ))}
+              </Row>
+            )}
+            {(tc.start || tc.end || tc.description) && (
+              <Row label="Time coverage">
+                {(tc.start || tc.end) && (
+                  <span className="font-mono">
+                    {tc.start || "…"} → {tc.end || "…"}
                   </span>
-                </Row>
-              )}
-              {!!card.creators?.length && <Row label="Creators">{card.creators.join(", ")}</Row>}
-              {card.citation && (
-                <Row label="Citation">
-                  <span className="text-sm break-words">{card.citation}</span>
-                </Row>
-              )}
-              {extra.map(([k, v]) => (
-                <Row key={k} label={k}>
-                  {typeof v === "string" || typeof v === "number" ? String(v) : <code className="font-mono text-xs break-all">{JSON.stringify(v)}</code>}
-                </Row>
-              ))}
-            </dl>
-          </CardBox>
-          {vars.length > 0 && lite && (
-            <section>
-              <h2 className="mb-2 text-sm font-semibold text-muted">Variables ({vars.length})</h2>
-              <dl className="space-y-1.5 text-sm">
-                {vars.map((v) => (
-                  <div key={v.name} className="flex flex-wrap gap-x-2">
-                    <dt>
-                      <code className="font-mono text-xs">{v.name}</code>
-                    </dt>
-                    <dd className="text-muted">{[v.description, v.units && `(${v.units})`].filter(Boolean).join(" ") || "—"}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          )}
-          {vars.length > 0 && !lite && (
-            <Card title={`Variables (${vars.length})`} flush>
-              <Table
-                columns={[
-                  { key: "name", header: "Name", render: (v: CardVariable) => <code className="font-mono text-xs">{v.name}</code> },
-                  { key: "description", header: "Description", render: (v: CardVariable) => v.description || <span className="text-muted">—</span> },
-                  { key: "units", header: "Units", render: (v: CardVariable) => v.units || <span className="text-muted">—</span> },
-                  { key: "dtype", header: "Type", hideOnMobile: true, render: (v: CardVariable) => v.dtype || <span className="text-muted">—</span> },
-                ]}
-                rows={vars}
-                rowKey={(v) => v.name}
-              />
-            </Card>
-          )}
-        </>
+                )}
+                {tc.description && <p className="text-muted">{tc.description}</p>}
+              </Row>
+            )}
+            {(sc.bbox?.length || sc.crs || sc.description) && (
+              <Row label="Space coverage">
+                {sc.bbox?.length === 4 && <span className="font-mono">W {sc.bbox[0]} · S {sc.bbox[1]} · E {sc.bbox[2]} · N {sc.bbox[3]}</span>}
+                {sc.crs && <span className="ml-2 text-muted">{sc.crs}</span>}
+                {sc.description && <p className="text-muted">{sc.description}</p>}
+              </Row>
+            )}
+            {(res.spatial || res.temporal) && <Row label="Resolution">{[res.spatial && `${res.spatial} (space)`, res.temporal && `${res.temporal} (time)`].filter(Boolean).join(" · ")}</Row>}
+            {card.format && <Row label="Format">{card.format}</Row>}
+            {card.size && <Row label="Size">{card.size}</Row>}
+            {!!card.keywords?.length && (
+              <Row label="Keywords">
+                <span className="flex flex-wrap gap-1">
+                  {card.keywords.map((k) => (
+                    <Badge key={k}>{k}</Badge>
+                  ))}
+                </span>
+              </Row>
+            )}
+            {!!card.creators?.length && <Row label="Creators">{card.creators.join(", ")}</Row>}
+            {card.citation && (
+              <Row label="Citation">
+                <span className="text-sm break-words">{card.citation}</span>
+              </Row>
+            )}
+            {extra.map(([k, v]) => (
+              <Row key={k} label={k}>
+                {typeof v === "string" || typeof v === "number" ? String(v) : <code className="font-mono text-xs break-all">{JSON.stringify(v)}</code>}
+              </Row>
+            ))}
+          </dl>
+        </section>
+      )}
+      {vars.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-sm font-semibold text-muted">Variables ({vars.length})</h2>
+          <dl className="space-y-1.5 text-sm">
+            {vars.map((v) => (
+              <div key={v.name} className="flex flex-wrap gap-x-2">
+                <dt>
+                  <code className="font-mono text-xs">{v.name}</code>
+                </dt>
+                <dd className="text-muted">{[v.description, v.units && `(${v.units})`, v.dtype && `· ${v.dtype}`].filter(Boolean).join(" ") || "—"}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       )}
     </div>
   );
@@ -194,11 +133,12 @@ const csv = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-/** Form editor for the card. Unknown keys are kept as they are. */
+/** Form editor for the card. Unknown keys are kept as they are. A new card starts with the
+ * description as its summary. */
 export function DatasetCardEditor({ dataset, projectSlug, onDone }: { dataset: Dataset; projectSlug: string; onDone: () => void }) {
   const update = useUpdateDataset(projectSlug, dataset.id);
   const card = dataset.card ?? {};
-  const [summary, setSummary] = useState(card.summary ?? "");
+  const [summary, setSummary] = useState(card.summary || (isEmptyCard(card) ? dataset.description : ""));
   const [vars, setVars] = useState<VarRow[]>([]);
   const [tStart, setTStart] = useState(card.temporal_coverage?.start ?? "");
   const [tEnd, setTEnd] = useState(card.temporal_coverage?.end ?? "");
@@ -255,7 +195,7 @@ export function DatasetCardEditor({ dataset, projectSlug, onDone }: { dataset: D
 
   return (
     <div className="space-y-6">
-      <Card title="Edit card">
+      <Card title="Edit the card">
         <div className="space-y-4">
           <Textarea label="Summary" rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What is in this dataset, in two or three sentences." />
           <fieldset className="space-y-2">

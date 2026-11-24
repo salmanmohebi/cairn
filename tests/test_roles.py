@@ -172,8 +172,6 @@ def test_no_leaks_in_mixed_views(lab) -> None:
     )
     clean(events)
     clean(gus.get(f"/api/projects/{slug}/timeline").json())
-    clean(gus.get(f"/api/projects/{slug}/activity").json())
-    assert gus.get(f"/api/projects/{slug}/timeline/stages").status_code == 200
     # links of the finding: the doc end is hidden
     links = gus.get(
         f"/api/projects/{slug}/links", params={"type": "finding", "id": lab["finding"]["id"]}
@@ -203,7 +201,7 @@ def test_no_leaks_in_mixed_views(lab) -> None:
     assert [i["type"] for i in many] == ["finding"]
 
 
-def test_guest_feed_and_overview(lab, db) -> None:
+def test_guest_feed_and_status(lab, db) -> None:
     gus = lab["c"]["gus"]
     # the feed is part of "home": refused without it
     assert gus.get("/api/projects/lab/feed").status_code == 404
@@ -212,11 +210,9 @@ def test_guest_feed_and_overview(lab, db) -> None:
     db.commit()
     feed = gus.get("/api/projects/lab/feed").json()
     assert {i["type"] for i in feed["items"]} == {"finding"}
-    ov = gus.get("/api/projects/lab/overview").json()
-    assert ov["start_here"] == "Secret plan for the lab"  # "home" is shared now
-    assert ov["issues"]["items"] == [] and ov["recent_decisions"] == []
-    assert ov["active_now"] == [] and ov["stages"] == []
-    assert "Hidden" not in str(ov)
+    st = gus.get("/api/projects/lab/status").json()
+    assert st["decisions"]["items"] == [] and st["questions"]["items"] == []
+    assert "Hidden" not in str(st)
 
 
 def test_guest_attachment_and_comment_by_id_are_checked(lab, db) -> None:
@@ -285,7 +281,7 @@ def test_guest_agent_cannot_use_v1_tools(lab, make_agent_token) -> None:
     with pytest.raises(CairnToolError):
         run_tool("search", tok.token, query="plan", project="lab")
     with pytest.raises(CairnToolError):
-        run_tool("get_project_state", tok.token, project="lab")
+        run_tool("briefing", tok.token, project="lab")
     # the members list of module L works for them, without emails
     out = run_tool("list_members", tok.token, project="lab")
     assert out["my_role"] == "guest" and "email" not in str(out)

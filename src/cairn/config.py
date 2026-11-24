@@ -50,12 +50,8 @@ class Settings(BaseSettings):
     db_init: Literal["create_all", "migrate", "none"] = "create_all"
     # Folder with the built frontend. Served as an SPA when it exists.
     web_dist: str = "web/dist"
-    # Background jobs (literature radar). Off in tests.
+    # Background jobs (GitHub sync, session clean-up). Off in tests.
     background_jobs: bool = True
-    # Literature radar: run saved queries on a schedule (needs background_jobs too).
-    radar_enabled: bool = False
-    # How often the radar looks for due queries, in seconds (minimum 30).
-    radar_tick_seconds: float = 3600.0
     # Attachments: small figures/PDFs on results, ideas, discussions, docs (SPEC intro).
     attachments_enabled: bool = True
     attachments_dir: str = "./data/attachments"
@@ -92,7 +88,7 @@ class Settings(BaseSettings):
     github_api_url: str = "https://api.github.com"
     # O: W&B GraphQL endpoint.
     wandb_api_url: str = "https://api.wandb.ai"
-    # L, O: e-mail for invites and the weekly digest. Empty host = no e-mail (copy links instead).
+    # L: e-mail for invites and password resets. Empty host = no e-mail (copy links instead).
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""

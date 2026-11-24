@@ -3,7 +3,6 @@ import { Link, useParams } from "react-router";
 import { useCanWrite, useMe } from "@/api/core";
 import { Menu } from "@/components/Menu";
 import { NotificationsBell } from "@/components/NotificationsBell";
-import { useLite } from "./lite";
 import { Logo } from "./Logo";
 import { NEW_ITEMS, openNewItem } from "./newItem";
 import { openCommandPalette } from "./palette";
@@ -14,19 +13,14 @@ import { UserMenu } from "./UserMenu";
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /**
- * The bar at the top of every page. On phones (below `sm`) it keeps only what fits in 390 px:
- * help and the theme switch move into the account menu, the word "Cairn" is hidden and the
- * project name is cut short (PLAN A12).
- *
- * Cairn Lite (layout/lite.ts): logo, project, Search, "+ New", the bell and the account menu.
- * Help and the theme switch live in the account menu then (on every screen size).
+ * The bar at the top of every page, the same in Lite and Full: logo, project switcher, Search,
+ * "+ New", the bell and the account menu. A logged-in person finds help ("How Cairn works") and
+ * the theme in the account menu; logged out, they show here. On phones the word "Cairn" is hidden
+ * and the project name is cut short.
  */
 export function TopBar({ onMenu }: { onMenu?: () => void }) {
   const { data: me } = useMe();
   const loggedIn = !!me?.user;
-  const [lite] = useLite();
-  // in Lite, a logged-in person finds help and the theme in the account menu
-  const quiet = lite && loggedIn;
   return (
     <header className="sticky top-0 z-30 flex h-14 w-full max-w-full min-w-0 items-center gap-1 border-b border-line bg-surface/90 px-3 backdrop-blur sm:gap-2 sm:px-4">
       {onMenu && (
@@ -52,22 +46,21 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
         <span className="hidden flex-1 text-left sm:inline">Search…</span>
         <kbd className="hidden rounded border border-line px-1 text-xs sm:inline">{isMac ? "⌘K" : "Ctrl K"}</kbd>
       </button>
-      {lite && <NewMenu />}
-      {!quiet && (
+      {loggedIn && <NewMenu />}
+      {!loggedIn && (
         <Link to="/guide" className="hidden shrink-0 rounded-md p-2 text-muted hover:bg-subtle hover:text-fg sm:block" aria-label="How Cairn works" title="How Cairn works">
           <CircleHelp size={18} aria-hidden />
         </Link>
       )}
       {loggedIn && <NotificationsBell />}
-      {/* logged in: on phones the theme switch is in the account menu */}
-      {!quiet && <ThemeToggle className={loggedIn ? "hidden shrink-0 sm:block" : "shrink-0"} />}
+      {!loggedIn && <ThemeToggle className="shrink-0" />}
       <UserMenu />
     </header>
   );
 }
 
-/** "+ New" (Cairn Lite): make an idea, task, meeting notes, decision, dataset or doc from any page
- * of a project you can edit. The form opens over the page (layout/NewItemHost.tsx). */
+/** "+ New": make an idea, task, meeting notes, decision, dataset, issue, result or doc from any
+ * page of a project you can edit. The form opens over the page (layout/NewItemHost.tsx). */
 function NewMenu() {
   const { slug } = useParams();
   const canWrite = useCanWrite(slug);

@@ -35,7 +35,7 @@ function VaultBody({ slug, s }: { slug: string; s: VaultStatus }) {
     <div className="space-y-5 text-sm">
       <p className="text-muted">Every item of this project is saved as a Markdown file in this folder. The files are the truth: the database is only an index, and git keeps every version.</p>
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[9rem_minmax(0,1fr)]">
-        {s.folder && (
+        {s.can_manage && s.folder && (
           <Row label="Folder">
             <CopyText text={s.folder} />
           </Row>

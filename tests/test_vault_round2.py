@@ -319,60 +319,6 @@ def test_cairn_waits_30_seconds_after_a_hand_save(lab, quiet) -> None:  # noqa: 
     assert fm.get("upvotes") == ["tom"] and "now done" in body
 
 
-def test_canvas_keeps_obsidian_node_ids_and_dot_votes(lab, quiet) -> None:  # noqa: ANN001
-    db, lena, tom = lab["db"], lab["lena"], lab["tom"]
-    b = lena.post("/api/projects/lab/boards", json={"title": "Cloud gaps", "prompt": "How?"})
-    assert b.status_code == 201, b.text
-    bid = b.json()["id"]
-    lena.post(f"/api/projects/lab/boards/{bid}/notes", json={"text": "From Cairn"})
-    root = engine.vault_root()
-    canvas = next((lab["dir"] / "boards").glob("*.canvas"))
-    data = json.loads(canvas.read_text())
-    data["nodes"].append(
-        {
-            "id": "handnode01",
-            "type": "text",
-            "text": "New sticky from Obsidian",
-            "x": 0,
-            "y": 900,
-            "width": 250,
-            "height": 60,
-        }
-    )
-    data["edges"].append({"id": "e1", "fromNode": "handnode01", "toNode": data["nodes"][0]["id"]})
-    canvas.write_text(json.dumps(data, indent=2))
-    quiet.apply_changes(root, {str(canvas)}, now=1.0)
-    db.rollback()
-    nodes = {n["id"]: n for n in json.loads(canvas.read_text())["nodes"]}
-    assert "handnode01" in nodes and nodes["handnode01"]["width"] == 250
-    detail = lena.get(f"/api/projects/lab/boards/{bid}").json()
-    note = next(n for n in detail["notes"] if n["text"] == "New sticky from Obsidian")
-    # a dot vote in the app (after the quiet window): Cairn writes the files, the node keeps
-    # its id, size and the person's edge
-    engine.reset_quiet()
-    assert (
-        lena.patch(f"/api/projects/lab/boards/{bid}", json={"status": "voting"}).status_code == 200
-    )
-    r = tom.post(f"/api/projects/lab/boards/{bid}/notes/{note['id']}/vote", json={"value": 1})
-    assert r.status_code == 200, r.text
-    after = json.loads(canvas.read_text())
-    nodes = {n["id"]: n for n in after["nodes"]}
-    assert "handnode01" in nodes and nodes["handnode01"]["width"] == 250
-    assert after["edges"] and after["edges"][0]["fromNode"] == "handnode01"
-    md = parse_file(canvas.with_suffix(".md").read_text())[0]
-    assert md["notes"]["handnode01"]["id"] == note["id"]
-    assert "tom" in str(md["votes"]["handnode01"])
-    # Obsidian saves its own copy again (the note moved): same note, the vote stays
-    nodes["handnode01"]["y"] = 950
-    canvas.write_text(json.dumps(after, indent=2))
-    quiet.apply_changes(root, {str(canvas)}, now=200.0)
-    db.rollback()
-    detail = lena.get(f"/api/projects/lab/boards/{bid}").json()
-    again = next(n for n in detail["notes"] if n["text"] == "New sticky from Obsidian")
-    assert again["id"] == note["id"] and again["y"] == 950
-    assert again["votes"] == 1
-
-
 def test_unknown_handle_stays_in_the_file(lab) -> None:  # noqa: ANN001
     lena = lab["lena"]
     f = lab["dir"] / "ideas" / "0001-bob-idea.md"

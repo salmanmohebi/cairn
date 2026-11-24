@@ -1,70 +1,77 @@
-/** Submissions (module O1): papers sent to venues, their reviews and rebuttals. */
-import { FileText, Plus, Search, Send } from "lucide-react";
-import { useDeferredValue, useState } from "react";
-import { Link, useNavigate } from "react-router";
+/** Submissions (a Full Cairn row): papers sent to venues, their reviews and our answers. */
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useCreateSubmission, useSubmissions, type Submission } from "@/api/extras";
-import { Button, EmptyState, ErrorBox, PageHeader, Spinner, useTabParam } from "@/components";
-import { FilterBar } from "@/components/FilterBar";
-import { DeadlineChip, ProgressBar, SubmissionFormModal, SubmissionStatusBadge } from "./shared";
+import { Button, ErrorBox, PageHeader, PageSpinner } from "@/components";
+import { LiteEmpty, LiteList, LiteRow, LiteSearch, QuietStatus, Segmented } from "@/layout/LiteParts";
+import { FullNote } from "@/pages/guide/FullNote";
+import { DeadlineChip, SubmissionFormModal } from "./shared";
 
-const VIEWS = [
-  { id: "active", label: "In progress" },
-  { id: "closed", label: "Done" },
-  { id: "all", label: "All" },
-];
+type View = "active" | "closed" | "all";
 
 export default function SubmissionsPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
-  const [view, setView] = useTabParam("active", "view");
-  const [q, setQ] = useState("");
-  const query = useDeferredValue(q.trim());
+  const [params, setParams] = useSearchParams();
+  const view: View = params.get("view") === "closed" ? "closed" : params.get("view") === "all" ? "all" : "active";
+  const q = params.get("q") ?? "";
+  const setParam = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    setParams(next, { replace: true });
+  };
   const active = view === "active" ? true : view === "closed" ? false : undefined;
-  const { data, isLoading, error } = useSubmissions(slug, { q: query || undefined, active });
+  const { data, isLoading, error } = useSubmissions(slug, { q: q || undefined, active });
   const [creating, setCreating] = useState(false);
   const create = useCreateSubmission(slug);
   const navigate = useNavigate();
-
-  const newButton = canWrite && (
-    <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
-      New submission
-    </Button>
-  );
+  const items = data?.items ?? [];
 
   return (
-    <div>
-      <PageHeader title="Submissions" description="Papers sent to venues: deadlines, status, the reviewers' points and our answers." actions={newButton} />
-      <FilterBar
-        search={{ value: q, onChange: setQ, placeholder: "Search title or venue", label: "Search submissions", debounce: 0 }}
-        filters={[{ id: "view", label: "Status", value: view, emptyValue: "active", anyLabel: "In progress", onChange: setView, options: VIEWS.filter((v) => v.id !== "active").map((v) => ({ value: v.id, label: v.label })) }]}
-        onClear={() => (setQ(""), setView("active"))}
+    <div className="mx-auto max-w-4xl">
+      <PageHeader
+        title="Submissions"
+        description="Papers sent to venues: deadlines, status, the reviewers' points and our answers."
+        actions={
+          canWrite && (
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
+              New submission
+            </Button>
+          )
+        }
       />
-
-      {error ? (
-        <ErrorBox error={error} />
-      ) : isLoading ? (
-        <div className="flex justify-center py-12">
-          <Spinner label="Loading submissions" />
-        </div>
-      ) : !data || data.items.length === 0 ? (
-        query || view !== "active" ? (
-          <EmptyState icon={<Search />} title="No submissions here">
-            {query ? "Try other words." : "Nothing in this list yet."}
-          </EmptyState>
-        ) : (
-          <EmptyState icon={<Send />} title="No papers in progress" action={newButton}>
-            Add a paper when you plan to send it to a venue. Track the deadline, collect the reviewers' points, answer each one and export the rebuttal.
-          </EmptyState>
-        )
-      ) : (
-        <ul className="grid gap-3 md:grid-cols-2">
-          {data.items.map((s) => (
-            <li key={s.id}>
-              <SubmissionCard slug={slug} s={s} />
-            </li>
+      <FullNote />
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Segmented
+          label="Show"
+          value={view}
+          onChange={(v) => setParam("view", v === "active" ? "" : v)}
+          options={[
+            { value: "active", label: "In progress" },
+            { value: "closed", label: "Done" },
+            { value: "all", label: "All" },
+          ]}
+        />
+        <LiteSearch value={q} onChange={(v) => setParam("q", v)} placeholder="Search title or venue" className="sm:ml-auto sm:w-64" />
+      </div>
+      {isLoading && <PageSpinner label="Loading submissions…" />}
+      <ErrorBox error={error} />
+      {data && items.length === 0 && (
+        <LiteEmpty>
+          {q || view !== "active"
+            ? "No submissions here."
+            : "No papers in progress. Add a paper when you plan to send it to a venue: track the deadline, collect the reviewers' points and answer each one."}
+        </LiteEmpty>
+      )}
+      {items.length > 0 && (
+        <LiteList>
+          {items.map((s) => (
+            <SubmissionRow key={s.id} slug={slug} s={s} />
           ))}
-        </ul>
+        </LiteList>
       )}
 
       {creating && (
@@ -82,33 +89,34 @@ export default function SubmissionsPage() {
   );
 }
 
-function SubmissionCard({ slug, s }: { slug: string; s: Submission }) {
+function SubmissionRow({ slug, s }: { slug: string; s: Submission }) {
+  const { total, addressed } = s.progress;
   return (
-    <Link
+    <LiteRow
       to={`/p/${slug}/submissions/${s.id}`}
-      className="group flex h-full flex-col gap-2 rounded-lg border border-line bg-surface p-4 shadow-xs transition hover:border-line-strong hover:shadow-sm"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <h3 className="min-w-0 font-medium text-fg group-hover:text-accent">{s.title}</h3>
-        <SubmissionStatusBadge status={s.status} className="shrink-0" />
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
-        {s.venue ? (
-          <span className="truncate">
-            {s.venue}
-            {s.track && ` · ${s.track}`}
-          </span>
-        ) : (
-          <span className="italic">No venue yet</span>
-        )}
-        <DeadlineChip deadline={s.deadline} daysLeft={s.days_left} status={s.status} />
-      </div>
-      {s.paper_doc && (
-        <span className="inline-flex items-center gap-1 text-xs text-muted">
-          <FileText size={12} aria-hidden /> {s.paper_doc.title}
-        </span>
-      )}
-      {s.progress.total > 0 && <ProgressBar progress={s.progress} className="mt-auto pt-1" />}
-    </Link>
+      title={s.title}
+      dim={s.status === "rejected" || s.status === "withdrawn"}
+      meta={
+        <>
+          <span>{s.venue ? `${s.venue}${s.track ? ` · ${s.track}` : ""}` : "No venue yet"}</span>
+          <DeadlineChip deadline={s.deadline} daysLeft={s.days_left} status={s.status} />
+          {total > 0 && (
+            <>
+              <span aria-hidden>·</span>
+              <span>
+                {addressed} of {total} review points answered
+              </span>
+            </>
+          )}
+          {s.paper_doc && (
+            <>
+              <span aria-hidden>·</span>
+              <span>{s.paper_doc.title}</span>
+            </>
+          )}
+        </>
+      }
+      right={<QuietStatus status={s.status} />}
+    />
   );
 }

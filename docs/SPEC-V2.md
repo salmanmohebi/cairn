@@ -1,5 +1,11 @@
 # Cairn — specification v2 (additions to SPEC.md)
 
+> **2026-11 simplification.** Some parts below were later removed from the app (their files and
+> DB rows are kept): Story, the Status page, presentations, brainstorm boards, the weekly digest,
+> the literature radar, the live log and stages view, reactions, presence, annotations, calendar
+> feeds and Explore. Lite and Full now share one page design. See docs/ARCHITECTURE.md ("Removed
+> parts") and docs/ROADMAP.md.
+
 v1 (docs/SPEC.md) is built and works. v2 **adds** to it; it does not replace anything. Every v1
 feature, page, API route, MCP tool and test must keep working. Where v2 says something different
 from v1, v2 wins.

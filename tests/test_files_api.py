@@ -56,7 +56,9 @@ def test_tree_lists_files_with_items(team) -> None:  # noqa: ANN001
     idea = items["ideas/0001-mask-clouds.md"]
     assert idea["entity"]["type"] == "idea" and "Mask clouds" in idea["entity"]["title"]
     assert items["project.md"]["entity"]["type"] == "project"
-    assert r.json()["folder"] is None  # only editors see the server path
+    assert r.json()["folder"] is None  # only owners see the server path (bug 22)
+    assert team["c"]["ed"].get(f"{URL}/tree").json()["folder"] is None
+    assert team["c"]["ed"].get("/api/projects/snow/vault/status").json()["folder"] is None
     assert c.get(f"{URL}/tree").json()["folder"].endswith("/snow")
     assert not any(p == ".git" or p.startswith(".git/") for p in items)
 

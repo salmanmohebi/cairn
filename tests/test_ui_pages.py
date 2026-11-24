@@ -29,8 +29,20 @@ PORT = int(os.environ.get("CAIRN_UI_PAGES_PORT", "8908"))
 BASE = f"http://127.0.0.1:{PORT}"
 PASSWORD = "password123"
 
-# list pages that use the one FilterBar (B3)
-FILTER_PAGES = ["tasks", "issues", "ideas", "docs", "results", "discussions", "decisions", "runs"]
+# list pages of the 8 rows and the 4 Full rows: one calm design, no filter bar, no tabs
+LIST_PAGES = [
+    "ideas",
+    "tasks",
+    "meetings",
+    "decisions",
+    "datasets",
+    "experiments",
+    "docs",
+    "literature",
+    "submissions",
+    "timeline",
+    "repos",
+]
 
 
 @pytest.fixture
@@ -114,55 +126,28 @@ def _settle(page) -> None:
     page.wait_for_timeout(150)
 
 
-def test_filter_bar_labels_fit_at_1280(server, browser):
+def test_list_pages_have_no_filter_bar_and_no_tabs(server, browser):
     page = _page(browser, server, 1280)
-    for rel in FILTER_PAGES:
+    for rel in LIST_PAGES:
         page.goto(f"{BASE}/p/{server['slug']}/{rel}")
         _settle(page)
-        bar = page.locator("[data-filterbar]")
-        assert bar.count() == 1, f"/{rel}: no FilterBar"
-        # no control in the bar has text cut off
-        cut = page.evaluate(
-            """() => [...document.querySelectorAll('[data-filterbar] button, [data-filterbar] select, [data-filterbar] label')]
-                 .filter((el) => el.offsetParent !== null && el.scrollWidth > el.clientWidth + 1)
-                 .map((el) => el.textContent.trim())"""
-        )
-        assert cut == [], f"/{rel}: cut-off labels {cut}"
-        # filters are never underline tabs (tabs are only for sub-pages)
-        assert page.locator('main [role="tablist"]').count() == 0, f"/{rel}: filter tabs"
+        assert page.locator("main h1").count() == 1, f"/{rel}: no title"
+        assert page.locator("main [data-filterbar]").count() == 0, f"/{rel}: filter bar"
+        assert page.locator('main [role="tablist"]').count() == 0, f"/{rel}: tabs"
+        # one primary button at most in the page header
+        primary = page.locator("main header .bg-accent")
+        assert primary.count() <= 1, f"/{rel}: {primary.count()} primary buttons"
 
 
 def test_content_starts_high_on_phones(server, browser):
     page = _page(browser, server, 390, 844)
-    for rel in ("tasks", "issues"):
+    for rel in ("tasks", "datasets", "timeline"):
         page.goto(f"{BASE}/p/{server['slug']}/{rel}")
         _settle(page)
-        top = page.evaluate(
-            "() => { const bar = document.querySelector('[data-filterbar]'); const next = bar && bar.nextElementSibling; return next ? next.getBoundingClientRect().top + window.scrollY : 9999; }"
-        )
-        assert top < 250, f"/{rel}: content starts at y={top}"
+        top = page.evaluate("() => document.querySelector('main h1').getBoundingClientRect().top")
+        assert top < 150, f"/{rel}: title starts at y={top}"
         width = page.evaluate("document.documentElement.scrollWidth")
         assert width <= 390, f"/{rel}: page is {width} px wide"
-
-
-def test_filter_popover_sets_a_filter_and_shows_a_chip(server, browser):
-    page = _page(browser, server, 1280)
-    page.goto(f"{BASE}/p/{server['slug']}/issues")
-    _settle(page)
-    page.click("[data-filterbar] button[aria-haspopup=dialog]")
-    dialog = page.locator('[data-filterbar] [role="dialog"]')
-    assert dialog.count() == 1
-    dialog.locator("button", has_text="critical").click()
-    page.wait_for_timeout(100)
-    assert "severity=critical" in page.url
-    page.keyboard.press("Escape")
-    assert page.locator('[data-filterbar] [role="dialog"]').count() == 0
-    assert (
-        page.locator('[data-filterbar] button[aria-label^="Remove filter Severity"]').count() == 1
-    )
-    page.click('[data-filterbar] button[aria-label^="Remove filter Severity"]')
-    page.wait_for_timeout(100)
-    assert "severity" not in page.url
 
 
 def test_entity_pages_share_the_properties_panel(server, browser):
@@ -171,21 +156,28 @@ def test_entity_pages_share_the_properties_panel(server, browser):
     for rel in ("tasks/1", "issues/1", "ideas/1", "decisions/1", f"datasets/{server['dataset']}"):
         page.goto(f"{base}/{rel}")
         _settle(page)
-        panel = page.locator("[data-properties-panel]")
-        assert panel.count() == 1, f"/{rel}: no properties panel"
-        rows = panel.locator("dl > div")
-        assert rows.count() >= 2
+        # one design: the rows with a value under the title, the rest in a closed "Details"
+        details = page.locator("main details", has=page.locator("summary", has_text="Details"))
+        assert details.count() >= 1, f"/{rel}: no Details"
+        assert details.first.get_attribute("open") is None, f"/{rel}: Details is open"
+        details.first.locator("summary").first.click()
+        _settle(page)
+        rows = page.locator("[data-properties-panel] dl > div")
+        assert rows.count() >= 1, f"/{rel}: no property rows"
         h = rows.first.bounding_box()["height"]
         assert 30 <= h <= 40, f"/{rel}: row height {h}"
-    # inline edit with a dropdown: change the task priority from the panel
+    # inline edit with a dropdown: a "normal" priority is in Details; set it to high
     page.goto(f"{base}/tasks/1")
+    _settle(page)
+    page.locator("main details summary", has_text="Details").first.click()
     _settle(page)
     page.select_option('[data-properties-panel] select[aria-label="Priority"]', "high")
     _settle(page)
     page.reload()
     _settle(page)
+    # a priority that is not "normal" shows under the title
     assert (
-        page.locator('[data-properties-panel] select[aria-label="Priority"]').input_value()
+        page.locator('[data-properties-panel] select[aria-label="Priority"]').first.input_value()
         == "high"
     )
 
@@ -196,7 +188,8 @@ def test_issue_form_hides_rare_fields(server, browser):
     _settle(page)
     page.click("main header button:has-text('Report an issue')")
     dialog = page.locator('[role="dialog"]')
-    details = dialog.locator("details")
+    details = dialog.locator("details", has_text="More details")
+    details.wait_for()
     assert details.count() == 1 and details.get_attribute("open") is None
     assert dialog.get_by_label("Workaround").is_visible() is False
     assert dialog.get_by_label("Severity").is_visible()
@@ -220,13 +213,21 @@ def test_kanban_moves_without_dragging(server, browser):
     page.locator('[role="menuitem"]', has_text="Doing").click()
     _settle(page)
     assert page.locator('section[aria-label="Doing"] article a', has_text=title).count() == 1
+    # three lanes only (backlog and review cards show a small tag in To do and Doing)
+    lanes = page.locator("main section[aria-label]").evaluate_all(
+        "els => els.map(e => e.ariaLabel)"
+    )
+    assert [x for x in lanes if x in ("To do", "Doing", "Review", "Backlog", "Done")] == [
+        "To do",
+        "Doing",
+        "Done",
+    ]
     # "]" on a focused card moves it one column right
     moved = page.locator('section[aria-label="Doing"] article a', has_text=title)
     moved.focus()
     page.keyboard.press("]")
     _settle(page)
-    in_review = page.locator('section[aria-label="Review"] article a', has_text=title)
-    assert in_review.count() == 1
+    assert page.locator('section[aria-label="Done"] article a', has_text=title).count() == 1
     # done cards show a check icon, not faded
     done = page.locator('section[aria-label="Done"] article').first
     assert done.locator('[aria-label="Done"]').count() == 1
@@ -238,6 +239,8 @@ def test_settings_show_storage_and_no_duplicate_data_links(server, browser):
     base = f"{BASE}/p/{server['slug']}"
     page.goto(f"{base}/settings")
     _settle(page)
+    # storage is under "Advanced", closed by default
+    page.locator("main details summary", has_text="Advanced").click()
     assert "Storage:" in page.locator("[data-storage-line]").inner_text()
     page.goto(f"{base}/datasets")
     _settle(page)

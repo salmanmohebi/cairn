@@ -1,6 +1,6 @@
 import { Eye, KeyRound, LogIn, PencilLine, Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import {
   ACCESS_SCOPES,
   AGENT_KIND_LABELS,
@@ -26,9 +26,11 @@ type ClientTab = ConnectClient;
 
 const TAB_FOR_KIND: Record<string, ClientTab> = { "claude-code": "claude", codex: "codex", cursor: "cursor", custom: "other" };
 
-/** /agents/connect and /p/:slug/agents/connect: copy-paste setup for Claude Code, Codex, Cursor and any MCP client. */
+/** /agents/connect (?project=<slug> from a project's Agents page; the old /p/:slug/agents/connect
+ * redirects here): copy-paste setup for Claude Code, Codex, Cursor and any MCP client. */
 export default function ConnectPage() {
-  const { slug } = useParams();
+  const [search] = useSearchParams();
+  const slug = search.get("project") || undefined;
   const me = useMe();
   const loggedIn = !!me.data?.user;
   const crumbs: Crumb[] = slug ? [{ label: "Agents", to: `/p/${slug}/agents` }, { label: "Connect" }] : [{ label: "My agents", to: "/agents" }, { label: "Connect" }];

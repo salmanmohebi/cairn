@@ -1,18 +1,13 @@
-"""Module E: papers, suggestions and radar API (no network: http_get is replaced)."""
+"""Module E: papers and suggestions API (no network: http_get is replaced). The radar routes
+were removed (404)."""
 
 from __future__ import annotations
-
-import json
-from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from cairn import metadata_fetch as mf
-from cairn import radar
-from cairn.db import utcnow
 from cairn.models.core import Event
-from cairn.models.lit import RadarQuery, Suggestion
 from test_lit_fetch import CROSSREF, OPENALEX_WORK, FakeHttp, arxiv_xml
 
 
@@ -240,10 +235,9 @@ def test_permissions(
     assert vc.patch(P(f"/papers/{pid}"), json={"status": "read"}).status_code == 403
     assert vc.delete(P(f"/papers/{pid}")).status_code == 403
     assert vc.post(P("/suggestions"), json={"title": "Nope paper"}).status_code == 403
-    assert vc.post(P("/radar"), json={"query": "snow"}).status_code == 403
 
     outsider = login(new_client(), make_user("out@example.com"))
-    for path in ("/papers", f"/papers/{pid}", "/suggestions", "/radar", "/papers/facets"):
+    for path in ("/papers", f"/papers/{pid}", "/suggestions", "/papers/facets"):
         assert outsider.get(P(path)).status_code == 404, path
     assert add(outsider).status_code == 404
 
@@ -275,16 +269,12 @@ def test_public_project_read_anonymously(
     r = client.post("/api/projects/open/papers", json={"title": "Open Paper Title"})
     assert r.status_code == 201
     pid = r.json()["id"]
-    client.post("/api/projects/open/radar", json={"query": "open snow"})
     anon = new_client()
     assert anon.get("/api/projects/open/papers").json()["total"] == 1
     assert anon.get(f"/api/projects/open/papers/{pid}").status_code == 200
     assert anon.get("/api/projects/open/suggestions").status_code == 200
-    assert anon.get("/api/projects/open/radar").json()["total"] == 1
     assert anon.post("/api/projects/open/papers", json={"title": "No"}).status_code == 401
     assert anon.get("/api/projects/open/papers/lookup", params={"q": "x"}).status_code == 401
-    rq = anon.get("/api/projects/open/radar").json()["items"][0]
-    assert anon.post(f"/api/projects/open/radar/{rq['id']}/run").status_code == 401
 
 
 def test_agent_actor_recorded(proj, owner, new_client, make_agent_token, db) -> None:
@@ -384,164 +374,14 @@ def test_suggestions_sorted_by_score(oc, proj) -> None:
     assert oc.post(P("/suggestions"), json={"title": "Bad score", "score": 3}).status_code == 422
 
 
-# --------------------------------------------------------------------------- radar
+# --------------------------------------------------------------------------- radar (removed)
 
 
-def test_radar_crud_and_run(oc, proj, http, db) -> None:
-    r = oc.post(
-        P("/radar"),
-        json={"query": "snow downscaling", "sources": ["arxiv", "openalex"], "interval_days": 3},
-    )
-    assert r.status_code == 201, r.text
-    rq = r.json()
-    assert rq["active"] and rq["last_run_at"] is None and rq["found_count"] == 0
-    assert oc.post(P("/radar"), json={"query": "x y", "sources": []}).status_code == 422
-    assert oc.post(P("/radar"), json={"query": "x y", "sources": ["google"]}).status_code == 422
-
-    # a paper we already have, so the radar must skip it
-    add(oc, title="Alpine Snow Maps from Satellites", doi="10.5555/alpine.1")
-    recent = (utcnow() - timedelta(days=1)).date().isoformat()
-    feed = arxiv_xml(aid="2401.05555", title="Snow Downscaling at Scale", published=recent)
-    old = arxiv_xml(aid="2001.00001", title="Very Old Snow Paper", published="2020-01-01")
-    http.add(mf.ARXIV_API, feed.replace("</feed>", old.split("<feed", 1)[1].split(">", 1)[1]))
-    http.add(
-        mf.OPENALEX_API,
-        {
-            "results": [
-                OPENALEX_WORK,
-                {**OPENALEX_WORK, "title": "Snow Lines", "doi": None, "publication_date": recent},
-            ]
-        },
-    )
-
-    r = oc.post(P(f"/radar/{rq['id']}/run"))
-    assert r.status_code == 200, r.text
-    run = r.json()
-    assert run["added"] == 2  # arXiv new + "Snow Lines"; old arXiv one filtered by date
-    assert run["duplicates"] == 1  # Alpine Snow Maps is already a paper
-    assert run["errors"] == []
-    assert run["query"]["last_run_at"] is not None
-    assert run["query"]["pending_count"] == 2
-    ev = events(db, "radar.ran")[-1]
-    assert ev.payload["added"] == 2 and ev.actor_user_id is not None
-
-    sugg = oc.get(P("/suggestions"), params={"source": "radar"}).json()["items"]
-    assert {s["title"] for s in sugg} == {"Snow Downscaling at Scale", "Snow Lines"}
-    assert all(s["radar_query"] == "snow downscaling" and s["score"] is not None for s in sugg)
-    assert "Radar query" in sugg[0]["reason"]
-
-    # rejecting one: a second run must not bring it back
-    oc.post(P(f"/suggestions/{sugg[0]['id']}/reject"), json={"reason": "no"})
-    r = oc.post(P(f"/radar/{rq['id']}/run")).json()
-    assert r["added"] == 0 and r["duplicates"] >= 3
-
-    # one source failing is reported, the other still works
-    http.routes.clear()
-    http.add(mf.ARXIV_API, "oops", status=500)
-    http.add(
-        mf.OPENALEX_API, {"results": [{**OPENALEX_WORK, "title": "Fresh Snow Result", "doi": None}]}
-    )
-    r = oc.post(P(f"/radar/{rq['id']}/run")).json()
-    assert r["added"] == 1 and len(r["errors"]) == 1 and "arXiv" in r["errors"][0]
-
-    r = oc.patch(P(f"/radar/{rq['id']}"), json={"active": False})
-    assert r.status_code == 200 and r.json()["active"] is False and r.json()["next_run_at"] is None
-    assert events(db, "radar.updated")[-1].summary.startswith("Paused")
-    assert oc.delete(P(f"/radar/{rq['id']}")).status_code == 204
-    assert oc.get(P("/radar")).json()["total"] == 0
-    # suggestions stay, without the query
-    assert (
-        oc.get(P("/suggestions"), params={"source": "radar", "status": "all"}).json()["total"] == 3
-    )
-
-
-def test_radar_status(oc, proj) -> None:
-    body = oc.get(P("/radar/status")).json()
-    assert body["scheduler_enabled"] is False  # tests turn background jobs off
-
-
-def test_scheduled_run_due_queries(oc, proj, http, db) -> None:
-    rq = oc.post(P("/radar"), json={"query": "glacier", "sources": ["openalex"]}).json()
-    paused = oc.post(
-        P("/radar"), json={"query": "paused one", "sources": ["openalex"], "active": False}
-    ).json()
-    http.add(
-        mf.OPENALEX_API, {"results": [{**OPENALEX_WORK, "title": "Glacier Paper", "doi": None}]}
-    )
-    done = radar.run_due_queries()
-    assert set(done) == {rq["id"]} and done[rq["id"]].added == 1
-    ev = events(db, "radar.ran")[-1]
-    assert ev.actor_user_id is None and ev.payload["scheduled"] is True
-    # not due again until interval_days passed
-    assert radar.run_due_queries() == {}
-    db.rollback()
-    row = db.get(RadarQuery, rq["id"])
-    assert radar.is_due(row, utcnow() + timedelta(days=8))
-    assert paused["id"] not in done
-    s = db.scalar(select(Suggestion).where(Suggestion.title == "Glacier Paper"))
-    assert s.source == "radar" and s.radar_query_id == rq["id"] and s.created_by_user_id is None
-
-
-def test_scheduler_only_when_enabled(monkeypatch, settings) -> None:
-    import asyncio
-
-    monkeypatch.delenv("CAIRN_RADAR_ENABLED", raising=False)
-    assert radar.radar_enabled(settings) is False
-    enabled = settings.model_copy(update={"radar_enabled": True})
-    assert radar.radar_enabled(enabled) is False  # background jobs are off in tests
-    on = settings.model_copy(update={"background_jobs": True, "radar_enabled": True})
-    assert radar.radar_enabled(on) is True
-    monkeypatch.setenv("CAIRN_RADAR_ENABLED", "true")
-    assert radar.radar_enabled(None) is True  # without settings the env var is read
-
-    async def go() -> None:
-        async with radar.scheduler(on) as task:
-            assert task is not None and not task.done()
-        assert task.cancelled() or task.done()
-        async with radar.scheduler(settings) as task2:
-            assert task2 is None
-
-    asyncio.run(go())
-
-
-def test_radar_query_from_other_project_is_404(oc, proj, make_project, owner) -> None:
-    make_project(owner, slug="other")
-    rq = oc.post("/api/projects/other/radar", json={"query": "other q"}).json()
-    assert oc.post(P(f"/radar/{rq['id']}/run")).status_code == 404
-    assert oc.patch(P(f"/radar/{rq['id']}"), json={"active": False}).status_code == 404
-    s = oc.post(
-        "/api/projects/other/suggestions", json={"title": "Other project suggestion"}
-    ).json()
-    assert oc.post(P(f"/suggestions/{s['id']}/accept")).status_code == 404
-
-
-def test_events_chain_still_valid(oc, proj, db) -> None:
-    pid = add(oc).json()["id"]
-    oc.patch(P(f"/papers/{pid}"), json={"tags": ["a"]})
-    r = oc.get(P("/events/verify"))
-    assert r.status_code == 200 and r.json()["ok"] is True
-    assert json.dumps(r.json())
-
-
-def test_radar_skips_results_without_query_words(oc, proj, http) -> None:
-    rq = oc.post(P("/radar"), json={"query": "glacier lakes", "sources": ["openalex"]}).json()
-    off_topic = {
-        **OPENALEX_WORK,
-        "title": "Bicycle Robots",
-        "doi": None,
-        "abstract_inverted_index": None,
-    }
-    on_topic = {**OPENALEX_WORK, "title": "Glacier Lakes Atlas", "doi": None}
-    http.add(mf.OPENALEX_API, {"results": [off_topic, on_topic]})
-    r = oc.post(P(f"/radar/{rq['id']}/run")).json()
-    assert r["added"] == 1 and r["not_relevant"] == 1
-    assert r["query"]["last_result"]["not_relevant"] == 1
-
-
-def test_wikilinks_in_notes_make_mentions(oc, proj) -> None:
-    a = add(oc, title="Target Paper Here").json()
-    b = add(oc, title="Source Paper Here", why=f"Builds on [[paper:{a['id']}]].").json()
-    bl = oc.get(P(f"/papers/{a['id']}")).json()["backlinks"]
-    assert [x["entity"]["id"] for x in bl] == [b["id"]] and bl[0]["rel"] == "mentions"
-    oc.patch(P(f"/papers/{b['id']}"), json={"why": "No link now."})
-    assert oc.get(P(f"/papers/{a['id']}")).json()["backlinks"] == []
+def test_radar_routes_are_gone(oc, proj) -> None:
+    for method, path in (
+        ("get", "/radar"),
+        ("post", "/radar"),
+        ("get", "/radar/status"),
+        ("post", "/radar/x/run"),
+    ):
+        assert getattr(oc, method)(P(path)).status_code in (404, 405), path

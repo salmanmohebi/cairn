@@ -16,7 +16,6 @@ from sqlalchemy import select
 
 from cairn.events import verify_chain
 from cairn.models import (
-    Board,
     Comment,
     DocVersion,
     Event,
@@ -30,12 +29,15 @@ from cairn.models import (
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
-SPEC_TOOLS = """list_projects get_project_state search get_entity read_log log_step start_step
-finish_step report_issue update_issue annotate add_comment create_task update_task claim_task
-record_decision register_run add_pointer add_dataset log_finding add_link impact search_papers
-add_paper suggest_paper add_paper_note read_doc append_to_doc create_meeting_notes get_feed
-propose_idea update_idea vote_idea critique_idea list_ideas add_board_note list_board start_thread
-reply_thread share_result react follow get_notifications""".split()
+SPEC_TOOLS = """list_projects briefing search get_entity read_log log_step start_step
+finish_step report_issue update_issue add_comment create_task update_task claim_task
+record_decision register_run add_pointer add_dataset add_link impact search_papers
+add_paper add_paper_note read_doc append_to_doc create_meeting_notes
+propose_idea update_idea vote_idea list_ideas start_thread
+reply_thread share_result get_notifications""".split()
+REMOVED = """get_project_state annotate log_finding suggest_paper get_feed critique_idea
+add_board_note list_board react follow get_status get_story pin_to_status make_presentation
+list_invites create_invite list_share_links add_anchored_comment get_digest""".split()
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64).decode()
 
@@ -139,7 +141,9 @@ def test_all_spec_tools_resource_and_prompt_are_listed(env):
         assert tools[name]["description"].strip(), name
         assert "db" not in tools[name]["inputSchema"].get("properties", {})
         assert "actor" not in tools[name]["inputSchema"].get("properties", {})
-    assert tools["get_project_state"]["annotations"]["readOnlyHint"] is True
+    assert tools["briefing"]["annotations"]["readOnlyHint"] is True
+    assert not [t for t in REMOVED if t in tools]
+    assert len(tools) == 58
     assert tools["log_step"]["annotations"]["readOnlyHint"] is False
     assert "why" in tools["log_step"]["inputSchema"]["required"]
 
@@ -322,15 +326,13 @@ def test_trace_flow_records_agent_events_links_and_search(env, db):
     with pytest.raises(ToolFailed, match="Nothing to change"):
         env.call("update_issue", project="lab", issue="1")
 
-    ann = env.call(
-        "annotate",
+    note = env.call(
+        "add_comment",
         project="lab",
         target="dataset:era5-hourly",
         body="Bad values in Jan 2020",
-        label="glitch",
-        selector={"time": ["2020-01-01", "2020-02-01"]},
     )
-    assert ann["type"] == "annotation"
+    assert note["type"] == "comment"
     link = env.call(
         "add_link", project="lab", src=f"run:{run['id']}", rel="relates", dst="issue:1", note="seen"
     )
@@ -368,7 +370,7 @@ def test_trace_flow_records_agent_events_links_and_search(env, db):
         "run.updated",
         "issue.opened",
         "issue.resolved",
-        "annotation.added",
+        "comment.added",
         "link.added",
     } <= kinds
     assert all(e.actor_user_id == env.ann.id for e in events)
@@ -429,7 +431,7 @@ def test_tasks_decisions_meetings_and_project_state(env, db):
     task_row = db.get(Task, mtg["tasks"][0]["id"])
     assert task_row.source_meeting_id == mtg["id"]
 
-    state = env.call("get_project_state", project="lab")
+    state = env.call("briefing", project="lab", detail="full")["full"]
     assert state["project"]["your_role"] == "owner"
     assert state["tasks_by_status"]["doing"] == 1 and state["tasks_by_status"]["todo"] == 1
     assert [x["number"] for x in state["your_tasks"]] == [t2["number"]]
@@ -475,7 +477,7 @@ def test_docs_append_versions_and_wikilinks(env, db):
 # --------------------------------------------------------------------------- think
 
 
-def test_ideas_votes_critique_and_boards(env, db, make_user, add_member, make_agent_token):
+def test_ideas_votes_and_critique_comment(env, db, make_user, add_member, make_agent_token):
     idea = env.call(
         "propose_idea",
         project="lab",
@@ -501,40 +503,23 @@ def test_ideas_votes_critique_and_boards(env, db, make_user, add_member, make_ag
     assert upd["status"] == "discussing" and upd["tags"] == ["inputs", "spring"]
 
     crit = env.call(
-        "critique_idea",
+        "add_comment",
         project="lab",
-        idea="1",
-        summary="Good idea, but check cloud cover.",
-        strengths=["cheap"],
-        risks=["clouds"],
-        verdict="promising",
+        target="idea:1",
+        body="### Critique: Promising\n\nGood idea, but check cloud cover.\n\n**Risks**\n- clouds",
     )
     db.rollback()
     c = db.get(Comment, crit["id"])
     assert c.target_type == "idea" and "### Critique: Promising" in c.body and "- clouds" in c.body
+    with pytest.raises(ToolFailed, match="critique_idea was removed; use add_comment"):
+        env.call("critique_idea", project="lab", idea="1", summary="x")
 
     ideas = env.call("list_ideas", project="lab", tag="spring")
     assert [i["number"] for i in ideas["items"]] == [1]
     assert env.call("list_ideas", project="lab", sort="new")["items"][0]["number"] == 2
 
-    board = Board(project_id=env.project.id, title="Next steps", prompt="What next?")
-    db.add(board)
-    db.commit()
-    n1 = env.call(
-        "add_board_note", project="lab", board="Next steps", text="More data", cluster="data"
-    )
-    env.call("add_board_note", project="lab", board=board.id, text="Bigger model", color="blue")
-    assert n1["type"] == "note"
-    boards = env.call("list_board", project="lab")
-    assert boards["items"][0]["notes"] == 2
-    detail = env.call("list_board", project="lab", board="next steps")
-    assert {n["text"] for n in detail["notes"]} == {"More data", "Bigger model"}
-    board.status = "closed"
-    db.commit()
-    with pytest.raises(ToolFailed, match="closed"):
-        env.call("add_board_note", project="lab", board=board.id, text="late")
     kinds = {e.kind for e in agent_events(db, env.project.id, env.tok.agent_id)}
-    assert {"idea.created", "idea.voted", "idea.updated", "comment.added", "note.added"} <= kinds
+    assert {"idea.created", "idea.voted", "idea.updated", "comment.added"} <= kinds
 
 
 def test_literature_tools(env, db):
@@ -554,17 +539,17 @@ def test_literature_tools(env, db):
     assert again["already_in_library"] is True and again["id"] == paper["id"]
 
     sug = env.call(
-        "suggest_paper", project="lab", title="Snow Mapping Survey", reason="Background on masks"
+        "add_paper", project="lab", title="Snow Mapping Survey", why="Background", suggest=True
     )
     assert sug["already_suggested"] is False
-    assert env.call("suggest_paper", project="lab", title="snow mapping survey", reason="x")[
+    assert env.call("add_paper", project="lab", title="snow mapping survey", why="x", suggest=True)[
         "already_suggested"
     ]
-    assert env.call("suggest_paper", project="lab", title="Deep Downscaling", reason="x")[
+    assert env.call("add_paper", project="lab", title="Deep Downscaling", why="x", suggest=True)[
         "already_in_library"
     ]
-    with pytest.raises(ToolFailed, match="reason"):
-        env.call("suggest_paper", project="lab", title="New", reason=" ")
+    with pytest.raises(ToolFailed, match="why"):
+        env.call("add_paper", project="lab", title="New", why=" ", suggest=True)
 
     found = env.call("search_papers", project="lab", query="downscaling", include_suggestions=True)
     assert [p["id"] for p in found["items"]] == [paper["id"]]
@@ -589,9 +574,9 @@ def test_literature_tools(env, db):
 # --------------------------------------------------------------------------- share & talk
 
 
-def test_results_threads_feed_reactions_follows_notifications(env, db, settings):
+def test_results_threads_comments_notifications(env, db, settings):
     run = env.call("register_run", project="lab", name="r1", intent="test")
-    idea = env.call("propose_idea", project="lab", title="An idea", body="text")
+    env.call("propose_idea", project="lab", title="An idea", body="text")
     res = env.call(
         "share_result",
         project="lab",
@@ -617,8 +602,10 @@ def test_results_threads_feed_reactions_follows_notifications(env, db, settings)
             body="y",
             figures=[{"filename": "a.exe", "data_base64": PNG}],
         )
-    fnd = env.call("log_finding", project="lab", title="Small claim", evidence=[f"run:{run['id']}"])
-    assert fnd["status"] == "draft"
+    fnd = env.call(
+        "share_result", project="lab", title="Small claim", evidence=[f"run:{run['id']}"]
+    )
+    assert fnd["status"] == "draft"  # the body is optional
 
     th = env.call(
         "start_thread",
@@ -638,28 +625,6 @@ def test_results_threads_feed_reactions_follows_notifications(env, db, settings)
         "add_comment", project="lab", target=f"finding:{res['id']}", body="+1", parent_id=com["id"]
     )
     assert reply["target"] == f"finding:{res['id']}"
-
-    r1 = env.call("react", project="lab", target=f"finding:{res['id']}", kind="celebrate")
-    assert r1["added"] is True and r1["counts"] == {"celebrate": 1}
-    r2 = env.call("react", project="lab", target=f"finding:{res['id']}", kind="celebrate")
-    assert r2["added"] is False and r2["counts"] == {}
-    env.call("react", project="lab", target="idea:1", kind="like")
-
-    f1 = env.call("follow", project="lab", target="idea:1")
-    assert f1["following"] is True and f1["followers"] == 1
-    assert env.call("follow", project="lab", target="idea:1")["followers"] == 1  # idempotent
-    assert env.call("follow", project="lab", on=False)["followers"] == 0
-    assert env.call("follow", project="lab")["target"] == "project:lab"
-
-    feed = env.call("get_feed", project="lab")
-    types = [i["type"] for i in feed["items"]]
-    assert {"finding", "thread", "idea"} <= set(types)
-    by_id = {i["id"]: i for i in feed["items"]}
-    assert by_id[res["id"]]["comments"] == 2
-    assert by_id[idea["id"]]["reactions"] == 1
-    assert by_id[th["id"]]["comments"] == 1  # one reply after the first post
-    only = env.call("get_feed", project="lab", types=["discussion"])
-    assert [i["type"] for i in only["items"]] == ["thread"]
 
     # notifications are created by module J; add one by hand to test reading them
     db.rollback()
@@ -685,8 +650,6 @@ def test_results_threads_feed_reactions_follows_notifications(env, db, settings)
         "thread.created",
         "post.added",
         "comment.added",
-        "reaction.added",
-        "reaction.removed",
     } <= kinds
 
 
@@ -701,10 +664,9 @@ WRITE_CALLS: list[tuple[str, dict[str, Any]]] = [
     ("record_decision", {"title": "x", "decision": "y"}),
     ("register_run", {"name": "x", "intent": "y"}),
     ("add_dataset", {"name": "x"}),
-    ("log_finding", {"title": "x"}),
     ("share_result", {"title": "x", "body": "y"}),
     ("add_paper", {"title": "x"}),
-    ("suggest_paper", {"title": "x", "reason": "y"}),
+    ("add_paper", {"title": "x", "why": "y", "suggest": True}),
     ("append_to_doc", {"doc": "x", "text": "y", "create": True}),
     ("create_meeting_notes", {"title": "x", "notes": "y"}),
     ("propose_idea", {"title": "x", "body": "y"}),
@@ -716,7 +678,7 @@ def test_read_only_token_can_read_but_not_write(env, make_agent_token, db):
     env.call("create_task", project="lab", title="T")
     env.call("propose_idea", project="lab", title="I", body="b")
     ro = make_agent_token(env.ann, scopes=("read",), agent_name="reader", kind="custom")
-    assert call(env.client, ro, "get_project_state", project="lab")["project"]["slug"] == "lab"
+    assert call(env.client, ro, "briefing", project="lab")["project"]["slug"] == "lab"
     assert call(env.client, ro, "whoami")["can_write"] is False
     for tool, args in WRITE_CALLS:
         with pytest.raises(ToolFailed, match="read-only"):
@@ -724,8 +686,6 @@ def test_read_only_token_can_read_but_not_write(env, make_agent_token, db):
     for tool, args in [
         ("claim_task", {"task": "1"}),
         ("vote_idea", {"idea": "1"}),
-        ("react", {"target": "idea:1"}),
-        ("follow", {}),
     ]:
         with pytest.raises(ToolFailed, match="read-only"):
             call(env.client, ro, tool, project="lab", **args)
@@ -738,21 +698,19 @@ def test_private_project_is_invisible_to_outsiders(env, make_user, make_agent_to
     tok = make_agent_token(eve)
     assert call(env.client, tok, "list_projects", include_public=True)["items"] == []
     for tool, args in [
-        ("get_project_state", {}),
+        ("briefing", {}),
         ("read_log", {}),
-        ("get_feed", {}),
         ("list_ideas", {}),
         ("search", {"query": "secret"}),
         ("log_step", {"title": "x", "why": "y"}),
-        ("react", {"target": "idea:1"}),
-        ("follow", {}),
+        ("vote_idea", {"idea": "1"}),
     ]:
         with pytest.raises(ToolFailed, match="Project not found"):
             call(env.client, tok, tool, project="lab", **args)
     assert call(env.client, tok, "search", query="secret")["total"] == 0
 
 
-def test_viewer_can_read_react_and_vote_but_not_edit(env, make_user, add_member, make_agent_token):
+def test_viewer_can_read_and_vote_but_not_edit(env, make_user, add_member, make_agent_token):
     env.call("propose_idea", project="lab", title="I", body="b")
     vic = make_user("vic@example.org", "Vic")
     add_member(env.project, vic, "viewer")
@@ -760,7 +718,6 @@ def test_viewer_can_read_react_and_vote_but_not_edit(env, make_user, add_member,
     assert call(env.client, tok, "list_ideas", project="lab")["total"] == 1
     with pytest.raises(ToolFailed, match="editor role"):
         call(env.client, tok, "log_step", project="lab", title="x", why="y")
-    assert call(env.client, tok, "react", project="lab", target="idea:1")["added"] is True
     assert call(env.client, tok, "vote_idea", project="lab", idea="1")["score"] == 1
 
 
@@ -773,17 +730,12 @@ def test_public_project_readable_by_outsider_agent_not_writable(
     call(client, own_tok, "propose_idea", project="open", title="Open idea", body="b")
     stranger = make_user("str@example.org", "Str")
     tok = make_agent_token(stranger)
-    state = call(client, tok, "get_project_state", project="open")
+    state = call(client, tok, "briefing", project="open")
     assert state["project"]["your_role"] is None
     assert call(client, tok, "list_ideas", project="open")["total"] == 1
     assert call(client, tok, "search", project="open", query="open")["total"] >= 1
-    assert (
-        call(client, tok, "follow", project="open")["following"] is True
-    )  # follow needs read only
     with pytest.raises(ToolFailed, match="editor role"):
         call(client, tok, "log_step", project="open", title="x", why="y")
-    with pytest.raises(ToolFailed, match="members"):
-        call(client, tok, "react", project="open", target="idea:1")
     with pytest.raises(ToolFailed, match="members"):
         call(client, tok, "vote_idea", project="open", idea="1")
 
@@ -839,7 +791,7 @@ def test_mcp_writes_notify_mentions_and_replies(env, db, make_user, add_member):
     assert mentions_of(tom) == 3
     env.call("record_decision", project="lab", title="Use 1 km", decision="ok @Tom Berger")
     assert mentions_of(tom) == 4
-    env.call("log_finding", project="lab", title="Found", body="@Tom Berger")
+    env.call("share_result", project="lab", title="Found", body="@Tom Berger")
     assert mentions_of(tom) == 5
     env.call("append_to_doc", project="lab", doc="Notes", text="start", create=True)
     env.call("append_to_doc", project="lab", doc="Notes", text="ping @Lena Novak")

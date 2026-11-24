@@ -8,7 +8,6 @@ from datetime import date
 import pytest
 
 from cairn import metadata_fetch as mf
-from cairn import radar
 
 ARXIV_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -264,16 +263,6 @@ def test_search_openalex_since(http: FakeHttp) -> None:
     assert [i.title for i in items] == ["Alpine Snow Maps from Satellites"]
     assert http.calls[0][1]["filter"] == (
         "title_and_abstract.search:snow,from_publication_date:2023-01-01"
-    )
-
-
-def test_score_and_reason() -> None:
-    meta = mf.PaperMeta(title="Snow Downscaling", abstract="We use diffusion models.")
-    score, in_title, in_abs = radar.score_result("snow diffusion glacier", meta)
-    assert in_title == ["snow"] and in_abs == ["diffusion"]
-    assert 0 < score < 1
-    assert "Title matches: snow" in radar.reason_for(
-        "snow diffusion glacier", "arxiv", in_title, in_abs
     )
 
 

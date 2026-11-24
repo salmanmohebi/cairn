@@ -5,7 +5,7 @@
 import { Check, CircleHelp, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { RunDetail, Step } from "@/api/log";
-import { CodeLine, Section, formatDuration } from "./shared";
+import { CodeLine, formatDuration } from "./shared";
 
 type State = "ok" | "missing" | "unknown";
 type Item = { label: string; state: State; detail?: ReactNode; fix?: string };
@@ -132,44 +132,24 @@ function Details({ run }: { run: RunDetail }) {
   );
 }
 
-export function ReproduceCard({ run, lite }: { run: RunDetail; lite?: boolean }) {
+/** One quiet line ("Reproducible: 4 of 6 checks."); the commands and the checklist open on demand. */
+export function ReproduceCard({ run }: { run: RunDetail }) {
   const items = reproduceChecklist(run);
   const done = items.filter((i) => i.state === "ok").length;
-  // Lite: one quiet line; the commands and the checklist open on demand
-  if (lite)
-    return (
-      <details className="group text-sm">
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-          Reproducible: {done} of {items.length} checks.
-          <span className="text-accent group-open:hidden">Show</span>
-          <span className="hidden text-accent group-open:inline">Hide</span>
-        </summary>
-        <div className="mt-3 space-y-3">
-          <CodeLine>{reproduceScript(run)}</CodeLine>
-          <ul className="space-y-1.5" aria-label="Reproducibility checklist">
-            {items.map((i) => (
-              <li key={i.label} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-                <span className="inline-flex translate-y-0.5">{ICONS[i.state]}</span>
-                <span className="text-fg">{i.label}</span>
-                <span className="sr-only">: {WORDS[i.state]}</span>
-                {i.detail && <span className="min-w-0 truncate text-muted">{i.detail}</span>}
-                {i.state !== "ok" && i.fix && <span className="basis-full pl-6 text-xs text-muted">{i.fix}</span>}
-              </li>
-            ))}
-          </ul>
-          <Details run={run} />
-        </div>
-      </details>
-    );
   return (
-    <Section title={`Reproduce · ${done} of ${items.length}`}>
-      <div className="space-y-3 rounded-lg border border-line bg-surface p-4">
+    <details className="group text-sm">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+        Reproducible: {done} of {items.length} checks.
+        <span className="text-accent group-open:hidden">Show</span>
+        <span className="hidden text-accent group-open:inline">Hide</span>
+      </summary>
+      <div className="mt-3 space-y-3">
         <CodeLine>{reproduceScript(run)}</CodeLine>
         <ul className="space-y-1.5" aria-label="Reproducibility checklist">
           {items.map((i) => (
             <li key={i.label} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
               <span className="inline-flex translate-y-0.5">{ICONS[i.state]}</span>
-              <span className="font-medium text-fg">{i.label}</span>
+              <span className="text-fg">{i.label}</span>
               <span className="sr-only">: {WORDS[i.state]}</span>
               {i.detail && <span className="min-w-0 truncate text-muted">{i.detail}</span>}
               {i.state !== "ok" && i.fix && <span className="basis-full pl-6 text-xs text-muted">{i.fix}</span>}
@@ -178,6 +158,6 @@ export function ReproduceCard({ run, lite }: { run: RunDetail; lite?: boolean })
         </ul>
         <Details run={run} />
       </div>
-    </Section>
+    </details>
   );
 }

@@ -1,11 +1,8 @@
-"""Regression tests for the backend fixes of the final review, round 1: board canvases that a
-person edits, hand-made files with only a title, CRLF/BOM files, comment sidecar names, result
-status rules, status ranking and warnings, generated decks, meeting action items, tokens from the
-Connect page, and assignees who are commenters."""
+"""Regression tests for the backend fixes of the final review, round 1: hand-made files with only
+a title, CRLF/BOM files, comment sidecar names, result status rules, status ranking and warnings,
+meeting action items, tokens from the Connect page, and assignees who are commenters."""
 
 from __future__ import annotations
-
-import json
 
 import pytest
 from sqlalchemy import select
@@ -61,59 +58,6 @@ def _problems(lab) -> list[dict]:  # noqa: ANN001
     db = lab["db"]
     db.rollback()
     return reader.problems_of(db, db.get(Project, lab["p"].id))
-
-
-# --------------------------------------------------------------------------- board canvas
-
-
-def test_hand_edit_of_a_canvas_never_gets_front_matter(lab, quiet) -> None:  # noqa: ANN001
-    db, lena = lab["db"], lab["lena"]
-    bid = lena.post("/api/projects/lab/boards", json={"title": "Repro board"}).json()["id"]
-    for t in ("One", "Two"):
-        lena.post(f"/api/projects/lab/boards/{bid}/notes", json={"text": t})
-    canvas = lab["dir"] / "boards" / "repro-board.canvas"
-    data = json.loads(canvas.read_text())
-    text_nodes = [n for n in data["nodes"] if n["type"] == "text"]
-    text_nodes[-1]["x"] = 500
-    canvas.write_text(json.dumps(data, indent=2))
-    quiet.apply_changes(engine.vault_root(), {str(canvas)}, now=1.0)
-    db.rollback()
-    # the quiet window passes: nothing may add `id:` on top of the JSON
-    engine.flush_deferred(force=True)
-    text = canvas.read_text()
-    assert not text.startswith("---"), text[:80]
-    json.loads(text)
-    # the next app change of the board writes the .md and the .canvas, never "*.canvas.canvas"
-    detail = lena.get(f"/api/projects/lab/boards/{bid}").json()
-    nid = detail["notes"][0]["id"]
-    engine.reset_quiet()
-    r = lena.patch(f"/api/projects/lab/boards/{bid}/notes/{nid}", json={"text": "Changed"})
-    assert r.status_code == 200, r.text
-    assert not list((lab["dir"] / "boards").glob("*.canvas.canvas"))
-    json.loads(canvas.read_text())
-    assert "Changed" in canvas.read_text()
-    md = parse_file((lab["dir"] / "boards" / "repro-board.md").read_text())[0]
-    assert md["title"] == "Repro board"
-    # a rebuild still finds the board
-    r = lena.post("/api/projects/lab/vault/rebuild")
-    assert r.status_code == 200, r.text
-    assert any(b["id"] == bid for b in lena.get("/api/projects/lab/boards").json()["items"])
-
-
-def test_canvas_with_front_matter_from_older_versions_is_read(lab, quiet) -> None:  # noqa: ANN001
-    lena = lab["lena"]
-    bid = lena.post("/api/projects/lab/boards", json={"title": "Old board"}).json()["id"]
-    lena.post(f"/api/projects/lab/boards/{bid}/notes", json={"text": "Keep me"})
-    canvas = lab["dir"] / "boards" / "old-board.canvas"
-    canvas.write_text('---\nid: "01M7SB7Y7VXQFCH0Z3RNNXH3EA"\n---\n\n' + canvas.read_text())
-    _ingest(lab, "boards/old-board.canvas")
-    assert not [p for p in _problems(lab) if p["path"].startswith("boards/")]
-    detail = lena.get(f"/api/projects/lab/boards/{bid}").json()
-    assert [n["text"] for n in detail["notes"]] == ["Keep me"]
-    from cairn.vault.serializers_v1 import canvas_path
-
-    assert canvas_path("boards/x.canvas") == "boards/x.canvas"
-    assert canvas_path("boards/x.md") == "boards/x.canvas"
 
 
 # --------------------------------------------------------------------------- hand-made files
@@ -363,7 +307,7 @@ def _issue_on(c, dataset_id: str, status: str = "confirmed") -> dict:  # noqa: A
     return r.json()
 
 
-def test_status_and_deck_flag_results_and_runs_with_issues(lab) -> None:  # noqa: ANN001
+def test_status_flags_results_and_runs_with_issues(lab) -> None:  # noqa: ANN001
     c, tom = lab["lena"], lab["tom"]
     ds = c.post(f"{P}/datasets", json={"name": "Satellite maps"}).json()
     base = c.post(
@@ -399,67 +343,7 @@ def test_status_and_deck_flag_results_and_runs_with_issues(lab) -> None:  # noqa
     best = st["models"]["groups"][0]["best"]
     assert best["extra"]["fixed_issues"] == 1
     assert any("Made before a fix" in w for w in best["extra"]["warnings"])
-    # the deck says so too
-    r = c.post(f"{P}/presentations", json={"title": "Friday", "source": "status"})
-    assert r.status_code == 201, r.text
-    text = (lab["dir"] / r.json()["path"]).read_text()
-    assert "Made before a fix" in text
-    assert "Not checked by a teammate" in text
-    assert "checked result" not in text.split("## TL;DR", 1)[1].split("---", 1)[0]
     assert tom  # (a teammate exists; the check itself is tested elsewhere)
-
-
-def test_generated_deck_fits_long_names(lab) -> None:  # noqa: ANN001
-    c = lab["lena"]
-    runs = []
-    for k in range(13):
-        name = f"stage1-europe-south-main{k}-1km-with-a-long-suffix-{k:02d}"
-        if k == 0:
-            name = "stage1-europe-south-baseline-1km-with-a-long-suffix"
-        r = c.post(
-            f"{P}/runs",
-            json={
-                "name": name,
-                "status": "done",
-                "group": "stage1 2026-11-12 europe south",
-                "metrics": {f"m{j}/rmse": 0.1 * (20 - k + j) for j in range(8)},
-            },
-        )
-        runs.append(r.json())
-    f = c.post(
-        f"{P}/findings",
-        json={
-            "title": "Many runs agree",
-            "status": "published",
-            "evidence": [f"run:{r['id']}" for r in runs[:11]],
-        },
-    ).json()
-    assert f["id"]
-    r = c.post(f"{P}/presentations", json={"title": "Big status", "source": "status"})
-    assert r.status_code == 201, r.text
-    text = (lab["dir"] / r.json()["path"]).read_text()
-    fm, body = parse_file(text)
-    assert "section.dense" in fm["style"]
-    slides = body.split("\n---\n")
-    models = next(s for s in slides if "## Models" in s)
-    assert "_class: dense" in models
-    group = next(s for s in slides if "best run vs the baseline" in s)
-    assert "_class: dense" in group
-    assert group.count("\n| ") <= 2 + 6  # header + rule + at most 6 metric rows
-    result = next(s for s in slides if "## Many runs agree" in s)
-    ev = next(ln for ln in result.splitlines() if ln.startswith("Evidence:"))
-    assert ev.endswith("and 7 more")
-    backups = [s for s in slides if "## Backup: all runs" in s]
-    assert len(backups) == 2
-    for s in backups:
-        assert "_class: dense" in s
-        rows = [ln for ln in s.splitlines() if ln.startswith("| ") and "---" not in ln]
-        assert len(rows) <= 1 + 9
-    # a refresh keeps working with the paged blocks
-    r = c.post(f"{P}/presentations/refresh", json={"deck": r.json()["path"], "dry_run": True})
-    assert r.status_code == 200, r.text
-    states = {b["key"]: b["status"] for b in r.json()["blocks"]}
-    assert states.get("metrics:2") == "same", states
 
 
 # --------------------------------------------------------------------------- D5 in files

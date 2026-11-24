@@ -41,7 +41,7 @@ router = APIRouter(tags=["vault"])
 
 class VaultStatus(BaseModel):
     exists: bool
-    folder: str | None = None  # path on the server (owners and editors)
+    folder: str | None = None  # path on the server (owners only)
     files: int = 0
     git: dict[str, Any]
     last_commit: dict[str, Any] | None = None
@@ -91,7 +91,7 @@ def vault_status(
         git = {**git, "dirty": []}
     return VaultStatus(
         exists=(pdir / "project.md").exists(),
-        folder=str(pdir) if role in ("owner", "editor") else None,
+        folder=str(pdir) if role == "owner" else None,
         files=int(n),
         git=git,
         last_commit=last,

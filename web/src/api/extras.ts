@@ -3,7 +3,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
-import type { ActorRef, EntityBase, Page } from "./core";
+import type { EntityBase, Page } from "./core";
 
 // ---------------------------------------------------------------- submissions
 
@@ -20,7 +20,6 @@ export const SUBMISSION_STATUS_LABELS: Record<SubmissionStatus, string> = {
   camera_ready: "Camera ready",
   published: "Published",
 };
-export const CLOSED_SUBMISSION_STATUSES: SubmissionStatus[] = ["rejected", "withdrawn", "published"];
 
 export const REVIEW_CATEGORIES = ["experiment", "clarity", "related_work", "novelty", "other"] as const;
 export type ReviewCategory = (typeof REVIEW_CATEGORIES)[number];
@@ -236,92 +235,6 @@ export function useRebuttalDoc(slug: string, key: string) {
 }
 
 // ---------------------------------------------------------------- digest
-
-export type DigestItem = {
-  type: string;
-  id: string;
-  title: string;
-  url: string;
-  status: string | null;
-  number: number | null;
-  stage: string | null;
-  ts: string | null;
-  by: string;
-  actor: ActorRef;
-};
-export type StageSteps = { stage: string; count: number; failed: number; steps: DigestItem[] };
-export type PersonActivity = { name: string; is_agent: boolean; actor: ActorRef; total: number; counts: Record<string, number>; summary: string };
-export type Deadline = { type: "task" | "submission"; id: string; title: string; url: string; date: string; days_left: number; status: string; who: string };
-export type DigestCounts = {
-  events: number;
-  results: number;
-  decisions: number;
-  issues_opened: number;
-  issues_fixed: number;
-  ideas: number;
-  steps: number;
-  people: number;
-  agents: number;
-};
-export type Digest = {
-  project: { slug: string; name: string };
-  since: string;
-  until: string;
-  days: number;
-  counts: DigestCounts;
-  summary: string;
-  results: DigestItem[];
-  decisions: DigestItem[];
-  issues_opened: DigestItem[];
-  issues_fixed: DigestItem[];
-  ideas: DigestItem[];
-  submissions: DigestItem[];
-  steps_by_stage: StageSteps[];
-  people: PersonActivity[];
-  deadlines: Deadline[];
-  empty: boolean;
-};
-
-export function useDigest(slug: string, range: { since?: string; until?: string }) {
-  return useQuery({
-    queryKey: ["project", slug, "digest", range],
-    queryFn: () => api.get<Digest>(`/projects/${slug}/digest`, range),
-    enabled: !!slug,
-  });
-}
-
-export async function fetchDigestMarkdown(slug: string, range: { since?: string; until?: string }): Promise<string> {
-  const qs = new URLSearchParams(Object.entries(range).filter(([, v]) => !!v) as [string, string][]).toString();
-  const res = await fetch(`/api/projects/${slug}/digest/markdown${qs ? `?${qs}` : ""}`, { credentials: "same-origin" });
-  if (!res.ok) throw new Error("Could not make the Markdown.");
-  return res.text();
-}
-
-export function useSaveDigest(slug: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { since?: string; until?: string; title?: string; body?: string }) => api.post<SavedDoc>(`/projects/${slug}/digest/doc`, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["project", slug, "docs"] }),
-  });
-}
-
-export type DigestSubscription = { email_enabled: boolean; subscribed: boolean };
-
-export function useDigestSubscription(slug: string, enabled = true) {
-  return useQuery({
-    queryKey: ["project", slug, "digest-subscription"],
-    queryFn: () => api.get<DigestSubscription>(`/projects/${slug}/digest/subscription`),
-    enabled: !!slug && enabled,
-  });
-}
-
-export function useSetDigestSubscription(slug: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (subscribed: boolean) => api.put<DigestSubscription>(`/projects/${slug}/digest/subscription`, { subscribed }),
-    onSuccess: (data) => qc.setQueryData(["project", slug, "digest-subscription"], data),
-  });
-}
 
 // ---------------------------------------------------------------- templates
 

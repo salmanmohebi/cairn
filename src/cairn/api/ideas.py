@@ -29,7 +29,13 @@ from sqlalchemy.orm import Session
 
 from cairn import search
 from cairn.auth import Actor
-from cairn.db import PageParams, apply_text_filter, next_number, page_params
+from cairn.db import (
+    PageParams,
+    apply_text_filter,
+    existing_by_client_key,
+    next_number,
+    page_params,
+)
 from cairn.entities import get_entity, info_for, resolve_many
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
@@ -363,6 +369,7 @@ def create_idea(db: Session, project: Project, actor: Actor, data: IdeaIn) -> Id
         parent_idea_id=_check_parent(db, project, None, data.parent),
         source=source,
         source_meeting_id=_check_meeting(db, project, data.source_meeting_id),
+        client_key=data.client_key,
         **actor.creator_fields(),
     )
     db.add(idea)
@@ -580,6 +587,9 @@ def list_ideas(
 def create_idea_route(
     data: IdeaIn, ctx: ProjectContext = Depends(project_dep("editor", "ideas"))
 ) -> IdeaOut:
+    old = existing_by_client_key(ctx.db, Idea, ctx.project, ctx.actor, data.client_key)
+    if old is not None:  # a retry with the same client_key: no second idea
+        return idea_out(ctx.db, old, ctx.actor)
     idea = create_idea(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return idea_out(ctx.db, idea, ctx.actor)

@@ -1,15 +1,14 @@
 /**
- * The "Cairn Lite" switch (layout/lite.ts). The same control sits in the sidebar footer, in the
- * account menu and in Account settings, in both modes: a switch must not move or vanish when you
- * click it. On = Cairn Lite (simple), off = Full Cairn (every part).
+ * The "Cairn Lite" switch (layout/lite.ts), in the sidebar footer only (also in the icon rail).
+ * On = Cairn Lite (8 rows), off = Full Cairn (12 rows). Pages look the same in both modes.
  */
 import clsx from "clsx";
 import { useLite } from "./lite";
 
-export const LITE_HINT = "Cairn Lite shows the main parts only. Turn it off to see every part of Cairn.";
+const LITE_HINT = "Cairn Lite shows the 8 main parts. Turn it off to also see Literature, Submissions, Log and Code.";
 
 /** The track and knob only (no text). Decorative when `decorative` (inside a labelled button). */
-export function SwitchTrack({ on, decorative = false, className }: { on: boolean; decorative?: boolean; className?: string }) {
+function SwitchTrack({ on, decorative = false, className }: { on: boolean; decorative?: boolean; className?: string }) {
   return (
     <span
       aria-hidden={decorative || undefined}

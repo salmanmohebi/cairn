@@ -361,14 +361,6 @@ def test_cli_import_wandb(runner, team, fake, monkeypatch, db):
     assert res.exit_code == 1 and "<entity>/<project>" in res.output
 
 
-def test_cli_extras_digest_and_templates(runner, team, db):
-    res = runner.invoke(cli.app, ["login", "--url", "http://testserver", "--token",
-                                  team["tok"].token, "--project", "lab"])  # fmt: skip
-    assert res.exit_code == 0, res.output
-    res = runner.invoke(cli.app, ["extras", "digest", "--days", "3"])
-    assert res.exit_code == 0, res.output
-    assert res.output.startswith("# This week in ")
-    res = runner.invoke(cli.app, ["extras", "digest", "--save"])
-    assert res.exit_code == 0 and "Saved as doc: http://testserver/p/lab/docs/" in res.output
-    res = runner.invoke(cli.app, ["extras", "templates"])
-    assert res.exit_code == 0 and "ml-research" in res.output and "meeting-notes" in res.output
+def test_cli_extras_group_is_gone(runner):
+    res = runner.invoke(cli.app, ["extras", "digest"])
+    assert res.exit_code != 0

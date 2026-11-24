@@ -1,6 +1,5 @@
-import { Compass, FolderPlus, Plus, Search, Star } from "lucide-react";
+import { FolderPlus, Plus, Search, Star } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router";
 import { useMe, useProjects } from "@/api/core";
 import { useProjectList } from "@/api/sharing";
 import { ButtonLink } from "@/components/Button";
@@ -25,7 +24,8 @@ function loadFilter(): Filter {
   }
 }
 
-/** "/": your projects (search, pin, archived filter, your role). Anonymous visitors see the welcome page. */
+/** "/": your projects (search, pin, archived filter, your role), then the public projects of other
+ * teams (only when there are some; the old /explore page). Anonymous visitors see the welcome page. */
 export default function ProjectsPage() {
   const { data: me, isLoading: meLoading } = useMe();
   const [q, setQ] = useState("");
@@ -43,7 +43,9 @@ export default function ProjectsPage() {
   const { data: allMine } = useProjectList({ scope: "mine", archived: "all" });
   const { data: publicProjects } = useProjects("public");
   const mineIds = new Set(allMine?.items.map((p) => p.id));
-  const others = (publicProjects?.items ?? []).filter((p) => !mineIds.has(p.id)).slice(0, 6);
+  const [allPublic, setAllPublic] = useState(false);
+  const othersAll = (publicProjects?.items ?? []).filter((p) => !mineIds.has(p.id) && (!query || `${p.name} ${p.description}`.toLowerCase().includes(query.toLowerCase())));
+  const others = allPublic ? othersAll : othersAll.slice(0, 6);
   if (meLoading) return <PageSpinner />;
   if (!me?.user) return <WelcomePage />;
   const items = data?.items ?? [];
@@ -57,14 +59,9 @@ export default function ProjectsPage() {
         title="Your projects"
         description="Spaces where your team and your agents think, share and work together."
         actions={
-          <>
-            <ButtonLink to="/explore" icon={<Compass size={15} />}>
-              Explore
-            </ButtonLink>
-            <ButtonLink to="/new" variant="primary" icon={<Plus size={15} />}>
-              New project
-            </ButtonLink>
-          </>
+          <ButtonLink to="/new" variant="primary" icon={<Plus size={15} />}>
+            New project
+          </ButtonLink>
         }
       />
       {hasAny && (
@@ -132,15 +129,17 @@ export default function ProjectsPage() {
         </EmptyState>
       )}
       {others.length > 0 && (
-        <section className="mt-10">
+        <section id="public-projects" className="mt-10 scroll-mt-20">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-fg">Public projects</h2>
               <p className="text-sm text-muted">Open projects from other teams. Anyone can read them.</p>
             </div>
-            <Link to="/explore" className="shrink-0 text-sm text-accent hover:underline">
-              See all
-            </Link>
+            {othersAll.length > others.length && (
+              <button type="button" onClick={() => setAllPublic(true)} className="shrink-0 text-sm text-accent hover:underline">
+                Show all {othersAll.length}
+              </button>
+            )}
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {others.map((p) => (

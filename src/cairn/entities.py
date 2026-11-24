@@ -137,6 +137,21 @@ def _thread_of_post(db: Session | None, slug: str, row: Post) -> str:
     return f"{_base(slug)}/discussions/{thread.number}#post-{row.id}"
 
 
+def _file_url(db: Session | None, slug: str, entity_type: str, entity_id: str, folder: str) -> str:
+    """The All files page of an item's file (features without pages: boards, notes, chapters,
+    annotations). Falls back to the folder when the file is not indexed."""
+    path = None
+    if db is not None:
+        from cairn.models.vault import VaultFile
+
+        path = db.scalar(
+            select(VaultFile.path)
+            .where(VaultFile.entity_type == entity_type, VaultFile.entity_id == entity_id)
+            .limit(1)
+        )
+    return f"{_base(slug)}/files/{path or folder}"
+
+
 def _meeting_title(row: Meeting) -> str:
     return row.title or f"Meeting {row.date.isoformat() if row.date else ''}".strip()
 
@@ -157,7 +172,7 @@ register_entity(
     "annotation",
     Annotation,
     lambda r: r.label or _short(r.body, 60) or "Annotation",
-    lambda db, slug, r: _target_url(db, slug, r.target_type, r.target_id, "annotations"),
+    lambda db, slug, r: _file_url(db, slug, "annotation", r.id, "annotations"),
 )
 register_entity("step", Step, lambda r: r.title, _simple("steps"))
 register_entity("run", Run, lambda r: r.name, _simple("runs"))
@@ -179,15 +194,20 @@ register_entity(
     "suggestion",
     Suggestion,
     lambda r: r.title,
-    lambda _db, slug, _r: f"{_base(slug)}/literature/suggestions",
+    lambda _db, slug, _r: f"{_base(slug)}/literature?show=suggested",
 )
 register_entity("idea", Idea, lambda r: f"#{r.number} {r.title}", _simple("ideas", "number"))
-register_entity("board", Board, lambda r: r.title, _simple("boards"))
+register_entity(
+    "board",
+    Board,
+    lambda r: r.title,
+    lambda db, slug, r: _file_url(db, slug, "board", r.id, "boards"),
+)
 register_entity(
     "note",
     BoardNote,
     lambda r: _short(r.text, 60) or "Note",
-    lambda _db, slug, r: f"{_base(slug)}/boards/{r.board_id}?note={r.id}",
+    lambda db, slug, r: _file_url(db, slug, "board", r.board_id, "boards"),
 )
 register_entity(
     "thread", Thread, lambda r: f"#{r.number} {r.title}", _simple("discussions", "number")
@@ -251,7 +271,7 @@ register_entity(
     "chapter",
     Chapter,
     lambda r: r.title,
-    lambda _db, slug, r: f"{_base(slug)}/story?chapter={r.number}",
+    lambda db, slug, r: _file_url(db, slug, "chapter", r.id, "story"),
 )
 register_entity(
     "repo",
@@ -301,6 +321,21 @@ class EntityInfo:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# The word people see for a type, when it differs from the internal name ("finding" is a
+# "result" in the UI, a "thread" is a "discussion").
+TYPE_WORDS: dict[str, str] = {
+    "finding": "result",
+    "thread": "discussion",
+    "github_issue": "GitHub issue",
+    "review_point": "review point",
+}
+
+
+def type_word(entity_type: str) -> str:
+    """The display word of a type, e.g. type_word("finding") == "result"."""
+    return TYPE_WORDS.get(entity_type, entity_type.replace("_", " "))
 
 
 def entity_title(entity_type: str, row: Any) -> str:

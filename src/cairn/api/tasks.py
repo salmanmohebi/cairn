@@ -29,7 +29,14 @@ from sqlalchemy.orm import Session
 
 from cairn import search
 from cairn.auth import Actor
-from cairn.db import PageParams, apply_text_filter, get_or_404, next_number, page_params
+from cairn.db import (
+    PageParams,
+    apply_text_filter,
+    existing_by_client_key,
+    get_or_404,
+    next_number,
+    page_params,
+)
 from cairn.events import record_event
 from cairn.links import remove_links_of
 from cairn.models.core import Agent, Membership, Project, User
@@ -230,6 +237,7 @@ def create_task(db: Session, project: Project, actor: Actor, data: TaskIn) -> Ta
         assignee_agent_id=agent_id,
         source_meeting_id=_check_meeting(db, project, data.source_meeting_id),
         position=0.0,
+        client_key=data.client_key,
         **actor.creator_fields(),
     )
     task.position = (
@@ -540,6 +548,9 @@ def list_tasks(
 def create_task_route(
     data: TaskIn, ctx: ProjectContext = Depends(project_dep("editor", "tasks"))
 ) -> TaskOut:
+    old = existing_by_client_key(ctx.db, Task, ctx.project, ctx.actor, data.client_key)
+    if old is not None:  # a retry with the same client_key: no second task
+        return task_out(ctx.db, old)
     task = create_task(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return task_out(ctx.db, task)

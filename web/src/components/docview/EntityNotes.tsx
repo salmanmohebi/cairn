@@ -1,8 +1,8 @@
 /**
- * Cairn Lite: the notes of an item as a plain list, for pages that have no DocumentView listing
- * the page notes (e.g. a page with no main text, or while its edit form is open). It shows the
- * notes on the whole page, and the notes on a passage (with the quoted text) whose text no
- * document view on screen shows. Same comments as everywhere.
+ * The comments of an item as a plain list, for pages that have no DocumentView listing the page
+ * comments (e.g. a page with no main text, or while its edit form is open). It shows the comments
+ * on the whole page, and the comments on a passage (with the quoted text) whose text no document
+ * view on screen shows. Same comments as everywhere.
  *
  *   <EntityNotes projectSlug={slug} targetType="paper" targetId={p.id} />
  */
@@ -29,7 +29,7 @@ export function EntityNotes({ projectSlug, targetType, targetId }: { projectSlug
     const items = (q.data?.items ?? []) as DocComment[];
     const rp = new Map<string, DocComment[]>();
     for (const c of items) if (c.parent_id) rp.set(c.parent_id, [...(rp.get(c.parent_id) ?? []), c]);
-    // a note on text that a document view on screen shows is in that view's margin
+    // a comment on text that a document view on screen shows is in that view's margin
     const inView = (c: DocComment) => !!c.anchor && shownFields.has(c.anchor.field ?? MAIN_FIELD);
     return { roots: items.filter((c) => !c.parent_id && !inView(c)), replies: rp };
   }, [q.data, shownFields]);
@@ -46,11 +46,11 @@ export function EntityNotes({ projectSlug, targetType, targetId }: { projectSlug
   if (!roots.length && !can.comment && me?.user) return null;
 
   return (
-    <section aria-label="Notes" className="space-y-2.5 border-t border-line pt-6">
+    <section aria-label="Comments" className="space-y-2.5 border-t border-line pt-6">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
           <MessagesSquare size={15} className="text-muted" aria-hidden />
-          Notes
+          Comments
         </h2>
         {roots.length > 0 && <span className="text-xs text-muted">{open} open</span>}
         {resolved > 0 && (
@@ -61,7 +61,7 @@ export function EntityNotes({ projectSlug, targetType, targetId }: { projectSlug
         )}
         {can.comment && !composing && (
           <Button size="sm" variant="ghost" className="ml-auto" icon={<MessageSquarePlus size={14} />} onClick={() => setComposing(true)}>
-            Add a note
+            Add a comment
           </Button>
         )}
       </div>
@@ -69,7 +69,6 @@ export function EntityNotes({ projectSlug, targetType, targetId }: { projectSlug
         <NoteComposer
           projectSlug={projectSlug}
           target={{ type: targetType, id: targetId }}
-          noun="note"
           onDone={(c) => {
             setComposing(false);
             if (c) setActiveId(c.id);
@@ -87,20 +86,19 @@ export function EntityNotes({ projectSlug, targetType, targetId }: { projectSlug
           can={can}
           active={activeId === c.id}
           showQuote
-          quiet
           onActivate={setActiveId}
         />
       ))}
       {!roots.length && !composing && (
         <p className="text-sm text-muted">
           {can.comment ? (
-            "No notes yet."
+            "No comments yet."
           ) : (
             <>
               <Link to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} className="text-accent hover:underline">
                 Log in
               </Link>{" "}
-              to add a note.
+              to add a comment.
             </>
           )}
         </p>

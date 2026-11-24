@@ -2,7 +2,6 @@ import { Check, Copy, KeyRound, MapPin, MoreHorizontal, Pencil, Plus, Trash, Var
 import { useEffect, useState } from "react";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { LOCATION_KIND_LABELS, LOCATION_KINDS, useDeleteLocation, useLocations, useSaveLocation, type Location, type LocationKind } from "@/api/data";
-import { DataTabs } from "./DataTabs";
 import { ActorBadge, Badge, Button, EmptyState, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Textarea, TimeAgo } from "@/components";
 
 function CopyText({ text, label }: { text: string; label: string }) {
@@ -36,7 +35,7 @@ function LocationCard({ loc, slug, canWrite, onEdit, onDelete }: { loc: Location
         <div className="min-w-0 flex-1">
           <h3 className="font-medium break-words">{loc.name}</h3>
           <p className="text-xs text-muted">
-            {LOCATION_KIND_LABELS[loc.kind] ?? loc.kind} · {loc.pointer_count} pointer{loc.pointer_count === 1 ? "" : "s"}
+            {LOCATION_KIND_LABELS[loc.kind] ?? loc.kind} · used {loc.pointer_count} {loc.pointer_count === 1 ? "time" : "times"}
           </p>
         </div>
         {canWrite && (
@@ -144,7 +143,7 @@ function LocationFormModal({ open, onClose, slug, location }: { open: boolean; o
           <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. cluster-project-store" hint="Short and unique in this project." />
           <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as LocationKind)} options={LOCATION_KINDS.map((k) => ({ value: k, label: LOCATION_KIND_LABELS[k] }))} />
         </div>
-        <Input label="Root" value={root} onChange={(e) => setRoot(e.target.value)} placeholder="/store/project/data or s3://bucket/prefix" className="font-mono" hint="Pointer paths are relative to this." />
+        <Input label="Root" value={root} onChange={(e) => setRoot(e.target.value)} placeholder="/store/project/data or s3://bucket/prefix" className="font-mono" hint="Data paths in this location are relative to this." />
         <Input
           label="Environment variable"
           value={envVar}
@@ -173,10 +172,10 @@ export default function LocationsPage() {
 
   return (
     <div>
-      <DataTabs slug={slug} active="locations" />
       <PageHeader
-        title="Locations"
-        description="Named places where data lives: clusters, buckets, shares, Hugging Face. Pointers use a location root plus a short path, so a move means one change here."
+        title="Data locations"
+        breadcrumbs={[{ label: "Data", to: `/p/${slug}/datasets` }, { label: "Data locations" }]}
+        description="Named places where data lives: clusters, buckets, shares, Hugging Face. “Where the data lives” on a dataset uses a location root plus a short path, so a move means one change here."
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
@@ -197,7 +196,7 @@ export default function LocationsPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<MapPin />}
-          title={kind ? "No locations of this kind" : "No locations yet"}
+          title={kind ? "No data locations of this kind" : "No data locations yet"}
           action={
             !kind && canWrite ? (
               <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
@@ -220,7 +219,7 @@ export default function LocationsPage() {
               onDelete={() =>
                 window.confirm(
                   loc.pointer_count
-                    ? `Remove "${loc.name}"? Its ${loc.pointer_count} pointers keep their paths but lose the location.`
+                    ? `Remove "${loc.name}"? Its ${loc.pointer_count} data paths keep their paths but lose the location.`
                     : `Remove "${loc.name}"?`,
                 ) && del.mutate(loc.id)
               }
@@ -231,7 +230,7 @@ export default function LocationsPage() {
       {del.error && <ErrorBox error={del.error} className="mt-3" />}
       {items.some((l) => l.kind === "hpc" || l.kind === "share") && (
         <p className="mt-4 text-xs text-muted">
-          Tip: run <Badge>cairn check</Badge> on a machine that can see the data to check every pointer and record its size and status.
+          Tip: run <Badge>cairn check</Badge> on a machine that can see the data to check where every dataset lives and record its size and status.
         </p>
       )}
       <LocationFormModal open={adding || !!editing} onClose={() => (setAdding(false), setEditing(null))} slug={slug} location={editing} />

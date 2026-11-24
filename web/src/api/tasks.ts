@@ -73,7 +73,6 @@ export type TaskFilters = {
 
 export type AssigneeAgent = AgentRef & { owner: UserRef };
 export type Assignees = { users: UserRef[]; agents: AssigneeAgent[] };
-export type TaskStats = { by_status: Record<TaskStatus, number>; open: number; overdue: number; mine: number };
 
 export const DECISION_STATUSES = ["proposed", "accepted", "superseded", "rejected"] as const;
 export type DecisionStatus = (typeof DECISION_STATUSES)[number];
@@ -119,7 +118,6 @@ export const taskKeys = {
   list: (slug: string, f: TaskFilters) => ["project", slug, "tasks", "list", f] as const,
   one: (slug: string, key: string) => ["project", slug, "tasks", "one", key] as const,
   assignees: (slug: string) => ["project", slug, "tasks", "assignees"] as const,
-  stats: (slug: string) => ["project", slug, "tasks", "stats"] as const,
 };
 export const decisionKeys = {
   all: (slug: string) => ["project", slug, "decisions"] as const,
@@ -164,14 +162,6 @@ export function useAssignees(slug: string) {
     queryFn: () => api.get<Assignees>(`/projects/${slug}/tasks/assignees`),
     enabled: !!slug,
     staleTime: 60_000,
-  });
-}
-
-export function useTaskStats(slug: string) {
-  return useQuery({
-    queryKey: taskKeys.stats(slug),
-    queryFn: () => api.get<TaskStats>(`/projects/${slug}/tasks/stats`),
-    enabled: !!slug,
   });
 }
 

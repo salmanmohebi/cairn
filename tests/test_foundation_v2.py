@@ -86,37 +86,20 @@ def test_can(db, team, actor_for) -> None:
     assert not can(actor_for(team["gus"]), p, "read", "results")
 
 
-def test_commenter_votes_and_adds_notes_but_cannot_edit(
-    client, new_client, login, team, db
-) -> None:
+def test_commenter_votes_and_comments_but_cannot_edit(client, new_client, login, team) -> None:
     login(client, team["ana"])
-    board = client.post("/api/projects/lab/boards", json={"title": "Masks"}).json()
     cid = login(new_client(), team["cid"])
     vic = login(new_client(), team["vic"])
-    # commenter: vote on ideas, add notes, comment; no edits
+    # commenter: vote on ideas and comment; no edits
     assert cid.post("/api/projects/lab/ideas/1/vote", json={"value": 1}).status_code == 200
     assert cid.post("/api/projects/lab/ideas", json={"title": "x"}).status_code == 403
-    r = cid.post(f"/api/projects/lab/boards/{board['id']}/notes", json={"text": "Mine"})
-    assert r.status_code == 201, r.text
-    mine = r.json()
-    r = cid.patch(f"/api/projects/lab/boards/{board['id']}/notes/{mine['id']}", json={"x": 5})
-    assert r.status_code == 200, r.text
-    other = client.post(f"/api/projects/lab/boards/{board['id']}/notes", json={"text": "Ana's"})
-    r = cid.patch(
-        f"/api/projects/lab/boards/{board['id']}/notes/{other.json()['id']}", json={"x": 5}
-    )
-    assert r.status_code == 403
     r = cid.post(
         "/api/projects/lab/comments",
         json={"target_type": "idea", "target_id": team["idea"].id, "body": "Nice"},
     )
     assert r.status_code == 201, r.text
-    # viewer: still no idea votes or notes (v1), but may comment (v1)
+    # viewer: still no idea votes (v1), but may comment (v1)
     assert vic.post("/api/projects/lab/ideas/1/vote", json={"value": 1}).status_code == 403
-    assert (
-        vic.post(f"/api/projects/lab/boards/{board['id']}/notes", json={"text": "x"}).status_code
-        == 403
-    )
 
 
 def test_new_columns_have_defaults(db, team) -> None:

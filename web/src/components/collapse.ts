@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 export const COLLAPSE_KEYS = {
   nav: "cairn-nav-collapsed",
   homeSide: "cairn-home-side-collapsed",
-  entitySide: "cairn-entity-side-collapsed",
   docMargin: "cairn-doc-margin-collapsed",
 } as const;
 

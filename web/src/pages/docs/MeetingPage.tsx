@@ -1,36 +1,13 @@
 import clsx from "clsx";
-import { CalendarDays, CheckSquare, FileText, Gavel, MoreHorizontal, Pencil, Sparkles, Trash2, Users } from "lucide-react";
+import { CalendarDays, CheckSquare, FileText, Gavel, Pencil, Sparkles, Trash2, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useDeleteMeeting, useExtractMeeting, useMeeting, useUpdateMeeting, type ExtractedItem, type Meeting, type ParsedItem } from "@/api/docs";
-import {
-  ActorBadge,
-  Avatar,
-  Badge,
-  Button,
-  ButtonLink,
-  Card,
-  EmptyState,
-  DocumentView,
-  ErrorBox,
-  formatDate,
-  Input,
-  Menu,
-  Modal,
-  PageSpinner,
-  SideProp,
-  Spinner,
-  StatusBadge,
-  Tabs,
-  TimeAgo,
-  useTabParam,
-} from "@/components";
-import { DocShell } from "./DocLayout";
+import { ActorBadge, Avatar, Badge, Button, ButtonLink, DocumentView, EmptyState, EntityPageShell, ErrorBox, formatDate, Input, Modal, PageSpinner, SideProp, Spinner, StatusBadge, TimeAgo } from "@/components";
 import { LazyMarkdownEditor as MarkdownEditor } from "@/components/LazyMarkdownEditor";
 import { ConfirmDialog } from "./shared";
-import { useLite } from "@/layout/lite";
 
 /** "2026-11-03" as a local date (new Date("2026-11-03") would be UTC midnight). */
 export function localDate(iso: string): Date {
@@ -70,23 +47,20 @@ export default function MeetingPage() {
 
 function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; slug: string; canWrite: boolean; editing: boolean; setEditing: (on: boolean) => void }) {
   const navigate = useNavigate();
-  const [tab, setTab] = useTabParam("notes");
   const [extractOpen, setExtractOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const del = useDeleteMeeting(slug);
   const update = useUpdateMeeting(slug, m.id);
-  const extracted = m.tasks.length + m.decisions.length;
   const target = useMemo(() => ({ type: "meeting", id: m.id }), [m.id]);
   const saveNotes = useCallback((notes: string) => update.mutateAsync({ notes }), [update]);
-  const [lite] = useLite();
+  const hasNotes = !!m.notes.trim();
 
   return (
-    <DocShell
+    <EntityPageShell
       projectSlug={slug}
       targetType="meeting"
       targetId={m.id}
       title={meetingTitle(m)}
-      badges={m.has_raw ? <Badge tone="neutral">pasted minutes</Badge> : undefined}
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-x-2">
           <span className="inline-flex items-center gap-1">
@@ -94,55 +68,35 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </span>
           {m.attendees.length > 0 && (
             <span className="inline-flex items-center gap-1" title={m.attendees.join(", ")}>
-              · <Users size={13} aria-hidden />{" "}
-              {lite && m.attendees.length <= 4 ? m.attendees.join(", ") : `${m.attendees.length} attendee${m.attendees.length === 1 ? "" : "s"}`}
+              · <Users size={13} aria-hidden /> {m.attendees.length <= 4 ? m.attendees.join(", ") : `${m.attendees.length} attendees`}
             </span>
           )}
         </span>
       }
       breadcrumbs={[{ label: "Meetings", to: `/p/${slug}/meetings` }, { label: meetingTitle(m) }]}
       actions={
-        canWrite && (
-          <>
-            {!editing && (
-              <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)} title="Edit the title, date, attendees and notes">
-                Edit details
-              </Button>
-            )}
-            <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => setExtractOpen(true)} disabled={editing}>
-              Extract items
-            </Button>
-            <Menu
-              label="More actions"
-              trigger={
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-line bg-surface text-muted hover:bg-subtle hover:text-fg">
-                  <MoreHorizontal size={16} />
-                </span>
-              }
-              items={[{ label: "Delete meeting", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) }]}
-            />
-          </>
-        )
-      }
-      liteActions={
         canWrite &&
-        !editing && (
-          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)} title="Edit the title, date, attendees and notes">
-            Edit
+        !editing &&
+        (hasNotes ? (
+          <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => setExtractOpen(true)}>
+            Extract tasks and decisions
           </Button>
-        )
+        ) : (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+            Write notes
+          </Button>
+        ))
       }
-      liteMoreItems={
+      moreItems={
         canWrite
           ? [
-              ...(editing ? [] : [{ label: "Extract tasks and decisions", icon: <Sparkles size={14} />, onClick: () => setExtractOpen(true) }]),
+              ...(editing ? [] : [{ label: "Edit title, date and attendees", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
               { label: "Delete meeting", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
       }
       side={
         <section>
-          {!lite && <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-muted uppercase">Details</h3>}
           <SideProp label="Date">{formatDate(localDate(m.date))}</SideProp>
           <SideProp label="Tasks">{m.tasks.length}</SideProp>
           <SideProp label="Decisions">{m.decisions.length}</SideProp>
@@ -154,91 +108,35 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           </SideProp>
         </section>
       }
-      below={
-      lite ? (
-        <LiteFromMeeting m={m} canWrite={canWrite} />
-      ) : (
-      <Card
-        title="From this meeting"
-        actions={
-          canWrite &&
-          extracted > 0 && (
-            <Button size="sm" variant="ghost" icon={<Sparkles size={13} />} onClick={() => setExtractOpen(true)}>
-              Extract again
-            </Button>
-          )
-        }
-      >
-        {extracted === 0 ? (
-          <div className="space-y-2 text-sm text-muted">
-            <p>No tasks or decisions yet.</p>
-            <p>
-              Write action items under a <strong className="text-fg">## Action items</strong> heading, one per line (for example <code className="rounded bg-subtle px-1">- Ana: rerun the baseline</code>), and
-              decisions as lines that start with <code className="rounded bg-subtle px-1">Decision:</code>. Then press <strong className="text-fg">Extract items</strong>.
-            </p>
-          </div>
-        ) : (
-          <div className="grid gap-5 md:grid-cols-2">
-            <ExtractedList title="Tasks" icon={<CheckSquare size={14} aria-hidden />} items={m.tasks} empty="No tasks." />
-            <ExtractedList title="Decisions" icon={<Gavel size={14} aria-hidden />} items={m.decisions} empty="No decisions." />
-          </div>
-        )}
-      </Card>
-      )
-      }
     >
       {editing ? (
         <MeetingEditForm m={m} slug={slug} onDone={() => setEditing(false)} />
       ) : (
         <>
-          {!lite && m.attendees.length > 0 && (
-            <ul className="flex flex-wrap gap-1.5" aria-label="Attendees">
-              {m.attendees.map((a) => (
-                <li key={a} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pr-2.5 pl-0.5 text-sm">
-                  <Avatar name={a} size={20} /> {a}
-                </li>
-              ))}
-            </ul>
-          )}
-          {!lite && m.has_raw && (
-            <Tabs
-              tabs={[
-                { id: "notes", label: "Notes" },
-                { id: "raw", label: "Pasted minutes" },
-              ]}
-              value={tab === "raw" ? "raw" : "notes"}
-              onChange={setTab}
-            />
-          )}
-          {!lite && tab === "raw" && m.has_raw ? (
-            <pre className="overflow-x-auto rounded-lg border border-line bg-surface p-4 font-mono text-xs leading-5 whitespace-pre-wrap text-fg">{m.raw}</pre>
-          ) : (
-            <DocumentView
-              projectSlug={slug}
-              markdown={m.notes}
-              target={target}
-              editable={canWrite}
-              onEdit={saveNotes}
-              title={meetingTitle(m)}
-              onSourceMode={() => setEditing(true)}
-              lite={lite}
-              showEdit={!lite}
-              empty={
-                <EmptyState
-                  icon={<FileText />}
-                  title="No notes yet"
-                  action={
-                    canWrite && (
-                      <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-                        Write notes
-                      </Button>
-                    )
-                  }
-                />
-              }
-            />
-          )}
-          {lite && m.has_raw && (
+          <DocumentView
+            projectSlug={slug}
+            markdown={m.notes}
+            target={target}
+            editable={canWrite}
+            onEdit={saveNotes}
+            title={meetingTitle(m)}
+            onSourceMode={() => setEditing(true)}
+            empty={
+              <EmptyState
+                icon={<FileText />}
+                title="No notes yet"
+                action={
+                  canWrite && (
+                    <Button variant="primary" icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+                      Write notes
+                    </Button>
+                  )
+                }
+              />
+            }
+          />
+          {/* minutes pasted with the old "Pasted minutes" form stay readable */}
+          {m.has_raw && (
             <details className="group">
               <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
                 Pasted minutes
@@ -250,6 +148,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           )}
         </>
       )}
+      <FromMeeting m={m} canWrite={canWrite} hasNotes={hasNotes} />
       {extractOpen && <ExtractModal m={m} slug={slug} onClose={() => setExtractOpen(false)} />}
       <ConfirmDialog
         open={confirmDelete}
@@ -261,18 +160,19 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
       >
         The notes and their comments will be deleted. Tasks and decisions made from this meeting stay. This cannot be undone.
       </ConfirmDialog>
-    </DocShell>
+    </EntityPageShell>
   );
 }
 
-/** Lite: what the meeting made, as one plain line ("Made 3 tasks and 1 decision") with the links on demand. */
-function LiteFromMeeting({ m, canWrite }: { m: Meeting; canWrite: boolean }) {
+/** What the meeting made, as one plain line ("Made 3 tasks and 1 decision") with the links on demand. */
+function FromMeeting({ m, canWrite, hasNotes }: { m: Meeting; canWrite: boolean; hasNotes: boolean }) {
   const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
   const items = [...m.tasks, ...m.decisions];
   if (items.length === 0)
-    return canWrite ? (
+    return canWrite && hasNotes ? (
       <p className="text-sm text-muted">
-        No tasks or decisions made from this meeting yet. Use <span className="text-fg">…</span> &gt; Extract tasks and decisions.
+        No tasks or decisions made from this meeting yet. Write action items under a <code className="rounded bg-subtle px-1">## Action items</code> heading and decisions as lines that start
+        with <code className="rounded bg-subtle px-1">Decision:</code>, then press <span className="text-fg">Extract tasks and decisions</span>.
       </p>
     ) : null;
   const parts = [m.tasks.length ? n(m.tasks.length, "task") : "", m.decisions.length ? n(m.decisions.length, "decision") : ""].filter(Boolean);
@@ -283,16 +183,10 @@ function LiteFromMeeting({ m, canWrite }: { m: Meeting; canWrite: boolean }) {
         <span className="text-accent group-open:hidden">Show</span>
         <span className="hidden text-accent group-open:inline">Hide</span>
       </summary>
-      <ul className="mt-2 space-y-1">
-        {items.map((it) => (
-          <li key={it.id} className="flex items-baseline gap-2 text-sm">
-            <span className="w-9 shrink-0 text-right text-xs text-muted tabular-nums">{it.type === "decision" ? `D${it.number}` : `#${it.number}`}</span>
-            <Link to={it.url} className="min-w-0 truncate text-accent hover:underline">
-              {it.title}
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <div className="mt-3 grid gap-5 md:grid-cols-2">
+        <ExtractedList title="Tasks" icon={<CheckSquare size={14} aria-hidden />} items={m.tasks} empty="No tasks." />
+        <ExtractedList title="Decisions" icon={<Gavel size={14} aria-hidden />} items={m.decisions} empty="No decisions." />
+      </div>
     </details>
   );
 }

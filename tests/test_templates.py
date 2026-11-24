@@ -76,32 +76,25 @@ def test_apply_ml_research(client, login, team, db):
     r = client.post("/api/templates/projects/ml-research/apply", json={"project": "lab"})
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["start_here"] is True and len(out["chapters"]) == 9 and len(out["docs"]) == 3
-    assert out["chapters"][0]["url"] == "/p/lab/story?chapter=1"
+    # story chapters were removed: a template adds none
+    assert out["start_here"] is True and out["chapters"] == [] and len(out["docs"]) == 3
     db.rollback()
     db.expire_all()
     project = db.scalar(select(Project).where(Project.slug == "lab"))
     assert project.start_here.startswith("# Start here\n\n**Snow lab**")
-    chapters = list(db.scalars(select(Chapter).order_by(Chapter.number)))
-    assert [(c.number, c.stage, c.status) for c in chapters][:2] == [
-        (1, "data", "planned"),
-        (2, "design", "planned"),
-    ]
-    assert [c.position for c in chapters] == [float(i) for i in range(1, 10)]
+    assert list(db.scalars(select(Chapter))) == []
     docs = {d.title: d for d in db.scalars(select(Doc))}
     assert set(docs) == {"Onboarding guide", "Experiment report", "Paper draft"}
     assert docs["Paper draft"].kind == "paper"
     kinds = [e.kind for e in db.scalars(select(Event).order_by(Event.seq))]
-    assert kinds.count("chapter.created") == 9 and kinds.count("doc.created") == 3
+    assert kinds.count("chapter.created") == 0 and kinds.count("doc.created") == 3
     assert "project.updated" in kinds
 
     # applying again changes nothing
     again = client.post("/api/templates/projects/ml-research/apply", json={"project": "lab"})
     out = again.json()
     assert out["start_here"] is False and out["chapters"] == [] and out["docs"] == []
-    assert len(out["skipped"]) == 1 + 9 + 3
-    hits = client.get("/api/projects/lab/search", params={"q": "rebuttal"}).json()["items"]
-    assert any(h["type"] == "chapter" for h in hits)
+    assert len(out["skipped"]) == 1 + 3
 
 
 def test_apply_keeps_existing_start_here(client, login, team, db):
@@ -130,7 +123,7 @@ def test_apply_permissions(client, login, team, new_client, anon_client, make_ag
     )
     tok = make_agent_token(team["ana"])
     r = anon_client.post(url, json={"project": "lab"}, headers=tok)
-    assert r.status_code == 200 and len(r.json()["chapters"]) == 9
+    assert r.status_code == 200 and len(r.json()["docs"]) == 3
     ro = make_agent_token(team["ana"], scopes=("read",), agent_name="reader")
     assert anon_client.post(url, json={"project": "lab"}, headers=ro).status_code == 403
 

@@ -10,10 +10,8 @@ import clsx from "clsx";
 import { AlertTriangle, History } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { useLite } from "@/layout/lite";
 import { ENTITY_LABELS, type IssueHit } from "@/api/core";
 import { Badge } from "./Badge";
-import { StatusBadge } from "./StatusBadge";
 import { formatDate } from "./TimeAgo";
 
 /** One row per issue (an issue can reach an entity on several paths; keep the closest one). */
@@ -58,56 +56,23 @@ export function IssueBadge({ hits, className }: { hits: IssueHit[] | undefined; 
  */
 export function IssuesAlert({ hits, noun, lead, className }: { hits: IssueHit[] | undefined; noun: string; lead?: ReactNode; className?: string }) {
   const list = uniqueIssues(hits);
-  const [lite] = useLite();
   if (list.length === 0) return null;
-  // Lite: one quiet line with the links (no yellow box, no status chips)
-  if (lite)
-    return (
-      <div role="note" className={`text-sm text-muted ${className ?? ""}`}>
-        {lead && <p className="mb-1 text-fg">{lead}</p>}
-        <p className="flex flex-wrap items-center gap-x-1.5">
-          <AlertTriangle size={14} className="text-warn" aria-hidden />
-          {list.length === 1 ? `A known issue may affect this ${noun}:` : `${list.length} known issues may affect this ${noun}:`}
-          {list.map((h, i) => (
-            <span key={h.issue.id}>
-              <Link to={h.issue.url} className="text-accent hover:underline">
-                {issueText(h)}
-              </Link>
-              {i < list.length - 1 && ","}
-            </span>
-          ))}
-        </p>
-      </div>
-    );
+  // one quiet line with the links (no yellow box, no status chips)
   return (
-    <div role="alert" className={`rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm ${className ?? ""}`}>
+    <div role="note" className={`text-sm text-muted ${className ?? ""}`}>
       {lead && <p className="mb-1 text-fg">{lead}</p>}
-      <div className="mb-1 flex items-center gap-2 font-medium text-warn">
-        <AlertTriangle size={15} />
-        {list.length === 1 ? `1 open issue may affect this ${noun}` : `${list.length} open issues may affect this ${noun}`}
-      </div>
-      <ul className="space-y-1">
-        {list.map((h) => (
-          <li key={h.issue.id} className="flex flex-wrap items-center gap-1.5 text-fg">
-            <Link to={h.issue.url} className="font-medium text-accent hover:underline">
+      <p className="flex flex-wrap items-center gap-x-1.5">
+        <AlertTriangle size={14} className="text-warn" aria-hidden />
+        {list.length === 1 ? `A known issue may affect this ${noun}:` : `${list.length} known issues may affect this ${noun}:`}
+        {list.map((h, i) => (
+          <span key={h.issue.id}>
+            <Link to={h.issue.url} className="text-accent hover:underline">
               {issueText(h)}
             </Link>
-            {h.issue.status && <StatusBadge status={h.issue.status} />}
-            <span className="text-muted">
-              {h.depth === 0 ? (
-                `affects this ${noun} directly`
-              ) : (
-                <>
-                  via {ENTITY_LABELS[h.via.type] ?? h.via.type}{" "}
-                  <Link to={h.via.url} className="hover:underline">
-                    {h.via.title}
-                  </Link>
-                </>
-              )}
-            </span>
-          </li>
+            {i < list.length - 1 && ","}
+          </span>
         ))}
-      </ul>
+      </p>
     </div>
   );
 }

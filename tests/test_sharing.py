@@ -531,18 +531,11 @@ def test_mcp_tools(lab, make_agent_token) -> None:
         "Vic": "viewer",
     }
     assert "email" not in str(out)
-    _share(lab["owner"], target={"kind": "section", "section": "results"})
-    links = run_tool("list_share_links", owner.token, project="lab")
-    assert links["total"] == 1 and "token" not in str(links)
-    with pytest.raises(CairnToolError):
-        run_tool("list_share_links", viewer.token, project="lab")
-    inv = run_tool("create_invite", owner.token, project="lab", role="guest", scopes=["story"])
-    assert inv["url"].startswith("http") and inv["scopes"] == ["story"]
-    assert run_tool("list_invites", owner.token, project="lab")["total"] == 1
-    with pytest.raises(CairnToolError):
-        run_tool("create_invite", viewer.token, project="lab", role="viewer")
-    events = lab["owner"].get("/api/projects/lab/events", params={"kind": "invite."}).json()
-    assert events["items"][0]["actor"]["agent"]["name"] == "claude-code"
+    assert run_tool("list_members", viewer.token, project="lab")["members"]
+    # invites and share links are made by people in the web app (agents get no tools for them)
+    for name in ("list_share_links", "create_invite", "list_invites"):
+        with pytest.raises(CairnToolError, match="was removed"):
+            run_tool(name, owner.token, project="lab")
 
 
 def test_membership_scopes_are_kept_after_accept(lab, db, new_client, make_user, login) -> None:

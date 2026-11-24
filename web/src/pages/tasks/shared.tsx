@@ -1,9 +1,10 @@
 /** Shared pieces of the tasks and decisions pages (module D). */
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
+import { MoreDetails } from "@/pages/data/MoreDetails";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, CalendarClock, History } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { STAGES, useEvents, useMe, type ActorRef } from "@/api/core";
+import { useState } from "react";
+import { STAGES, useEvents, type ActorRef } from "@/api/core";
 import { errorMessage } from "@/api/client";
 import {
   PRIORITIES,
@@ -207,16 +208,18 @@ export function NewTaskModal({
           value={f.body}
           onChange={(e) => set({ body: e.target.value })}
         />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Select label="Status" value={f.status} onChange={(e) => set({ status: e.target.value as TaskStatus })} options={statusOptions} />
-          <Select label="Priority" value={f.priority} onChange={(e) => set({ priority: e.target.value as Priority })} options={priorityOptions} />
-          <Select label="Stage" value={f.stage} onChange={(e) => set({ stage: e.target.value })} options={stageOptions} placeholder="No stage" />
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Select label="Assignee" value={f.assignee} onChange={(e) => set({ assignee: e.target.value })} options={assigneeOptions(assignees)} placeholder="Nobody" />
           <Input label="Due date" type="date" value={f.due} onChange={(e) => set({ due: e.target.value })} />
-          <Input label="Labels" value={f.labels} onChange={(e) => set({ labels: e.target.value })} placeholder="e.g. paper, gpu" hint="Separate with commas" />
         </div>
+        <MoreDetails count={[f.status !== defaultStatus, f.priority !== "normal", !!f.stage, !!f.labels.trim()].filter(Boolean).length}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Select label="Status" value={f.status} onChange={(e) => set({ status: e.target.value as TaskStatus })} options={statusOptions} />
+            <Select label="Priority" value={f.priority} onChange={(e) => set({ priority: e.target.value as Priority })} options={priorityOptions} />
+            <Select label="Stage" value={f.stage} onChange={(e) => set({ stage: e.target.value })} options={stageOptions} placeholder="No stage" />
+          </div>
+          <Input label="Labels" value={f.labels} onChange={(e) => set({ labels: e.target.value })} placeholder="e.g. paper, gpu" hint="Separate with commas" />
+        </MoreDetails>
         {create.error && <ErrorBox error={errorMessage(create.error)} />}
         <button type="submit" className="hidden" />
       </form>
@@ -258,21 +261,5 @@ export function EntityHistory({ projectSlug, entityType, entityId }: { projectSl
         </Button>
       )}
     </section>
-  );
-}
-
-/** "Signed in user's id" or null; small wrapper so pages read clearly. */
-export function useMyUserId(): string | null {
-  const { data } = useMe();
-  return data?.user?.id ?? null;
-}
-
-/** A label/value row used in the side panel with an editable control. */
-export function PropRow({ label, children }: { label: ReactNode; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 py-1 text-sm">
-      <span className="text-muted">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
   );
 }

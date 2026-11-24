@@ -44,22 +44,22 @@ while the server runs; use the same action in the app (Settings → Project fold
 ```
 project.md                        name, description, time zone, Start here (body)
 README.md                         "How this folder works" (Cairn keeps it up to date until you edit it)
-status.md                         the Status page: pinned items and section text
+status.md                         Home "Where we stand": summary and pinned items (*)
 ideas/0001-mask-clouds.md         numbered items: ideas, tasks, decisions, issues, discussions
 tasks/  decisions/  issues/  discussions/
 results/<slug>.md                 results (findings)
 runs/<slug>.md                    training and evaluation runs
 steps/2026-11/2026-11-18-regrid-era5.md   one file per step, one folder per month
-datasets/<slug>.md  locations/<name>.md  annotations/<id>.md
+datasets/<slug>.md  locations/<name>.md  annotations/<id>.md (*)
 meetings/2026-11-13-weekly-sync.md
 docs/<slug>.md                    documents
 literature/papers/<slug>.md       papers
-literature/radar.md               saved literature searches
-boards/<slug>.md + <slug>.canvas  brainstorm boards (Obsidian Canvas)
-story/01-get-the-data-ready.md    story chapters (numbered)
+literature/radar.md               saved literature searches (*)
+boards/<slug>.md + <slug>.canvas  brainstorm boards (Obsidian Canvas) (*)
+story/01-get-the-data-ready.md    story chapters (numbered) (*)
 repos/<owner>__<name>.md          connected GitHub repos (the link only)
 submissions/<slug>.md             paper submissions with their review points
-presentations/<slug>.md           slide decks (Marp)
+presentations/<slug>.md           slide decks (Marp) (*)
 comments/<item path>.comments.md   all comments on one item (comments/ideas/0001-x.comments.md)
 attachments/2026-11-18-loss-curve.png figures, named by date and file name
 .cairn/events/2026-11.jsonl       the event log, one file per month (do not edit)
@@ -69,6 +69,12 @@ attachments/2026-11-18-loss-curve.png figures, named by date and file name
 .gitattributes  .gitignore        git settings for this folder (written once)
 .obsidian/app.json, types.json    Obsidian settings (only when the folder had none)
 ```
+
+(*) **Files of removed parts.** Since 2026-11 the app has no pages for annotations, the radar,
+brainstorm boards, story chapters and slide decks, and `status.md` has no editor for pins (Home
+reads it). Cairn keeps reading these files: a rebuild indexes them without errors, they stay in
+git, and you see and edit them under **Docs › All files**. Cairn does not write new ones. Their
+format is described below, so you can still read and edit them by hand.
 
 **The folder decides the type.** `ideas/x.md` is an idea; there is no `type:` key (you may use
 `type:` for your own purpose). You may add your own Markdown files anywhere else (for example
@@ -445,7 +451,8 @@ Public and read-only. No account needed.
 
 ### Annotation (`annotations/<id>.md`)
 
-A note on a part of a dataset (a region, a time range).
+A note on a part of a dataset (a region, a time range). No app page since 2026-11 (the file
+is kept; see (*) above). Use a comment or a data issue instead.
 
 ```markdown
 ---
@@ -529,7 +536,8 @@ See how they compare with simple interpolation.
 
 ### Literature radar (`literature/radar.md`)
 
-Saved searches that Cairn runs on a schedule. The papers they find are suggestions in the app
+Removed in 2026-11: Cairn no longer runs these searches (the file is kept). Earlier: saved
+searches that Cairn ran on a schedule. The papers they find are suggestions in the app
 (not files); a suggestion you accept becomes a paper file.
 
 ```markdown
@@ -632,6 +640,8 @@ Uploads count toward the project's storage quota (`CAIRN_MAX_PROJECT_STORAGE_MB`
 
 ### Board (`boards/<slug>.md` + `boards/<slug>.canvas`)
 
+No app page since 2026-11 (the files are kept and open in Obsidian; use Ideas instead).
+
 The notes and their layout are an [Obsidian Canvas](https://jsoncanvas.org/) file: text cards
 are sticky notes, groups are clusters. Move a card into another group to change its cluster.
 Cairn adds no extra keys to canvas nodes. Who wrote a note, when, its cluster, promotions to
@@ -661,6 +671,8 @@ A card you add in Obsidian keeps its id, size and edges; when its id is not Cair
 `notes:` lists it under that id with Cairn's id inside (`notes: {handnode01: {id: 01J...}}`).
 
 ### Story chapter (`story/<NN>-<slug>.md`)
+
+No app page since 2026-11 (the files and the `part_of` links are kept).
 
 The text is the summary. Items join a chapter with `part_of` in **their own** file:
 `part_of: ["[[04-evaluate-against-the-satellite-maps]]"]`.
@@ -732,8 +744,9 @@ todo, drafted, done, wont_address (plain words like "won't address" work too).
 
 ### Status (`status.md`)
 
-The curation of the Status page (module P): pinned and hidden items per section, the model
-metric, and text per section. It is a free Markdown file: Cairn changes only the key it needs
+The curation of Home "Where we stand" (the old Status page): pinned and hidden items per
+section, the model metric, and text per section. Since 2026-11 the app edits only the summary
+text; edit pins and hidden items by hand. It is a free Markdown file: Cairn changes only the key it needs
 (round-trip YAML keeps your comments, unknown keys and list style) and never your text.
 
 ```markdown
@@ -775,19 +788,19 @@ Rules:
   guesses it from the name (`bias` → `zero`, `acc`/`f1`/`skill`... → `max`, else `min`), and
   picks the most common metric, preferring RMSE/MAE/skill-like metrics and never a bias when
   there is another one.
-- The Status page and the decks flag a best run or a result when an open issue may affect it,
+- Home "Where we stand" flags a best run or a result when an open issue may affect it,
   when it was made before an issue was fixed, when a check needs to be done again, and when a
   published result was not checked by a teammate (`extra.warnings` in the API).
 - The text under `## <Section>` shows at the top of that section. Cairn changes a section text
   only when someone edits it in the app, and only that section.
 - A broken `status.md` does not break the page: the page says what is wrong, and writes from the
   app answer 409 until the file is fixed.
-- "Save a dated copy" writes `docs/status-YYYY-MM-DD.md`, a normal doc.
 
 ### Presentation (`presentations/<slug>.md`)
 
 A Marp slide deck that opens in any editor (Obsidian, VS Code with Marp, `npx
-@marp-team/marp-cli deck.md --pdf`).
+@marp-team/marp-cli deck.md --pdf`). Since 2026-11 Cairn has no deck pages, no Present mode and
+no refresh; the files are kept and show under Docs › All files.
 
 ```markdown
 ---

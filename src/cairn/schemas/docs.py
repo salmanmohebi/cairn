@@ -126,6 +126,7 @@ class MeetingIn(BaseModel):
     notes: str | None = None
     raw: str = ""
     from_template: bool = False  # fill empty notes with the meeting template
+    client_key: ClientKey = None
 
 
 class MeetingPatch(BaseModel):
@@ -154,6 +155,7 @@ class MeetingListItem(EntityOut):
     task_count: int = 0
     decision_count: int = 0
     has_raw: bool = False
+    client_key: str | None = None
 
 
 class MeetingOut(MeetingListItem):

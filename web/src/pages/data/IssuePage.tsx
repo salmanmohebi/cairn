@@ -1,34 +1,14 @@
 import clsx from "clsx";
-import { ArrowRight, Bug, CircleCheck, CircleDot, LifeBuoy, Network, Pencil, Plus, RotateCcw, ShieldCheck, Trash, Wrench, X } from "lucide-react";
+import { ArrowRight, CircleCheck, CircleDot, LifeBuoy, Network, Pencil, Plus, RotateCcw, ShieldCheck, Trash, Wrench, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { STAGES, useCanWrite, useMembers, useProject, useProjectSlug, type ImpactItem, type Stage } from "@/api/core";
+import { useCanWrite, useMembers, useProject, useProjectSlug, type ImpactItem } from "@/api/core";
 import type { RefInput } from "@/api/data";
-import { ISSUE_KIND_LABELS, ISSUE_KINDS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
-import {
-  ActorBadge,
-  Badge,
-  Button,
-  ButtonLink,
-  Card,
-  EmptyState,
-  EntityPageShell,
-  ErrorBox,
-  DocumentView,
-  Modal,
-  PageSpinner,
-  StageBadge,
-  StatusBadge,
-  Tabs,
-  Textarea,
-  TimeAgo,
-  useTabParam,
-  typeLabel,
- } from "@/components";
+import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
+import { ActorBadge, Badge, Button, ButtonLink, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
-import { useLite } from "@/layout/lite";
-import { IssueFormModal } from "./IssueForm";
+import { IssueFormModal, issueKindOptions } from "./IssueForm";
 import { SeverityBadge } from "./IssuesPage";
 
 const VIA_LABEL: Record<string, string> = {
@@ -55,30 +35,42 @@ function transitions(status: IssueStatus): Transition[] {
   }
 }
 
-function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue; canWrite: boolean }) {
+/** A quiet section of the page: a small heading with an optional action on the right. */
+function Section({ title, action, children }: { title: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-muted">{title}</h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function AffectsSection({ slug, issue, canWrite, impactTotal }: { slug: string; issue: Issue; canWrite: boolean; impactTotal: number }) {
   const add = useAddAffects(slug, issue.number);
   const remove = useRemoveAffects(slug, issue.number);
   const [picking, setPicking] = useState(false);
   return (
-    <Card
+    <Section
       title={`Affects (${issue.affects.length})`}
-      actions={
+      action={
         canWrite && (
-          <Button size="sm" icon={<Plus size={14} />} onClick={() => setPicking(true)}>
+          <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setPicking(true)}>
             Add
           </Button>
         )
       }
-      flush
     >
       {issue.affects.length === 0 ? (
-        <p className="px-4 py-3 text-sm text-muted">Nothing yet. Add the datasets, pointers, runs or results this issue affects, to see its impact.</p>
+        <p className="text-sm text-muted">Nothing yet. Add the datasets, runs, results, steps or docs this issue affects, to see its impact.</p>
       ) : (
-        <ul className="divide-y divide-line">
+        <ul className="space-y-1">
           {issue.affects.map((a) => (
-            <li key={a.link_id} className="group flex items-center gap-2 px-4 py-2.5 text-sm">
-              <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(a.target.type)}</span>
-              <Link to={a.target.url} className="min-w-0 flex-1 truncate font-medium hover:text-accent hover:underline">
+            <li key={a.link_id} className="group flex items-center gap-2 text-sm">
+              <span className="shrink-0 text-meta text-muted">{typeLabel(a.target.type)}</span>
+              <Link to={a.target.url} className="min-w-0 truncate text-accent hover:underline">
                 {a.target.title}
               </Link>
               {a.note && <span className="hidden truncate text-xs text-muted sm:inline">{a.note}</span>}
@@ -88,7 +80,7 @@ function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue;
                   type="button"
                   aria-label={`Remove ${a.target.title}`}
                   onClick={() => remove.mutate(a.link_id)}
-                  className="shrink-0 rounded p-1 text-muted hover:bg-subtle hover:text-danger sm:invisible sm:group-hover:visible"
+                  className="shrink-0 rounded p-1 text-muted hover:bg-subtle hover:text-danger sm:invisible sm:group-hover:visible sm:group-focus-within:visible"
                 >
                   <X size={14} />
                 </button>
@@ -97,7 +89,19 @@ function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue;
           ))}
         </ul>
       )}
-      {(add.error || remove.error) && <ErrorBox error={add.error ?? remove.error} className="m-3" />}
+      {(add.error || remove.error) && <ErrorBox error={add.error ?? remove.error} className="mt-2" />}
+      {impactTotal > 0 && (
+        <details className="group mt-3">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+            Downstream impact ({impactTotal})
+            <span className="text-accent group-open:hidden">Show</span>
+            <span className="hidden text-accent group-open:inline">Hide</span>
+          </summary>
+          <div className="mt-3">
+            <ImpactList slug={slug} issue={issue} />
+          </div>
+        </details>
+      )}
       <Modal open={picking} onClose={() => setPicking(false)} title="What does this issue affect?" size="lg">
         <div className="space-y-3">
           <EntityPicker
@@ -109,7 +113,7 @@ function AffectsSection({ slug, issue, canWrite }: { slug: string; issue: Issue;
           {add.error && <ErrorBox error={add.error} />}
         </div>
       </Modal>
-    </Card>
+    </Section>
   );
 }
 
@@ -221,7 +225,7 @@ function PathChain({ path, titles }: { path: ImpactItem["path"]; titles: Map<str
 }
 
 /** Everything downstream of the issue, grouped by distance (core links.impact). */
-function ImpactTab({ slug, issue }: { slug: string; issue: Issue }) {
+function ImpactList({ slug, issue }: { slug: string; issue: Issue }) {
   const { data, isLoading, error } = useImpact(slug, "issue", issue.id);
   const items = data?.items ?? [];
   const titles = useMemo(() => {
@@ -300,18 +304,16 @@ export default function IssuePage() {
   const update = useUpdateIssue(slug, number ?? "");
   const del = useDeleteIssue(slug);
   const impact = useImpact(slug, "issue", issue?.id);
-  const [tab, setTab] = useTabParam("details");
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<"" | "fix" | "add">("");
   const { data: members } = useMembers(slug);
-  const [lite] = useLite();
 
   if (isLoading) return <PageSpinner />;
   if (error || !issue)
     return (
       <div className="space-y-4">
         <ErrorBox error={error ?? "Issue not found"} title={error instanceof ApiError && error.status === 404 ? `Issue #${number} does not exist` : undefined} />
-        <ButtonLink to={`/p/${slug}/issues`}>Back to issues</ButtonLink>
+        <ButtonLink to={`/p/${slug}/datasets`}>Back to data</ButtonLink>
       </div>
     );
 
@@ -320,23 +322,20 @@ export default function IssuePage() {
   // keep a former member visible as the current assignee
   if (issue.assignee && !assigneeOpts.some((o) => o.value === issue.assignee!.id)) assigneeOpts.push({ value: issue.assignee.id, label: issue.assignee.name });
   const closed = !["open", "confirmed"].includes(issue.status);
-  // one main button in the header (B5); the other status changes go into "…"
+  // Edit is the header button; the status changes go into "…" (main one first)
   const steps = transitions(issue.status);
   const main = steps.find((t) => t.variant === "primary") ?? steps[0];
   const moreItems = [
-    ...steps
-      .filter((t) => t !== main)
-      .map((t) => ({ label: t.label, icon: t.icon, onClick: () => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to })) })),
+    ...[main, ...steps.filter((t) => t !== main)].map((t) => ({ label: t.label, icon: t.icon, onClick: () => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to })) })),
     ...(issue.status !== "wontfix" ? [{ label: "Won't fix", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "wontfix" }) }] : []),
     ...(issue.status !== "closed" ? [{ label: "Close", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "closed" }) }] : []),
     ...(isOwner
       ? [
-          { divider: true as const },
           {
             label: "Delete issue",
             icon: <Trash size={14} />,
             danger: true,
-            onClick: () => window.confirm(`Delete issue #${issue.number}? Closing it is usually better. The log keeps a record.`) && del.mutate(issue.number, { onSuccess: () => navigate(`/p/${slug}/issues`) }),
+            onClick: () => window.confirm(`Delete issue #${issue.number}? Closing it is usually better. The log keeps a record.`) && del.mutate(issue.number, { onSuccess: () => navigate(`/p/${slug}/datasets`) }),
           },
         ]
       : []),
@@ -352,19 +351,8 @@ export default function IssuePage() {
           <span className="font-mono font-normal text-muted">#{issue.number}</span> {issue.title}
         </span>
       }
-      breadcrumbs={[
-        // Lite: issues live under Data (the sidebar row)
-        lite ? { label: "Data", to: `/p/${slug}/datasets` } : { label: "Issues", to: `/p/${slug}/issues` },
-        { label: `#${issue.number}` },
-      ]}
-      badges={
-        <>
-          <StatusBadge status={issue.status} />
-          <SeverityBadge severity={issue.severity} />
-          <Badge icon={<Bug size={11} />}>{ISSUE_KIND_LABELS[issue.kind]}</Badge>
-          {issue.stage && <StageBadge stage={issue.stage} />}
-        </>
-      }
+      // issues live under Data (the sidebar row)
+      breadcrumbs={[{ label: "Data", to: `/p/${slug}/datasets` }, { label: `Issue #${issue.number}` }]}
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1">
           Reported by <ActorBadge actor={issue.created_by} size="sm" /> <TimeAgo date={issue.created_at} />
@@ -372,194 +360,99 @@ export default function IssuePage() {
       }
       actions={
         canWrite && (
-          <>
-            {main && (
-              <Button
-                variant="primary"
-                icon={main.icon}
-                loading={update.isPending && update.variables?.status === main.to}
-                onClick={() => (main.to === "fixed" ? setFixing("fix") : update.mutate({ status: main.to }))}
-              >
-                {main.label}
-              </Button>
-            )}
-            <Button icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-          </>
-        )
-      }
-      moreItems={canWrite ? moreItems : undefined}
-      liteActions={
-        canWrite && (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
             Edit
           </Button>
         )
       }
-      liteMoreItems={
-        canWrite && main ? [{ label: main.label, icon: main.icon, onClick: () => (main.to === "fixed" ? setFixing("fix") : update.mutate({ status: main.to })) }] : undefined
-      }
+      moreItems={canWrite ? moreItems : undefined}
       properties={{
-            title: "Issue properties",
-            canEdit: canWrite,
-            saving: update.isPending,
-            rows: [
-              {
-                label: "Status",
-                value: <StatusBadge status={issue.status} />,
-                edit: {
-                  type: "select",
-                  value: issue.status,
-                  options: ISSUE_STATUSES.map((st) => ({ value: st, label: ISSUE_STATUS_LABELS[st] })),
-                  onChange: (v) => (v === "fixed" ? setFixing("fix") : update.mutate({ status: v as IssueStatus })),
-                },
-              },
-              { label: "Severity", inline: true, value: <SeverityBadge severity={issue.severity} />, edit: { type: "select", value: issue.severity, options: SEVERITIES.map((sv) => ({ value: sv, label: sv })), onChange: (v) => update.mutate({ severity: v as Severity }) } },
-              { label: "Kind", edit: { type: "select", value: issue.kind, options: ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] })), onChange: (v) => update.mutate({ kind: v as IssueKind }) }, value: ISSUE_KIND_LABELS[issue.kind] },
-              {
-                label: "Stage",
-                hidden: lite,
-                value: issue.stage ? <StageBadge stage={issue.stage} /> : <span className="text-muted">No stage</span>,
-                edit: { type: "select", value: issue.stage ?? "", options: STAGES.map((st) => ({ value: st, label: st })), placeholder: "No stage", onChange: (v) => update.mutate({ stage: (v || null) as Stage | null }) },
-              },
-              {
-                label: "Assignee",
-                inline: true,
-                value: issue.assignee ? issue.assignee.name : <span className="text-muted">Nobody</span>,
-                edit: { type: "select", value: issue.assignee_user_id ?? "", options: assigneeOpts, placeholder: "Nobody", onChange: (v) => update.mutate({ assignee_user_id: v || null }) },
-              },
-              { label: "Updated", value: <TimeAgo date={issue.updated_at} /> },
-            ],
+        canEdit: canWrite,
+        saving: update.isPending,
+        rows: [
+          {
+            label: "Status",
+            value: <StatusBadge status={issue.status} />,
+            edit: {
+              type: "select",
+              value: issue.status,
+              options: ISSUE_STATUSES.map((st) => ({ value: st, label: ISSUE_STATUS_LABELS[st] })),
+              onChange: (v) => (v === "fixed" ? setFixing("fix") : update.mutate({ status: v as IssueStatus })),
+            },
+          },
+          { label: "Severity", inline: true, value: <SeverityBadge severity={issue.severity} />, edit: { type: "select", value: issue.severity, options: SEVERITIES.map((sv) => ({ value: sv, label: sv })), onChange: (v) => update.mutate({ severity: v as Severity }) } },
+          { label: "Kind", inline: true, value: <Badge>{ISSUE_KIND_LABELS[issue.kind]}</Badge>, edit: { type: "select", value: issue.kind, options: issueKindOptions(issue.kind), onChange: (v) => update.mutate({ kind: v as IssueKind }) } },
+          {
+            label: "Assignee",
+            inline: true,
+            value: issue.assignee ? issue.assignee.name : <span className="text-muted">Nobody</span>,
+            edit: { type: "select", value: issue.assignee_user_id ?? "", options: assigneeOpts, placeholder: "Nobody", onChange: (v) => update.mutate({ assignee_user_id: v || null }) },
+          },
+          { label: "Updated", value: <TimeAgo date={issue.updated_at} /> },
+        ],
       }}
-      side={(update.error || del.error) && !lite ? <ErrorBox error={update.error ?? del.error} className="mt-2" /> : undefined}
     >
-      {lite && (update.error || del.error) && <ErrorBox error={update.error ?? del.error} />}
-      {!lite && (
-        <Tabs
-          tabs={[
-            { id: "details", label: "Details", icon: <Bug size={14} /> },
-            { id: "impact", label: "Impact", icon: <Network size={14} />, count: impact.data?.total },
+      {(update.error || del.error) && <ErrorBox error={update.error ?? del.error} />}
+      <div className="space-y-8">
+        {/* the description and the workaround in one document view (one margin) */}
+        <DocumentView
+          projectSlug={slug}
+          markdown=""
+          target={{ type: "issue", id: issue.id }}
+          variant="plain"
+          editable={canWrite}
+          showEdit={false}
+          sections={[
+            { markdown: issue.body, onEdit: (body: string) => update.mutateAsync({ body }), empty: <p className="text-sm text-muted italic">No description.</p> },
+            ...(issue.workaround
+              ? [
+                  {
+                    field: "workaround",
+                    title: (
+                      <h2 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-ok">
+                        <LifeBuoy size={15} aria-hidden /> Workaround
+                      </h2>
+                    ),
+                    markdown: issue.workaround,
+                    onEdit: (workaround: string) => update.mutateAsync({ workaround }),
+                    className: "border-l-2 border-ok pl-4",
+                  },
+                ]
+              : []),
           ]}
-          value={tab}
-          onChange={setTab}
         />
-      )}
-      {!lite && tab === "impact" ? (
-        <ImpactTab slug={slug} issue={issue} />
-      ) : (
-        <div className={lite ? "space-y-8" : "space-y-5"}>
-          {lite ? (
-            // Lite: the description and the workaround in one document view (one margin)
-            <DocumentView
-              projectSlug={slug}
-              markdown=""
-              target={{ type: "issue", id: issue.id }}
-              variant="plain"
-              editable={canWrite}
-              showEdit={false}
-              lite
-              sections={[
-                { markdown: issue.body, onEdit: (body: string) => update.mutateAsync({ body }), empty: <p className="text-sm text-muted italic">No description.</p> },
-                ...(issue.workaround
-                  ? [
-                      {
-                        field: "workaround",
-                        title: (
-                          <h2 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-ok">
-                            <LifeBuoy size={15} aria-hidden /> Workaround
-                          </h2>
-                        ),
-                        markdown: issue.workaround,
-                        onEdit: (workaround: string) => update.mutateAsync({ workaround }),
-                        className: "border-l-2 border-ok pl-4",
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          ) : (
-          <DocumentView
-            projectSlug={slug}
-            markdown={issue.body}
-            target={{ type: "issue", id: issue.id }}
-            variant="plain"
-            editable={canWrite}
-            onEdit={(body) => update.mutateAsync({ body })}
-            showEdit={false}
-            empty={<p className="text-sm text-muted italic">No description.</p>}
-          />
-          )}
-          {issue.workaround ? (
-            !lite && (
-            <div className="rounded-lg border border-ok/40 bg-ok-soft p-4">
-              <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ok">
-                <LifeBuoy size={15} aria-hidden /> Workaround
-              </p>
-              <div className="text-fg">
-                <DocumentView
-                  projectSlug={slug}
-                  markdown={issue.workaround}
-                  target={{ type: "issue", id: issue.id }}
-                  field="workaround"
-                  variant="plain"
-                  editable={canWrite}
-                  onEdit={(workaround) => update.mutateAsync({ workaround })}
-                  showEdit={false}
-                  historyHref={null}
-                />
-              </div>
-            </div>
-            )
-          ) : (
-            !closed &&
-            canWrite && (
-              <button type="button" onClick={() => setEditing(true)} className="text-sm text-accent hover:underline">
-                + Add a workaround
-              </button>
-            )
-          )}
-          <AffectsSection slug={slug} issue={issue} canWrite={canWrite} />
-          {(issue.fixed_by.length > 0 || issue.status === "fixed") && (
-            <Card
-              title="Fixed by"
-              actions={
-                canWrite && (
-                  <Button size="sm" icon={<Plus size={14} />} onClick={() => setFixing("add")}>
-                    Add
-                  </Button>
-                )
-              }
-              flush
-            >
-              {issue.fixed_by.length === 0 && <p className="px-4 py-3 text-sm text-muted">No fix linked yet. Add the step or run that fixed it, so older work made with the bug shows a warning.</p>}
-              <ul className="divide-y divide-line">
-                {issue.fixed_by.map((f) => (
-                  <li key={`${f.type}:${f.id}`} className="flex items-center gap-2 px-4 py-2.5 text-sm">
-                    <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
-                    <span className="shrink-0 rounded bg-subtle px-1.5 text-meta uppercase text-muted">{typeLabel(f.type)}</span>
-                    <Link to={f.url} className="min-w-0 flex-1 truncate font-medium hover:text-accent hover:underline">
-                      {f.title}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
-        </div>
-      )}
-      {lite && (impact.data?.total ?? 0) > 0 && (
-        <details className="group">
-          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-            What this issue affects ({impact.data?.total})
-            <span className="font-normal text-accent group-open:hidden">Show</span>
-            <span className="hidden font-normal text-accent group-open:inline">Hide</span>
-          </summary>
-          <div className="mt-3">
-            <ImpactTab slug={slug} issue={issue} />
-          </div>
-        </details>
-      )}
+        {!issue.workaround && !closed && canWrite && (
+          <button type="button" onClick={() => setEditing(true)} className="text-sm text-accent hover:underline">
+            + Add a workaround
+          </button>
+        )}
+        <AffectsSection slug={slug} issue={issue} canWrite={canWrite} impactTotal={impact.data?.total ?? 0} />
+        {(issue.fixed_by.length > 0 || issue.status === "fixed") && (
+          <Section
+            title="Fixed by"
+            action={
+              canWrite && (
+                <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setFixing("add")}>
+                  Add
+                </Button>
+              )
+            }
+          >
+            {issue.fixed_by.length === 0 && <p className="text-sm text-muted">No fix linked yet. Add the step or run that fixed it, so older work made with the bug shows a warning.</p>}
+            <ul className="space-y-1">
+              {issue.fixed_by.map((f) => (
+                <li key={`${f.type}:${f.id}`} className="flex items-center gap-2 text-sm">
+                  <Wrench size={14} className="shrink-0 text-ok" aria-hidden />
+                  <span className="shrink-0 text-meta text-muted">{typeLabel(f.type)}</span>
+                  <Link to={f.url} className="min-w-0 truncate text-accent hover:underline">
+                    {f.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+      </div>
       <MarkFixedModal slug={slug} issue={issue} open={fixing !== ""} onClose={() => setFixing("")} addOnly={fixing === "add"} />
       <IssueFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} issue={issue} goToCreated={false} />
     </EntityPageShell>

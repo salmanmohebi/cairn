@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
 import { useProjectSlug } from "@/api/core";
-import { CATEGORY_LABELS, THREAD_CATEGORIES, useThread, useThreadActions, type Post, type ThreadCategory, type ThreadDetail } from "@/api/talk";
+import { CATEGORY_LABELS, useThread, useThreadActions, type Post, type ThreadCategory, type ThreadDetail } from "@/api/talk";
 import { ActorBadge } from "@/components/ActorBadge";
 import { Badge } from "@/components/Badge";
 import { Button, ButtonLink } from "@/components/Button";
@@ -18,12 +18,10 @@ import { Markdown } from "@/components/Markdown";
 import { MentionTextarea } from "@/components/MentionTextarea";
 import { Menu, type MenuItem } from "@/components/Menu";
 import { Modal } from "@/components/Modal";
-import { Reactions } from "@/components/Reactions";
 import { Select } from "@/components/Select";
 import { PageSpinner } from "@/components/Spinner";
 import { TimeAgo } from "@/components/TimeAgo";
-import { useLite } from "@/layout/lite";
-import { CategoryIcon, Participants, ThreadStatusBadge, useTalkPerms } from "./shared";
+import { CategoryIcon, Participants, threadCategoryOptions, ThreadStatusBadge, useTalkPerms } from "./shared";
 
 type Perms = ReturnType<typeof useTalkPerms>;
 
@@ -38,7 +36,7 @@ export default function ThreadPage() {
       <EmptyState
         icon={<MessagesSquare />}
         title={notFound ? "Discussion not found" : "Could not load this discussion"}
-        action={<ButtonLink to={`/p/${slug}/discussions`}>All discussions</ButtonLink>}
+        action={<ButtonLink to={`/p/${slug}/ideas?show=questions`}>Open questions</ButtonLink>}
       >
         {notFound ? "It may have been deleted." : errorMessage(error)}
       </EmptyState>
@@ -48,7 +46,6 @@ export default function ThreadPage() {
 }
 
 function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
-  const [lite] = useLite();
   const perms = useTalkPerms(slug);
   const actions = useThreadActions(slug, thread.number);
   const navigate = useNavigate();
@@ -91,7 +88,7 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       danger: true,
       onClick: () => {
         if (window.confirm("Delete this discussion and all its posts? This cannot be undone."))
-          actions.remove.mutate(undefined, { onSuccess: () => navigate(`/p/${slug}/discussions`) });
+          actions.remove.mutate(undefined, { onSuccess: () => navigate(`/p/${slug}/ideas?show=questions`) });
       },
     });
   }
@@ -119,40 +116,36 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       projectSlug={slug}
       targetType="thread"
       targetId={thread.id}
-      // Lite: questions and discussions are under Ideas (the sidebar row)
-      breadcrumbs={[lite ? { label: "Ideas", to: `/p/${slug}/ideas` } : { label: "Discussions", to: `/p/${slug}/discussions` }, { label: `#${thread.number}` }]}
+      // questions and discussions are under Ideas › Open questions (the sidebar row)
+      breadcrumbs={[{ label: "Ideas", to: `/p/${slug}/ideas?show=questions` }, { label: `#${thread.number}` }]}
       title={
         <span className="inline-flex items-start gap-2">
           {thread.pinned && <Pin size={18} className="mt-1.5 shrink-0 text-accent" aria-label="Pinned" />}
           <span>{thread.title}</span>
         </span>
       }
-      badges={
-        <>
-          <ThreadStatusBadge status={thread.status} />
-          <Badge>{CATEGORY_LABELS[thread.category]}</Badge>
+      badges={<ThreadStatusBadge status={thread.status} />}
+      subtitle={
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          {CATEGORY_LABELS[thread.category]}
           {thread.target && (
-            <span className="inline-flex items-center gap-1 text-xs text-muted">
-              about <EntityLink projectSlug={slug} type={thread.target.type} id={thread.target.id} label={thread.target.title} showType />
-            </span>
+            <>
+              <span>· about</span>
+              <EntityLink projectSlug={slug} type={thread.target.type} id={thread.target.id} label={thread.target.title} showType />
+            </>
           )}
-        </>
+        </span>
       }
       actions={headerActions}
       moreItems={menu}
-      showComments={false}
-      showDiscussions={false}
-      showReactions={false}
-      status={<ThreadStatusBadge status={thread.status} />}
       properties={{
-          title: "About this discussion",
           canEdit: canManage,
           saving: actions.update.isPending,
           rows: [
             {
               label: "Kind",
               value: CATEGORY_LABELS[thread.category],
-              edit: { type: "select", value: thread.category, options: THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })), onChange: (v) => actions.update.mutate({ category: v as ThreadCategory }) },
+              edit: { type: "select", value: thread.category, options: threadCategoryOptions(thread.category), onChange: (v) => actions.update.mutate({ category: v as ThreadCategory }) },
             },
             { label: "Started by", inline: true, value: <ActorBadge actor={thread.created_by} size="sm" /> },
             { label: "Started", value: <TimeAgo date={thread.created_at} /> },
@@ -256,7 +249,6 @@ function PostNode({ node, depth, ...rest }: PostProps & { node: Node; depth: num
 }
 
 function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: PostProps & { post: Post; isFirst?: boolean }) {
-  const [lite] = useLite();
   const actions = useThreadActions(slug, thread.number);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(post.body);
@@ -338,8 +330,6 @@ function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: Po
         )}
       </div>
       <footer className="flex flex-wrap items-center gap-2 px-4 pb-3">
-        {/* Lite: no reactions row */}
-        {!lite && <Reactions projectSlug={slug} targetType="post" targetId={post.id} compact />}
         <span className="flex-1" />
         {!isFirst && canManage && thread.status !== "closed" && (
           <Button
@@ -579,7 +569,7 @@ function EditModal({ open, onClose, slug, thread }: { open: boolean; onClose: ()
     >
       <div className="space-y-3">
         <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
-        <Select label="Kind" value={category} onChange={(e) => setCategory(e.target.value as ThreadCategory)} options={THREAD_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] }))} />
+        <Select label="Kind" value={category} onChange={(e) => setCategory(e.target.value as ThreadCategory)} options={threadCategoryOptions(thread.category)} />
         <ErrorBox error={actions.update.error} />
       </div>
     </Modal>

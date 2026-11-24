@@ -1,6 +1,6 @@
 /** One decision (ADR style): context, decision, alternatives, status, supersede chain (module D). */
 import clsx from "clsx";
-import { ArrowRight, CalendarDays, Check, GitCommitVertical, Pencil, Replace, Trash, Undo2, X } from "lucide-react";
+import { CalendarDays, Check, GitCommitVertical, Pencil, Replace, Trash, Undo2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -25,7 +25,6 @@ import {
 } from "@/components";
 import { DECISION_STATUS_HELP, decisionStatusOptions, NewDecisionModal } from "./decisionShared";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
-import { useLite } from "@/layout/lite";
 import { EntityHistory } from "./shared";
 
 export default function DecisionPage() {
@@ -60,17 +59,20 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
   const key = String(d.number);
   const update = useUpdateDecision(slug, key);
   const [editing, setEditing] = useState(false);
-  const [replacing, setReplacing] = useState(false);
-  const [linking, setLinking] = useState(false);
+  const [replace, setReplace] = useState<"" | "ask" | "new">("");
   const [deleting, setDeleting] = useState(false);
-  const [lite] = useLite();
   const save = (patch: DecisionPatch) => update.mutate(patch);
 
   const menu: MenuItem[] = [
-    ...(lite ? [] : [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
-    { label: "Replace with a new decision", icon: <Replace size={14} />, onClick: () => setReplacing(true) },
-    { label: "Mark as replaced by…", icon: <ArrowRight size={14} />, onClick: () => setLinking(true) },
-    ...(isOwner ? ([{ divider: true }, { label: "Delete decision", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
+    ...(d.status === "proposed"
+      ? [
+          { label: "Accept", icon: <Check size={14} />, onClick: () => save({ status: "accepted" }) },
+          { label: "Reject", icon: <X size={14} />, onClick: () => save({ status: "rejected" }) },
+        ]
+      : []),
+    ...(d.status === "rejected" || d.status === "superseded" ? [{ label: "Re-open", icon: <Undo2 size={14} />, onClick: () => save({ status: "proposed" }) }] : []),
+    ...(d.status !== "superseded" ? [{ label: "Replace…", icon: <Replace size={14} />, onClick: () => setReplace("ask") }] : []),
+    ...(isOwner ? [{ label: "Delete decision", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] : []),
   ];
 
   return (
@@ -85,44 +87,12 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
           {d.title}
         </span>
       }
-      badges={
-        <>
-          <StatusBadge status={d.status} />
-          {d.decided_on && (
-            <span className="inline-flex items-center gap-1 text-xs text-muted">
-              <CalendarDays size={12} aria-hidden /> decided {formatDate(d.decided_on + "T00:00:00")}
-            </span>
-          )}
-        </>
-      }
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1">
           Recorded by <ActorBadge actor={d.created_by} size="sm" /> <TimeAgo date={d.created_at} />
         </span>
       }
       actions={
-        canWrite && (
-          <>
-            {d.status === "proposed" && (
-              <>
-                <Button variant="primary" icon={<Check size={15} />} onClick={() => save({ status: "accepted" })} loading={update.isPending && update.variables?.status === "accepted"}>
-                  Accept
-                </Button>
-                <Button icon={<X size={15} />} onClick={() => save({ status: "rejected" })} loading={update.isPending && update.variables?.status === "rejected"}>
-                  Reject
-                </Button>
-              </>
-            )}
-            {(d.status === "rejected" || d.status === "superseded") && (
-              <Button icon={<Undo2 size={15} />} onClick={() => save({ status: "proposed" })}>
-                Re-open
-              </Button>
-            )}
-          </>
-        )
-      }
-      moreItems={canWrite ? menu : undefined}
-      liteActions={
         canWrite &&
         !editing && (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
@@ -130,11 +100,12 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
           </Button>
         )
       }
+      moreItems={canWrite ? menu : undefined}
       properties={decisionProperties(slug, d, canWrite, save)}
       side={
         <>
           <DecisionSide slug={slug} d={d} />
-          {lite && <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />}
+          <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />
         </>
       }
     >
@@ -150,8 +121,8 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       {editing ? (
         <EditDecision slug={slug} d={d} onDone={() => setEditing(false)} />
-      ) : lite ? (
-        // Lite: all sections in one document view (one margin for the notes, like one Google Doc)
+      ) : (
+        // all sections in one document view (one margin for the comments, like one Google Doc)
         <DocumentView
           projectSlug={slug}
           markdown=""
@@ -159,7 +130,6 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
           variant="plain"
           editable={canWrite}
           showEdit={false}
-          lite
           sections={SECTIONS.map((s) => ({
             field: s.key === "decision" ? undefined : s.key,
             title: <h2 className="mb-2 text-sm font-semibold text-muted">{s.title}</h2>,
@@ -178,48 +148,10 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
             ),
           }))}
         />
-      ) : (
-        <div className="space-y-6">
-          {SECTIONS.map((s) => (
-            <section key={s.key}>
-              <h2 className={clsx("mb-2 text-sm font-semibold tracking-wide uppercase", s.key === "decision" ? "text-accent" : "text-muted")}>{s.title}</h2>
-              {d[s.key].trim() ? (
-                <div className={clsx(s.key === "decision" && "rounded-lg border-l-4 border-accent bg-accent-soft/40 px-4 py-2")}>
-                  {/* every section is a document view: notes in the margin on any part (SPEC Lite) */}
-                  <DocumentView
-                    projectSlug={slug}
-                    markdown={d[s.key]}
-                    target={{ type: "decision", id: d.id }}
-                    field={s.key === "decision" ? undefined : s.key}
-                    variant="plain"
-                    editable={canWrite}
-                    onEdit={(text) => update.mutateAsync({ [s.key]: text })}
-                    showEdit={false}
-                    historyHref={s.key === "decision" ? undefined : null}
-                  />
-                </div>
-              ) : (
-                <p className="text-sm text-muted">
-                  {s.empty}{" "}
-                  {canWrite && (
-                    <button type="button" className="font-medium text-accent hover:underline" onClick={() => setEditing(true)}>
-                      Write it
-                    </button>
-                  )}
-                </p>
-              )}
-            </section>
-          ))}
-        </div>
-      )}
-      {!lite && (
-        <div className="border-t border-line pt-6">
-          <EntityHistory projectSlug={slug} entityType="decision" entityId={d.id} />
-        </div>
       )}
 
-      <NewDecisionModal open={replacing} onClose={() => setReplacing(false)} projectSlug={slug} supersedes={{ number: d.number, title: d.title }} initial={{ title: d.title, context: d.context, alternatives: d.alternatives }} />
-      <SupersedeModal slug={slug} d={d} open={linking} onClose={() => setLinking(false)} />
+      <ReplaceModal slug={slug} d={d} open={replace === "ask"} onClose={() => setReplace("")} onNew={() => setReplace("new")} />
+      <NewDecisionModal open={replace === "new"} onClose={() => setReplace("")} projectSlug={slug} supersedes={{ number: d.number, title: d.title }} initial={{ title: d.title, context: d.context, alternatives: d.alternatives }} />
       <DeleteDecisionModal slug={slug} d={d} open={deleting} onClose={() => setDeleting(false)} />
     </EntityPageShell>
   );
@@ -258,11 +190,10 @@ function EditDecision({ slug, d, onDone }: { slug: string; d: DecisionDetail; on
   );
 }
 
-/** The properties box (Full: side column; Lite: status in the header, the date under the title). */
+/** The properties: status in the header, the date under the title. */
 function decisionProperties(slug: string, d: DecisionDetail, canWrite: boolean, onSave: (p: DecisionPatch) => void): PropertiesPanelProps {
   const statusOpts = d.status === "superseded" ? [...decisionStatusOptions, { value: "superseded", label: "Superseded" }] : decisionStatusOptions;
   return {
-    title: "Decision properties",
     canEdit: canWrite,
     rows: [
       { label: "Status", value: <StatusBadge status={d.status} />, edit: { type: "select", value: d.status, options: statusOpts, onChange: (v) => onSave({ status: v as DecisionStatus }) } },
@@ -329,37 +260,59 @@ function DecisionSide({ slug, d }: { slug: string; d: DecisionDetail }) {
   );
 }
 
-function SupersedeModal({ slug, d, open, onClose }: { slug: string; d: DecisionDetail; open: boolean; onClose: () => void }) {
+/** "Replace…": by a new decision (written now) or by one that already exists. */
+function ReplaceModal({ slug, d, open, onClose, onNew }: { slug: string; d: DecisionDetail; open: boolean; onClose: () => void; onNew: () => void }) {
   const supersede = useSupersedeDecision(slug, String(d.number));
+  const [how, setHow] = useState<"new" | "existing">("new");
   const [by, setBy] = useState("");
-  const submit = () =>
-    supersede.mutate(by.trim().replace(/^d/i, ""), {
-      onSuccess: () => {
-        setBy("");
-        onClose();
-      },
-    });
+  const close = () => {
+    setBy("");
+    setHow("new");
+    supersede.reset();
+    onClose();
+  };
+  const submit = () => {
+    if (how === "new") return onNew();
+    if (!by.trim()) return;
+    supersede.mutate(by.trim().replace(/^d/i, ""), { onSuccess: close });
+  };
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title={`D${d.number} was replaced by…`}
+      onClose={close}
+      title={`Replace D${d.number}`}
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={submit} loading={supersede.isPending} disabled={!by.trim()}>
-            Mark as replaced
+          <Button variant="primary" onClick={submit} loading={supersede.isPending} disabled={how === "existing" && !by.trim()}>
+            {how === "new" ? "Write the new decision" : "Mark as replaced"}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
-        <Input label="Newer decision" value={by} onChange={(e) => setBy(e.target.value)} placeholder="e.g. D7 or 7" hint="The number of the decision that replaces this one." onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+      <fieldset className="space-y-3 text-sm">
+        <legend className="sr-only">Replace with</legend>
+        <label className="flex items-start gap-2">
+          <input type="radio" name="replace-how" className="mt-1 accent-[var(--color-accent)]" checked={how === "new"} onChange={() => setHow("new")} />
+          <span>
+            <span className="font-medium text-fg">A new decision</span>
+            <span className="block text-muted">Write it now. It starts with this decision's text.</span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="radio" name="replace-how" className="mt-1 accent-[var(--color-accent)]" checked={how === "existing"} onChange={() => setHow("existing")} />
+          <span>
+            <span className="font-medium text-fg">A decision that already exists</span>
+          </span>
+        </label>
+        {how === "existing" && (
+          <Input label="Newer decision" value={by} onChange={(e) => setBy(e.target.value)} placeholder="e.g. D7 or 7" hint="The number of the decision that replaces this one." onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+        )}
         {supersede.error && <ErrorBox error={errorMessage(supersede.error)} />}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

@@ -190,7 +190,7 @@ class TreeItem(BaseModel):
 
 class TreeOut(BaseModel):
     items: list[TreeItem]
-    folder: str | None = None  # the folder on the server (editors only)
+    folder: str | None = None  # the folder on the server (owners only)
     exists: bool = True
 
 
@@ -204,7 +204,7 @@ def tree(
     project = _project(db, slug, actor)
     pdir = engine.project_dir(project.slug)
     role = project_role(db, project, actor)
-    folder = str(pdir) if role in ("owner", "editor") else None
+    folder = str(pdir) if role == "owner" else None
     if not pdir.is_dir():
         return TreeOut(items=[], folder=folder, exists=False)
     vf = {

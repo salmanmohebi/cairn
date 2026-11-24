@@ -3,7 +3,6 @@ import clsx from "clsx";
 import { CalendarClock } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
-  CLOSED_SUBMISSION_STATUSES,
   POINT_STATUS_LABELS,
   SUBMISSION_STATUS_LABELS,
   SUBMISSION_STATUSES,
@@ -14,18 +13,6 @@ import {
   type SubmissionStatus,
 } from "@/api/extras";
 import { Badge, Button, ErrorBox, Input, Modal, Select, Textarea, formatDate, type BadgeTone } from "@/components";
-
-export const STATUS_TONES: Record<SubmissionStatus, BadgeTone> = {
-  drafting: "neutral",
-  submitted: "info",
-  under_review: "violet",
-  rebuttal: "warn",
-  accepted: "ok",
-  rejected: "danger",
-  withdrawn: "neutral",
-  camera_ready: "accent",
-  published: "ok",
-};
 
 export const POINT_TONES: Record<PointStatus, BadgeTone> = { todo: "neutral", drafted: "info", done: "ok", wont_address: "neutral" };
 
@@ -41,23 +28,11 @@ export const STATUS_HELP: Record<SubmissionStatus, string> = {
   published: "The paper is out.",
 };
 
-export function SubmissionStatusBadge({ status, className }: { status: SubmissionStatus; className?: string }) {
-  return (
-    <Badge tone={STATUS_TONES[status] ?? "neutral"} className={className} title={STATUS_HELP[status]}>
-      {SUBMISSION_STATUS_LABELS[status] ?? status}
-    </Badge>
-  );
-}
-
 export function PointStatusBadge({ status }: { status: PointStatus }) {
   return <Badge tone={POINT_TONES[status]}>{POINT_STATUS_LABELS[status]}</Badge>;
 }
 
 export const statusOptions = SUBMISSION_STATUSES.map((s) => ({ value: s, label: SUBMISSION_STATUS_LABELS[s] }));
-
-export function isClosed(status: SubmissionStatus) {
-  return CLOSED_SUBMISSION_STATUSES.includes(status);
-}
 
 /** "in 3 days", "today", "2 days ago" for a deadline; red when close, muted when passed. */
 export function DeadlineChip({ deadline, daysLeft, status, className }: { deadline: string | null; daysLeft: number | null; status: SubmissionStatus; className?: string }) {

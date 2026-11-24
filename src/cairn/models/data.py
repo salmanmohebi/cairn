@@ -23,9 +23,9 @@ class Location(ProjectScopedMixin, Base):
     access_note: Mapped[str] = mapped_column(Text, default="")
 
 
-class Dataset(ProjectScopedMixin, Base):
+class Dataset(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "datasets"
-    __table_args__ = (UniqueConstraint("project_id", "slug"),)
+    __table_args__ = (UniqueConstraint("project_id", "slug"), client_key_index("datasets"))
 
     name: Mapped[str] = mapped_column(String(300))
     slug: Mapped[str] = mapped_column(String(200))
@@ -39,8 +39,9 @@ class Dataset(ProjectScopedMixin, Base):
     card: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
-class Pointer(ProjectScopedMixin, Base):
+class Pointer(ClientKeyMixin, ProjectScopedMixin, Base):
     __tablename__ = "pointers"
+    __table_args__ = (client_key_index("pointers"),)
 
     owner_type: Mapped[str] = mapped_column(String(32))  # dataset | run
     owner_id: Mapped[str] = mapped_column(String(64), index=True)

@@ -1,7 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { STAGES, useMembers, type Stage } from "@/api/core";
+import { useMembers, type Stage } from "@/api/core";
 import {
   ISSUE_KIND_LABELS,
   ISSUE_KINDS,
@@ -26,6 +26,12 @@ export const SEVERITY_HINT: Record<Severity, string> = {
   high: "High: wrong results, people should know",
   critical: "Critical: stop using the affected data",
 };
+
+/** The kinds people can choose. A question is a thread under Ideas › Open questions, so
+ * "question" is offered only to keep an old issue's kind. */
+export function issueKindOptions(current?: IssueKind) {
+  return ISSUE_KINDS.filter((k) => k !== "question" || k === current).map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }));
+}
 
 /**
  * Report a new issue (with "affects" targets) or edit an existing one.
@@ -54,6 +60,7 @@ export function IssueFormModal({
   const [kind, setKind] = useState<IssueKind>("data_bug");
   const [severity, setSeverity] = useState<Severity>("medium");
   const [status, setStatus] = useState<IssueStatus>("open");
+  // the stage is kept as it is (no field for it any more); new issues start in "data"
   const [stage, setStage] = useState<string>("data");
   const [assignee, setAssignee] = useState("");
   const [body, setBody] = useState("");
@@ -188,10 +195,9 @@ export function IssueFormModal({
           </div>
         )}
         <Select label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} options={SEVERITIES.map((s) => ({ value: s, label: s }))} hint={SEVERITY_HINT[severity]} wrapperClassName="sm:max-w-xs" />
-        <MoreDetails defaultOpen={!!issue} count={[kind !== "data_bug", !!stage && stage !== "data", !!assignee, !!workaround.trim()].filter(Boolean).length}>
+        <MoreDetails defaultOpen={!!issue} count={[kind !== "data_bug", !!assignee, !!workaround.trim()].filter(Boolean).length}>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as IssueKind)} options={ISSUE_KINDS.map((k) => ({ value: k, label: ISSUE_KIND_LABELS[k] }))} />
-            <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value)} placeholder="No stage" options={[...STAGES]} />
+            <Select label="Kind" value={kind} onChange={(e) => setKind(e.target.value as IssueKind)} options={issueKindOptions(kind)} />
             <Select
               label="Assignee"
               value={assignee}

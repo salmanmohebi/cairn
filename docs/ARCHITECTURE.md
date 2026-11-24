@@ -89,9 +89,10 @@ compared with the time of the "fixed" event) list it in `fixed_issues` (an `Issu
 `fixed_at`), so pages can say "made before the fix, re-run needed". The steps and runs that fix
 the issue are left out. `open_issues` keeps only unresolved issues.
 
-## Home feed and steps
+## Feed API and steps
 
-The Home feed is for ideas, results and discussions, not a log. In the default stream (no
+The web Home no longer shows a feed (it shows "Where we stand" and "What changed"); the feed API
+stays for clients that use it. The feed is for ideas, results and discussions, not a log. In the default stream (no
 `types` filter) only important steps get their own card: failed steps, steps written in the web
 app, and steps that fix an issue. Routine steps (agents over MCP, the CLI) are grouped: one item
 per actor and day with `group: {count, day, first_ts, last_ts, steps, url}` and
@@ -140,19 +141,19 @@ fill their own files:
 Hooks between modules:
 
 - `notify.on_event(db, event)` is called by `record_event` (inside a savepoint) — module J.
-- `CommentsPanel` (C), `Reactions`, `FollowButton`, `MentionTextarea`, `AttachmentUploader`,
-  `NotificationsBell`, `pages/talk/DiscussionsAbout` (J) and `CommandPalette` (G) have fixed props
-  and are used by `EntityPageShell` and the top bar.
+- `FollowButton` (the "Follow" item of the "…" menu), `MentionTextarea`, `AttachmentUploader`,
+  `NotificationsBell` and `CommandPalette` (G) have fixed props and are used by `EntityPageShell`
+  and the top bar.
 - `mcp_server.build_mcp()` returns the FastMCP app (module F). Tools reuse module services where
   that keeps behaviour the same (threads and posts from `api/threads.py`, idea votes from
-  `api/ideas.py`, board notes from `api/boards.py`, wikilinks from `wikilinks.py`).
+  `api/ideas.py`, wikilinks from `wikilinks.py`).
 - Module services that other modules call (they do not check permissions and do not commit):
   `api/data.py` (create_location, create_dataset, add_pointer, report_issue, ...),
   `api/tasks.py` and `api/decisions.py` (create_task, create_decision, ...), `api/papers.py`
-  (create_paper, create_suggestion), `api/ideas.py`, `api/boards.py`, `api/threads.py`,
+  (create_paper, create_suggestion), `api/ideas.py`, `api/threads.py`,
   `api/docs.py`, `api/comments.py`, `api/meetings.py`.
-- The literature radar scheduler (`radar.scheduler`) runs in the app lifespan when
-  `CAIRN_RADAR_ENABLED=true` and `CAIRN_BACKGROUND_JOBS=true`.
+- The literature radar and the weekly digest e-mail were removed (2026-11, "simplify"); their
+  background jobs no longer run. Agents suggest papers with MCP `add_paper(suggest=true)`.
 
 ## Database schema
 
@@ -186,12 +187,12 @@ Foundation registered every v2 module in the shared registries. Modules fill onl
 | What | Where |
 |---|---|
 | models | `models/vault.py` (S), `models/github.py` (K), `models/sharing.py` (L), `models/story.py` (M), `models/submissions.py` (O); new columns on `Project` (`vault_remote`, `settings`), `Membership` (`scopes`, `handle`, `prefs`), `Comment` (`guest_name`, `share_id`, `suggestion`, `suggestion_status`) |
-| routers | `api/files.py`, `api/vault.py` (S); `api/github.py` (K); `api/invites.py`, `api/shares.py`, `api/share_public.py` (L); `api/story.py` (M); `api/presence.py` (N); `api/submissions.py`, `api/digest.py`, `api/templates.py`, `api/wandb.py` (O) — prefixes in `app.py` `ROUTERS` |
+| routers | `api/files.py`, `api/vault.py` (S); `api/github.py` (K); `api/invites.py`, `api/shares.py`, `api/share_public.py` (L); `api/submissions.py`, `api/templates.py`, `api/wandb.py` (O) — prefixes in `app.py` `ROUTERS`. Removed in 2026-11: `api/story.py` (M), `api/presence.py` (N), `api/digest.py` (O) |
 | vault | `vault/registry.py` (serializer registry), `vault/engine.py` (`install_hooks`, `flush_commits`, `ingest_path`, `project_dir`, `lifespan`), `vault/serializers_{v1,k,l,m,o}.py` |
-| MCP | `mcp_tools/{vault,github,sharing,story,docs_v2,extras}.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
-| CLI | `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn extras ...`, `cairn import wandb`) |
+| MCP | `mcp_tools/{vault,github,sharing,docs_v2,extras}.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
+| CLI | `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn import wandb`) |
 | secrets | `secrets.py`: `encrypt`, `decrypt`, `last4` (Fernet, key from `CAIRN_SECRET_KEY` via HKDF) |
-| background | app lifespan runs `vault.engine.lifespan`, `github.scheduler`, `api.digest.scheduler` |
+| background | app lifespan runs `vault.engine.lifespan` and `github.scheduler` |
 
 ### Roles and sections
 
@@ -205,14 +206,13 @@ section: `require_project_role(db, slug, actor, role, section="ideas")` or
 `manage`) is the one helper module L extends for guests and share links.
 
 Comment-like writes: idea votes and brainstorm notes need `commenter` (commenters may change only
-their own notes). Comments, reactions and discussion posts use `require_comment_access`, which
+their own notes). Comments and discussion posts use `require_comment_access`, which
 needs `permissions.COMMENT_ROLE` (still `viewer`, because v1 lets every member comment).
 
 ### Frontend slots
 
-`EntityPageShell` renders `ShareButton` (L), `GitHubIssueButton` (K) in the header and
-`OpenFileLink` (S), `ChapterChip` (M), `GitHubChips` (K) in the side column (Full mode; in
-Cairn Lite most of these are items of the one "…" menu), all with
+`EntityPageShell` puts "Share with a link…" (L), "Create a GitHub issue" (K) and "Open file" (S)
+in its one "…" menu, and `GitHubChips` (K) in the closed "Details" section, all with
 `{projectSlug, targetType, targetId}` (`components/slots/types.ts`). `RunPage` renders
 `WandbRunPanel {projectSlug, runId}` (O), `DocsPage` renders `TemplatePicker {projectSlug, onPick}`
 (O), account settings render `GitHubTokenCard` (K) and `WandbKeyCard` (O), project settings render
@@ -326,7 +326,7 @@ Cairn project and in the entity resolver.
   (`doc:<id>`, `file:<path>`) and the flag `comment`. `permissions.visibility_for(...)` gives a
   `Visibility` that filters mixed views (search, graph, events, feed, overview, timeline,
   resolver, notifications). `RequestContextMiddleware` (installed by `create_app`) lets a guest
-  open a single item by URL; comments and reactions check the target from the body
+  open a single item by URL; comments check the target from the body
   (`require_comment_access(..., ref=...)`).
 - The limited `Visibility` of a request (a guest in a private project, a share link) is kept on
   the DB session (`permissions.remember_visibility`, `db.info["cairn_visibility"]`), and
@@ -350,61 +350,49 @@ Cairn project and in the entity resolver.
 - The sidebar shows guests only their sections (`layout/nav.ts` `visibleNav`), and a guest lands
   on the first shared section.
 
-## Story (M), document view (N), extras (O)
+## Document view (N)
 
-- Story: chapters are entities (`story/NN-slug.md`); items join with `part_of` links. The
-  services in `api/story.py` (`build_story`, `stage_view`, `group_view`) take a `visible`
-  filter and do not commit, so MCP and share views reuse them.
 - Document view: `components/DocumentView.tsx` (props contract in the file) picks its layout
   from the container width. Comment helpers in `api/comments.py`: `add_comment(...,
   suggestion=, guest_name=, share_id=)`, `add_guest_comment`, `thread_payload`, `locate_quote`,
-  `anchor_for_quote`. Accepting a suggestion goes through each entity's normal write path.
-  Presence (`api/presence.py`) lives in memory only and never takes the write gate. A comment's
-  URL is `<target>?tab=comments&comment=<root id>`.
-- Weekly digest: built only from events (`api/digest.py`). The e-mail goes out only when
-  `CAIRN_SMTP_HOST` is set and `CAIRN_BACKGROUND_JOBS` is true, on Mondays from 07:00 UTC, once
-  per member and ISO week, to members who opted in on the "This week" page.
+  `anchor_for_quote`. Accepting a suggestion goes through each entity's normal write path. A
+  comment's URL is `<target>?tab=comments&comment=<root id>`.
 
-## Status page and presentations (P)
+## Home "Where we stand" (the old Status page)
 
-`api/status.py`: `GET /api/projects/{slug}/status` builds the current situation from the rows
+`GET /api/projects/{slug}/status` (`cairn/status.py`) builds the current situation from the rows
 (active datasets, the best run per run group by one metric with the baseline, checked results
-with their first figure, accepted decisions not superseded, open discussions and issues, open
-tasks, papers out), filtered with `visibility_for` for guests. Curation is the free file
-`status.md`: front matter lists `data`, `models`, `results`, `decisions` (wikilinks), `metric`
-and `metric_goal`, and text under `## Data now`, `## Models`, ... `POST /status/pins` edits it.
-Decks are Marp Markdown files in `presentations/` (`POST /presentations`, `POST
-/presentations/slides`); machine markers are `[//]: # (cairn:ref type:id)` lines. Generated
-tables and lists are data blocks (`[//]: # (cairn:data <key> sha:<12 hex>)` ... `[//]: #
-(cairn:end)`; keys `data`, `models`, `decisions`, `questions`, `next`, `item:<type>:<id>`).
-`POST /presentations/refresh {deck, dry_run, take}` (MCP `refresh_presentation`) rebuilds each
-block from the data, replaces it only when its sha shows nobody edited it (or the key is in
-`take`), and returns the block statuses and a unified diff; a real refresh is one file write
-(one event, one commit). All writes go
-through `files.put_raw` (editor, event, git). MCP: `get_status`, `make_presentation`,
-`add_slide` (`mcp_tools/status.py`).
+with their first figure, accepted decisions not superseded, open questions = discussion threads,
+open tasks), filtered with `visibility_for` for guests. Home shows it as "Where we stand";
+"Edit summary" writes `PUT /status/text`. The free file `status.md` is still read (front matter
+`data`, `models`, `results`, `decisions`, `metric`, `metric_goal`), but the pins, hide lists and
+snapshots have no UI any more: people edit the file by hand.
 
-Since the final round the logic lives in service modules: `cairn/status.py` (sections, pins,
-hide lists, `auto: fill`, models per group with best vs baseline, summary age, dated copies) and
-`cairn/presentations.py` (deck front matter, markers, the "From Status" template, refresh states
-same/update/edited/take/keep/pinned/gone, add slide, lint, talk history, `sync_index`). The API
-modules `api/status.py` and `api/presentations.py` are thin routes; MCP tools find the services
-by name. Web: `pages/status/StatusPage.tsx` (one source of truth: `GET /status`) and
-`pages/presentations/*`: decks are rendered with Marp core (loaded lazily, `html: false`, KaTeX,
-remote images and `url()` filtered) inside a Shadow DOM per slide (`MarpSlide.tsx`); Present mode
-is its own full-screen route `/p/:slug/presentations/:name/present` (audience view, `?view=
-presenter` synced by BroadcastChannel, `?print=slides|handout`). `.pptx` export uses pptxgenjs.
-`EntityPageShell` has one "…" menu in the header: "Add to presentation" (`useAddToDeckAction`
-in `components/slots/AddToDeckButton.tsx`) and "Create a GitHub issue" (`useGitHubIssueAction`),
-then the page's own items from the `moreItems` prop. Pages give one primary action plus Edit in
-`actions` and draw no "…" menu of their own. Vite replaces Marp's MathJax import with an empty module (`src/stubs/`).
+## Removed parts (2026-11, "simplify"): data is kept
+
+Story (chapters, path, map, numbers), the Status page, presentations (decks, Present mode,
+.pptx), brainstorm boards, the weekly digest, the literature radar, the live log and the stages
+view, reactions, presence, annotations and calendar feeds were removed from the web app, the API
+routes and the MCP tools. The Explore page became the "Public projects" section of the Projects
+page (`/explore` redirects to `/`). Nothing is deleted from the data:
+
+- The DB tables (`chapters`, `boards`, `notes` (board notes), `presentations`,
+  `radar_queries`, `reactions`, `follows`, `annotations`, `calendar_feeds`) and the digest
+  opt-in in `Membership.prefs` stay; no migration drops them.
+- Their files (`story/*.md`, `boards/*.md`, `presentations/*.md`, annotation files) stay in the
+  project folder and show under Docs › All files. The vault serializers stay, so a rebuild reads
+  them without errors.
+- Old URLs redirect in `web/src/routes.tsx`: `/story`, `/graph`, `/overview`, `/status`,
+  `/digest` -> Home; `/boards*` -> Ideas; `/discussions` -> Ideas (questions);
+  `/literature/suggestions` and `/literature/radar` -> Literature; `/activity` -> Log
+  (`/timeline`); `/presentations*` -> the presentations folder in All files.
 
 ## Final round: hardening and new parts (2026-11)
 
 Platform and ops
 - `app.py`: production start checks (`ConfigError`: secret key, https base URL, `db_init`,
   CORS), the `SecurityHeaders` middleware (strict CSP, nosniff, frame DENY, HSTS with secure
-  cookies; `no-referrer` + `no-store` on share, invite and calendar routes), token masking in the
+  cookies; `no-referrer` + `no-store` on share and invite routes), token masking in the
   access log, `/api/health` (GET/HEAD, DB + writable folders). `GET /api/instance` tells the web
   app the sign-up mode.
 - `ratelimit.py`: in-memory token buckets per route rule (429 with Retry-After) and a
@@ -423,8 +411,7 @@ Accounts and people
   the same answer for known and unknown e-mails.
 - `api/account.py`: sessions (list, end one, end all), data export, account deletion ("Former
   member"; events are kept), password reset by e-mail (signed 30-minute token, only with SMTP),
-  `/api/legal/{privacy|terms}`. `api/calendar.py`: private `.ics` feeds (secret stored as
-  sha256, revocable).
+  `/api/legal/{privacy|terms}`. (Calendar `.ics` feeds were removed in 2026-11.)
 - `api/home.py`: `GET /home-summary` (Needs you, Since your last visit, first-run checklist).
 
 Agents (see docs/AGENTS.md)
@@ -466,52 +453,43 @@ Web
 - Browser tests (Playwright, opt-in with `CAIRN_UI_TESTS=1` and a built frontend):
   `tests/test_ui_shell.py`, `tests/test_ui_components.py`, `tests/test_ui_pages.py`.
 
-## Cairn Lite: two views of the same app (2026-11)
+## Cairn Lite and Full Cairn: one design, two menus (2026-11)
 
-Cairn has two UI modes. **Cairn Lite** (on by default) shows 8 sidebar rows and calm item pages
-with notes in the margin; **Full Cairn** shows every part. The rules for building Lite pages are
-in docs/DESIGN.md ("Cairn Lite").
+Every page has one design (docs/DESIGN.md). **Cairn Lite** (on by default) shows 8 sidebar rows;
+**Full Cairn** shows the same 8 rows plus Literature, Submissions, Log and Code. Nothing else
+changes between the two.
 
 The mode
 - `web/src/layout/lite.ts`: `useLite()` returns `[lite, setLite]`. It is `useCollapsed(LITE_KEY,
   true)` (`components/collapse.ts`): stored in `localStorage` under `cairn-lite`, default `true`,
-  and every component that calls it stays in sync. Do not change this API.
+  and every component that calls it stays in sync.
 - The mode is a browser choice only. It is not sent to the server, not stored on the account and
-  not in the project files. Two people on one project can use different modes.
+  not in the project files. The switch is shown in one place: the sidebar footer (and the
+  collapsed rail).
+- Only the sidebar (`layout/nav.ts` `NAV`, rows with `full: true`) and the command palette read
+  it. Pages do not branch on it; the 4 Full pages show a one-line note in Lite
+  (`pages/guide/FullNote.tsx`) and still open by URL, with their nearest row (`liteRow`) active.
 
 What is the same in both modes
 - The REST API, the MCP tools, the CLI, the Markdown files, the database and the events. No
-  route, tool or file format knows about Lite.
-- Notes are comments: a Lite "note" is a normal comment (`api/comments.py`, the `comments/`
-  sidecar files, MCP `add_comment` / `add_anchored_comment` / `list_comments`). A note on the whole
-  page is a comment with no anchor; a note on a passage has an anchor (quote + field). So every
-  comment made before Lite, by a person or an agent, shows as a note, and the other way round.
-- Every route. Pages that Lite does not list in the sidebar still open by URL. Lite adds one
-  route, `/p/:slug/experiments` (results and runs on one page, `pages/experiments/`).
+  route, tool or file format knows about the mode.
+- Comments: a comment on the whole page has no anchor; a comment on a passage has an anchor
+  (quote + field). `api/comments.py`, the `comments/` sidecar files and MCP `add_comment` /
+  `list_comments` are the one path.
 
-What changes (all in `web/src`)
-- Shell: `layout/Sidebar.tsx` (Lite: `LITE_NAV` / `visibleLiteNav` from `layout/nav.ts`, flat
-  rows; Full: `PROJECT_NAV` groups with tabs), `layout/TopBar.tsx` (Lite: the "+ New" menu,
-  help and theme move to `layout/UserMenu.tsx`), `layout/ProjectLayout.tsx` (no tab strip in
-  Lite; the first visible row is the landing page for guests), `layout/LiteSwitch.tsx` (one
-  switch, used in the sidebar footer, the user menu and `pages/settings/UserSettingsPage.tsx`),
-  `components/CommandPalette.tsx` (Lite pages and Lite create actions only).
+Shell and pages (all in `web/src`)
+- `layout/Sidebar.tsx`, `layout/TopBar.tsx` (the "+ New" menu; help and theme in
+  `layout/UserMenu.tsx`), `layout/ProjectLayout.tsx`, `components/CommandPalette.tsx`.
 - Create: `layout/newItem.ts` (`NEW_ITEMS`, `openNewItem(kind)`) and `layout/NewItemHost.tsx`.
-- List pages: a page component picks its variant at the top, for example
-  `lite ? <LiteDecisionsPage /> : <FullDecisionsPage />`. Lite variants use `layout/LiteParts.tsx`.
-  `pages/data/DataTabs.tsx` hides itself in Lite.
-- Item pages: `components/EntityPageShell.tsx` renders `LiteShell` or `FullShell` from the same
-  props. Lite-only props: `liteActions` (the one main action), `liteMoreItems` (extra "…" items),
-  and `inline` on `properties.rows` (`components/PropertiesPanel.tsx`; the rest go into
-  "Details"). Full ignores them, so a page can add Lite props without changing Full.
-- Status words: `liteStatusLabel()` in `components/StatusBadge.tsx`.
-- Document view: `components/DocumentView.tsx` takes `lite`, `pageNotes`, `outline`,
+- List pages use `layout/LiteParts.tsx`. Item pages use `components/EntityPageShell.tsx` (one
+  layout; `inline` on `properties.rows` puts a property under the title, the rest go into
+  "Details").
+- Document view: `components/DocumentView.tsx` takes `pageNotes`, `outline`,
   `editing`/`onEditingChange` and `sections` (several fields in one view, one margin). See the
-  props contract at the top of the file.
-  `components/docview/marginRegistry.ts` tracks which targets and fields have a view on screen
-  and whether one lists the page notes; `docview/EntityNotes.tsx` is the fallback list the shell
-  shows when no view does, so no comment is lost. `docview/NoteComposer.tsx` is "Add a note".
+  props contract at the top of the file. `components/docview/marginRegistry.ts` tracks which
+  targets and fields have a view on screen; `docview/EntityNotes.tsx` is the fallback list the
+  shell shows when no view does, so no comment is lost.
 
-Rule for new work: a Lite change goes behind `lite` (or into a Lite-only prop), and Full mode must
-look and work as before. Tests: `tests/test_margin_notes.py` (notes are comments: anchors, page
-notes, sidecar files) and `tests/test_web_pages_static.py`.
+Tests: `tests/test_margin_notes.py` (comments: anchors, page comments, sidecar files),
+`tests/test_web_pages_static.py` (source checks) and the opt-in browser tests
+`tests/test_ui_*.py`.

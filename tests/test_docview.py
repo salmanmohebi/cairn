@@ -1,13 +1,12 @@
 """Module N (SPEC-V2 N): document view backend: Markdown anchors (find a rendered quote in the
-source, after edits), presence heartbeats (20 s TTL, in memory), and the MCP tools
-list_comments, add_anchored_comment, suggest_edit, resolve_comment."""
+source, after edits) and the MCP tools list_comments, add_comment (with a quote), suggest_edit,
+resolve_comment. Presence (who is viewing) was removed."""
 
 from __future__ import annotations
 
 import pytest
 from sqlalchemy import select
 
-from cairn.api import presence
 from cairn.api.comments import anchor_for_quote, heading_path_at, locate_quote, plain_text
 from cairn.mcp_server import CairnToolError, run_tool
 from cairn.models import Event
@@ -85,12 +84,11 @@ def test_anchor_for_quote_gives_rendered_text_and_context():
     assert _span(MD, third) == "snow line"
 
 
-# --------------------------------------------------------------------------- presence
+# --------------------------------------------------------------------------- team
 
 
 @pytest.fixture
 def team(db, make_user, make_project, add_member, client, login, new_client):
-    presence.STORE.clear()
     ana = make_user("ana@example.org", "Ana")
     ed = make_user("ed@example.org", "Ed")
     vic = make_user("vic@example.org", "Vic")
@@ -118,81 +116,11 @@ def team(db, make_user, make_project, add_member, client, login, new_client):
             "anon": new_client(),
         },
     }
-    presence.STORE.clear()
 
 
-PURL = "/api/projects/lab/presence"
-
-
-def test_presence_heartbeat_lists_people_and_editing(team):
-    target = f"doc:{team['doc']['slug']}"
-    r = team["c"]["ana"].post(PURL, json={"target": target, "client_id": "tab1"})
-    assert r.status_code == 200, r.text
-    out = r.json()
-    assert out["target"] == f"doc:{team['doc']['id']}" and out["ttl_seconds"] == 20
-    assert [v["actor"]["user"]["name"] for v in out["viewers"]] == ["Ana"]
-    assert out["viewers"][0]["me"] is True
-    r = team["c"]["ed"].post(PURL, json={"target": target, "editing": True, "client_id": "a"})
-    names = {v["actor"]["user"]["name"]: v for v in r.json()["viewers"]}
-    assert set(names) == {"Ana", "Ed"} and names["Ed"]["editing"] is True
-    assert names["Ana"]["me"] is False
-    # a second tab of the same person is one viewer; editing in any tab wins
-    team["c"]["ana"].post(PURL, json={"target": target, "client_id": "tab2", "editing": True})
-    got = team["c"]["vic"].get(PURL, params={"target": target}).json()["viewers"]
-    assert len(got) == 2 and all(v["editing"] for v in got)
-    # a viewer cannot be "editing"
-    r = team["c"]["vic"].post(PURL, json={"target": target, "editing": True})
-    vic = [v for v in r.json()["viewers"] if v["actor"]["user"]["name"] == "Vic"][0]
-    assert vic["editing"] is False
-    # leave
-    assert (
-        team["c"]["ed"].delete(PURL, params={"target": target, "client_id": "a"}).status_code == 204
-    )
-    got = team["c"]["vic"].get(PURL, params={"target": target}).json()["viewers"]
-    assert {v["actor"]["user"]["name"] for v in got} == {"Ana", "Vic"}
-
-
-def test_presence_expires_after_ttl(team, monkeypatch):
-    target = f"doc:{team['doc']['id']}"
-    now = [1000.0]
-    monkeypatch.setattr(presence.time, "time", lambda: now[0])
-    team["c"]["ana"].post(PURL, json={"target": target})
-    now[0] += 15
-    team["c"]["ed"].post(PURL, json={"target": target})
-    now[0] += 10  # Ana's last beat is 25 s old, Ed's 10 s
-    got = team["c"]["vic"].get(PURL, params={"target": target}).json()["viewers"]
-    assert [v["actor"]["user"]["name"] for v in got] == ["Ed"]
-    now[0] += 30
-    assert team["c"]["vic"].get(PURL, params={"target": target}).json()["viewers"] == []
-
-
-def test_presence_permissions_and_agents(team, make_agent_token, client):
-    target = f"doc:{team['doc']['id']}"
-    # outsiders and anonymous visitors of a private project: 404
-    assert team["c"]["out"].post(PURL, json={"target": target}).status_code == 404
-    assert team["c"]["anon"].get(PURL, params={"target": target}).status_code == 404
-    # bad targets
-    assert team["c"]["ana"].post(PURL, json={"target": "nonsense"}).status_code == 422
-    assert team["c"]["ana"].post(PURL, json={"target": "doc:missing"}).status_code == 404
-    # public project: anonymous may look but is not listed
-    pub_target = f"doc:{team['pub_doc']['id']}"
-    r = team["c"]["anon"].post("/api/projects/pub/presence", json={"target": pub_target})
-    assert r.status_code == 200 and r.json()["viewers"] == []
-    # an agent shows as "agent (for user)"
-    tok = make_agent_token(team["users"]["ed"])
-    r = client.post(PURL, headers=tok, json={"target": target, "editing": True})
-    assert r.status_code == 200, r.text
-    [v] = r.json()["viewers"]
-    assert v["actor"]["agent"]["name"] == "claude-code" and v["actor"]["user"]["name"] == "Ed"
-    assert v["editing"] is True and v["me"] is True
-
-
-def test_presence_does_not_write_to_the_database(team, db):
-    before = db.scalar(select(Event.seq).order_by(Event.seq.desc()).limit(1))
-    for _ in range(3):
-        team["c"]["ana"].post(PURL, json={"target": f"doc:{team['doc']['id']}"})
-    db.rollback()
-    assert db.scalar(select(Event.seq).order_by(Event.seq.desc()).limit(1)) == before
+def test_presence_route_is_gone(team):
+    r = team["c"]["ana"].post("/api/projects/lab/presence", json={"target": "doc:x"})
+    assert r.status_code in (404, 405)
 
 
 # --------------------------------------------------------------------------- MCP tools
@@ -210,7 +138,8 @@ def test_mcp_tools_are_listed(client, team, make_agent_token):
         },
     )
     names = {t["name"] for t in r.json()["result"]["tools"]}
-    assert {"list_comments", "add_anchored_comment", "suggest_edit", "resolve_comment"} <= names
+    assert {"list_comments", "add_comment", "suggest_edit", "resolve_comment"} <= names
+    assert "add_anchored_comment" not in names
 
 
 def test_mcp_anchored_comment_suggest_list_resolve(team, db, make_agent_token):
@@ -219,7 +148,7 @@ def test_mcp_anchored_comment_suggest_list_resolve(team, db, make_agent_token):
     ed_tok = make_agent_token(team["users"]["ed"], agent_name="ed-bot")
     doc = team["doc"]
     r = run_tool(
-        "add_anchored_comment",
+        "add_comment",
         tok.token,
         project="lab",
         target="doc:Method notes",
@@ -233,7 +162,7 @@ def test_mcp_anchored_comment_suggest_list_resolve(team, db, make_agent_token):
     assert c.created_by_agent_id == tok.agent_id
     with pytest.raises(CairnToolError, match="not in the text"):
         run_tool(
-            "add_anchored_comment",
+            "add_comment",
             tok.token,
             project="lab",
             target=f"doc:{doc['id']}",
@@ -242,7 +171,7 @@ def test_mcp_anchored_comment_suggest_list_resolve(team, db, make_agent_token):
         )
     with pytest.raises(CairnToolError, match="2 time"):
         run_tool(
-            "add_anchored_comment",
+            "add_comment",
             tok.token,
             project="lab",
             target=f"doc:{doc['id']}",
@@ -316,7 +245,7 @@ def test_mcp_start_here_fields_and_permissions(team, db, make_agent_token):
     )
     assert r["target"].startswith("project:")
     r = run_tool(
-        "add_anchored_comment",
+        "add_comment",
         tok.token,
         project="lab",
         target=f"idea:{idea['number']}",
@@ -327,7 +256,7 @@ def test_mcp_start_here_fields_and_permissions(team, db, make_agent_token):
     assert db.get(Comment, r["id"]).anchor["field"] == "motivation"
     with pytest.raises(CairnToolError, match="Unknown field"):
         run_tool(
-            "add_anchored_comment",
+            "add_comment",
             tok.token,
             project="lab",
             target=f"idea:{idea['number']}",
@@ -338,7 +267,7 @@ def test_mcp_start_here_fields_and_permissions(team, db, make_agent_token):
     # read-only token, outsiders
     with pytest.raises(CairnToolError, match="read-only"):
         run_tool(
-            "add_anchored_comment",
+            "add_comment",
             ro.token,
             project="lab",
             target="start_here",
@@ -355,7 +284,7 @@ def test_mcp_start_here_fields_and_permissions(team, db, make_agent_token):
     assert loc.status_code == 201, loc.text
     with pytest.raises(CairnToolError, match="no Markdown text"):
         run_tool(
-            "add_anchored_comment",
+            "add_comment",
             tok.token,
             project="lab",
             target=f"location:{loc.json()['id']}",

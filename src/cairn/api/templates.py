@@ -11,8 +11,8 @@ Routes (reading templates needs no login; they hold no project data):
   GET  "/projects"                  list project templates
   GET  "/projects/{id}"             one project template
   POST "/projects/{id}/apply"       apply to a project {project: slug} (editor): fills an empty
-                                    Start here, adds the story chapters and the docs. Idempotent:
-                                    chapters and docs that already exist are skipped.
+                                    Start here and adds the docs (story chapters were removed).
+                                    Idempotent: docs that already exist are skipped.
 """
 
 from __future__ import annotations
@@ -32,12 +32,11 @@ from sqlalchemy.orm import Session
 
 from cairn import entities, search
 from cairn.auth import Actor, current_actor
-from cairn.db import get_db, next_number
+from cairn.db import get_db
 from cairn.enums import STAGES
 from cairn.events import record_event
 from cairn.models.core import Project
 from cairn.models.docs import Doc
-from cairn.models.story import Chapter
 from cairn.permissions import PROJECT_WIDE, require_project_role
 
 router = APIRouter(tags=["templates"])
@@ -267,50 +266,8 @@ def apply_project_template(
     elif start_here:
         skipped.append("Start here (already written)")
 
+    # Story chapters were removed: a template's `chapters` are not added any more.
     chapters_out: list[dict[str, Any]] = []
-    have = {
-        (c.stage, c.title.lower())
-        for c in db.scalars(select(Chapter).where(Chapter.project_id == project.id))
-    }
-    position = db.scalar(select(func.max(Chapter.position)).where(Chapter.project_id == project.id))
-    position = float(position or 0)
-    for spec in t.chapters:
-        if (spec.stage, spec.title.lower()) in have:
-            skipped.append(f"Chapter {spec.title!r} (already there)")
-            continue
-        position += 1.0
-        ch = Chapter(
-            project_id=project.id,
-            number=next_number(db, Chapter, project.id),
-            title=spec.title,
-            stage=spec.stage,
-            summary=spec.summary,
-            status="planned",
-            position=position,
-            **actor.creator_fields(),
-        )
-        db.add(ch)
-        db.flush()
-        record_event(
-            db,
-            project.id,
-            actor,
-            "chapter.created",
-            "chapter",
-            ch.id,
-            f'Added chapter {ch.number} "{ch.title}" to the story',
-            {"stage": ch.stage, "number": ch.number, "title": ch.title, "template": t.id},
-        )
-        search.index_entity(db, project.id, "chapter", ch.id, ch.title, ch.summary)
-        chapters_out.append(
-            {
-                "id": ch.id,
-                "number": ch.number,
-                "title": ch.title,
-                "stage": ch.stage,
-                "url": entities.entity_url(db, project.slug, "chapter", ch),
-            }
-        )
 
     docs_out: list[dict[str, Any]] = []
     templates = doc_templates()

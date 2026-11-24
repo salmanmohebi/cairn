@@ -1,6 +1,10 @@
-import { BookOpen, Download, Inbox, Plus, Radar, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+/**
+ * Literature (a Full Cairn row): the papers the team reads. "Suggested" papers (from people and
+ * agents, MCP add_paper(suggest=true)) wait at the top until someone adds or dismisses them.
+ */
+import { Check, Download, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { apiUrl } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import {
@@ -8,64 +12,48 @@ import {
   PAPER_STATUSES,
   plainText,
   shortAuthors,
-  usePaperFacets,
+  useAcceptSuggestion,
   usePapers,
+  useRejectSuggestion,
+  useReopenSuggestion,
+  useSuggestions,
   type Paper,
-  type PaperListParams,
+  type PaperStatus,
+  type Suggestion,
 } from "@/api/lit";
-import { ActorBadge, Button, ButtonLink, EmptyState, buttonClass, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge, TimeAgo } from "@/components";
-import { AddPaperModal, LitNav, litPath, OutsideLink, StatusPicker, TagChip, useDebounced } from "./shared";
+import { ActorBadge, Button, ErrorBox, PageHeader, PageSpinner, Select, buttonClass } from "@/components";
+import { Dot } from "@/components/Badge";
+import { statusTone } from "@/components/StatusBadge";
+import { LiteEmpty, LiteList, LiteRow, LiteSearch, LiteSection } from "@/layout/LiteParts";
+import { FullNote } from "@/pages/guide/FullNote";
+import { AddPaperModal, litPath, OutsideLink } from "./shared";
 
 const PAGE = 50;
 
-const SORTS = [
-  { value: "new", label: "Newest first" },
-  { value: "updated", label: "Recently changed" },
-  { value: "year", label: "Publication year" },
-  { value: "title", label: "Title A–Z" },
-];
-
-/** Literature: the project's paper library with search, status and tag filters. */
 export default function PapersPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
   const [params, setParams] = useSearchParams();
-  const [modal, setModal] = useState<"paper" | "suggest" | null>(null);
+  const [adding, setAdding] = useState(false);
   const [limit, setLimit] = useState(PAGE);
-
   const q = params.get("q") ?? "";
   const status = params.get("status") ?? "";
-  const tags = (params.get("tag") ?? "").split(",").filter(Boolean);
-  const sort = (params.get("sort") ?? "new") as NonNullable<PaperListParams["sort"]>;
-  const [text, setText] = useState(q);
-  const debounced = useDebounced(text);
-
-  const update = (key: string, value: string) => {
+  const tag = params.get("tag") ?? "";
+  const setParam = (k: string, v: string) => {
     const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
+    if (v) next.set(k, v);
+    else next.delete(k);
     setParams(next, { replace: true });
     setLimit(PAGE);
   };
-  useEffect(() => {
-    if (debounced !== q) update("q", debounced);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debounced]);
 
-  const toggleTag = (t: string) => update("tag", (tags.includes(t) ? tags.filter((x) => x !== t) : [...tags, t]).join(","));
-  const clearAll = () => {
-    setText("");
-    setParams(new URLSearchParams(), { replace: true });
-  };
-
-  const list = usePapers(slug, { q: q || undefined, status: status || undefined, tag: tags.join(",") || undefined, sort, limit });
-  const facets = usePaperFacets(slug);
-  const filtered = !!(q || status || tags.length);
+  const list = usePapers(slug, { q: q || undefined, status: status || undefined, tag: tag || undefined, sort: "new", limit });
   const items = list.data?.items ?? [];
   const total = list.data?.total ?? 0;
+  const filtered = !!(q || status || tag);
 
   return (
-    <div>
+    <div className="mx-auto max-w-4xl">
       <PageHeader
         title="Literature"
         description="Papers the team reads and uses: why they matter, notes, and where we use them."
@@ -73,150 +61,189 @@ export default function PapersPage() {
           <>
             {total > 0 && (
               <a
-                href={apiUrl(`/projects/${slug}/papers/export.bib`, { status: status || undefined, tag: tags.join(",") || undefined })}
+                href={apiUrl(`/projects/${slug}/papers/export.bib`, { status: status || undefined, tag: tag || undefined })}
                 download
                 className={buttonClass("ghost", "md")}
-                title={filtered ? "BibTeX of the papers that match the status and tag filters" : "BibTeX of all papers"}
+                title={filtered ? "BibTeX of the papers that match the filters" : "BibTeX of all papers"}
               >
                 <Download size={15} aria-hidden /> Export .bib
               </a>
             )}
             {canWrite && (
-              <>
-                <Button icon={<Inbox size={15} />} onClick={() => setModal("suggest")}>
-                  Suggest
-                </Button>
-                <Button variant="primary" icon={<Plus size={15} />} onClick={() => setModal("paper")}>
-                  Add paper
-                </Button>
-              </>
+              <Button variant="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>
+                Add paper
+              </Button>
             )}
           </>
         }
       />
-      <LitNav slug={slug} />
+      <FullNote />
 
-      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative min-w-0 flex-1">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" aria-hidden />
-          <Input aria-label="Search papers" className="pl-9" placeholder="Search title, authors, abstract, notes…" value={text} onChange={(e) => setText(e.target.value)} />
-        </div>
-        <div className="flex gap-2">
+      <Suggested slug={slug} canWrite={canWrite} focus={params.get("show") === "suggested"} />
+
+      <LiteSection title="Papers" count={list.data ? total : undefined} id="papers">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
           <Select
-            aria-label="Status"
-            className="sm:w-40"
+            aria-label="Reading status"
+            className="h-8! text-sm sm:w-40"
             value={status}
-            onChange={(e) => update("status", e.target.value)}
+            onChange={(e) => setParam("status", e.target.value)}
             placeholder="Any status"
-            options={PAPER_STATUSES.map((s) => ({ value: s, label: `${PAPER_STATUS_LABELS[s]}${facets.data ? ` (${facets.data.statuses[s] ?? 0})` : ""}` }))}
+            options={PAPER_STATUSES.map((s) => ({ value: s, label: PAPER_STATUS_LABELS[s] }))}
           />
-          <Select aria-label="Sort" className="sm:w-44" value={sort} onChange={(e) => update("sort", e.target.value === "new" ? "" : e.target.value)} options={SORTS} />
-        </div>
-      </div>
-
-      {facets.data && facets.data.tags.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5">
-          {facets.data.tags.slice(0, 30).map((t) => (
-            <TagChip key={t.tag} tag={t.tag} count={t.count} active={tags.includes(t.tag)} onClick={() => toggleTag(t.tag)} />
-          ))}
-        </div>
-      )}
-
-      {filtered && (
-        <div className="mb-3 flex items-center gap-2 text-sm text-muted">
-          <span>
-            {total} {total === 1 ? "paper" : "papers"} match
-          </span>
-          <button type="button" onClick={clearAll} className="inline-flex items-center gap-1 text-accent hover:underline">
-            <X size={13} /> Clear filters
-          </button>
-          {list.isFetching && <Spinner size={13} />}
-        </div>
-      )}
-
-      {list.isLoading ? (
-        <div className="flex justify-center py-16">
-          <Spinner label="Loading papers…" />
-        </div>
-      ) : list.error ? (
-        <ErrorBox error={list.error} />
-      ) : items.length === 0 ? (
-        filtered ? (
-          <EmptyState icon={<Search />} title="No papers match" action={<Button onClick={clearAll}>Clear filters</Button>}>
-            Try other words, or remove a tag or status filter.
-          </EmptyState>
-        ) : (
-          <EmptyState
-            icon={<BookOpen />}
-            title="No papers yet"
-            action={
-              canWrite && (
-                <div className="flex flex-wrap justify-center gap-2">
-                  <Button variant="primary" icon={<Plus size={15} />} onClick={() => setModal("paper")}>
-                    Add the first paper
-                  </Button>
-                  <ButtonLink to={litPath(slug, "/radar")} icon={<Radar size={15} />}>
-                    Set up the radar
-                  </ButtonLink>
-                </div>
-              )
-            }
-          >
-            Add papers by arXiv link, DOI or OpenReview link. The radar can also find new papers for you.
-          </EmptyState>
-        )
-      ) : (
-        <>
-          <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
-            {items.map((p) => (
-              <PaperRow key={p.id} slug={slug} paper={p} canWrite={canWrite} activeTags={tags} onTag={toggleTag} />
-            ))}
-          </ul>
-          {items.length < total && (
-            <div className="mt-4 flex justify-center">
-              <Button loading={list.isFetching} onClick={() => setLimit((l) => l + PAGE)}>
-                Show more ({total - items.length} left)
-              </Button>
-            </div>
+          {tag && (
+            <button
+              type="button"
+              onClick={() => setParam("tag", "")}
+              className="inline-flex h-8 items-center gap-1 self-start rounded-control bg-subtle px-2.5 text-sm text-fg hover:text-accent sm:self-auto"
+              aria-label={`Remove the tag filter ${tag}`}
+            >
+              #{tag} <X size={13} aria-hidden />
+            </button>
           )}
-        </>
-      )}
+          <LiteSearch value={q} onChange={(v) => setParam("q", v)} placeholder="Search papers" className="sm:ml-auto sm:w-64" />
+        </div>
+        {list.isLoading && <PageSpinner label="Loading papers…" />}
+        <ErrorBox error={list.error} />
+        {list.data && items.length === 0 && (
+          <LiteEmpty>{filtered ? "No papers match." : "No papers yet. Add papers by arXiv link, DOI or OpenReview link, with a line on why they matter."}</LiteEmpty>
+        )}
+        {items.length > 0 && (
+          <LiteList>
+            {items.map((p) => (
+              <PaperRow key={p.id} slug={slug} paper={p} />
+            ))}
+          </LiteList>
+        )}
+        {items.length < total && (
+          <div className="mt-4 flex justify-center">
+            <Button variant="ghost" loading={list.isFetching} onClick={() => setLimit((l) => l + PAGE)}>
+              Show more ({total - items.length} left)
+            </Button>
+          </div>
+        )}
+      </LiteSection>
 
-      <AddPaperModal slug={slug} open={modal !== null} mode={modal ?? "paper"} onClose={() => setModal(null)} />
+      <AddPaperModal slug={slug} open={adding} onClose={() => setAdding(false)} />
     </div>
   );
 }
 
-function PaperRow({ slug, paper: p, canWrite, activeTags, onTag }: { slug: string; paper: Paper; canWrite: boolean; activeTags: string[]; onTag: (t: string) => void }) {
-  const meta = [shortAuthors(p.authors), p.venue && p.venue !== "arXiv" ? p.venue : p.arxiv_id ? "arXiv" : "", p.year].filter(Boolean);
+function PaperRow({ slug, paper: p }: { slug: string; paper: Paper }) {
+  const venue = p.venue && p.venue !== "arXiv" ? p.venue : p.arxiv_id ? "arXiv" : "";
+  const meta = [shortAuthors(p.authors), venue, p.year].filter(Boolean).join(" · ");
   return (
-    <li className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:gap-4">
-      <div className="min-w-0 flex-1">
-        <Link to={litPath(slug, `/${p.id}`)} className="font-medium text-fg hover:text-accent">
-          {p.title}
-        </Link>
-        {(meta.length > 0 || p.citekey) && (
-          <p className="mt-0.5 truncate text-sm text-muted">
-            {meta.join(" · ")}
-            {p.citekey && (
-              <code className="ml-2 rounded bg-subtle px-1 text-xs" title="BibTeX key (used in Export .bib)">
-                {p.citekey}
-              </code>
-            )}
+    <LiteRow
+      to={litPath(slug, `/${p.id}`)}
+      title={p.title}
+      sub={plainText(p.why) || undefined}
+      meta={
+        <>
+          {meta && <span>{meta}</span>}
+          {p.tags.slice(0, 4).map((t) => (
+            <span key={t}>#{t}</span>
+          ))}
+        </>
+      }
+      right={<PaperStatusText status={p.status} />}
+      dim={p.status === "not_relevant"}
+    />
+  );
+}
+
+function PaperStatusText({ status }: { status: PaperStatus }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-meta whitespace-nowrap text-muted">
+      <Dot tone={statusTone(status)} />
+      {PAPER_STATUS_LABELS[status] ?? status}
+    </span>
+  );
+}
+
+/** Papers suggested by people and agents. "Add" puts one in the library (To read); "Dismiss"
+ * says no. Hidden when nothing waits (unless the page was opened with ?show=suggested). */
+function Suggested({ slug, canWrite, focus }: { slug: string; canWrite: boolean; focus: boolean }) {
+  const list = useSuggestions(slug, { status: "pending", sort: "new", limit: 20 });
+  const accept = useAcceptSuggestion(slug);
+  const reject = useRejectSuggestion(slug);
+  const reopen = useReopenSuggestion(slug);
+  const [dismissed, setDismissed] = useState<Suggestion | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const items = list.data?.items ?? [];
+  const total = list.data?.total ?? 0;
+
+  useEffect(() => {
+    if (focus && list.data) ref.current?.scrollIntoView({ block: "start" });
+  }, [focus, list.data]);
+
+  if (!list.data || (total === 0 && !focus && !dismissed)) return null;
+  const busy = (s: Suggestion) => (accept.isPending && accept.variables?.id === s.id) || (reject.isPending && reject.variables?.id === s.id);
+
+  return (
+    <div ref={ref} className="mb-10 scroll-mt-20">
+      <LiteSection title="Suggested" count={total} id="suggested">
+        {dismissed && (
+          <p role="status" className="mb-2 text-sm text-muted">
+            Dismissed “{dismissed.title}”.{" "}
+            <button
+              type="button"
+              className="text-accent hover:underline"
+              disabled={reopen.isPending}
+              onClick={() => reopen.mutate(dismissed.id, { onSuccess: () => setDismissed(null) })}
+            >
+              Undo
+            </button>
           </p>
         )}
-        {p.why && <p className="mt-1 line-clamp-2 text-sm text-fg/80">{plainText(p.why)}</p>}
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-          {p.tags.map((t) => (
-            <TagChip key={t} tag={t} active={activeTags.includes(t)} onClick={() => onTag(t)} />
-          ))}
-          <span className="inline-flex items-center gap-1">
-            added <TimeAgo date={p.created_at} /> by <ActorBadge actor={p.created_by} size="sm" showAvatar={false} />
-          </span>
-          <OutsideLink fields={p} className="ml-1" />
-        </div>
-      </div>
-      <div className="shrink-0">{canWrite ? <StatusPicker slug={slug} paper={p} /> : <StatusBadge status={p.status} />}</div>
-    </li>
+        {items.length === 0 ? (
+          <LiteEmpty>No suggested papers wait. People and agents can suggest papers; they show here.</LiteEmpty>
+        ) : (
+          <LiteList>
+            {items.map((s) => {
+              const meta = [shortAuthors(s.authors), s.venue, s.year].filter(Boolean).join(" · ");
+              return (
+                <li key={s.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:gap-4 sm:px-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium break-words text-fg">{s.title}</p>
+                    {s.reason && <p className="mt-0.5 line-clamp-2 text-sm text-muted">{s.reason}</p>}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-muted">
+                      {meta && <span>{meta}</span>}
+                      <span className="inline-flex items-center gap-1">
+                        suggested by <ActorBadge actor={s.created_by} size="sm" showAvatar={false} />
+                      </span>
+                      <OutsideLink fields={s} label="Open paper" />
+                    </div>
+                  </div>
+                  {canWrite && (
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        size="sm"
+                        icon={<Check size={14} />}
+                        disabled={busy(s)}
+                        loading={accept.isPending && accept.variables?.id === s.id}
+                        onClick={() => accept.mutate({ id: s.id, status: "to_read", why: s.source === "radar" ? "" : s.reason })}
+                      >
+                        Add
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<X size={14} />}
+                        disabled={busy(s)}
+                        loading={reject.isPending && reject.variables?.id === s.id}
+                        onClick={() => reject.mutate({ id: s.id, reason: "" }, { onSuccess: () => setDismissed(s) })}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </LiteList>
+        )}
+        <ErrorBox error={accept.error || reject.error || reopen.error} className="mt-2" />
+      </LiteSection>
+    </div>
   );
 }

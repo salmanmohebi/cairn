@@ -1,10 +1,9 @@
 /**
  * Module A (data): typed API calls and React Query hooks for locations, datasets, pointers,
- * issues and annotations. Backend: src/cairn/api/data.py.
+ * and issues. Backend: src/cairn/api/data.py.
  *
- * Other modules can reuse the pointer and annotation hooks, e.g. on a run page:
+ * Other modules can reuse the pointer hooks, e.g. on a run page:
  *   usePointers(slug, { owner_type: "run", owner_id: run.id })
- *   useAnnotations(slug, { target_type: "run", target_id: run.id })
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type QueryParams } from "./client";
@@ -29,8 +28,6 @@ export type Severity = (typeof SEVERITIES)[number];
 export const ISSUE_STATUSES = ["open", "confirmed", "fixed", "wontfix", "closed"] as const;
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 export type PointerOwner = "dataset" | "run";
-export type AnnotationTarget = "dataset" | "pointer" | "run";
-
 export const LOCATION_KIND_LABELS: Record<LocationKind, string> = {
   hpc: "HPC cluster", s3: "S3 bucket", hf: "Hugging Face", http: "Web (HTTP)", share: "Network share", git: "Git repository", local: "Local disk", other: "Other",
 };
@@ -85,7 +82,6 @@ export type Dataset = EntityBase & {
   card: DatasetCard;
   pointer_count: number;
   open_issue_count: number;
-  annotation_count: number;
   pointer_status: Partial<Record<PointerStatus, number>>;
   /** Open or confirmed issues on this dataset, its pointers or its upstream data. */
   open_issues?: IssueHit[];
@@ -175,25 +171,6 @@ export type IssueInput = {
  * status "fixed", or alone later to add a fix. */
 export type IssuePatch = Partial<Omit<IssueInput, "affects">> & { fixed_by?: RefInput[] };
 
-/** Which part of the target an annotation is about. Known keys get friendly forms; others are kept. */
-export type Selector = {
-  samples?: (string | number)[];
-  region?: { bbox?: [number, number, number, number]; [k: string]: unknown };
-  time?: [string | null, string | null];
-  column?: string;
-  columns?: string[];
-  [key: string]: unknown;
-};
-export type Annotation = EntityBase & {
-  target_type: AnnotationTarget;
-  target_id: string;
-  target: EntityInfo | null;
-  selector: Selector;
-  label: string;
-  body: string;
-};
-export type AnnotationInput = { target_type: AnnotationTarget; target_id: string; selector: Selector; label?: string; body?: string };
-
 // ---------------------------------------------------------------- query keys
 
 const base = (slug: string) => `/projects/${slug}`;
@@ -205,7 +182,6 @@ export const dk = {
   pointers: (slug: string, p?: QueryParams) => ["project", slug, "data", "pointers", p ?? {}] as const,
   issues: (slug: string, p?: QueryParams) => ["project", slug, "data", "issues", p ?? {}] as const,
   issue: (slug: string, key: string) => ["project", slug, "data", "issue", key] as const,
-  annotations: (slug: string, p?: QueryParams) => ["project", slug, "data", "annotations", p ?? {}] as const,
 };
 
 /** After any data write: refresh data lists, links, impact and the event log of the project. */
@@ -385,30 +361,6 @@ export function useImpact(slug: string, type: string, key: string | undefined) {
     queryFn: () => api.get<Page<ImpactItem>>(`${base(slug)}/impact/${type}/${encodeURIComponent(key ?? "")}`),
     enabled: !!slug && !!key,
   });
-}
-
-// ---------------------------------------------------------------- annotations
-
-export function useAnnotations(slug: string, params: QueryParams, enabled = true) {
-  return useQuery({
-    queryKey: dk.annotations(slug, params),
-    queryFn: () => api.get<Page<Annotation>>(`${base(slug)}/annotations`, { limit: 500, ...params }),
-    enabled: !!slug && enabled,
-  });
-}
-
-export function useSaveAnnotation(slug: string) {
-  const inv = useInvalidate(slug);
-  return useMutation({
-    mutationFn: ({ id, body }: { id?: string; body: AnnotationInput | Partial<Omit<AnnotationInput, "target_type" | "target_id">> }) =>
-      id ? api.patch<Annotation>(`${base(slug)}/annotations/${id}`, body) : api.post<Annotation>(`${base(slug)}/annotations`, body),
-    onSuccess: inv,
-  });
-}
-
-export function useDeleteAnnotation(slug: string) {
-  const inv = useInvalidate(slug);
-  return useMutation({ mutationFn: (id: string) => api.del(`${base(slug)}/annotations/${id}`), onSuccess: inv });
 }
 
 // ---------------------------------------------------------------- helpers

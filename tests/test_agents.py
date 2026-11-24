@@ -150,12 +150,8 @@ def test_delete_agent_without_history_deletes_with_history_keeps(
     worker = client.post("/api/agents", json={"name": "worker"}).json()
     h = bearer(worker["token"]["token"])
     r = client.post(f"/api/projects/{project.slug}/follows", json={}, headers=h)  # no event
-    r = client.post(
-        f"/api/projects/{project.slug}/reactions",
-        json={"target_type": "project", "target_id": project.id, "kind": "like"},
-        headers=h,
-    )
-    assert r.status_code == 200, r.text
+    r = client.post(f"/api/projects/{project.slug}/ideas", json={"title": "Check"}, headers=h)
+    assert r.status_code == 201, r.text
     r = client.delete(f"/api/agents/{worker['agent']['id']}")
     body = r.json()
     assert body["deleted"] is False and body["revoked_tokens"] == 1
@@ -174,12 +170,8 @@ def test_project_agents_and_agent_detail(
     ann = make_user("ann@example.org", "Ann")
     project = make_project(ann, slug="lab", visibility="private")
     tok = make_agent_token(ann)
-    r = client.post(
-        "/api/projects/lab/reactions",
-        json={"target_type": "project", "target_id": project.id, "kind": "celebrate"},
-        headers=tok,
-    )
-    assert r.status_code == 200
+    r = client.post("/api/projects/lab/ideas", json={"title": "Celebrate the grid"}, headers=tok)
+    assert r.status_code == 201
     login(client, ann)
     idle = client.post("/api/agents", json={"name": "idle", "create_token": False}).json()["agent"]
 
@@ -212,7 +204,7 @@ def test_project_agents_and_agent_detail(
     assert detail["event_count"] == 1
     assert [p["slug"] for p in detail["projects"]] == ["lab"]
     assert detail["recent_events"][0]["project_slug"] == "lab"
-    assert detail["recent_events"][0]["kind"] == "reaction.added"
+    assert detail["recent_events"][0]["kind"] == "idea.created"
 
 
 def test_connect_info_lists_mcp_tools(anon_client):

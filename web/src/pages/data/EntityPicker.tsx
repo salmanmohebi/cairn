@@ -2,13 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
-import { ENTITY_TYPES, type EntityType, type Page, type SearchHit } from "@/api/core";
+import type { EntityType, Page, SearchHit } from "@/api/core";
 import { Button, Input, Select, Spinner, typeLabel } from "@/components";
 
 export type PickedEntity = { type: EntityType; id: string; title: string };
 
-/** Types that make sense as targets of "affects" (most things a data bug can break). */
-export const AFFECTABLE_TYPES: EntityType[] = ["dataset", "pointer", "location", "step", "run", "finding", "doc", "decision", "task", "idea", "paper", "meeting", "annotation"];
+/** Types offered as targets of "affects": the things a data or code bug can break. */
+export const AFFECTABLE_TYPES: EntityType[] = ["dataset", "run", "finding", "step", "doc"];
 
 function useDebounced<T>(value: T, ms = 250): T {
   const [v, setV] = useState(value);
@@ -20,8 +20,8 @@ function useDebounced<T>(value: T, ms = 250): T {
 }
 
 /**
- * Find any entity of the project by text (uses project search), or enter a type and id by hand.
- * Calls onPick for each chosen entity.
+ * Find an entity of the project by text (uses project search). With `manualTypes`, people can
+ * also enter a type and id by hand. Calls onPick for each chosen entity.
  */
 export function EntityPicker({
   projectSlug,
@@ -36,13 +36,13 @@ export function EntityPicker({
   types?: EntityType[];
   exclude?: string[];
   placeholder?: string;
-  /** Types offered when entering an id by hand (default: all types). */
+  /** Types offered when entering an id by hand (none: no manual entry). */
   manualTypes?: EntityType[];
 }) {
   const [q, setQ] = useState("");
   const [type, setType] = useState<string>("");
   const [manual, setManual] = useState(false);
-  const [manualType, setManualType] = useState<EntityType>((manualTypes ?? types)[0] ?? "dataset");
+  const [manualType, setManualType] = useState<EntityType>(manualTypes?.[0] ?? "dataset");
   const [manualId, setManualId] = useState("");
   const dq = useDebounced(q.trim());
   const { data, isFetching, isError } = useQuery({
@@ -53,11 +53,11 @@ export function EntityPicker({
   });
   const hits = (data?.items ?? []).filter((h) => !exclude.includes(`${h.type}:${h.id}`));
 
-  if (manual) {
+  if (manual && manualTypes) {
     return (
       <div className="space-y-2">
         <div className="grid gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
-          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={(manualTypes ?? ENTITY_TYPES.filter((t) => t !== "project")).map((t) => ({ value: t, label: typeLabel(t) }))} />
+          <Select aria-label="Type" value={manualType} onChange={(e) => setManualType(e.target.value as EntityType)} options={manualTypes.map((t) => ({ value: t, label: typeLabel(t) }))} />
           <Input aria-label="Id, number or slug" placeholder="Id, number or slug" value={manualId} onChange={(e) => setManualId(e.target.value)} />
           <Button
             disabled={!manualId.trim()}
@@ -94,7 +94,7 @@ export function EntityPicker({
           ) : isError ? (
             <p className="p-3 text-sm text-danger">Search failed. Try again.</p>
           ) : hits.length === 0 ? (
-            <p className="p-3 text-sm text-muted">Nothing found. Try other words, or enter an id by hand.</p>
+            <p className="p-3 text-sm text-muted">{manualTypes ? "Nothing found. Try other words, or enter an id by hand." : "Nothing found. Try other words."}</p>
           ) : (
             <ul>
               {hits.map((h) => (
@@ -116,9 +116,11 @@ export function EntityPicker({
           )}
         </div>
       )}
-      <button type="button" className="text-xs text-accent hover:underline" onClick={() => setManual(true)}>
-        Enter a type and id by hand
-      </button>
+      {manualTypes && (
+        <button type="button" className="text-xs text-accent hover:underline" onClick={() => setManual(true)}>
+          Enter a type and id by hand
+        </button>
+      )}
     </div>
   );
 }

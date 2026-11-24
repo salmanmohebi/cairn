@@ -1,6 +1,6 @@
 /**
- * The properties box at the top of the side column of every entity page (PLAN B5): one row per
- * property, label on the left and value on the right, 32 px high. A row can be edited in place:
+ * The property rows of every item page (PLAN B5): one row per property, label on the left and
+ * value on the right, 32 px high. A row can be edited in place:
  * with a dropdown (`select`), a date field or a short text field. People who may not edit see
  * the plain value.
  *
@@ -14,14 +14,13 @@
  *     ]}
  *   />
  *
- * Cairn Lite: EntityPageShell takes the rows (`properties` prop) and shows the "Status" row as the
+ * EntityPageShell takes the rows (`properties` prop) and shows the "Status" row as the
  * header badge, the rows marked `inline` (or the first four) under the title, and the rest in a
- * closed "Details" section, all with `variant="list"` (no box, no title).
+ * closed "Details" section (plain rows, no box).
  *
  * A select is drawn as the value itself with a transparent native <select> on top, so it works
  * with the keyboard, screen readers and phone pickers, and the row does not jump when you edit.
  */
-import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { formatDate } from "./TimeAgo";
@@ -48,7 +47,7 @@ export type PropertyRow = {
   edit?: PropertyEdit;
   /** skip this row (e.g. empty optional values for readers) */
   hidden?: boolean;
-  /** Cairn Lite: show this row under the title (the others go into "Details") */
+  /** show this row under the title (the others go into "Details") */
   inline?: boolean;
 };
 
@@ -57,66 +56,41 @@ export type PropertiesPanelProps = {
   canEdit?: boolean;
   /** show "Saving…" next to the title */
   saving?: boolean;
-  title?: string;
   /** small lines under the rows (who created it, last change) */
   footer?: ReactNode;
   className?: string;
-  /** "panel" (default): a box with a title; "list": plain rows, for Cairn Lite */
-  variant?: "panel" | "list";
 };
 
 const EMPTY = <span className="text-muted">—</span>;
 
-export function PropertiesPanel({ rows, canEdit = false, saving, title = "Properties", footer, className, variant = "panel" }: PropertiesPanelProps) {
+export function PropertiesPanel({ rows, canEdit = false, saving, footer, className }: PropertiesPanelProps) {
   const shown = rows.filter((r) => !r.hidden);
-  if (variant === "list")
-    return (
-      <div className={className} data-properties-panel>
-        {shown.length > 0 && (
-          <dl>
-            {shown.map((r) => (
-              <div key={r.label} className="grid min-h-8 grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-3 text-sm">
-                <dt className="truncate text-muted">{r.label}</dt>
-                <dd className="min-w-0">
-                  <PropertyValue row={r} canEdit={canEdit} plain />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        {saving && (
-          <p className="text-meta text-muted" role="status">
-            Saving…
-          </p>
-        )}
-        {footer && <div className="mt-2 space-y-1 text-meta text-muted">{footer}</div>}
-      </div>
-    );
   return (
-    <section aria-label={title} className={clsx("rounded-card border border-line bg-surface px-3 py-2", className)} data-properties-panel>
-      <h2 className="flex h-7 items-center justify-between text-meta font-semibold tracking-wide text-muted uppercase">
-        {title}
-        {saving && (
-          <span className="font-normal normal-case" role="status">
-            Saving…
-          </span>
-        )}
-      </h2>
-      <dl className="divide-y divide-line/60">
-        {shown.map((r) => (
-          <div key={r.label} className="grid min-h-8 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-2 py-0.5 text-sm">
-            <dt className="truncate text-muted">{r.label}</dt>
-            <dd className="min-w-0">{canEdit && r.edit ? <EditValue row={r} edit={r.edit} /> : <Shown row={r} />}</dd>
-          </div>
-        ))}
-      </dl>
-      {footer && <div className="mt-1 space-y-1 border-t border-line pt-2 pb-1 text-meta text-muted">{footer}</div>}
-    </section>
+    <div className={className} data-properties-panel>
+      {shown.length > 0 && (
+        <dl>
+          {shown.map((r) => (
+            <div key={r.label} className="grid min-h-8 grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-3 text-sm">
+              <dt className="truncate text-muted">{r.label}</dt>
+              <dd className="min-w-0">
+                <PropertyValue row={r} canEdit={canEdit} plain />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {saving && (
+        <p className="text-meta text-muted" role="status">
+          Saving…
+        </p>
+      )}
+      {footer && <div className="mt-2 space-y-1 text-meta text-muted">{footer}</div>}
+    </div>
   );
 }
 
 /** One property value: editable in place when `canEdit` and the row has `edit`, else plain.
- * `plain` (Cairn Lite): a date or text shows as text and becomes a field only when clicked. */
+ * `plain`: a date or text shows as text and becomes a field only when clicked. */
 export function PropertyValue({ row, canEdit, plain }: { row: PropertyRow; canEdit: boolean; plain?: boolean }) {
   if (canEdit && row.edit && plain && row.edit.type !== "select") return <ClickEdit row={row} edit={row.edit} />;
   return canEdit && row.edit ? <EditValue row={row} edit={row.edit} /> : <Shown row={row} />;
@@ -131,7 +105,7 @@ function Shown({ row }: { row: PropertyRow }) {
   return EMPTY;
 }
 
-/** Lite: the value as text (one date format, "d MMM yyyy"); a click opens the field. */
+/** The value as text (one date format, "d MMM yyyy"); a click opens the field. */
 function ClickEdit({ row, edit }: { row: PropertyRow; edit: Extract<PropertyEdit, { type: "date" | "text" }> }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);

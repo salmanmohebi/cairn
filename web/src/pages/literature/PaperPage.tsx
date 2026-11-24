@@ -4,19 +4,16 @@ import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { duplicateOf, PAPER_STATUS_LABELS, PAPER_STATUSES, parseTags, useDeletePaper, usePaper, useUpdatePaper, type Backlink, type PaperDetail, type PaperStatus } from "@/api/lit";
-import { PropertiesPanel } from "@/components/PropertiesPanel";
-import { ActorBadge, Button, ButtonLink, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
+import { ActorBadge, Button, ButtonLink, EntityPageShell, ErrorBox, Input, Markdown, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, TagChip, type PaperFormValues } from "./shared";
 
-/** One paper: abstract, why it matters, notes, status, tags, comments and where it is used. */
+/** One paper (Literature): abstract, why it matters, notes, status, tags, comments and where it is used. */
 export default function PaperPage() {
   const slug = useProjectSlug();
   const { paperId = "" } = useParams();
   const canWrite = useCanWrite(slug);
-  const navigate = useNavigate();
   const q = usePaper(slug, paperId);
-  const del = useDeletePaper(slug);
-  const [editOpen, setEditOpen] = useState(false);
 
   if (q.isLoading) return <PageSpinner />;
   if (q.error || !q.data) {
@@ -28,7 +25,14 @@ export default function PaperPage() {
       </div>
     );
   }
-  const p = q.data;
+  return <PaperView slug={slug} p={q.data} canWrite={canWrite} />;
+}
+
+function PaperView({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWrite: boolean }) {
+  const navigate = useNavigate();
+  const del = useDeletePaper(slug);
+  const [editOpen, setEditOpen] = useState(false);
+  const properties = usePaperProperties(slug, p, canWrite);
   const remove = () => {
     if (!window.confirm(`Remove “${p.title}” from the library? Comments and links to it will stop working.`)) return;
     del.mutate(p.id, { onSuccess: () => navigate(litPath(slug)) });
@@ -41,28 +45,22 @@ export default function PaperPage() {
       targetId={p.id}
       title={p.title}
       breadcrumbs={[{ label: "Literature", to: litPath(slug) }, { label: "Paper" }]}
-      subtitle={p.authors.length ? p.authors.join(", ") : undefined}
-      badges={
-        <>
-          <StatusBadge status={p.status} />
-          {p.year && <span className="text-xs text-muted">{p.year}</span>}
-          {p.venue && <span className="text-xs text-muted">· {p.venue}</span>}
-        </>
+      subtitle={
+        <span className="inline-flex flex-wrap items-center gap-x-2">
+          {p.authors.length > 0 && <span>{p.authors.join(", ")}</span>}
+          <OutsideLink fields={p} label="Open paper" />
+        </span>
       }
       actions={
-        <>
-          <OutsideLink fields={p} label="Open paper" className="text-sm" />
-          {canWrite && (
-            <>
-              <Button icon={<Pencil size={15} />} onClick={() => setEditOpen(true)}>
-                Edit
-              </Button>
-            </>
-          )}
-        </>
+        canWrite && (
+          <Button icon={<Pencil size={15} />} onClick={() => setEditOpen(true)}>
+            Edit
+          </Button>
+        )
       }
       moreItems={canWrite ? [{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: remove, danger: true }] : undefined}
-      side={<SideFacts slug={slug} p={p} canWrite={canWrite} />}
+      properties={properties}
+      side={<PaperTags slug={slug} p={p} canWrite={canWrite} />}
     >
       <ErrorBox error={del.error} />
       {p.abstract ? (
@@ -90,7 +88,7 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
   return (
     <section>
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold tracking-wide text-muted uppercase">{title}</h2>
+        <h2 className="text-sm font-semibold text-muted">{title}</h2>
         {actions}
       </div>
       {children}
@@ -172,76 +170,70 @@ function MarkdownField({
   );
 }
 
-function SideFacts({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWrite: boolean }) {
+/** The properties of a paper: Status is the header badge, the rest show under the title or in
+ * "Details" (EntityPageShell). */
+function usePaperProperties(slug: string, p: PaperDetail, canWrite: boolean): PropertiesPanelProps {
   const m = useUpdatePaper(slug, p.id);
+  return {
+    canEdit: canWrite,
+    saving: m.isPending,
+    rows: [
+      {
+        label: "Status",
+        value: <StatusBadge status={p.status} />,
+        edit: { type: "select", value: p.status, options: PAPER_STATUSES.map((st) => ({ value: st, label: PAPER_STATUS_LABELS[st] })), onChange: (v) => m.mutate({ status: v as PaperStatus }) },
+      },
+      { label: "Year", inline: true, hidden: !p.year, value: p.year ? String(p.year) : undefined },
+      { label: "Venue", inline: true, hidden: !p.venue, value: p.venue },
+      {
+        label: "arXiv",
+        hidden: !p.arxiv_id,
+        value: (
+          <a className="text-accent hover:underline" href={`https://arxiv.org/abs/${p.arxiv_id}`} target="_blank" rel="noopener noreferrer nofollow">
+            {p.arxiv_id}
+          </a>
+        ),
+      },
+      {
+        label: "DOI",
+        hidden: !p.doi,
+        value: (
+          <a className="text-accent hover:underline" href={`https://doi.org/${p.doi}`} target="_blank" rel="noopener noreferrer nofollow" title={p.doi}>
+            {p.doi}
+          </a>
+        ),
+      },
+      {
+        label: "Cite key",
+        hidden: !p.citekey && !canWrite,
+        value: p.citekey ? <code className="font-mono text-meta">{p.citekey}</code> : undefined,
+        edit: { type: "text", value: p.citekey ?? "", placeholder: "smith2024deep", onChange: (v) => v.trim() && v.trim() !== p.citekey && m.mutate({ citekey: v.trim() }) },
+      },
+      {
+        label: "Added",
+        value: (
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <ActorBadge actor={p.created_by} size="sm" /> <TimeAgo date={p.created_at} />
+          </span>
+        ),
+      },
+    ],
+    footer: p.from_suggestion ? (
+      <>
+        <p>Came from a suggestion{p.from_suggestion.source === "agent" ? " by an agent" : ""}.</p>
+        {p.from_suggestion.reason && <p className="text-fg/80">{p.from_suggestion.reason}</p>}
+      </>
+    ) : undefined,
+  };
+}
+
+function PaperTags({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWrite: boolean }) {
   return (
-    <>
-      <PropertiesPanel
-        title="Paper properties"
-        canEdit={canWrite}
-        saving={m.isPending}
-        rows={[
-          {
-            label: "Status",
-            value: <StatusBadge status={p.status} />,
-            edit: { type: "select", value: p.status, options: PAPER_STATUSES.map((st) => ({ value: st, label: PAPER_STATUS_LABELS[st] })), onChange: (v) => m.mutate({ status: v as PaperStatus }) },
-          },
-          { label: "Year", hidden: !p.year, value: p.year ? String(p.year) : undefined },
-          { label: "Venue", hidden: !p.venue, value: p.venue },
-          {
-            label: "arXiv",
-            hidden: !p.arxiv_id,
-            value: (
-              <a className="text-accent hover:underline" href={`https://arxiv.org/abs/${p.arxiv_id}`} target="_blank" rel="noopener noreferrer nofollow">
-                {p.arxiv_id}
-              </a>
-            ),
-          },
-          {
-            label: "DOI",
-            hidden: !p.doi,
-            value: (
-              <a className="text-accent hover:underline" href={`https://doi.org/${p.doi}`} target="_blank" rel="noopener noreferrer nofollow" title={p.doi}>
-                {p.doi}
-              </a>
-            ),
-          },
-          {
-            label: "Cite key",
-            hidden: !p.citekey && !canWrite,
-            value: p.citekey ? <code className="font-mono text-meta">{p.citekey}</code> : undefined,
-            edit: { type: "text", value: p.citekey ?? "", placeholder: "smith2024deep", onChange: (v) => v.trim() && v.trim() !== p.citekey && m.mutate({ citekey: v.trim() }) },
-          },
-          {
-            label: "Added",
-            value: (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <ActorBadge actor={p.created_by} size="sm" /> <TimeAgo date={p.created_at} />
-              </span>
-            ),
-          },
-        ]}
-        footer={
-          p.from_suggestion && (
-            <>
-              <p>
-                Came from a{" "}
-                <Link className="text-accent hover:underline" to={litPath(slug, "/suggestions?status=accepted")}>
-                  {p.from_suggestion.source === "radar" ? "radar" : p.from_suggestion.source === "agent" ? "agent" : ""} suggestion
-                </Link>
-              </p>
-              {p.from_suggestion.reason && <p className="text-fg/80">{p.from_suggestion.reason}</p>}
-            </>
-          )
-        }
-      />
-      {m.error && <ErrorBox error={m.error} />}
-      <section aria-label="Tags" className="space-y-2">
-        <h2 className="text-meta font-semibold tracking-wide text-muted uppercase">Tags</h2>
-        <TagsEditor slug={slug} p={p} canWrite={canWrite} />
-        <CopyRef id={p.id} />
-      </section>
-    </>
+    <section aria-label="Tags" className="space-y-2">
+      <h2 className="text-sm font-semibold text-muted">Tags</h2>
+      <TagsEditor slug={slug} p={p} canWrite={canWrite} />
+      <CopyRef id={p.id} />
+    </section>
   );
 }
 
@@ -335,9 +327,9 @@ function MentionedIn({ p }: { p: PaperDetail }) {
   return (
     <Section title="Where it is used">
       {p.backlinks.length === 0 ? (
-        <EmptyState className="py-8" title="Not linked yet">
-          Runs, docs, meetings and results that mention this paper show up here. Write <code className="rounded bg-subtle px-1">[[paper:{p.id}]]</code> in a doc, or add a link on the right.
-        </EmptyState>
+        <p className="text-sm text-muted">
+          Not linked yet. Runs, docs, meetings and results that mention this paper show up here. Write <code className="rounded bg-subtle px-1">[[paper:{p.id}]]</code> in a doc.
+        </p>
       ) : (
         <div className="space-y-3">
           {types.map((t) => (

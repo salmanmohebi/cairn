@@ -1,24 +1,27 @@
 /**
- * Home in Cairn Lite (layout/lite.ts): one calm page, no side column.
- * 1. "For you": your tasks, mentions and checks, only when there are some (Basecamp: you first).
- * 2. "Where we stand": the Status summary and the few key items (data now, best results, open
- *    questions), from GET /status (the same data as the Status page and the agents).
- * 3. "What changed": the 8 latest items of the Lite sections, no status chips (the verb says it).
+ * Home: one calm page, the same in Lite and Full.
+ * 1. "Get started": a short checklist while a new project is set up (editors; can be hidden).
+ * 2. "Start here": the project's welcome text (editors can write and edit it here).
+ * 3. "For you": your tasks, mentions and checks, only when there are some.
+ * 4. "Where we stand": the summary and the key items (data now, best results, open questions),
+ *    from GET /status (the same data the agents get).
+ * 5. "What changed": the latest ideas, results, questions, decisions and issues, with a link to
+ *    the full log ("All activity").
  */
 import clsx from "clsx";
-import { ArrowUp, ChevronDown } from "lucide-react";
+import { ArrowUp, Bug, Check, ChevronDown, Circle, Lightbulb, MessagesSquare, Scale, Sparkles, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
-import { useProject, useProjectSlug } from "@/api/core";
+import { Link, useSearchParams } from "react-router";
+import { useProject, useProjectSlug, useUpdateProject, type Project } from "@/api/core";
 import { useStatus, useStatusText, type StatusItem } from "@/api/status";
-import { useFeed, useFeedLive, type FeedItem } from "@/api/talk";
-import { ActorBadge, Button, ErrorBox, FollowButton, Markdown, PageHeader, PageSpinner, Textarea, TimeAgo } from "@/components";
+import { useFeed, useFeedLive, type FeedItem, type FeedType } from "@/api/talk";
+import { ActorBadge, Button, ErrorBox, Markdown, PageHeader, PageSpinner, Textarea, TimeAgo } from "@/components";
 import { useCollapsed } from "@/components/collapse";
 import { LiteEmpty, LiteLink, LiteSection, plainText } from "@/layout/LiteParts";
-import { FEED_META } from "./FeedCard";
-import { markHomeSeen, useHomeSummary, type HomeItem } from "./homeSummary";
+import { openNewItem } from "@/layout/newItem";
+import { markHomeSeen, useHomeSummary, useSetChecklist, type Checklist, type ChecklistItem, type HomeItem } from "./homeSummary";
 
-export default function LiteHome() {
+export default function HomePage() {
   const slug = useProjectSlug();
   const { data: project } = useProject(slug);
   const member = !!project?.my_role && project.my_role !== "guest";
@@ -28,11 +31,18 @@ export default function LiteHome() {
   useEffect(() => {
     if (summaryLoaded && isMember) void markHomeSeen(slug);
   }, [slug, summaryLoaded, isMember]);
+  // "Write the Start here" (Get started) opens the editor of the Start here box
+  // (also opened by the link /p/<slug>?edit=start-here)
+  const [params] = useSearchParams();
+  const [editStart, setEditStart] = useState(() => params.get("edit") === "start-here");
 
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader title={project?.name ?? "Home"} description={project?.description || undefined} actions={<FollowButton projectSlug={slug} />} />
-      {project?.start_here && <StartHere slug={slug} text={project.start_here} />}
+      <PageHeader title={project?.name ?? "Home"} description={project?.description || undefined} />
+      {summary.data?.checklist.show && <GetStarted slug={slug} checklist={summary.data.checklist} onStartHere={() => setEditStart(true)} />}
+      {project && (project.start_here || (editStart && project.can_write)) && (
+        <StartHere project={project} editing={editStart && project.can_write} setEditing={setEditStart} />
+      )}
       {summary.data && summary.data.needs_you.total > 0 && <ForYou slug={slug} needs={summary.data.needs_you} />}
       {member && <WhereWeStand slug={slug} />}
       <WhatChanged slug={slug} />
@@ -40,27 +50,144 @@ export default function LiteHome() {
   );
 }
 
+// ---------------------------------------------------------------- get started
+
+/** What each checklist step does here (the server's own link is the fallback). */
+function stepAction(slug: string, item: ChecklistItem, onStartHere: () => void): { to?: string; run?: () => void } {
+  switch (item.key) {
+    case "start_here":
+      return { run: onStartHere };
+    case "invite":
+      return { to: `/p/${slug}/settings/sharing` };
+    case "dataset":
+      return { run: () => openNewItem("dataset") };
+    case "agent":
+      return { to: `/p/${slug}/agents` };
+    case "result":
+      return { run: () => openNewItem("result") };
+    default:
+      return { to: item.url };
+  }
+}
+
+function GetStarted({ slug, checklist, onStartHere }: { slug: string; checklist: Checklist; onStartHere: () => void }) {
+  const hide = useSetChecklist(slug);
+  return (
+    <LiteSection
+      id="get-started"
+      title="Get started"
+      action={
+        checklist.can_dismiss && (
+          <button type="button" onClick={() => hide.mutate(true)} disabled={hide.isPending} className="text-sm text-muted hover:text-accent" title="Hide this list for everyone in the project">
+            Hide
+          </button>
+        )
+      }
+    >
+      <p className="mb-2 text-meta text-muted">
+        {checklist.done} of {checklist.total} done
+      </p>
+      <ul className="divide-y divide-line border-y border-line">
+        {checklist.items.map((it) => {
+          const a = stepAction(slug, it, onStartHere);
+          const inner = (
+            <>
+              {it.done ? <Check size={15} className="shrink-0 text-ok" aria-hidden /> : <Circle size={15} className="shrink-0 text-muted" aria-hidden />}
+              <span className={clsx(it.done && "text-muted line-through decoration-line-strong")}>{it.label}</span>
+              <span className="sr-only">{it.done ? "(done)" : "(to do)"}</span>
+            </>
+          );
+          const cls = "flex w-full items-center gap-2.5 py-2.5 text-left text-sm text-fg hover:text-accent sm:px-2";
+          return (
+            <li key={it.key}>
+              {a.run ? (
+                <button type="button" onClick={a.run} className={cls}>
+                  {inner}
+                </button>
+              ) : (
+                <Link to={a.to ?? it.url} className={cls}>
+                  {inner}
+                </Link>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorBox error={hide.error} className="mt-2" />
+    </LiteSection>
+  );
+}
+
 // ---------------------------------------------------------------- start here
 
-/** Open (on every screen size) until the person closes it once; remembered per browser. */
-function StartHere({ slug, text }: { slug: string; text: string }) {
+/** Open until the person closes it once (remembered per browser). Editors can edit the text. */
+function StartHere({ project, editing, setEditing }: { project: Project; editing: boolean; setEditing: (v: boolean) => void }) {
   const [closed, setClosed] = useCollapsed("cairn-start-here-closed", false);
+  const update = useUpdateProject(project.slug);
+  const text = project.start_here ?? "";
+  const [draft, setDraft] = useState(text);
+  useEffect(() => {
+    if (editing) setDraft(text);
+    // only when the editor opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+  useEffect(() => {
+    if (editing) document.getElementById("start-here")?.scrollIntoView({ block: "nearest" });
+  }, [editing]);
+
+  if (editing) {
+    return (
+      <form
+        id="start-here"
+        className="mb-8 space-y-2 rounded-card bg-subtle/60 px-4 py-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          update.mutate({ start_here: draft }, { onSuccess: () => setEditing(false) });
+        }}
+      >
+        <Textarea
+          label="Start here"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={6}
+          autoFocus
+          hint="What a new teammate (or agent) should read first: the goal, where things are, who to ask. Markdown."
+        />
+        <ErrorBox error={update.error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={update.isPending}>
+            Save
+          </Button>
+        </div>
+      </form>
+    );
+  }
   return (
     <details
+      id="start-here"
       open={!closed}
       onToggle={(e) => {
         const open = (e.currentTarget as HTMLDetailsElement).open;
         if (open === closed) setClosed(!open);
       }}
-      className="group mb-8 rounded-card bg-subtle/60 px-4 py-3">
+      className="group mb-8 rounded-card bg-subtle/60 px-4 py-3"
+    >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-fg [&::-webkit-details-marker]:hidden">
         Start here
         <ChevronDown size={16} className="text-muted transition-transform group-open:rotate-180" aria-hidden />
       </summary>
       <div className="mt-2">
-        <Markdown projectSlug={slug} compact>
+        <Markdown projectSlug={project.slug} compact>
           {text}
         </Markdown>
+        {project.can_write && (
+          <button type="button" onClick={() => setEditing(true)} className="mt-2 text-sm text-muted hover:text-accent">
+            Edit
+          </button>
+        )}
       </div>
     </details>
   );
@@ -74,7 +201,7 @@ function WhereWeStand({ slug }: { slug: string }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   if (isLoading) return <PageSpinner />;
-  // the status is a member page; if it fails, Home still shows the feed
+  // a member page; if it fails, Home still shows what changed
   if (error || !st) return null;
   const summary = st.summary?.trim() ?? "";
   const blocks: { title: string; items: StatusItem[]; empty: string; to: string; label: string }[] = [
@@ -192,22 +319,29 @@ function ForYou({ slug, needs }: { slug: string; needs: { tasks: HomeItem[]; men
 
 // ---------------------------------------------------------------- what changed
 
-/** The feed types of the 8 Lite sections (steps, paper suggestions and brainstorms are Full only). */
-const LITE_FEED = new Set(["idea", "finding", "thread", "decision", "issue"]);
-const FEED_ROWS = 8;
+/** The kinds of item shown in "What changed" (steps are in Experiments › Recent steps and the Log). */
+const CHANGED: Partial<Record<FeedType, { icon: LucideIcon; verb: string }>> = {
+  idea: { icon: Lightbulb, verb: "proposed an idea" },
+  finding: { icon: Sparkles, verb: "shared a result" },
+  thread: { icon: MessagesSquare, verb: "started a discussion" },
+  decision: { icon: Scale, verb: "recorded a decision" },
+  issue: { icon: Bug, verb: "reported an issue" },
+};
+const CHANGED_TYPES = { types: Object.keys(CHANGED).join(",") };
+const ROWS = 8;
 
 function WhatChanged({ slug }: { slug: string }) {
-  const feed = useFeed(slug, {});
-  const { newCount, showNew } = useFeedLive(slug, {});
-  const items = (feed.data?.pages.flatMap((p) => p.items) ?? []).filter((i) => LITE_FEED.has(i.type) && !i.group).slice(0, FEED_ROWS);
+  const feed = useFeed(slug, CHANGED_TYPES);
+  const { newCount, showNew } = useFeedLive(slug, CHANGED_TYPES);
+  const items = (feed.data?.pages.flatMap((p) => p.items) ?? []).filter((i) => CHANGED[i.type] && !i.group).slice(0, ROWS);
   return (
-    <LiteSection id="what-changed" title="What changed">
+    <LiteSection id="what-changed" title="What changed" link={{ to: `/p/${slug}/timeline`, label: "All activity" }}>
       {feed.isLoading ? (
         <PageSpinner />
       ) : feed.error ? (
         <ErrorBox error={feed.error} />
       ) : items.length === 0 ? (
-        <LiteEmpty>Nothing yet. New ideas, results, decisions and notes show up here.</LiteEmpty>
+        <LiteEmpty>Nothing yet. New ideas, results, questions, decisions and issues show up here.</LiteEmpty>
       ) : (
         <>
           {newCount > 0 && (
@@ -220,7 +354,7 @@ function WhatChanged({ slug }: { slug: string }) {
           )}
           <ul className="divide-y divide-line border-y border-line">
             {items.map((item) => (
-              <FeedRow key={item.key} item={item} />
+              <ChangeRow key={item.key} item={item} />
             ))}
           </ul>
         </>
@@ -229,21 +363,19 @@ function WhatChanged({ slug }: { slug: string }) {
   );
 }
 
-/** One feed item as one row: icon, title, who and when, status. */
-function FeedRow({ item }: { item: FeedItem }) {
-  const meta = FEED_META[item.type];
-  const group = item.group && item.group.count > 1 ? item.group : null;
-  const title = group ? `${group.count} steps: ${group.steps.map((s) => s.title).slice(0, 2).join(", ")}${group.count > 2 ? ", …" : ""}` : item.title;
+/** One item as one row: icon, title, who and when. */
+function ChangeRow({ item }: { item: FeedItem }) {
+  const meta = CHANGED[item.type]!;
   return (
     <li className="group relative flex items-start gap-3 py-2.5 hover:bg-subtle/50 sm:px-2">
       <meta.icon size={15} className="mt-0.5 shrink-0 text-muted" aria-hidden />
       <div className="min-w-0 flex-1">
-        <Link to={group ? group.url : item.url} className={clsx("line-clamp-2 text-sm font-medium text-fg after:absolute after:inset-0 after:content-[''] group-hover:text-accent")}>
-          {title}
+        <Link to={item.url} className="line-clamp-2 text-sm font-medium text-fg after:absolute after:inset-0 after:content-[''] group-hover:text-accent">
+          {item.title}
         </Link>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
           <ActorBadge actor={item.actor} size="sm" showAvatar={false} />
-          <span>{group ? "logged steps" : meta.verb}</span>
+          <span>{meta.verb}</span>
           <span aria-hidden>·</span>
           <TimeAgo date={item.created_at} />
         </p>

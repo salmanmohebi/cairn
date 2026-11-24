@@ -4,7 +4,6 @@ YAML alias bombs."""
 
 from __future__ import annotations
 
-import json
 import time
 
 import pytest
@@ -290,39 +289,3 @@ def test_yaml_alias_bomb_is_refused_fast(lab) -> None:  # noqa: ANN001
     # normal anchors (small) still work
     ok = "---\ntitle: x\nbase: &b [a, b]\ntags: *b\n---\n"
     assert parse_file(ok)[0]["tags"] == ["a", "b"]
-
-
-def test_shared_story_has_the_path_with_zoom(lab, anon_client) -> None:  # noqa: ANN001
-    o = lab["owner"]
-    P = "/api/projects/lab"
-    s1 = o.post(f"{P}/steps", json={"title": "Download data", "stage": "data"}).json()
-    s2 = o.post(f"{P}/steps", json={"title": "Secret step", "stage": "data"}).json()
-    f = o.post(f"{P}/findings", json={"title": "Secret result"}).json()
-    ch = o.post(
-        f"{P}/story/chapters",
-        json={
-            "title": "Get the data ready",
-            "stage": "data",
-            "summary": "We got the data. See [[finding:" + f["id"] + "]].",
-            "status": "done",
-            "items": [f"step:{s1['id']}", f"step:{s2['id']}", f"finding:{f['id']}"],
-        },
-    )
-    assert ch.status_code == 201, ch.text
-    s = o.post(f"{P}/shares", json={"target": {"kind": "section", "section": "story"}}).json()
-    tok = s["token"]
-    path = anon_client.get(f"/api/share/{tok}/story")
-    assert path.status_code == 200, path.text
-    stages = {x["stage"]: x for x in path.json()["stages"]}
-    assert stages["data"]["counts"]
-    stage = anon_client.get(f"/api/share/{tok}/story/stages/data").json()
-    assert [c["title"] for c in stage["chapters"]] == ["Get the data ready"]
-    chapter = stage["chapters"][0]
-    assert "Secret result" not in json.dumps(stage)
-    assert all(not k["url"].startswith("/p/") for k in chapter["key_items"])
-    group = anon_client.get(f"/api/share/{tok}/story/groups/{chapter['key']}").json()
-    assert group["items"] == [] and group["hidden"] == 3
-    assert "Secret" not in json.dumps(group)
-    # another share does not show the story
-    other = o.post(f"{P}/shares", json={"target": {"kind": "section", "section": "results"}})
-    assert anon_client.get(f"/api/share/{other.json()['token']}/story").status_code == 404

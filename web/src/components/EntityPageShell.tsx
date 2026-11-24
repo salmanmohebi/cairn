@@ -1,30 +1,24 @@
-import { ChevronRight, FileCode2, Link2, MoreHorizontal, Paperclip } from "lucide-react";
+import { ChevronRight, MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router";
-import { useIsGuest } from "@/api/core";
-import { fileUrl, useFileOfEntity } from "@/api/files";
-import { useLite } from "@/layout/lite";
+import { Link } from "react-router";
 import { OpenFileLink } from "@/pages/files/OpenFileLink";
-import { DiscussionsAbout } from "@/pages/talk/DiscussionsAbout";
 import { AttachmentUploader } from "./AttachmentUploader";
-import { CommentsPanel } from "./CommentsPanel";
+import { buttonClass } from "./Button";
 import { EntityNotes } from "./docview/EntityNotes";
 import { marginKey, useHasPageNotes } from "./docview/marginRegistry";
-import { FollowButton, useFollowAction } from "./FollowButton";
+import { useFollowAction } from "./FollowButton";
 import { LinksPanel } from "./LinksPanel";
-import { Modal } from "./Modal";
-import { PageHeader, type Crumb } from "./PageHeader";
-import { PropertiesPanel, PropertyValue, type PropertiesPanelProps } from "./PropertiesPanel";
-import { Reactions } from "./Reactions";
-import { COLLAPSE_KEYS } from "./collapse";
-import { SideColumnLayout } from "./SideColumn";
-import { buttonClass } from "./Button";
 import { Menu, type MenuItem } from "./Menu";
-import { useAddToDeckAction } from "./slots/AddToDeckButton";
-import { ChapterChip } from "./slots/ChapterChip";
+import type { Crumb } from "./PageHeader";
+import { PropertiesPanel, PropertyValue, type PropertiesPanelProps } from "./PropertiesPanel";
 import { GitHubChips } from "./slots/GitHubChips";
 import { useGitHubIssueAction } from "./slots/GitHubIssueButton";
-import { ShareButton, useShareAction } from "./slots/ShareButton";
+import { useShareAction } from "./slots/ShareButton";
+
+/** "Create a GitHub issue" is offered on these pages only (the work items). */
+const GITHUB_ISSUE_TYPES = new Set(["task", "issue", "decision"]);
+/** Pages whose replies are the conversation: no separate comments list. */
+const NO_COMMENTS_TYPES = new Set(["thread"]);
 
 export type EntityPageShellProps = {
   projectSlug: string;
@@ -32,54 +26,40 @@ export type EntityPageShellProps = {
   targetType: string;
   targetId: string;
   title: ReactNode;
-  /** small line under the title (author, dates…) */
+  /** small line next to the status (author, dates…) */
   subtitle?: ReactNode;
-  /** status / stage badges next to the title */
+  /** the status badge of the header, when `properties` has no "Status" row */
   badges?: ReactNode;
-  /** buttons on the right of the header: one primary action and Edit (PLAN B5) */
+  /** the one main action of the header (one button; Edit when there is nothing better) */
   actions?: ReactNode;
-  /** the page's other actions. They go into the one "…" menu of the header, after the shell's own
-   * ("Add to presentation", "Create a GitHub issue"). Render no "…" menu of your own. */
+  /** the page's other actions, for the one "…" menu. Items with `danger` go last, after the
+   * shell's own items (Follow, Share with a link…, Create a GitHub issue). Dividers are ignored. */
   moreItems?: MenuItem[];
   breadcrumbs?: Crumb[];
-  /** main column content */
+  /** the page content */
   children: ReactNode;
-  /** extra content at the top of the side column (properties, metadata); Lite: inside "Details" */
+  /** extra content at the top of the closed "Details" section */
   side?: ReactNode;
-  /** the properties box. Full: at the top of the side column (before `side`). Lite: the "Status"
-   * row is the header badge, rows marked `inline` (or the first four) are under the title, and
-   * the rest go into the closed "Details" section */
+  /** the properties. The "Status" row is the header badge, rows marked `inline` (or the first
+   * four) are under the title, and the rest go into the closed "Details" section */
   properties?: PropertiesPanelProps;
-  /** Lite: the one main action of the header (default: `actions`) */
-  liteActions?: ReactNode;
-  /** Lite: more "…" menu items, first in the menu (actions that are buttons in Full) */
-  liteMoreItems?: MenuItem[];
-  /** Lite: the status badge of the header when `properties` has no "Status" row (default: `badges`) */
-  status?: ReactNode;
-  /** turn off parts you do not want */
-  showReactions?: boolean;
-  showFollow?: boolean;
+  /** turn off parts of "Details" you do not want */
   showAttachments?: boolean;
   showLinks?: boolean;
-  showDiscussions?: boolean;
-  showComments?: boolean;
 };
 
 /**
- * Standard layout for every entity page. "Cairn Lite" (useLite, on by default) gets a calm layout
- * (LiteShell, below); Full keeps this one:
- *   header (breadcrumbs, title, badges; Follow, Share (L), your `actions`, then one "…" menu with
- *           Add to presentation (P), Create a GitHub issue (K) and your `moreItems`)
- *   main column | side column (collapsible, SPEC-V2 U.1): your `side`, v2 slots ("Open file" (S), story chapter (M),
- *                 GitHub chips (K)), attachments, links/backlinks, "Discussions about this"
- *   comments below the main column.
+ * The one layout of every item page (idea, task, decision, dataset, issue, result, run, step,
+ * doc, meeting, thread, paper, submission): one column.
+ *   header: breadcrumbs, title, status + one meta line, the one main action and one "…" menu
+ *           (page actions, Follow, Share with a link…, Create a GitHub issue, then Delete)
+ *   the most useful properties under the title; a closed "Details" section with the other
+ *   properties, Attachments, Links and backlinks, the item's file and GitHub chips
+ *   the page content (its DocumentView shows the comments in the margin)
+ *   a "Comments" list only when no DocumentView on the page lists the page comments (and not on
+ *   a discussion, whose replies are the conversation)
  */
-export function EntityPageShell(props: EntityPageShellProps) {
-  const [lite] = useLite();
-  return lite ? <LiteShell {...props} /> : <FullShell {...props} />;
-}
-
-function FullShell({
+export function EntityPageShell({
   projectSlug,
   targetType,
   targetId,
@@ -92,124 +72,14 @@ function FullShell({
   children,
   side,
   properties,
-  showReactions = true,
-  showFollow = true,
   showAttachments = true,
   showLinks = true,
-  showDiscussions = true,
-  showComments = true,
 }: EntityPageShellProps) {
   const target = { projectSlug, targetType, targetId };
-  // opened from the Story (level 3 -> 4): keep the zoom path "Story › stage › chapter" as the breadcrumb
-  const location = useLocation();
-  const storyTrail = storyTrailOf(location.state);
-  const deck = useAddToDeckAction(target);
-  const github = useGitHubIssueAction(target);
-  const shellItems = [deck.item, github.item].filter((x): x is MenuItem => x !== null);
-  const pageItems = (moreItems ?? []).filter((x, i, all) => !("divider" in x) || (i > 0 && i < all.length - 1));
-  const menu: MenuItem[] = [...shellItems, ...(shellItems.length > 0 && pageItems.length > 0 && !("divider" in pageItems[0]) ? [{ divider: true as const }] : []), ...pageItems];
-  return (
-    <div>
-      <PageHeader
-        breadcrumbs={storyTrail ?? breadcrumbs}
-        title={title}
-        badges={badges}
-        description={subtitle}
-        actions={
-          <>
-            {showFollow && <FollowButton {...target} />}
-            <ShareButton {...target} />
-            {actions}
-            {menu.length > 0 && (
-              <Menu
-                label="More actions"
-                trigger={
-                  <span className={buttonClass("secondary", "md", "px-2.5")}>
-                    <MoreHorizontal size={16} aria-hidden />
-                  </span>
-                }
-                items={menu}
-              />
-            )}
-            {deck.modal}
-            {github.modal}
-          </>
-        }
-      />
-      <SideColumnLayout
-        storageKey={COLLAPSE_KEYS.entitySide}
-        label="details"
-        sideClassName="lg:border-l lg:border-line lg:pl-6"
-        main={
-          <>
-            {children}
-            {showReactions && <Reactions {...target} />}
-            {showComments && (
-              <div className="border-t border-line pt-6">
-                <CommentsPanel {...target} />
-              </div>
-            )}
-          </>
-        }
-        side={
-          <>
-            {properties && <PropertiesPanel {...properties} />}
-            {side}
-            <OpenFileLink {...target} />
-            <ChapterChip {...target} />
-            <GitHubChips {...target} />
-            {showAttachments && <AttachmentUploader {...target} />}
-            {showLinks && <LinksPanel {...target} />}
-            {showDiscussions && <DiscussionsAbout {...target} />}
-          </>
-        }
-      />
-    </div>
-  );
-}
-
-/**
- * Cairn Lite (design: Linear / Notion / Basecamp): one column, no side column.
- *   header: breadcrumbs, title, status badge + one meta line, the one main action and one "…"
- *           menu (page actions, Follow, Share, Add to presentation, GitHub issue, Attachments,
- *           Links and backlinks, Open file, then the danger items)
- *   the most useful properties under the title; the rest in a closed "Details" section
- *   the page content (its DocumentView shows the notes in the margin)
- *   a "Notes" list only when no DocumentView lists the page notes (nothing disappears)
- * No reactions row, no "Discussions about this" box, no comments thread at the bottom.
- */
-function LiteShell({
-  projectSlug,
-  targetType,
-  targetId,
-  title,
-  subtitle,
-  status,
-  badges,
-  actions,
-  liteActions,
-  moreItems,
-  liteMoreItems,
-  breadcrumbs,
-  children,
-  side,
-  properties,
-  showAttachments = true,
-  showLinks = true,
-  showDiscussions = true,
-  showComments = true,
-}: EntityPageShellProps) {
-  const target = { projectSlug, targetType, targetId };
-  const location = useLocation();
-  const storyTrail = storyTrailOf(location.state);
-  const crumbs = storyTrail ?? breadcrumbs;
-  const isGuest = useIsGuest(projectSlug);
-  const file = useFileOfEntity(projectSlug, isGuest ? "" : targetType, isGuest ? "" : targetId);
   const follow = useFollowAction(target);
   const share = useShareAction(target);
-  const deck = useAddToDeckAction(target);
   const github = useGitHubIssueAction(target);
-  const [panel, setPanel] = useState<"" | "attachments" | "links">("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const hasPageNotes = useHasPageNotes(marginKey(projectSlug, targetType, targetId));
 
   // properties: Status -> header badge; inline rows with a value under the title; the rest
@@ -226,26 +96,16 @@ function LiteShell({
   const pageItems = (moreItems ?? []).filter((x) => !("divider" in x));
   const danger = pageItems.filter((x) => "danger" in x && x.danger);
   const own = pageItems.filter((x) => !danger.includes(x));
-  const shellItems: MenuItem[] = [
-    follow,
-    share.item,
-    deck.item,
-    github.item,
-    showAttachments ? { label: "Attachments", icon: <Paperclip size={14} aria-hidden />, onClick: () => setPanel("attachments") } : null,
-    showLinks || showDiscussions ? { label: "Links and backlinks", icon: <Link2 size={14} aria-hidden />, onClick: () => setPanel("links") } : null,
-    file.data?.path ? { label: "Open file", icon: <FileCode2 size={14} aria-hidden />, to: fileUrl(projectSlug, file.data.path) } : null,
-  ].filter((x): x is MenuItem => x !== null);
-  const groups = [(liteMoreItems ?? []).filter((x) => !("divider" in x)), own, shellItems, danger].filter((g) => g.length > 0);
+  const shellItems = [follow, share.item, GITHUB_ISSUE_TYPES.has(targetType) ? github.item : null].filter((x): x is MenuItem => x !== null);
+  const groups = [own, shellItems, danger].filter((g) => g.length > 0);
   const menu: MenuItem[] = groups.flatMap((g, i) => (i > 0 ? [{ divider: true as const }, ...g] : g));
-  const fileNote = !!file.data?.problem || Object.values(file.data?.extra ?? {}).some((v) => v !== null && v !== undefined && v !== "");
-  const hasDetails = detailRows.length > 0 || !!properties?.footer || !!side || fileNote;
 
   return (
     <div className="mx-auto max-w-5xl">
       <header className="mb-8">
-        {crumbs && crumbs.length > 0 && (
+        {breadcrumbs && breadcrumbs.length > 0 && (
           <nav className="mb-3 flex flex-wrap items-center gap-1 text-xs text-muted" aria-label="Breadcrumb">
-            {crumbs.map((c, i) => (
+            {breadcrumbs.map((c, i) => (
               <span key={i} className="inline-flex items-center gap-1">
                 {i > 0 && <ChevronRight size={12} aria-hidden />}
                 {c.to ? (
@@ -262,22 +122,21 @@ function LiteShell({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 sm:flex-1">
             <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">{title}</h1>
-            {(statusRow || status || badges || subtitle) && (
+            {(statusRow || badges || subtitle) && (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
                 {statusRow ? (
                   <span className="inline-flex items-center">
                     <PropertyValue row={statusRow} canEdit={canEdit} />
                   </span>
                 ) : (
-                  // pages without a Lite status keep their Full badges (status first)
-                  (status ?? badges)
+                  badges
                 )}
                 {subtitle && <span className="min-w-0">{subtitle}</span>}
               </div>
             )}
           </div>
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-            {liteActions ?? actions}
+            {actions}
             {menu.length > 0 && (
               <Menu
                 label="More actions"
@@ -291,53 +150,45 @@ function LiteShell({
             )}
           </div>
         </div>
-        {inlineRows.length > 0 && <PropertiesPanel className="mt-4 max-w-md" variant="list" title="Properties" rows={inlineRows} canEdit={canEdit} saving={properties?.saving} />}
-        {hasDetails && (
-          <details className="group mt-2">
-            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-control py-1 pr-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-              <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden />
-              Details
-            </summary>
-            <div className="mt-2 max-w-md space-y-5 pb-2 pl-5">
-              {(detailRows.length > 0 || properties?.footer) && <PropertiesPanel variant="list" title="More properties" rows={detailRows} canEdit={canEdit} footer={properties?.footer} />}
+        {inlineRows.length > 0 && <PropertiesPanel className="mt-4 max-w-md" rows={inlineRows} canEdit={canEdit} saving={properties?.saving} />}
+        <details className="group mt-2" onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-control py-1 pr-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden />
+            Details
+          </summary>
+          {/* rendered only when open: attachments and links load on demand */}
+          {detailsOpen && (
+            <div className="mt-2 max-w-xl space-y-6 pb-2 pl-5">
+              {(detailRows.length > 0 || properties?.footer) && <PropertiesPanel rows={detailRows} canEdit={canEdit} footer={properties?.footer} />}
               {side}
-              {/* Lite hides the Story: no chapter here; the file path is under "…" > Open file */}
+              <OpenFileLink {...target} />
               <GitHubChips {...target} />
-              {fileNote && <OpenFileLink {...target} showPath={false} />}
+              {showAttachments && <AttachmentUploader {...target} />}
+              {showLinks && <LinksPanel {...target} />}
             </div>
-          </details>
-        )}
+          )}
+        </details>
       </header>
       <div className="space-y-6">{children}</div>
-      {showComments && !hasPageNotes && (
+      {!hasPageNotes && !NO_COMMENTS_TYPES.has(targetType) && (
         <div className="mt-10">
           <EntityNotes {...target} />
         </div>
       )}
       {share.modal}
-      {deck.modal}
       {github.modal}
-      <Modal open={panel === "attachments"} onClose={() => setPanel("")} title="Attachments">
-        <AttachmentUploader {...target} />
-      </Modal>
-      <Modal open={panel === "links"} onClose={() => setPanel("")} title="Links and backlinks">
-        <div className="space-y-6">
-          {showLinks && <LinksPanel {...target} />}
-          {showDiscussions && <DiscussionsAbout {...target} />}
-        </div>
-      </Modal>
     </div>
   );
 }
 
-/** A property with no value (and an empty edit value): Lite shows it only in "Details". */
+/** A property with no value (and an empty edit value): shown only in "Details". */
 function isEmptyRow(r: NonNullable<EntityPageShellProps["properties"]>["rows"][number]): boolean {
   const v = r.value;
   if (v !== undefined && v !== null && v !== "" && v !== false) return false;
   return !r.edit || r.edit.value === "";
 }
 
-/** A labeled row for the side column: <SideProp label="Status"><StatusBadge …/></SideProp> */
+/** A labeled row for the "Details" section: <SideProp label="Status"><StatusBadge …/></SideProp> */
 export function SideProp({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-3 py-1 text-sm">
@@ -345,12 +196,4 @@ export function SideProp({ label, children }: { label: ReactNode; children: Reac
       <span className="min-w-0 text-right">{children}</span>
     </div>
   );
-}
-
-/** The story zoom path from the link state (set by the Story page), or null. */
-function storyTrailOf(state: unknown): Crumb[] | null {
-  const trail = state && typeof state === "object" ? (state as { storyTrail?: unknown }).storyTrail : null;
-  if (!Array.isArray(trail) || trail.length === 0) return null;
-  const ok = trail.every((c) => c && typeof c === "object" && typeof (c as Crumb).label === "string" && typeof (c as Crumb).to === "string");
-  return ok ? (trail as Crumb[]) : null;
 }

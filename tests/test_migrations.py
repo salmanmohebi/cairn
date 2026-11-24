@@ -99,7 +99,7 @@ def test_v1_database_upgrades_and_starts(tmp_path: Path) -> None:
     with TestClient(create_app(settings)) as client:
         r = client.get("/api/projects/old-project")
         assert r.status_code == 200, r.text
-        assert client.get("/api/projects/old-project/story").status_code == 200
+        assert client.get("/api/projects/old-project/status").status_code == 200
     with get_engine().connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
     from alembic.script import ScriptDirectory

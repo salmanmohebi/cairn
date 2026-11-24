@@ -6,8 +6,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { type Graph, type GraphNode } from "@/api/core";
 import { usePipeline } from "@/api/data";
-import { AutoFit } from "@/pages/graph/AutoFit";
-import { layoutGraph, type GraphLayout } from "@/pages/graph/layout";
+import { AutoFit } from "./graph/AutoFit";
+import { layoutGraph, type GraphLayout } from "./graph/layout";
 import { EmptyState, ErrorBox, PageSpinner, StatusBadge, typeLabel } from "@/components";
 
 /** True while <html> has the "dark" class (the app theme). */

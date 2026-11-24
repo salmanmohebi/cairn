@@ -1,30 +1,36 @@
 /**
- * Experiments (the Cairn Lite row, layout/nav.ts LITE_NAV; also open in Full mode by URL): what
- * the team found and the runs behind it, on one page. Results first (checked and draft are
- * marked), then the latest runs as a compact table. The full lists stay at /results, /runs and
- * /steps (steps are also linked from each run).
+ * Experiments: what the team found and the work behind it, on one page. Results first, then the
+ * latest runs as a compact table, then the recent steps (from people, agents and `cairn run`).
+ * "All results", "All runs" and "All steps" are the full lists.
  */
-import clsx from "clsx";
-import { FileText, Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { useRunGroups, useResults, useRuns, type Result, type Run } from "@/api/log";
-import { ActorBadge, Button, ErrorBox, IssueBadge, Menu, PageHeader, PageSpinner, StatusBadge, Table, TimeAgo, type Column } from "@/components";
+import { useRunGroups, useResults, useRuns, useSteps, type Run } from "@/api/log";
+import { Button, ErrorBox, Menu, PageHeader, PageSpinner, Table, TimeAgo, type Column } from "@/components";
 import { LiteEmpty, LiteList, LiteSection, QuietStatus, notShared } from "@/layout/LiteParts";
 import { openLogStep } from "@/layout/logStep";
 import { ResultFormModal } from "../log/ResultForm";
 import { RunFormModal } from "../log/RunForm";
 import { topMetricKeys } from "../log/RunsPage";
 import { formatValue } from "../log/shared";
+import { ResultRow, StepRow } from "./rows";
 
 const RESULTS = 8;
 const RUNS = 10;
+const STEPS = 8;
 
 export default function ExperimentsPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
+  // ?new=result (the "Share a first result" step of Get started) opens the form at once
+  const [params] = useSearchParams();
+  const wantsResult = params.get("new") === "result";
   const [sharing, setSharing] = useState(false);
+  useEffect(() => {
+    if (canWrite && wantsResult) setSharing(true);
+  }, [canWrite, wantsResult]);
   const [registering, setRegistering] = useState(false);
   const groups = useRunGroups(slug);
   return (
@@ -56,6 +62,7 @@ export default function ExperimentsPage() {
       />
       <ResultsSection slug={slug} />
       <RunsSection slug={slug} />
+      <StepsSection slug={slug} />
       <ResultFormModal projectSlug={slug} open={sharing} onClose={() => setSharing(false)} />
       <RunFormModal projectSlug={slug} open={registering} onClose={() => setRegistering(false)} groups={(groups.data ?? []).map((g) => g.group)} />
     </div>
@@ -85,40 +92,12 @@ function ResultsSection({ slug }: { slug: string }) {
   );
 }
 
-function ResultRow({ slug, r }: { slug: string; r: Result }) {
-  const img = r.figures.find((f) => f.content_type.startsWith("image/"));
-  const retracted = r.status === "retracted";
-  return (
-    <li className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 sm:px-2">
-      <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-control bg-subtle">
-        {img ? <img src={img.url} alt="" loading="lazy" className="h-full w-full object-cover" /> : <FileText size={16} className="text-muted" aria-hidden />}
-      </div>
-      <div className="min-w-0 flex-1">
-        <Link
-          to={`/p/${slug}/results/${r.id}`}
-          className={clsx("line-clamp-2 font-medium after:absolute after:inset-0 after:content-[''] group-hover:text-accent", retracted ? "text-muted line-through" : "text-fg")}
-        >
-          {r.title}
-        </Link>
-        <p className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-muted">
-          <ActorBadge actor={r.created_by} size="sm" showAvatar={false} />
-          <span aria-hidden>·</span>
-          <TimeAgo date={r.created_at} />
-        </p>
-      </div>
-      <div className="relative z-10 flex shrink-0 flex-col items-end gap-1 pt-0.5">
-        <StatusBadge status={r.status} />
-        <IssueBadge hits={r.open_issues} />
-      </div>
-    </li>
-  );
-}
-
 function RunsSection({ slug }: { slug: string }) {
   const navigate = useNavigate();
   const { data, isLoading, error } = useRuns(slug, { sort: "new", limit: RUNS });
   const runs = useMemo(() => data?.items ?? [], [data]);
-  const metrics = useMemo(() => topMetricKeys(runs).slice(0, 2), [runs]);
+  // metric names the shown runs share go first; each run still shows its own numbers
+  const shared = useMemo(() => topMetricKeys(runs), [runs]);
   if (notShared(error)) return null;
   const columns: Column<Run>[] = [
     {
@@ -137,13 +116,21 @@ function RunsSection({ slug }: { slug: string }) {
       ),
     },
     { key: "status", header: "Status", hideOnMobile: true, render: (r) => <QuietStatus status={r.status} /> },
-    ...metrics.map<Column<Run>>((k) => ({
-      key: `m:${k}`,
-      header: <span className="font-mono normal-case">{k}</span>,
+    {
+      key: "metrics",
+      header: "Key metrics",
       hideOnMobile: true,
-      className: "text-right",
-      render: (r) => <span className="font-mono text-xs">{formatValue(r.metrics?.[k])}</span>,
-    })),
+      render: (r) => {
+        const top = runMetrics(r, shared);
+        return top.length === 0 ? (
+          <span className="text-muted">–</span>
+        ) : (
+          <span className="font-mono text-xs whitespace-nowrap">
+            {top.map(([k, v]) => `${k} ${formatValue(v)}`).join(" · ")}
+          </span>
+        );
+      },
+    },
     { key: "when", header: "When", className: "text-right", render: (r) => <TimeAgo date={r.started_at ?? r.created_at} className="text-xs whitespace-nowrap text-muted" /> },
   ];
   return (
@@ -151,11 +138,6 @@ function RunsSection({ slug }: { slug: string }) {
       id="runs"
       title="Runs"
       count={data?.total}
-      action={
-        <Link to={`/p/${slug}/steps`} className="text-sm text-muted hover:text-accent">
-          Steps
-        </Link>
-      }
       link={{ to: `/p/${slug}/runs`, label: "All runs" }}
     >
       {isLoading ? (
@@ -163,11 +145,42 @@ function RunsSection({ slug }: { slug: string }) {
       ) : error ? (
         <ErrorBox error={error} />
       ) : runs.length === 0 ? (
-        <LiteEmpty>No runs yet. Register a run, or let your agent call register_run.</LiteEmpty>
+        <LiteEmpty>No runs yet. Use “cairn run -- your command” on your machine, register a run here, or let your agent call register_run.</LiteEmpty>
       ) : (
         <div className="border-y border-line">
           <Table columns={columns} rows={runs} rowKey={(r) => r.id} onRowClick={(r) => navigate(`/p/${slug}/runs/${r.id}`)} />
         </div>
+      )}
+    </LiteSection>
+  );
+}
+
+/** A run's first two numeric metrics, names that other shown runs use first. */
+function runMetrics(r: Run, shared: string[]): [string, unknown][] {
+  const nums = Object.entries(r.metrics ?? {}).filter(([, v]) => typeof v === "number");
+  const rank = (k: string) => (shared.includes(k) ? shared.indexOf(k) : shared.length);
+  return nums.sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).slice(0, 2);
+}
+
+/** The latest steps: what was done, why and how (people, agents and `cairn run` log them). */
+function StepsSection({ slug }: { slug: string }) {
+  const { data, isLoading, error } = useSteps(slug, { limit: STEPS });
+  const items = data?.items ?? [];
+  if (notShared(error)) return null;
+  return (
+    <LiteSection id="recent-steps" title="Recent steps" count={data?.total} link={{ to: `/p/${slug}/steps`, label: "All steps" }}>
+      {isLoading ? (
+        <PageSpinner />
+      ) : error ? (
+        <ErrorBox error={error} />
+      ) : items.length === 0 ? (
+        <LiteEmpty>No steps yet. A step says what was done, why and how. Agents and “cairn run” log them for you.</LiteEmpty>
+      ) : (
+        <LiteList>
+          {items.map((s) => (
+            <StepRow key={s.id} slug={slug} step={s} />
+          ))}
+        </LiteList>
       )}
     </LiteSection>
   );

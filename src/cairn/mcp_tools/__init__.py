@@ -1,13 +1,13 @@
 """v2 MCP tools, one file per module (SPEC-V2). Shared registry: foundation lists every module.
 
-How a module adds tools (example for module M, file cairn/mcp_tools/story.py):
+How a module adds tools (example for module S, file cairn/mcp_tools/vault.py):
 
     from cairn.mcp_tools import Actor, Session, project_for, tool, info
 
-    @tool(write=False, title="Get the story")
-    def get_story(db: Session, actor: Actor, project: str, level: int = 1) -> dict:
+    @tool(write=False, title="List files")
+    def list_files(db: Session, actor: Actor, project: str, folder: str = "") -> dict:
         '''Docstring = the tool description the agent reads (simple English).'''
-        p = project_for(db, actor, project, "viewer", section="story")
+        p = project_for(db, actor, project, "viewer", section="files")
         ...
         return {...}
 
@@ -59,10 +59,8 @@ MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.vault",  # S
     "cairn.mcp_tools.github",  # K
     "cairn.mcp_tools.sharing",  # L
-    "cairn.mcp_tools.story",  # M
     "cairn.mcp_tools.docs_v2",  # N
     "cairn.mcp_tools.extras",  # O
-    "cairn.mcp_tools.status",  # P
 )
 
 

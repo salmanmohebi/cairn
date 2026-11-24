@@ -566,7 +566,7 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           loggedIn ? (
             <>
               <ButtonLink to="/agents">My agents</ButtonLink>
-              <ButtonLink to={`/p/${slug}/agents/connect`} variant="primary" icon={<Plug size={16} />}>
+              <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
                 Connect your agent
               </ButtonLink>
             </>
@@ -581,7 +581,7 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           title="No agents have worked here yet"
           action={
             loggedIn ? (
-              <ButtonLink to={`/p/${slug}/agents/connect`} variant="primary" icon={<Plug size={16} />}>
+              <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
                 Connect your agent
               </ButtonLink>
             ) : undefined
@@ -608,7 +608,7 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           <p className="mb-3 text-sm text-muted">They have not done anything in this project yet.</p>
           <div className="flex flex-wrap gap-2">
             {idle.map((a) => (
-              <Link key={a.agent.id} to={`/p/${slug}/agents/connect?agent=${a.agent.id}`} className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm hover:bg-subtle">
+              <Link key={a.agent.id} to={`/agents/connect?project=${slug}&agent=${a.agent.id}`} className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm hover:bg-subtle">
                 <AgentIcon size={22} />
                 <span className="font-medium">{a.agent.name}</span>
                 <span className="text-xs text-muted">Connect</span>

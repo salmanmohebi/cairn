@@ -163,7 +163,7 @@ def test_dataset_crud_card_and_counts(client, login, setup, db):
     assert info["url"] == f"/p/priv/datasets/{ds['id']}"
 
 
-def test_dataset_delete_removes_pointers_and_annotations(client, login, setup, db):
+def test_dataset_delete_removes_pointers(client, login, setup, db):
     login(client, setup["ana"])
     ds = client.post("/api/projects/priv/datasets", json={"name": "Temp"}).json()
     p = client.post(
@@ -175,14 +175,10 @@ def test_dataset_delete_removes_pointers_and_annotations(client, login, setup, d
             "kind": "parquet",
         },
     ).json()
-    client.post(
-        "/api/projects/priv/annotations",
-        json={"target_type": "pointer", "target_id": p["id"], "selector": {"column": "pp"}},
-    )
     assert client.delete(f"/api/projects/priv/datasets/{ds['id']}").status_code == 204
     assert client.get(f"/api/projects/priv/datasets/{ds['id']}").status_code == 404
     assert client.get(f"/api/projects/priv/pointers/{p['id']}").status_code == 404
-    assert client.get("/api/projects/priv/annotations").json()["total"] == 0
+    assert client.get("/api/projects/priv/annotations").status_code in (404, 405)  # removed
     hits = client.get("/api/projects/priv/search", params={"q": "temp"}).json()["items"]
     assert not [h for h in hits if h["type"] == "dataset"]
     assert _events(db, setup["priv"], "dataset.deleted")
@@ -404,93 +400,6 @@ def test_stale_check_report_does_not_overwrite_newer_check(client, login, setup,
 # --------------------------------------------------------------------------- annotations
 
 
-def test_annotations(client, login, setup, db):
-    login(client, setup["ana"])
-    base = "/api/projects/priv/annotations"
-    ds = client.post("/api/projects/priv/datasets", json={"name": "Stations"}).json()
-    p = client.post(
-        "/api/projects/priv/pointers",
-        json={"owner_type": "dataset", "owner_id": ds["id"], "path": "st.parquet"},
-    ).json()
-    r = client.post(
-        base,
-        json={
-            "target_type": "dataset",
-            "target_id": ds["slug"],
-            "selector": {"samples": ["st-01", "st-07"]},
-            "label": "Broken sensors",
-            "body": "These stations report zeros after **2019**.",
-        },
-    )
-    assert r.status_code == 201, r.text
-    a = r.json()
-    assert a["target_id"] == ds["id"] and a["target"]["title"] == "Stations"
-    r = client.post(
-        base,
-        json={
-            "target_type": "pointer",
-            "target_id": p["id"],
-            "selector": {"region": {"bbox": [6, 46, 7, 47]}, "time": ["2019-01-01", "2019-03-01"]},
-            "label": "Snow gap",
-        },
-    )
-    assert r.status_code == 201, r.text
-    client.post(
-        base,
-        json={"target_type": "pointer", "target_id": p["id"], "selector": {"column": "pp"}},
-    )
-    # validation
-    bad = [
-        {"region": {"bbox": [1, 2, 3]}},
-        {"region": {"bbox": [7, 46, 6, 47]}},
-        {"time": ["2020-01-01"]},
-        {"time": ["2021-01-01", "2020-01-01"]},
-        {"samples": "st-01"},
-        {"column": 3},
-    ]
-    for sel in bad:
-        r = client.post(
-            base, json={"target_type": "dataset", "target_id": ds["id"], "selector": sel}
-        )
-        assert r.status_code == 422, sel
-    assert (
-        client.post(
-            base, json={"target_type": "issue", "target_id": "1", "selector": {}}
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            base, json={"target_type": "run", "target_id": "zzz", "selector": {}}
-        ).status_code
-        == 404
-    )
-    # list
-    only_ds = client.get(base, params={"target_type": "dataset", "target_id": ds["id"]}).json()
-    assert only_ds["total"] == 1
-    with_ptrs = client.get(
-        base, params={"target_type": "dataset", "target_id": ds["id"], "include_pointers": True}
-    ).json()
-    assert with_ptrs["total"] == 3
-    assert client.get(f"/api/projects/priv/datasets/{ds['id']}").json()["annotation_count"] == 1
-    # patch + delete
-    r = client.patch(
-        f"{base}/{a['id']}",
-        json={"label": "Broken sensors (2)", "selector": {"samples": ["st-01"]}},
-    )
-    assert r.json()["selector"] == {"samples": ["st-01"]}
-    assert client.patch(f"{base}/{a['id']}", json={"selector": {"samples": 5}}).status_code == 422
-    info = client.get(f"/api/projects/priv/entities/annotation/{a['id']}").json()
-    assert info["url"] == f"/p/priv/datasets/{ds['id']}?tab=annotations"
-    assert client.delete(f"{base}/{a['id']}").status_code == 204
-    assert client.get(f"{base}/{a['id']}").status_code == 404
-    kinds = {e.kind for e in db.scalars(select(Event).where(Event.entity_type == "annotation"))}
-    assert kinds == {"annotation.added", "annotation.updated", "annotation.removed"}
-
-
-# --------------------------------------------------------------------------- permissions
-
-
 def test_permissions_private_project(
     client, new_client, anon_client, login, setup, make_agent_token
 ):
@@ -504,7 +413,6 @@ def test_permissions_private_project(
         f"/api/projects/priv/locations/{loc['id']}",
         "/api/projects/priv/pointers",
         "/api/projects/priv/issues",
-        "/api/projects/priv/annotations",
     ]
     stranger = login(new_client(), setup["sam"])
     for path in paths:
@@ -566,12 +474,6 @@ def test_agent_actor_recorded(anon_client, setup, make_agent_token, db):
     assert r.json()["created_by"]["user"]["name"] == "Ed"
     ev = _events(db, setup["priv"], "dataset.created")[0]
     assert ev.actor_agent_id == h.agent_id and ev.actor_user_id == setup["ed"].id
-    r = anon_client.post(
-        "/api/projects/priv/annotations",
-        headers=h,
-        json={"target_type": "dataset", "target_id": r.json()["id"], "selector": {"column": "t2m"}},
-    )
-    assert r.json()["created_by"]["agent"]["id"] == h.agent_id
 
 
 def test_links_are_cleaned_on_delete(client, login, setup, db):

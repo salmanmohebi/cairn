@@ -1,5 +1,6 @@
-"""Module P.1, final round: status.md curation (pins in both forms, hide, auto: fill, section text,
-metric settings, baseline per group), the summary and its age, limits, snapshot and Markdown."""
+"""Module P.1, final round: status.md curation written by hand (pins in both forms, hide, auto:
+fill, metric settings, baseline per group), the summary and its age, limits and Markdown. The
+pins/hide/config/snapshot routes were removed; Cairn still reads what is in status.md."""
 
 from __future__ import annotations
 
@@ -50,6 +51,13 @@ def lab(db, new_client, make_user, make_project, add_member, login):  # noqa: AN
     return {"c": c, "vic": login(new_client(), vic), "ds": ds, "runs": runs, "issue": issue}
 
 
+def _write(c, text: str) -> None:  # noqa: ANN001
+    cur = c.get(f"{P}/files/raw", params={"path": "status.md"})
+    sha = cur.json()["sha256"] if cur.status_code == 200 else None
+    r = c.put(f"{P}/files/raw", json={"path": "status.md", "content": text, "base_sha": sha})
+    assert r.status_code in (200, 201), r.text
+
+
 def _status_md() -> tuple[dict, str, str]:
     text = (engine.project_dir("lab") / "status.md").read_text()
     fm, body = parse_file(text)
@@ -74,25 +82,19 @@ def test_models_best_baseline_delta_and_counts(lab) -> None:  # noqa: ANN001
 
 def test_config_metric_goal_and_baseline_in_status_md(lab) -> None:  # noqa: ANN001
     c = lab["c"]
-    r = c.patch(f"{P}/status/config", json={"metric": "loss", "goal": "min"})
-    assert r.status_code == 200, r.text
-    st = r.json()
+    _write(c, "---\nmodels:\n  metric: loss\n  goal: min\n---\n")
+    st = c.get(f"{P}/status").json()
     assert st["models"]["metric"] == "loss" and st["models"]["goal_guessed"] is False
-    fm, _b, _t = _status_md()
-    assert fm["models"]["metric"] == "loss" and fm["models"]["goal"] == "min"
     deep = lab["runs"]["cnn-deep"]["id"]
-    r = c.patch(f"{P}/status/config", json={"group": "cnn", "baseline": f"run:{deep}"})
-    assert r.status_code == 200, r.text
-    cnn = next(g for g in r.json()["models"]["groups"] if g["group"] == "cnn")
+    _write(
+        c,
+        "---\nmodels:\n  metric: loss\n  goal: min\n  groups:\n    cnn:\n"
+        f'      baseline: "[[run:{deep}]]"\n---\n',
+    )
+    st = c.get(f"{P}/status").json()
+    cnn = next(g for g in st["models"]["groups"] if g["group"] == "cnn")
     assert cnn["baseline"]["title"] == "cnn-deep"
-    fm, _b, text = _status_md()
-    assert str(fm["models"]["groups"]["cnn"]["baseline"]).startswith("[[")
-    # back to automatic
-    r = c.patch(f"{P}/status/config", json={"group": "cnn", "baseline": ""})
-    cnn = next(g for g in r.json()["models"]["groups"] if g["group"] == "cnn")
-    assert cnn["baseline"]["title"] == "cnn-baseline"
-    assert "groups" not in _status_md()[0]["models"]
-    assert lab["vic"].patch(f"{P}/status/config", json={"metric": "x"}).status_code == 403
+    assert c.patch(f"{P}/status/config", json={"metric": "x"}).status_code in (404, 405)
 
 
 def test_hand_written_map_form_hide_and_auto_fill(lab) -> None:  # noqa: ANN001
@@ -118,19 +120,14 @@ def test_hand_written_map_form_hide_and_auto_fill(lab) -> None:  # noqa: ANN001
     names = [i["title"] for i in st["data"]["items"]]
     assert names[0] == "Beta obs" and len(names) == 3  # pin first, then automatic picks (fill)
     assert st["data"]["items"][0]["pinned"] is True and st["data"]["auto_fill"] is True
-    # hide one dataset from the automatic picks: written into the same map
+    # hide one dataset from the automatic picks, by hand in the same map
     gamma = lab["ds"][2]
-    r = c.post(f"{P}/status/hide", json={"ref": f"dataset:{gamma['id']}"})
-    assert r.status_code == 200, r.text
-    assert "Gamma DEM" not in [i["title"] for i in r.json()["data"]["items"]]
-    fm, body, raw = _status_md()
-    assert fm["data"]["auto"] == "fill" and len(fm["data"]["hide"]) == 1
-    assert "# my own key and comment" in raw  # the person's comment stays
-    assert "We are close to the first paper." in body
-    # show it again
-    r = c.post(f"{P}/status/hide", json={"ref": f"dataset:{gamma['id']}", "hidden": False})
-    assert "Gamma DEM" in [i["title"] for i in r.json()["data"]["items"]]
-    assert "hide" not in _status_md()[0]["data"]
+    _write(
+        c, text.replace("  auto: fill\n", f'  auto: fill\n  hide: ["[[dataset:{gamma["id"]}]]"]\n')
+    )
+    st = c.get(f"{P}/status").json()
+    assert "Gamma DEM" not in [i["title"] for i in st["data"]["items"]]
+    assert c.post(f"{P}/status/hide", json={"ref": "x"}).status_code in (404, 405)
 
 
 def test_pins_fold_automatic_picks_and_limits(lab) -> None:  # noqa: ANN001
@@ -139,16 +136,14 @@ def test_pins_fold_automatic_picks_and_limits(lab) -> None:  # noqa: ANN001
     assert len(st["next_steps"]["items"]) == 5 and st["next_steps"]["more"] == 3
     st_full = c.get(f"{P}/status", params={"full": True}).json()
     assert len(st_full["next_steps"]["items"]) == 8
-    r = c.post(f"{P}/status/pins", json={"ref": "task:3"})
-    sec = r.json()["next_steps"]
+    _write(c, '---\nnext: ["[[task:3]]"]\nquestions: ["[[issue:1]]"]\n---\n')
+    st = c.get(f"{P}/status").json()
+    sec = st["next_steps"]
     assert [i["title"] for i in sec["items"]] == ["#3 Task 2"] and sec["more"] == 7
-    # pin an open question (an issue) and a discussion
-    r = c.post(f"{P}/status/pins", json={"ref": f"issue:{lab['issue']['number']}"})
-    assert r.status_code == 200, r.text
-    q = r.json()["questions"]
-    assert q["pinned"] and [i["type"] for i in q["items"]] == ["issue"] and q["more"] == 1
-    fm, _b, _t = _status_md()
-    assert isinstance(fm["next"], list) and isinstance(fm["questions"], list)
+    # an issue pinned to the questions (older status.md) is ignored: questions are discussions
+    q = st["questions"]
+    assert [i["type"] for i in q["items"]] == ["thread"]
+    assert c.post(f"{P}/status/pins", json={"ref": "task:3"}).status_code in (404, 405)
 
 
 def test_summary_text_age_and_other_sections(lab) -> None:  # noqa: ANN001
@@ -183,23 +178,14 @@ def test_bad_status_md_does_not_break_the_page(lab) -> None:  # noqa: ANN001
     full.write_text("---\ndata: [unclosed\n---\nHello\n")
     st = c.get(f"{P}/status").json()
     assert st["problem"] and len(st["data"]["items"]) == 3
-    r = c.post(f"{P}/status/pins", json={"ref": f"dataset:{lab['ds'][0]['id']}"})
+    r = c.put(f"{P}/status/text", json={"section": "summary", "text": "x"})
     assert r.status_code == 409  # Cairn does not overwrite a file it cannot read
     assert full.read_text().startswith("---\ndata: [unclosed")
 
 
-def test_snapshot_and_markdown(lab) -> None:  # noqa: ANN001
+def test_markdown_and_no_snapshot(lab) -> None:  # noqa: ANN001
     c = lab["c"]
     md = c.get(f"{P}/status/markdown")
     assert md.status_code == 200 and md.text.startswith("# Status of Snow lab")
     assert "## Models" in md.text and "cnn-wide" in md.text
-    r = c.post(f"{P}/status/snapshot")
-    assert r.status_code == 201, r.text
-    path = r.json()["path"]
-    assert path.startswith("docs/status-") and path.endswith(".md")
-    fm, body = parse_file((engine.project_dir("lab") / path).read_text())
-    assert fm["title"].startswith("Status on ") and "cnn-wide" in body
-    docs = c.get(f"{P}/docs").json()
-    items = docs["items"] if isinstance(docs, dict) else docs
-    assert any(d["title"] == fm["title"] for d in items)  # a normal doc now
-    assert lab["vic"].post(f"{P}/status/snapshot").status_code == 403
+    assert c.post(f"{P}/status/snapshot").status_code in (404, 405)

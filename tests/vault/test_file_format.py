@@ -105,9 +105,22 @@ def test_golden_files(lab) -> None:  # noqa: ANN001
         },
     ).json()
     tom.post(f"{base}/ideas/{idea['number']}/vote", json={"value": 1})
-    tom.post(
-        f"{base}/reactions", json={"target_type": "idea", "target_id": idea["id"], "kind": "like"}
+    # an old reaction (reactions have no routes any more; old rows stay in the file)
+    from cairn.models import Reaction, User
+
+    db = lab["db"]
+    db.rollback()
+    tom_id = db.scalar(select(User.id).where(User.email == "tom@example.org"))
+    db.add(
+        Reaction(
+            project_id=lab["p"].id,
+            target_type="idea",
+            target_id=idea["id"],
+            kind="like",
+            user_id=tom_id,
+        )
     )
+    db.commit()
     r = lena.post(
         f"{base}/links",
         json={
