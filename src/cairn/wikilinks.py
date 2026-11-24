@@ -127,6 +127,9 @@ def parse_wikilinks(md: str | None) -> list[WikiRef]:
         typed = _TYPED.match(target)
         etype = normalize_type(typed.group(1)) if typed else None
         key = typed.group(2).strip() if typed and etype else target
+        if etype in ("run", "finding") and "#" in key[1:]:
+            # [[run:x#rmse]] (a live value in a doc) links the run itself
+            key = key.split("#", 1)[0].strip()
         if not key:
             continue
         ident = (etype, key.lower())

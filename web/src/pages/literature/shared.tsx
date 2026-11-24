@@ -1,9 +1,11 @@
 /** Shared pieces of the Literature pages (the papers list and one paper). */
 import clsx from "clsx";
-import { ArrowRight, ExternalLink, Search } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ArrowRight, ExternalLink, Search } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { duplicateOf, lookupPaper, PAPER_STATUS_LABELS, PAPER_STATUSES, paperLink, parseTags, useAddPaper, type LookupResult, type PaperFields, type PaperStatus } from "@/api/lit";
+import { api } from "@/api/client";
 import { Button, ErrorBox, Input, Modal, Select, Textarea } from "@/components";
 
 export const litPath = (slug: string, rest = "") => `/p/${slug}/literature${rest}`;
@@ -302,5 +304,30 @@ function LookupNotice({ slug, lookup }: { slug: string; lookup: LookupResult }) 
     <div className="rounded-md border border-ok/30 bg-ok-soft px-3 py-2.5 text-sm text-ok">
       Found it via {KIND_LABEL[lookup.source] ?? lookup.source}. Check the details and save.
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- agent papers (Lane 2 trust)
+
+/** found / not_found / confirmed for papers (or suggestions) an agent added; papers a person
+ * added have no state. GET /papers/lookup-states. */
+export function useLookupStates(slug: string, ids: string[], kind: "paper" | "suggestion" = "paper") {
+  const key = [...new Set(ids)].sort();
+  const { data } = useQuery({
+    queryKey: ["project", slug, "lit", "lookup-states", kind, key],
+    queryFn: () => api.get<Record<string, "found" | "not_found" | "confirmed">>(`/projects/${slug}/papers/lookup-states`, { ids: key.join(","), kind }),
+    enabled: !!slug && key.length > 0,
+    staleTime: 30_000,
+  });
+  return data ?? {};
+}
+
+/** "Not found: a person must confirm" for an agent's paper the lookup did not find. */
+export function NotFoundNote({ className }: { className?: string }) {
+  return (
+    <span className={clsx("inline-flex items-center gap-1 text-meta whitespace-nowrap text-warn", className)} title="An agent added this paper and the paper indexes did not find it. A person must confirm it exists.">
+      <AlertTriangle size={12} aria-hidden />
+      Not found: a person must confirm
+    </span>
   );
 }

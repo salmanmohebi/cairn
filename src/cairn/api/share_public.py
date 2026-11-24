@@ -457,7 +457,13 @@ def render_item(db: Session, project: Project, t: str, row: Any) -> tuple[str, l
     elif t == "meeting":
         md, f = row.notes, [("Date", row.date), ("Attendees", row.attendees)]
     elif t == "finding":
-        md, f = row.body, [("Status", row.status), ("Stage", row.stage)]
+        from cairn import trust
+
+        chip = trust.trust_state(db, project, "finding", row) or {}
+        f = [("Status", row.status), ("Trust", chip.get("label")), ("Stage", row.stage)]
+        if getattr(row, "outcome", "positive") != "positive":
+            f.insert(1, ("Outcome", trust.OUTCOME_WORDS.get(row.outcome, row.outcome)))
+        md = row.body
     elif t == "idea":
         md = _join(
             row.body,
@@ -498,7 +504,15 @@ def render_item(db: Session, project: Project, t: str, row: Any) -> tuple[str, l
                 ("Metrics", _code(row.metrics)),
             ),
         )
-        f = [("Status", row.status), ("Group", row.group), ("Started", row.started_at)]
+        from cairn import trust
+
+        chip = trust.trust_state(db, project, "run", row) or {}
+        f = [
+            ("Status", row.status),
+            ("Trust", chip.get("label")),
+            ("Group", row.group),
+            ("Started", row.started_at),
+        ]
     elif t == "dataset":
         md = _join(row.description, _sections(("Card", _code(row.card))))
         f = [

@@ -5,6 +5,7 @@ import { Link, Navigate, useNavigate } from "react-router";
 import { api, apiUrl } from "@/api/client";
 import { qk, useMe, useUpdateMe } from "@/api/core";
 import { Avatar, Badge, Button, Card, ErrorBox, Input, Modal, PageHeader, PageSpinner, Spinner, TimeAgo, formatDate } from "@/components";
+import { EmailMeCard } from "@/pages/talk/EmailMeCard";
 import { GitHubTokenCard } from "./slots/GitHubTokenCard";
 import { WandbKeyCard } from "./slots/WandbKeyCard";
 
@@ -32,6 +33,7 @@ export default function UserSettingsPage() {
       )}
       <NameCard name={user.name} />
       <PasswordCard />
+      {!me.agent && <EmailMeCard />}
       {!me.agent && <SessionsCard />}
       <section aria-labelledby="connections" className="space-y-4">
         <h2 id="connections" className="text-section text-fg">

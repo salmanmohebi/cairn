@@ -9,6 +9,8 @@ Papers
   GET    /papers/lookup?q=       fetch metadata for a URL / arXiv id / DOI / OpenReview URL / title
                                  (editor only: it calls outside services); never fails on a bad
                                  source: ok=false + prefilled `meta`
+  GET    /papers/lookup-states?ids=  Lane 2 trust: found / not_found / confirmed per paper
+  POST   /papers/{id}/confirm    a person confirms a paper an agent added that was not found
   POST   /papers                 add (fields, or only `identifier` -> server fetches details)
   GET    /papers/{id}            paper + backlinks (runs, docs, meetings ... that link to it)
   PATCH  /papers/{id}            edit (status, tags, why, notes, ...)
@@ -27,6 +29,12 @@ Network calls (metadata lookup) happen while the database write lock is released
 Service functions for other modules (MCP tools): create_paper, update_paper, create_suggestion,
 accept_suggestion, reject_suggestion, paper_out, suggestions_out. They flush but do not commit.
 Duplicates raise DuplicateError.
+
+Lane 2 trust: papers (and suggestions) that an agent adds are looked up in the paper indexes
+(`agent_lookup`, network, no write lock held: call it BEFORE the write). `record_lookup` writes
+the event `paper.looked_up` {found, source, matched_title}; a paper that was not found shows
+"Not found: a person must confirm" until a person confirms it (`paper.confirmed`).
+`paper_lookup_states` reads the state from the events (they are in the project folder too).
 """
 
 from __future__ import annotations
@@ -530,6 +538,115 @@ def _lookup(db: Session, project: Project, text: str) -> LookupOut:
     return out
 
 
+# --------------------------------------------------------------------------- agent lookups (Lane 2)
+
+LOOKUP_KINDS = ("paper.looked_up", "paper.confirmed")
+NOT_FOUND_TEXT = "Not found: a person must confirm"
+
+
+def agent_lookup(
+    title: str = "", arxiv_id: str = "", doi: str = "", url: str = ""
+) -> dict[str, Any]:
+    """Look a paper up (DOI first, then arXiv id, URL, title) and say whether it exists with this
+    title. Network: call it with no write lock held. Never raises.
+    Returns {found, source, matched_title, error}."""
+    query = (
+        mf.normalize_doi(doi)
+        or mf.normalize_arxiv_id(arxiv_id)
+        or (url or "").strip()
+        or (title or "").strip()
+    )
+    if not query:
+        return {"found": False, "source": "", "matched_title": "", "error": "Nothing to look up."}
+    try:
+        res = mf.fetch_metadata(query)
+    except Exception as e:  # noqa: BLE001 - a lookup never blocks adding the paper
+        return {"found": False, "source": "", "matched_title": "", "error": str(e)[:300]}
+    got = res.meta.title if res.ok else ""
+    found = bool(res.ok and got and (not title.strip() or mf.titles_match(title, got)))
+    error = res.error or ("" if found else "The paper found under this id has another title.")
+    return {
+        "found": found,
+        "source": res.source if res.ok else "",
+        "matched_title": got,
+        "error": "" if found else error[:300],
+    }
+
+
+def record_lookup(
+    db: Session,
+    project: Project,
+    actor: Actor,
+    entity_type: str,
+    row: Any,
+    verdict: dict[str, Any],
+) -> None:
+    """Keep the lookup of an agent's paper or suggestion in the log (flushes, no commit)."""
+    found = bool(verdict.get("found"))
+    record_event(
+        db,
+        project.id,
+        actor,
+        "paper.looked_up",
+        entity_type,
+        row.id,
+        (
+            f'Found paper "{row.title}"'
+            if found
+            else f'Paper "{row.title}": {NOT_FOUND_TEXT.lower()}'
+        ),
+        {
+            "found": found,
+            "source": verdict.get("source", ""),
+            "matched_title": (verdict.get("matched_title") or "")[:500],
+            "error": (verdict.get("error") or "")[:300],
+        },
+    )
+
+
+def paper_lookup_states(
+    db: Session, project_id: str, ids: list[str], entity_type: str = "paper"
+) -> dict[str, str]:
+    """id -> "found" | "not_found" | "confirmed" for papers (or suggestions) an agent added.
+    Papers a person added have no state (they are left out)."""
+    from cairn.models.core import Event
+
+    if not ids:
+        return {}
+    out: dict[str, str] = {}
+    for eid, kind, payload in db.execute(
+        select(Event.entity_id, Event.kind, Event.payload)
+        .where(
+            Event.project_id == project_id,
+            Event.entity_type == entity_type,
+            Event.entity_id.in_(ids),
+            Event.kind.in_(LOOKUP_KINDS),
+        )
+        .order_by(Event.seq)
+    ):
+        if kind == "paper.confirmed":
+            out[eid] = "confirmed"
+        elif out.get(eid) != "confirmed":
+            out[eid] = "found" if (payload or {}).get("found") else "not_found"
+    return out
+
+
+def confirm_paper(db: Session, project: Project, actor: Actor, p: Paper) -> None:
+    """A person says the paper exists (after "Not found: a person must confirm")."""
+    if actor.agent is not None or actor.user_id is None:
+        raise HTTPException(403, "Only a person can confirm a paper an agent added.")
+    record_event(
+        db,
+        project.id,
+        actor,
+        "paper.confirmed",
+        "paper",
+        p.id,
+        f'Confirmed paper "{p.title}"',
+        {"title": p.title},
+    )
+
+
 # --------------------------------------------------------------------------- papers
 
 
@@ -667,6 +784,28 @@ def lookup_paper(
     return _lookup(ctx.db, project, q)
 
 
+@router.get("/papers/lookup-states", response_model=dict[str, str])
+def lookup_states(
+    ids: str = Query(..., max_length=8000),
+    kind: str = Query("paper", pattern="^(paper|suggestion)$"),
+    ctx: ProjectContext = Depends(project_dep("viewer", "literature")),
+) -> dict[str, str]:
+    """found / not_found / confirmed for papers (or suggestions) an agent added."""
+    wanted = [x.strip() for x in ids.split(",") if x.strip()][:200]
+    return paper_lookup_states(ctx.db, ctx.project.id, wanted, kind)
+
+
+@router.post("/papers/{paper_id}/confirm", response_model=PaperOut)
+def post_confirm_paper(
+    paper_id: str, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
+) -> PaperOut:
+    """A person confirms a paper an agent added that the lookup did not find."""
+    p = get_or_404(ctx.db, Paper, ctx.project.id, paper_id, "Paper")
+    confirm_paper(ctx.db, ctx.project, ctx.actor, p)
+    ctx.db.commit()
+    return paper_out(p)
+
+
 @router.post("/papers", response_model=PaperOut, status_code=201)
 def add_paper(
     body: PaperIn, ctx: ProjectContext = Depends(project_dep("editor", "literature"))
@@ -674,18 +813,28 @@ def add_paper(
     db, actor = ctx.db, ctx.actor
     project = ctx.project
     meta = None
-    if body.identifier and not body.title.strip():
+    verdict: dict[str, Any] | None = None
+    if (body.identifier and not body.title.strip()) or actor.agent is not None:
         slug = project.slug
         with released_write_lock(db):
-            res = mf.fetch_metadata(body.identifier)
+            if body.identifier and not body.title.strip():
+                res = mf.fetch_metadata(body.identifier)
+                meta = res.meta
+            if actor.agent is not None:  # Lane 2: an agent's paper is looked up
+                verdict = (
+                    {"found": True, "source": res.source, "matched_title": res.meta.title}
+                    if meta is not None and res.ok
+                    else agent_lookup(body.title, body.arxiv_id, body.doi, body.url or "")
+                )
         project = require_project_role(db, slug, actor, "editor", section="literature")
-        meta = res.meta
-        if not res.ok and not meta.title:
+        if meta is not None and not res.ok and not meta.title:
             raise HTTPException(422, f"{res.error} Please give the title by hand.")
     try:
         p = create_paper(db, project, actor, body, meta)
     except DuplicateError as e:
         return _duplicate_response(e)
+    if verdict is not None:
+        record_lookup(db, project, actor, "paper", p, verdict)
     db.commit()
     return paper_out(p)
 
@@ -823,18 +972,28 @@ def suggest_paper(
 ) -> Any:
     db, actor, project = ctx.db, ctx.actor, ctx.project
     meta = None
-    if body.identifier and not body.title.strip():
+    verdict: dict[str, Any] | None = None
+    if (body.identifier and not body.title.strip()) or actor.agent is not None:
         slug = project.slug
         with released_write_lock(db):
-            res = mf.fetch_metadata(body.identifier)
+            if body.identifier and not body.title.strip():
+                res = mf.fetch_metadata(body.identifier)
+                meta = res.meta
+            if actor.agent is not None:  # Lane 2: an agent's suggestion is looked up
+                verdict = (
+                    {"found": True, "source": res.source, "matched_title": res.meta.title}
+                    if meta is not None and res.ok
+                    else agent_lookup(body.title, body.arxiv_id, body.doi, body.url or "")
+                )
         project = require_project_role(db, slug, actor, "editor", section="literature")
-        meta = res.meta
-        if not res.ok and not meta.title:
+        if meta is not None and not res.ok and not meta.title:
             raise HTTPException(422, f"{res.error} Please give the title by hand.")
     try:
         s = create_suggestion(db, project, actor, body, meta)
     except DuplicateError as e:
         return _duplicate_response(e)
+    if verdict is not None:
+        record_lookup(db, project, actor, "suggestion", s, verdict)
     db.commit()
     return suggestions_out(db, [s])[0]
 

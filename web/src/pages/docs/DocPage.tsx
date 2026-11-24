@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowLeft, ArrowUpRight, FilePen, FileText, History, Link2, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, FilePen, FileText, Hash, History, Link2, Pencil, Plus, RotateCcw, Snowflake, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -7,6 +7,10 @@ import { ENTITY_LABELS, useCanWrite, useProjectSlug, type EntityType } from "@/a
 import { conflictOf, useBacklinks, useDeleteDoc, useDoc, useDocVersion, useDocVersions, useSaveDoc, type Doc, type DocVersion } from "@/api/docs";
 import { ActorBadge, actorName, Badge, Button, ButtonLink, DocumentView, EmptyState, EntityPageShell, ErrorBox, Markdown, PageSpinner, SideProp, Spinner, TimeAgo, useTabParam, type MenuItem } from "@/components";
 import { EditorFallback } from "@/components/LazyMarkdownEditor";
+import { HAS_LIVE } from "@/components/docview/LiveNumbers";
+import { showUndoToast } from "@/components/UndoToast";
+import { CheckNumbersModal } from "./numbers";
+import { useFreezeNumbers } from "./proApi";
 import { NewDocModal } from "./DocsPage";
 import { ConfirmDialog, DiffView, KindBadge, KIND_LABELS, Segmented } from "./shared";
 
@@ -44,6 +48,8 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
   const del = useDeleteDoc(slug);
   const save = useSaveDoc(slug, doc.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const freeze = useFreezeNumbers(slug, doc.id);
   const [copied, setCopied] = useState(false);
   // the header's Edit button opens the in-place editor of the document view
   const [editing, setEditing] = useState(false);
@@ -77,6 +83,26 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
       ? { label: "Back to the document", icon: <ArrowLeft size={14} />, onClick: () => setTab("read") }
       : { label: "History", icon: <History size={14} />, onClick: () => setTab("history") },
     { label: "Copy a link to paste in other docs", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
+    // D5: numbers in the text that no run or result backs; freeze live numbers for a paper
+    { label: "Check this doc", icon: <Hash size={14} />, onClick: () => setChecking(true) },
+    ...(canWrite && HAS_LIVE.test(doc.body)
+      ? [
+          {
+            label: "Freeze numbers",
+            icon: <Snowflake size={14} />,
+            onClick: () => {
+              const before = { body: doc.body, version: doc.version };
+              freeze.mutate(doc.version, {
+                onSuccess: (r) =>
+                  showUndoToast({
+                    message: r.frozen ? `Froze ${r.frozen} live number${r.frozen === 1 ? "" : "s"}` : "No live numbers to freeze",
+                    undo: r.frozen ? () => save.mutateAsync({ base_version: r.doc.version, body: before.body, message: `Undid freezing (back to version ${before.version})` }) : undefined,
+                  }),
+              });
+            },
+          },
+        ]
+      : []),
     ...(canWrite
       ? [
           { label: "Rename or change the kind", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
@@ -144,6 +170,8 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
         />
       )}
 
+      {freeze.error && <ErrorBox error={freeze.error} />}
+      <CheckNumbersModal open={checking} onClose={() => setChecking(false)} slug={slug} docId={doc.id} />
       <ConfirmDialog
         open={confirmDelete}
         title={`Delete "${doc.title}"?`}

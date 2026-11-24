@@ -45,17 +45,19 @@ export type NavItem = {
   full?: boolean;
   /** Lite: the label of the row that is active on this page */
   liteRow?: string;
+  /** keyboard: "G" then this key opens the row (components/Shortcuts.tsx) */
+  key?: string;
 };
 
 export const NAV: NavItem[] = [
-  { label: "Home", path: "", icon: House, end: true, section: "home", keywords: ["home", "news", "status", "where we stand", "what changed"] },
-  { label: "Ideas", path: "ideas", icon: Lightbulb, section: "ideas", sections: ["ideas", "discussions"], also: ["discussions"], keywords: ["questions", "discussions", "brainstorm", "votes"] },
-  { label: "Tasks", path: "tasks", icon: SquareKanban, section: "tasks", keywords: ["kanban", "todo", "board"] },
-  { label: "Meetings", path: "meetings", icon: CalendarDays, section: "meetings", keywords: ["minutes", "notes"] },
-  { label: "Decisions", path: "decisions", icon: Scale, section: "decisions", keywords: ["choices"] },
-  { label: "Data", path: "datasets", icon: Database, section: "data", sections: ["data", "issues"], also: ["locations", "issues"], keywords: ["datasets", "issues", "bugs", "data locations"] },
-  { label: "Experiments", path: "experiments", icon: FlaskConical, section: "results", sections: ["results", "runs", "steps"], also: ["results", "runs", "steps"], keywords: ["results", "findings", "runs", "steps"] },
-  { label: "Docs", path: "docs", icon: FileText, section: "docs", sections: ["docs", "files"], also: ["files"], keywords: ["files", "folder", "markdown", "notes", "all files"] },
+  { label: "Home", key: "h", path: "", icon: House, end: true, section: "home", keywords: ["home", "news", "status", "where we stand", "what changed"] },
+  { label: "Ideas", key: "i", path: "ideas", icon: Lightbulb, section: "ideas", sections: ["ideas", "discussions"], also: ["discussions"], keywords: ["questions", "discussions", "brainstorm", "votes"] },
+  { label: "Tasks", key: "t", path: "tasks", icon: SquareKanban, section: "tasks", keywords: ["kanban", "todo", "board"] },
+  { label: "Meetings", key: "m", path: "meetings", icon: CalendarDays, section: "meetings", keywords: ["minutes", "notes"] },
+  { label: "Decisions", key: "d", path: "decisions", icon: Scale, section: "decisions", keywords: ["choices"] },
+  { label: "Data", key: "a", path: "datasets", icon: Database, section: "data", sections: ["data", "issues"], also: ["locations", "issues"], keywords: ["datasets", "issues", "bugs", "data locations"] },
+  { label: "Experiments", key: "e", path: "experiments", icon: FlaskConical, section: "results", sections: ["results", "runs", "steps"], also: ["results", "runs", "steps"], keywords: ["results", "findings", "runs", "steps"] },
+  { label: "Docs", key: "o", path: "docs", icon: FileText, section: "docs", sections: ["docs", "files"], also: ["files"], keywords: ["files", "folder", "markdown", "notes", "all files"] },
   { label: "Literature", path: "literature", icon: BookOpen, section: "literature", full: true, liteRow: "Docs", keywords: ["papers", "suggested"] },
   { label: "Submissions", path: "submissions", icon: Send, section: "submissions", full: true, liteRow: "Docs", keywords: ["rebuttal", "reviews"] },
   { label: "Log", path: "timeline", icon: ScrollText, section: "steps", full: true, liteRow: "Home", keywords: ["activity", "timeline", "history", "all activity"] },
@@ -73,7 +75,7 @@ const MORE_PAGES: { label: string; path: string; row: string; keywords: string[]
   { label: "All results", path: "results", row: "Experiments", keywords: ["findings"] },
   { label: "All runs", path: "runs", row: "Experiments", keywords: ["experiments"] },
   { label: "All steps", path: "steps", row: "Experiments", keywords: ["what why how"] },
-  { label: "All issues", path: "issues", row: "Data", keywords: ["bugs", "errata"] },
+  { label: "All data issues", path: "issues", row: "Data", keywords: ["issues", "bugs", "errata"] },
   { label: "Data locations", path: "locations", row: "Data", keywords: ["where the data lives", "pointers", "clusters"] },
   { label: "All files", path: "files", row: "Docs", keywords: ["folder", "markdown", "vault", "obsidian"] },
   { label: "Members and sharing", path: "settings/sharing", row: "Settings", keywords: ["invite", "roles", "share link"] },
@@ -150,7 +152,7 @@ export function guestBlocked(project: ProjectLike, rel: string): boolean {
   return own ? !own.some((s) => sections.has(s)) : false;
 }
 
-export type NavPage = { id: string; label: string; path: string; icon: LucideIcon; keywords: string[] };
+export type NavPage = { id: string; label: string; path: string; icon: LucideIcon; keywords: string[]; key?: string };
 
 /** The pages of the command palette: all 12 rows (in Lite too: the Full pages open by URL), the
  * footer and a few "All …" pages. */
@@ -158,7 +160,7 @@ export function navPages(): NavPage[] {
   const rows = [...NAV, ...FOOTER_NAV];
   const icon = (label: string) => [...NAV, ...FOOTER_NAV].find((it) => it.label === label)?.icon ?? FileText;
   return [
-    ...rows.map((it) => ({ id: `nav:${it.path}`, label: it.label, path: it.path, icon: it.icon, keywords: [it.path, ...(it.keywords ?? [])] })),
+    ...rows.map((it) => ({ id: `nav:${it.path}`, label: it.label, path: it.path, icon: it.icon, keywords: [it.path, ...(it.keywords ?? [])], key: it.key })),
     ...MORE_PAGES.map((p) => ({ id: `nav:${p.path}`, label: p.label, path: p.path, icon: icon(p.row), keywords: [p.path, p.row, ...p.keywords] })),
   ];
 }

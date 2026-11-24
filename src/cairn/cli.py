@@ -5,6 +5,7 @@
     cairn run -m "why" --title "Baseline" --in dataset:era5 -- python train.py   # a run in Experiments
     cairn run --run <run-id> --note "RMSE 0.81" -- python train.py   # attach to an existing run
     cairn run --no-run -m "why" --stage data --out out/ -- cmd ...   # only log a step
+    cairn rerun <run-id> [--patch]    # how to run a run again (or its saved uncommitted changes)
     cairn step log --title "..." --stage train -m "why"
     cairn log                         # print the project timeline
     cairn issue report "Title" --affects dataset:era5
@@ -28,9 +29,12 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import tomllib
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,6 +97,10 @@ SAFE_ENV = (
 SECRET_RE = re.compile(r"token|secret|passw|pwd|key|credential|auth|cookie|session", re.I)
 MAX_FILE_BYTES = 5 * 1024 * 1024
 
+# One work session per CLI process (D6): every call of this process sends the same header, so
+# the Agents page shows it as one session ("cairn CLI (Sara)", or the agent's own session).
+SESSION_ID = f"cli-{uuid.uuid4().hex[:16]}"
+
 # Tests set this to route requests to the app: (base_url, headers) -> httpx.Client-like object.
 CLIENT_FACTORY: Callable[[str, dict[str, str]], httpx.Client] | None = None
 
@@ -154,13 +162,19 @@ class Api:
             "Authorization": f"Bearer {token}",
             "User-Agent": f"cairn-cli/{__version__}",
             "Accept": "application/json",
+            "X-Cairn-Session": SESSION_ID,
         }
         if CLIENT_FACTORY is not None:
             self.client = CLIENT_FACTORY(self.url, headers)
         else:
             self.client = httpx.Client(base_url=self.url, headers=headers, timeout=120)
 
-    def request(self, method: str, path: str, **kw: Any) -> Any:
+    def text(self, path: str, **kw: Any) -> str:
+        """GET a plain-text answer (a patch)."""
+        r = self._send("GET", path, **kw)
+        return r.text
+
+    def _send(self, method: str, path: str, **kw: Any) -> Any:
         try:
             r = self.client.request(method, path, **kw)
         except httpx.HTTPError as e:
@@ -177,6 +191,10 @@ class Api:
                     if isinstance(d, dict)
                 )
             raise CliError(f"{r.status_code}: {detail or r.reason_phrase}", r.status_code)
+        return r
+
+    def request(self, method: str, path: str, **kw: Any) -> Any:
+        r = self._send(method, path, **kw)
         if r.status_code == 204 or not r.content:
             return None
         return r.json()
@@ -343,6 +361,21 @@ def git_info(cwd: Path) -> dict[str, Any]:
         "branch": _git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or "",
         "dirty": bool(status),
     }
+
+
+def git_diff(cwd: Path) -> str | None:
+    """`git diff HEAD`: the uncommitted changes of tracked files (None outside git)."""
+    return _git_raw(cwd, "diff", "HEAD")
+
+
+def _git_raw(cwd: Path, *args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=60
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
 
 
 LOCKFILES = ("uv.lock", "pixi.lock", "poetry.lock", "environment.yml", "environment.yaml")
@@ -531,7 +564,7 @@ def run_trail(
     if git:
         code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
         if git.get("dirty"):
-            diff = _git(cwd, "diff", "HEAD")
+            diff = git_diff(cwd)
             if diff is not None:
                 code["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
     env: dict[str, Any] = {"host": socket.gethostname().split(".")[0]}
@@ -664,13 +697,24 @@ def run(
     note: Annotated[
         str, typer.Option("--note", help="The outcome: what came out of it (saved on the step)")
     ] = "",
+    no_output: Annotated[
+        bool,
+        typer.Option("--no-output", help="Do not keep the last lines of the output on the run."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Run even when a run with the same code and data exists."),
+    ] = False,
     project: ProjectOpt = None,
 ) -> None:
     """Run a command and record it as a run in Experiments, with the step that ran it.
 
-    The run gets the status (done or failed, from the exit code), the code (git commit), the
-    environment (the command's Python, lock file, container, GPU), the wall time and the metrics
-    the command writes. Use --run ID to attach to an existing run, or --no-run to log only a step.
+    The run gets the status (done or failed, from the exit code), the code (git commit and the
+    uncommitted changes), the environment (the command's Python, lock file, container, GPU), the
+    wall time, the metrics the command writes and the last lines of its output. A run stopped
+    by SIGTERM (time limit, preemption) is marked failed: "killed (time limit or preempted)".
+    Before a new run, Cairn looks for a run with the same code and data and asks first.
+    Use --run ID to attach to an existing run, or --no-run to log only a step.
     """
     stage = stage or ("other" if no_run else "train")
     if stage not in STAGES:
@@ -706,6 +750,9 @@ def run(
     out_refs, out_paths = resolve_io(api, slug, outputs or [])
     cmd_text = shlex.join(command)
     name = (title or " ".join(command))[:300]
+    diff = git_diff(cwd) if git.get("dirty") else None
+    if not run_id and not no_run and not force:
+        _ask_if_same_run(api, slug, git, cmd_text, in_refs, diff)
     how_parts = []
     if in_paths:
         how_parts.append("Inputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in in_paths))
@@ -723,7 +770,7 @@ def run(
     made_run = False
     if not run_id and not no_run:
         made_run = True
-        run_id = _start_run(api, slug, name, why, group, in_refs, started)
+        run_id = _start_run(api, slug, name, why, group, in_refs, started, git, diff)
     body: dict[str, Any] = {
         "stage": stage,
         "title": name[:500],
@@ -760,14 +807,27 @@ def run(
         child_env["CAIRN_METRICS_FILE"] = str(metrics_tmp)
         child_env["CAIRN_RUN_ID"] = run_id
     t0 = time.monotonic()
+    beat = _Heartbeat(api, slug, run_id) if made_run and run_id else None
+    tail, killed = "", False
     try:
-        code = _run_child(command, env=child_env)
+        code, tail, killed = _run_child(command, env=child_env, capture=not no_output)
     except FileNotFoundError:
         code = 127
         typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
+    finally:
+        if beat is not None:
+            beat.stop()
     duration = time.monotonic() - t0
-    status = "done" if code == 0 else "failed"
+    status = "done" if code == 0 and not killed else "failed"
     outcome = note.strip()
+    end_reason = ""
+    if killed:
+        from cairn.experiments import KILLED_REASON
+
+        end_reason = KILLED_REASON
+        outcome = outcome or f"Stopped: {KILLED_REASON}. Metrics written so far are kept."
+        typer.secho(f"The command was stopped by SIGTERM: {KILLED_REASON}.",
+                    fg=typer.colors.YELLOW, err=True)  # fmt: skip
     finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": _now()}
     if outcome:
         finish["outcome"] = outcome
@@ -809,7 +869,17 @@ def run(
         # a run made here gets done/failed; an existing run (--run) keeps its status, because
         # it may have more steps
         _finish_run(
-            api, slug, run_id, cwd, git, duration, python, status if made_run else None, metrics
+            api,
+            slug,
+            run_id,
+            cwd,
+            git,
+            duration,
+            python,
+            status if made_run else None,
+            metrics,
+            output_tail=tail if made_run else "",
+            end_reason=end_reason if made_run else "",
         )
         what = "Run" if made_run else "Step"
         typer.secho(
@@ -831,20 +901,34 @@ def _start_run(
     group: str,
     inputs: list[dict[str, str]],
     started: str,
+    git: dict[str, Any] | None = None,
+    diff: str | None = None,
 ) -> str | None:
-    """Register a new run (status running). None when Cairn cannot be reached."""
+    """Register a new run (status running) with its code and the uncommitted changes (so they
+    are kept even when the job is killed). None when Cairn cannot be reached."""
+    body: dict[str, Any] = {
+        "name": name,
+        "intent": why,
+        "group": group,
+        "status": "running",
+        "started_at": started,
+        "inputs": inputs,
+    }
+    if git:
+        code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
+        if diff is not None:
+            code["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
+        body["code"] = code
+    if diff:
+        from cairn.experiments import clean_patch
+
+        patch, note = clean_patch(diff)
+        if patch:
+            body["patch"] = patch
+        if note:
+            typer.secho(note, fg=typer.colors.YELLOW, err=True)
     try:
-        made = api.post(
-            proj(slug, "/runs"),
-            json={
-                "name": name,
-                "intent": why,
-                "group": group,
-                "status": "running",
-                "started_at": started,
-                "inputs": inputs,
-            },
-        )
+        made = api.post(proj(slug, "/runs"), json=body)
     except CliError as e:
         typer.secho(
             f"Could not register the run in Cairn ({e}); logging only a step.",
@@ -894,12 +978,20 @@ def _finish_run(
     python: str | None,
     status: str | None,
     metrics: dict[str, Any],
+    output_tail: str = "",
+    end_reason: str = "",
 ) -> None:
-    """PATCH the run: status (when given), code, environment and compute of this machine; then
-    the metrics."""
+    """PATCH the run: status (when given), code, environment and compute of this machine, the
+    end of the output and why it ended early; then the metrics."""
     trail = run_trail(cwd, git, duration, python=python)
     try:
         body = {**trail, **({"status": status} if status else {})}
+        if output_tail.strip():
+            from cairn.experiments import clean_output
+
+            body["output_tail"] = clean_output(output_tail)
+        if end_reason:
+            body["end_reason"] = end_reason
         api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=body)
     except CliError as e:
         typer.secho(f"Could not save the status, code and environment on the run: {e}",
@@ -936,19 +1028,349 @@ def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:
         )
 
 
-def _run_child(command: list[str], env: dict[str, str] | None = None) -> int:
-    """Run the command with the terminal attached. Ctrl-C goes to the child; we wait for it."""
-    proc = subprocess.Popen(command, env=env)
+TAIL_BYTES = 64 * 1024  # how much of the output is kept to find its last lines
+
+
+class _Tail:
+    """The last TAIL_BYTES of the output (thread-safe)."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+
+    def add(self, data: bytes) -> None:
+        with self.lock:
+            self.buf += data
+            if len(self.buf) > TAIL_BYTES:
+                del self.buf[: len(self.buf) - TAIL_BYTES]
+
+    def text(self) -> str:
+        with self.lock:
+            return bytes(self.buf).decode("utf-8", errors="replace")
+
+
+def _write_out(stream: Any, data: bytes) -> None:
+    try:
+        target = getattr(stream, "buffer", None)
+        if target is not None:
+            target.write(data)
+        else:
+            stream.write(data.decode("utf-8", errors="replace"))
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _pump(src: Any, stream: Any, tail: _Tail) -> None:
+    """Copy a pipe of the child to our stream and keep its end."""
     while True:
         try:
-            code = proc.wait()
+            data = src.read1(65536) if hasattr(src, "read1") else src.read(65536)
+        except (OSError, ValueError):
             break
+        if not data:
+            break
+        tail.add(data)
+        _write_out(stream, data)
+
+
+def _pty_pump(master: int, tail: _Tail, proc: subprocess.Popen) -> None:
+    """Copy the child's terminal to ours and keep its end (stops when the child closes it)."""
+    import select
+
+    while True:
+        try:
+            ready, _w, _x = select.select([master], [], [], 0.25)
         except KeyboardInterrupt:
+            continue
+        except (OSError, ValueError):
+            break
+        if not ready:
+            if proc.poll() is not None:
+                # the child ended; read what is left without waiting
+                try:
+                    ready, _w, _x = select.select([master], [], [], 0)
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    break
+            else:
+                continue
+        try:
+            data = os.read(master, 65536)
+        except OSError:  # EIO: the child closed its terminal
+            break
+        if not data:
+            break
+        tail.add(data)
+        _write_out(sys.stdout, data)
+
+
+def _copy_winsize(fd: int) -> None:
+    try:
+        import fcntl
+        import termios
+
+        size = fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
+    except (OSError, ValueError, ImportError, AttributeError):
+        pass
+
+
+def _is_tty(stream: Any) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+def _run_child(
+    command: list[str], env: dict[str, str] | None = None, capture: bool = True
+) -> tuple[int, str, bool]:
+    """Run the command; its output goes to our terminal as usual. Returns (exit code, the end of
+    the output, killed). Ctrl-C goes to the child; we wait for it. SIGTERM (a time limit, a
+    preemption) is passed on to the child and reported as `killed`, so the run is marked
+    failed with the reason, and the metrics written so far are kept."""
+    killed = False
+    tail = _Tail()
+    proc: subprocess.Popen | None = None
+    master = -1
+    threads: list[threading.Thread] = []
+    use_pty = capture and os.name == "posix" and _is_tty(sys.stdout)
+    if capture and use_pty:
+        import pty
+
+        master, slave = pty.openpty()
+        _copy_winsize(slave)
+        try:
+            proc = subprocess.Popen(command, env=env, stdout=slave, stderr=slave)
+        finally:
+            os.close(slave)
+        threads.append(threading.Thread(target=_pty_pump, args=(master, tail, proc), daemon=True))
+    elif capture:
+        proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        threads += [
+            threading.Thread(target=_pump, args=(proc.stdout, sys.stdout, tail), daemon=True),
+            threading.Thread(target=_pump, args=(proc.stderr, sys.stderr, tail), daemon=True),
+        ]
+    else:
+        proc = subprocess.Popen(command, env=env)
+
+    def on_term(signum: int, _frame: Any) -> None:
+        nonlocal killed
+        killed = True
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+
+    old_term: Any = None
+    try:
+        old_term = signal.signal(signal.SIGTERM, on_term)
+    except ValueError:  # not the main thread
+        old_term = None
+    for t in threads:
+        t.start()
+    try:
+        while True:
             try:
-                proc.send_signal(signal.SIGINT)
+                code = proc.wait()
+                break
+            except KeyboardInterrupt:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
+        for t in threads:
+            t.join(timeout=5)
+    finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
+        if master >= 0:
+            try:
+                os.close(master)
             except OSError:
                 pass
-    return 128 + -code if code < 0 else code
+    if code == -signal.SIGTERM:
+        killed = True
+    return (128 + -code if code < 0 else code), tail.text() if capture else "", killed
+
+
+class _Heartbeat:
+    """Tell Cairn every few minutes that a long run is still alive (so it is not "Lost?")."""
+
+    def __init__(self, api: Api, slug: str, run_id: str, every: float | None = None):
+        from cairn.experiments import HEARTBEAT_SECONDS
+
+        self.api, self.path = api, proj(slug, f"/runs/{run_id}")
+        self.every = every if every is not None else HEARTBEAT_SECONDS
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self) -> None:
+        while not self.done.wait(self.every):
+            try:
+                self.api.request("PATCH", self.path, json={"heartbeat": True})
+            except CliError:
+                pass
+
+    def stop(self) -> None:
+        self.done.set()
+
+
+def _ask_if_same_run(
+    api: Api,
+    slug: str,
+    git: dict[str, Any],
+    command: str,
+    inputs: list[dict[str, str]],
+    diff: str | None,
+) -> None:
+    """Before a new run: is there a run with the same code, command and data? Then ask (in a
+    terminal) or warn (in a batch job, which goes on)."""
+    if not git.get("commit"):
+        return
+    params: dict[str, Any] = {
+        "commit": git["commit"],
+        "command": command,
+        "inputs": ",".join(f"{r['type']}:{r['id']}" for r in inputs),
+        "dirty": bool(git.get("dirty")),
+    }
+    if diff:
+        params["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
+    try:
+        same = api.get(proj(slug, "/runs/same"), params=params) or []
+    except CliError:
+        return
+    if not same:
+        return
+    first = same[0]
+    typer.secho(first["message"], fg=typer.colors.YELLOW, err=True)
+    typer.secho(f"  {link(api, first['url'])}", err=True)
+    if _is_tty(sys.stdin):
+        if not typer.confirm("Run again?", default=False, err=True):
+            typer.echo("Not run. Use --force to skip this question.", err=True)
+            raise typer.Exit(1)
+        return
+    typer.secho(
+        "Running anyway (not a terminal). Use --force to skip this check.",
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
+
+
+@app.command()
+def rerun(
+    run_id: Annotated[str, typer.Argument(help="The run id")],
+    patch: Annotated[
+        bool,
+        typer.Option(
+            "--patch", help="Print only the saved uncommitted changes (pipe it to `git apply`)."
+        ),
+    ] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Print how to run a run again: checkout, the saved uncommitted changes, the environment,
+    the folder and the command, and what the record still misses."""
+    api, slug = connection(project)
+    if patch:
+        text = call(lambda: api.text(proj(slug, f"/runs/{run_id}/patch")))
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return
+    info = call(lambda: api.get(proj(slug, f"/runs/{run_id}/rerun")))
+    typer.echo(info["script"])
+    missing = [i for i in info.get("checklist", []) if i.get("ok") is False]
+    for item in missing:
+        typer.secho(f"Missing: {item['label']}. {item.get('fix', '')}".rstrip(),
+                    fg=typer.colors.YELLOW, err=True)  # fmt: skip
+
+
+def _who(who: dict[str, Any] | None) -> str:
+    """'claude-code (for Sara)', 'Sara' or 'someone'."""
+    who = who or {}
+    user = (who.get("user") or {}).get("name") or "someone"
+    agent = (who.get("agent") or {}).get("name")
+    return f"{agent} (for {user})" if agent else user
+
+
+@app.command()
+def doing(project: ProjectOpt = None) -> None:
+    """What people and agents work on right now: running steps and runs, active agent sessions,
+    tasks in Doing. Check it before you start something."""
+    api, slug = connection(project)
+    out = call(lambda: api.get(proj(slug, "/doing")))
+    items = out.get("items") or []
+    if not items:
+        typer.echo("Nothing is going on right now.")
+        return
+    for r in items:
+        since = (r.get("since") or "")[:16].replace("T", " ")
+        state = f"  [{r['state']}]" if r.get("state") else ""
+        typer.echo(f"{_who(r.get('who'))} · {r.get('what', '')} · since {since}{state}")
+        typer.echo(f"  {link(api, r.get('url', ''))}")
+    more = (out.get("total") or 0) - len(items)
+    if more > 0:
+        typer.echo(f"and {more} more")
+
+
+@app.command()
+def missing(
+    ref: Annotated[
+        str | None, typer.Argument(help='One item, e.g. "result:<id>" or "dataset:<slug>"')
+    ] = None,
+    project: ProjectOpt = None,
+) -> None:
+    """What the record lacks (a run without a commit, a result without a run, ...) and how to
+    fix it. Without a ref: the whole project."""
+    api, slug = connection(project)
+    params = {"ref": ref} if ref else {}
+    out = call(lambda: api.get(proj(slug, "/missing"), params=params))
+    items = [out] if ref else (out.get("items") or [])
+    shown = 0
+    for it in items:
+        gaps = it.get("gaps") or []
+        if not gaps:
+            continue
+        shown += 1
+        typer.echo(f"{it.get('ref')}: Missing: {', '.join(g['label'] for g in gaps)}")
+        typer.echo(f"  {it.get('title', '')}")
+        for g in gaps:
+            if g.get("hint"):
+                typer.echo(f"  - {g['label']}: {g['hint']}")
+    if not shown:
+        typer.echo("Nothing is missing." if ref else "Nothing is missing in the record.")
+    elif not ref and (out.get("total") or 0) > shown:
+        typer.echo(f"{out['total']} items have gaps; showing {shown}.")
+
+
+result_app = typer.Typer(help="Results: review a result before a check.", no_args_is_help=True)
+app.add_typer(result_app, name="result")
+
+
+@result_app.command("review")
+def result_review(
+    result_id: Annotated[str, typer.Argument(help="The result id")],
+    project: ProjectOpt = None,
+) -> None:
+    """The check card of a result: its trust chip, the numbers in the claim against the runs,
+    and what changed since the last check."""
+    api, slug = connection(project)
+    card = call(lambda: api.get(proj(slug, f"/findings/{result_id}/check-card")))
+    trust = card.get("trust") or {}
+    typer.echo(f"Trust: {trust.get('label', 'unknown')}")
+    if card.get("blocker"):
+        typer.secho(card["blocker"], fg=typer.colors.YELLOW)
+    for n in card.get("numbers") or []:
+        color = typer.colors.RED if n.get("verdict") == "mismatch" else None
+        typer.secho(f"  {n.get('text', '')}", fg=color)
+    since = card.get("since_check") or {}
+    for c in since.get("changes") or []:
+        typer.echo(f"  Changed since the check: {c.get('label', c.get('field'))}")
+    for p in card.get("papers") or []:
+        if p.get("state") == "not_found":
+            typer.secho(f"  {p.get('text', '')}", fg=typer.colors.YELLOW)
 
 
 @step_app.command("log")
@@ -1360,6 +1782,24 @@ def check(
         return
     totals = _post_report(api, slug, rep)
     typer.echo(_sent_message(totals))
+    _print_data_changed(api, slug)
+
+
+def _print_data_changed(api: Api, slug: str) -> None:
+    """After a check: the runs built on data that changed since they used it."""
+    try:
+        out = api.get(proj(slug, "/runs/data-changed")) or {}
+    except CliError:
+        return
+    items = out.get("items") or []
+    if not items:
+        return
+    typer.secho(f"Data changed since {len(items)} run(s) used it:", fg=typer.colors.YELLOW)
+    for item in items[:20]:
+        what = "; ".join(f"{c['title']}: {c.get('note') or 'changed'}" for c in item["changes"])
+        typer.echo(f"  {item['title']}  ({what})  {link(api, item['url'])}")
+    if len(items) > 20:
+        typer.echo(f"  ... and {len(items) - 20} more")
 
 
 @check_app.command("apply-report")
@@ -1377,6 +1817,7 @@ def check_apply_report(
     totals = _post_report(api, slug, rep)
     typer.echo(checker_mod.summary_line(rep))
     typer.echo(_sent_message(totals))
+    _print_data_changed(api, slug)
 
 
 @check_app.command("script")

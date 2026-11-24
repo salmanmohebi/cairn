@@ -3,14 +3,17 @@ import clsx from "clsx";
 import { FileText, Terminal } from "lucide-react";
 import { Link } from "react-router";
 import type { Result, Step } from "@/api/log";
-import { ActorBadge, IssueBadge, StatusBadge, TimeAgo } from "@/components";
+import { ActorBadge, IssueBadge, TimeAgo } from "@/components";
+import { TrustChip } from "@/components/TrustChip";
 import { LiteRow, QuietStatus } from "@/layout/LiteParts";
+import { OUTCOME_WORD, type TrustResult } from "../log/resultTrust";
 import { formatDuration, sourceNote } from "../log/shared";
 
 /** One result: a small figure, the claim, who and when; status and open issues on the right. */
 export function ResultRow({ slug, r }: { slug: string; r: Result }) {
   const img = r.figures.find((f) => f.content_type.startsWith("image/"));
   const retracted = r.status === "retracted";
+  const outcome = (r as TrustResult).outcome;
   return (
     <li className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 sm:px-2">
       <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-control bg-subtle">
@@ -27,10 +30,22 @@ export function ResultRow({ slug, r }: { slug: string; r: Result }) {
           <ActorBadge actor={r.created_by} size="sm" showAvatar={false} />
           <span aria-hidden>·</span>
           <TimeAgo date={r.created_at} />
+          {r.status === "draft" && (
+            <>
+              <span aria-hidden>·</span>
+              <span>Draft</span>
+            </>
+          )}
+          {outcome && outcome !== "positive" && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="text-fg">{OUTCOME_WORD[outcome]}</span>
+            </>
+          )}
         </p>
       </div>
-      <div className="relative z-10 flex shrink-0 flex-col items-end gap-1 pt-0.5">
-        <StatusBadge status={r.status} />
+      <div className="relative z-10 flex max-w-[45%] shrink-0 flex-col items-end gap-1 pt-0.5">
+        <TrustChip trust={(r as TrustResult).trust} short />
         <IssueBadge hits={r.open_issues} />
       </div>
     </li>

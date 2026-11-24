@@ -15,6 +15,11 @@ How it works:
   in-process fake, no network), margin comments and an open suggested edit on a doc, a free
   Markdown file in the project folder, a commenter and a guest with scopes, and a share link
   (its URL is printed at the end). The project folder (vault) is written while seeding.
+- Pro round: the agent works in sessions (one per sitting, with wrap-up notes, on the Agents
+  page); the Demo User has an agent too, whose proposals wait in "Waiting for you" (a proposed
+  decision, a draft result, a suggested edit); a follow-up meeting; a negative result; three
+  runs that differ only by seed (Compare); a running run and an agent working right now
+  (Doing now); and a doc with live numbers from runs and results.
 - At the end the history is spread over the last two weeks, so Home and the log look
   like real work. This rewrites the timestamps of this new demo project only, and rebuilds its
   hash chain (`verify_chain` stays ok). It never runs on a project that already has content.
@@ -107,6 +112,10 @@ def seed(settings: Settings | None = None) -> dict[str, Any]:
         _demo_status(db, db.get(Project, project_id))
     with session_scope(write=True) as db:
         _spread_history(db, project_id)
+    with session_scope(write=True) as db:
+        from cairn import agent_sessions
+
+        agent_sessions.reindex(db, project_id)  # the sessions follow the new event times
     from cairn.vault import flush_commits
 
     flush_commits()  # the git commits of the project folder (debounced in the background)
@@ -318,7 +327,25 @@ def _seed_content(settings: Settings) -> dict[str, Any]:
             {"name": "claude-code full", "agent_id": agent_id, "scopes": ["read", "write"]},
         )
         bot = _As(lena.c, {"Authorization": f"Bearer {full['token']}"})
+        # pro round: the Demo User's own agent (log-work token) makes proposals for them
+        codex = demo.post(
+            "/api/agents",
+            {
+                "name": "codex",
+                "kind": "codex",
+                "description": "The Demo User's agent. Drafts results and proposes decisions.",
+                "create_token": True,
+            },
+        )
+        # like Lena's agent it also gets a full token (the REST routes of a log token are fewer
+        # than its MCP tools); its decision still starts as "proposed"
+        own_full = demo.post(
+            "/api/tokens",
+            {"name": "codex full", "agent_id": codex["agent"]["id"], "scopes": ["read", "write"]},
+        )
+        own = _As(demo.c, {"Authorization": f"Bearer {own_full['token']}"})
         story = _Story(demo, lena, tom, bot, agent_id, sara=sara, guest=guest)
+        story.own_agent = own
         story.run()
         return {"share_path": story.share_path}
 
@@ -339,6 +366,8 @@ class _Story:
         self.demo, self.lena, self.tom, self.bot = demo, lena, tom, bot
         self.sara, self.guest = sara or tom, guest
         self.agent_id = agent_id
+        self.bot_base = bot
+        self.own_agent: _As | None = None
         self.ids: dict[str, Any] = {}
         self.share_path = ""
         me = demo.get("/api/me")["user"]
@@ -346,27 +375,66 @@ class _Story:
         self.lena_id = lena.get("/api/me")["user"]["id"]
         self.tom_id = tom.get("/api/me")["user"]["id"]
 
+    def session(self, key: str, base: _As | None = None) -> _As:
+        """The agent in one work session (D6): every write with this key is one session."""
+        b = base or self.bot_base
+        return _As(b.c, {**b.headers, "X-Cairn-Session": f"demo-{key}"})
+
+    def wrap_up(self, key: str, note: str, base: _As | None = None) -> None:
+        """The agent's wrap-up note of a session (the MCP tool wrap_up_session)."""
+        from cairn import agent_sessions
+        from cairn.mcp_server import run_tool
+
+        b = base or self.bot_base
+        token = b.headers["Authorization"].split(" ", 1)[1]
+        with agent_sessions.use_hint(agent_sessions.Hint("api", f"demo-{key}")):
+            run_tool("wrap_up_session", token, project=DEMO_SLUG, note=note)
+
     def run(self) -> None:
         self.welcome()
+        self.bot = self.session("data")
         self.data()
+        self.wrap_up(
+            "data",
+            "Mirrored the coarse fields and the satellite maps, cut the training tiles and added "
+            "pointers. Open: the cloud flag in 2019-2021 looks wrong (check the spring months).",
+        )
+        self.bot = self.session("code")
         self.design_and_code()
         self.literature()
+        self.bot = self.session("ideas")
         self.ideas()
+        self.bot = self.session("train")
         self.training()
+        # pro round, lane 1: seeds, a hand-set baseline, a killed run with its patch and output,
+        # a run going on now and station data whose version changed since an evaluation
+        from cairn import demo_experiments
+
+        demo_experiments.seed(self)
+        self.wrap_up(
+            "train",
+            "Trained and evaluated the U-Net baseline (val RMSE 0.212). The 2022 evaluation "
+            "failed on a date format; a re-run is started. Please check the baseline numbers.",
+        )
         self.issue()
         self.meeting()
         self.docs()
         self.tasks_and_decisions()
         self.brainstorm()
+        self.bot = self.session("talk")
         self.discussions()
+        self.bot = self.session("results")
         self.results()
         self.social()
+        self.bot = self.bot_base
         # v2 (SPEC-V2)
         self.repo()
         self.doc_review()
         self.submission()
         self.files()
         self.sharing()
+        # pro round
+        self.pro_round()
 
     # ---------------------------------------------------------------- 1. welcome
 
@@ -648,9 +716,14 @@ class _Story:
             )
             self.ids["unet_paper"] = unet.id
         # The agent suggests two real, well-known papers; one is rejected later.
+        from cairn import agent_sessions
         from cairn.models.core import Agent
 
-        with session_scope(write=True) as db:
+        # the agent's suggestions belong to its "code" work session (D6)
+        with (
+            agent_sessions.use_hint(agent_sessions.Hint("api", "demo-code")),
+            session_scope(write=True) as db,
+        ):
             project = db.scalar(select(Project).where(Project.slug == DEMO_SLUG))
             lena = db.get(User, self.lena_id)
             agent = db.get(Agent, self.agent_id)
@@ -1259,6 +1332,32 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
             f"/findings/{coarse['id']}",
             {"status": "checked", "check_note": "Compared 12 valley stations with the fields."},
         )
+        # trust (pro round, lane 2): Tom checks the main result with tick boxes; then Lena edits
+        # the text, so its chip says "Needs a new check: edited after check"
+        self.tom.patch(
+            f"/findings/{main['id']}",
+            {
+                "status": "checked",
+                "check_note": "Reran the 2021 eval.",
+                "check_items": ["data_version", "baseline", "numbers"],
+            },
+        )
+        self.lena.patch(
+            f"/findings/{main['id']}",
+            {"body": main["body"] + "\n\nThe effect is smaller in June."},
+        )
+        # a draft claim whose number does not match its run (the run logs a snow IoU of 0.86):
+        # the check card shows the mismatch before anyone shares it
+        self.lena.post(
+            "/findings",
+            {
+                "title": "The cloud mask reaches a snow IoU of 0.88",
+                "body": "On the 2021 test tiles.",
+                "status": "draft",
+                "stage": "eval",
+                "evidence": [_ref("run", cloudmask["id"])],
+            },
+        )
         self.ids.update(main_result=main, elev_result=elev, coarse_result=coarse)
 
     # ---------------------------------------------------------------- 14. social
@@ -1471,6 +1570,240 @@ Decision: Treat cloudy pixels as missing, never as no-snow.
         self.share_path = f"/s/{share['token']}"
 
 
+def _pro_round(self: _Story) -> None:
+    """Pro round content: a follow-up meeting, a negative result, three seeds of one run (Compare),
+    a doc with live numbers, proposals of the Demo User's agent that wait for them, and an
+    agent working right now (a running step and a running run)."""
+    tiles = self.ids["tiles"]
+    baseline, cloudmask = self.ids["baseline"], self.ids["cloudmask"]
+    config = {
+        "model": {"name": "unet", "depth": 4, "width": 32},
+        "data": {"tile": 256, "train_years": "2015-2020", "cloud_mask": True},
+        "optim": {"lr": 0.001, "epochs": 40, "batch": 16},
+    }
+    # the three seed runs of the cloud-mask model come from demo_experiments (group "unet")
+    seeds = self.ids["seed_runs"]
+    # a negative result (M5): it did not work, and that is worth keeping
+    depth = self.tom.post(
+        "/runs",
+        {
+            "name": "unet-snowdepth",
+            "group": "unet",
+            "intent": "Does the coarse snow depth as a 5th channel help?",
+            "config": {**config, "data": {**config["data"], "snow_depth": True}},
+            "status": "done",
+            "metrics": {"val_rmse": 0.178, "test_rmse": 0.186, "val_iou_snow": 0.85},
+            "inputs": [_ref("dataset", tiles["id"])],
+            "compare_to": [cloudmask["id"]],
+        },
+    )
+    negative = {
+        "title": "The coarse snow depth channel does not help",
+        "body": "With snow depth as a 5th input channel the test RMSE is 0.186, a bit worse "
+        "than the cloud-mask run (0.181). We keep the model without it.",
+        "stage": "eval",
+        "status": "draft",
+        "outcome": "negative",
+        "evidence": [_ref("run", depth["id"]), _ref("run", cloudmask["id"])],
+    }
+    try:
+        neg = self.tom.post("/findings", negative)
+    except DemoSeedError:  # an older server without outcomes
+        neg = self.tom.post("/findings", {k: v for k, v in negative.items() if k != "outcome"})
+    self.lena.patch(
+        f"/findings/{neg['id']}",
+        {"status": "checked", "check_note": "Re-read both runs; the numbers match."},
+    )
+    # a follow-up meeting (M8): open items and "since last time" come from the last sync
+    follow = {
+        "title": "Weekly sync",
+        "date": (date.today() - timedelta(days=1)).isoformat(),
+        "attendees": ["Demo User", "Lena Novak", "Tom Berger"],
+        "follow_up_of": self.ids["meeting"]["id"],
+        "notes": "## Discussion\n- The three seeds agree: the cloud-mask gain is real.\n"
+        "- The snow depth channel did not help; we keep the model without it.\n\n"
+        "## Action items\n- [ ] Lena Novak: rerun the 2022 evaluation with the fixed parser\n",
+    }
+    try:
+        self.lena.post("/meetings", follow)
+    except DemoSeedError:
+        follow.pop("follow_up_of")
+        self.lena.post("/meetings", follow)
+    # a doc with live numbers (D5): the table is filled from the runs when the doc is shown.
+    # Only the fenced block: typed links like [[run:x#metric]] are broken links in Obsidian.
+    self.lena.post(
+        "/docs",
+        {
+            "title": "Results summary",
+            "kind": "report",
+            "body": "# Results summary\n\n"
+            "The cloud mask is the main gain (see [[unet-cloudmask]]). The table below is live: "
+            "it shows the cloud-mask run and its three seeds against the baseline.\n\n"
+            "```cairn-runs\n"
+            f"runs: {', '.join(r['id'] for r in [baseline, cloudmask, *seeds])}\n"
+            "metric: test_rmse\n"
+            f"baseline: run:{baseline['id']}\n```\n\n"
+            "## What did not work\n\n"
+            "The coarse snow depth as an extra channel (a negative result in Experiments).\n",
+        },
+    )
+    # the Demo User's own agent: proposals wait for a person (D1), one session with a note
+    own = self.own_agent
+    if own is not None:
+        codex = self.session("codex", own)
+        codex.post(
+            "/decisions",
+            {
+                "title": "Report RMSE per elevation band in the paper",
+                "context": "Most of the remaining error is between 1,500 and 2,200 m.",
+                "decision": "Add a table with RMSE per 500 m elevation band to the results.",
+                "status": "proposed",
+            },
+        )
+        codex.post(
+            "/findings",
+            {
+                "title": "Three seeds agree within 0.005 test RMSE",
+                "body": "The cloud-mask gain is stable: seeds 1, 2 and 3 give 0.181, 0.186 and "
+                "0.183.",
+                "stage": "eval",
+                "status": "draft",
+                "evidence": [_ref("run", r["id"]) for r in seeds],
+            },
+        )
+        codex.comment(
+            "doc",
+            self.ids["doc"]["id"],
+            "Say which overlap the tiles use now.",
+            anchor={
+                "quote": "tiles are cut with a 32 px overlap",
+                "prefix": "4. Cut tiles: ",
+                "suffix": " and written to",
+            },
+            suggestion="tiles are cut with a 16 px overlap",
+        )
+        self.wrap_up(
+            "codex",
+            "Compared the three seed runs and drafted a result. Proposed a decision on the "
+            "elevation table and suggested a fix in the Data pipeline doc. All three wait for "
+            "you.",
+            own,
+        )
+    # an agent working right now (Doing now): it asks the Demo User to check its draft result,
+    # then starts a run and its step
+    now = self.session("now")
+    now.post(
+        f"/findings/{self.ids['elev_result']['id']}/request-check",
+        {"user_ids": [self.demo_id], "note": "Can you check the error map against run 2?"},
+    )
+    run = now.post(
+        "/runs",
+        {
+            "name": "unet-elevation",
+            "group": "unet",
+            "intent": "Elevation as an extra input channel (idea #1).",
+            "config": {**config, "data": {**config["data"], "elevation": True}},
+            "status": "running",
+            "seed": 1,
+            "started_at": datetime.now(UTC).isoformat(),
+            "inputs": [_ref("dataset", tiles["id"])],
+        },
+    )
+    now.post(
+        "/steps/start",
+        {
+            "stage": "train",
+            "title": "Train the U-Net with elevation as input",
+            "why": "Most remaining error is between 1,500 and 2,200 m; elevation should help.",
+            "command": "python -m snowdemo.train +run=unet-elevation",
+            "run_id": run["id"],
+            "inputs": [_ref("dataset", tiles["id"])],
+        },
+    )
+    _pro_round_more(self)
+
+
+def _pro_round_more(self: _Story) -> None:
+    """Pro round, lanes 3 and 4: an agent waits for its person on a task, a proposal waits in
+    "Waiting for you", a failed run of the Demo User reaches the Inbox, a rejected idea ("Has
+    this been tried?" when someone types "focal loss"), a question answered in the margin, and a
+    ticked line in the follow-up meeting."""
+    bot = self.bot_base
+    # a rejected idea: the "Has this been tried?" strip finds it
+    focal = self.lena.post(
+        "/ideas",
+        {"title": "Use a focal loss for the snow masks", "body": "Snow is rare in summer tiles."},
+    )
+    try:
+        self.lena.patch(f"/ideas/{focal['number']}", {"status": "rejected"})
+    except DemoSeedError:
+        self.lena.patch(f"/ideas/{focal['id']}", {"status": "rejected"})
+    # a question in the margin of the Evaluation plan, answered and marked as the answer (P9)
+    plan_id = self.ids["plan"]["id"]
+    q = self.tom.comment("doc", plan_id, "Should we also report CRPS for the probability maps?")
+    reply = self.lena.comment(
+        "doc",
+        plan_id,
+        "Yes, CRPS for the probability model, RMSE for the rest.",
+        parent_id=q["id"],
+    )
+    try:
+        self.tom.post(f"/comments/{reply['id']}/answer", {})
+    except DemoSeedError:  # an older server without answers
+        pass
+    # the follow-up meeting: one open item from last time is ticked (its task closes)
+    meetings = self.lena.get("/meetings", limit=5).get("items", [])
+    follow = next((m for m in meetings if m.get("follow_up_of_id") or m.get("follow_up_of")), None)
+    if follow is not None:
+        follow = self.lena.get(f"/meetings/{follow['id']}")
+    if follow is not None and "- [ ] " in (follow.get("notes") or ""):
+        try:
+            self.lena.patch(
+                f"/meetings/{follow['id']}",
+                {"notes": follow["notes"].replace("- [ ] ", "- [x] ", 1)},
+            )
+        except DemoSeedError:
+            pass
+    # Lena's agent: a proposed decision that waits for a person (D1)
+    bot.post(
+        "/decisions",
+        {
+            "title": "Drop 2015 from training (cloud flag missing)",
+            "decision": "Train on 2016-2020 only.",
+            "status": "proposed",
+        },
+    )
+    # a task the agent works on, where it waits for Lena (agent state "Waiting for you")
+    t = self.lena.post(
+        "/tasks",
+        {
+            "title": "Check the 2021 spring tiles",
+            "status": "doing",
+            "assignee_agent_id": self.agent_id,
+        },
+    )
+    try:
+        bot.post(
+            f"/task-agent-state/{t['number']}",
+            {"state": "waiting", "note": "Which cloud threshold?"},
+        )
+    except DemoSeedError:
+        pass
+    # the Demo User's quick test run failed: it reaches their Inbox ("run failed")
+    r = self.demo.post(
+        "/runs",
+        {
+            "name": "demo-quick-test",
+            "intent": "A quick smoke test of the new data loader.",
+            "status": "running",
+        },
+    )
+    self.demo.patch(f"/runs/{r['id']}", {"status": "failed", "end_reason": "exit code 1"})
+
+
+_Story.pro_round = _pro_round  # type: ignore[attr-defined]
+
+
 class _FakeGitHub:
     """A tiny, fictional GitHub for the demo seed (httpx.MockTransport handler). Nothing here is
     real; the demo never calls the network."""
@@ -1651,6 +1984,19 @@ def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
             now - timedelta(minutes=2 * (recent - i)) + timedelta(seconds=rnd.randint(0, 50))
         )
     stamps.sort()
+    # an agent session is one sitting: its events (and what happened between them) fit in
+    # about 90 minutes, not two weeks (D6)
+    spans: dict[str, list[int]] = {}
+    for i, ev in enumerate(events):
+        sid = (ev.payload or {}).get("session")
+        if sid:
+            spans.setdefault(sid, [i, i])[1] = i
+    for first, last in sorted(spans.values()):
+        # a short sitting only: never squeeze a long stretch of the story into one hour
+        if last > first and first < older and last - first <= 40:
+            step = min(timedelta(minutes=90) / (last - first), timedelta(minutes=6))
+            for j in range(first + 1, last + 1):
+                stamps[j] = stamps[first] + step * (j - first)
     for i in range(1, n):  # strictly increasing, never in the future
         if stamps[i] <= stamps[i - 1]:
             stamps[i] = stamps[i - 1] + timedelta(seconds=7)
@@ -1722,7 +2068,15 @@ def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
             if created is None:
                 continue
             values: dict[str, Any] = {}
-            if row.started_at and row.ended_at:
+            if row.status == "running":
+                # still running: it started a little while ago and gave a sign of life just now,
+                # so Doing now shows "running for 25 min", not "12 days" or "Lost?"
+                start = now - timedelta(minutes=25 + rnd.randint(0, 20))
+                values = {
+                    "started_at": start.replace(second=0),
+                    "updated_at": now - timedelta(minutes=3),
+                }
+            elif row.started_at and row.ended_at:
                 values = {
                     "ended_at": created,
                     "started_at": created - (row.ended_at - row.started_at),

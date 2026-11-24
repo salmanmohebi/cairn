@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import { Outlet } from "react-router";
 import { PageSpinner } from "@/components/Spinner";
+import { ShortcutsHost } from "@/components/Shortcuts";
+import { UndoToastHost } from "@/components/UndoToast";
 import { LegalLinks } from "@/pages/legal/LegalLinks";
 import { MAIN_ID, SkipLink } from "./SkipLink";
 import { TopBar } from "./TopBar";
@@ -18,6 +20,8 @@ export function AppLayout() {
           </Suspense>
         </div>
       </main>
+      <ShortcutsHost />
+      <UndoToastHost />
     </div>
   );
 }

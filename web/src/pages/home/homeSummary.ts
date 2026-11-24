@@ -3,7 +3,10 @@
  * Backend: src/cairn/api/home.py.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { api, ApiError } from "@/api/client";
+import type { ActorRef } from "@/api/core";
+import type { WaitingItem } from "@/api/inbox";
 
 export type HomeItem = { id: string; title: string; url: string; meta: string; ts: string | null };
 
@@ -18,8 +21,12 @@ export type NeedsYou = {
   checks_total: number;
   stale_steps: HomeItem[];
   stale_total: number;
+  runs: HomeItem[];
+  runs_total: number;
   total: number;
 };
+
+export type SinceItem = { kind: string; title: string; url: string; by: ActorRef; at: string; touches_you: boolean; why: string };
 
 export type SinceVisit = {
   since: string | null;
@@ -28,7 +35,18 @@ export type SinceVisit = {
   total: number;
   by_people: number;
   by_agents: number;
+  summary: string;
+  items: SinceItem[];
+  issues_on_your_data: number;
 };
+
+export type DoingRow = { kind: "step" | "run" | "task" | "session"; id: string; who: ActorRef; what: string; url: string; since: string | null; state: AgentStateKey | "lost" | null };
+export type AgentStateKey = "working" | "waiting" | "done" | "failed";
+export type AgentState = { state: AgentStateKey; label: string; since: string | null; note: string; agent: { id: string; name: string; kind: string } | null };
+export type DoingNow = { items: DoingRow[]; total: number; task_states: Record<string, AgentState> };
+export type TidyItem = { key: string; ref: string; title: string; url: string; line: string };
+export type FirstWeekItem = { key: string; label: string; done: boolean; url: string };
+export type FirstWeek = { show: boolean; items: FirstWeekItem[]; done: number; total: number };
 
 export type ChecklistItem = { key: string; label: string; done: boolean; url: string };
 export type Checklist = { show: boolean; can_dismiss: boolean; dismissed_at: string | null; items: ChecklistItem[]; done: number; total: number };
@@ -41,11 +59,27 @@ export type HomeSummary = {
   since: SinceVisit | null;
   checklist: Checklist;
   last_seen_at: string | null;
+  doing_now?: DoingNow;
+  waiting?: { items: WaitingItem[]; total: number };
+  tidy_up?: TidyItem[];
+  first_week?: FirstWeek;
 };
 
-const key = (slug: string) => ["project", slug, "home-summary"] as const;
+export const homeSummaryKey = (slug: string) => ["project", slug, "home-summary"] as const;
+const key = homeSummaryKey;
 
 /** The summary, or null when the server does not have the endpoint yet (older server). */
+/** Doing now (GET /projects/{slug}/doing): also the agent state of each task in Doing
+ * (`task_states[task.id]`), used on the Tasks board and the task page. */
+export function useDoingNow(slug: string, enabled = true) {
+  return useQuery({
+    queryKey: ["project", slug, "doing"],
+    queryFn: () => api.get<DoingNow>(`/projects/${slug}/doing`),
+    enabled: !!slug && enabled,
+    staleTime: 30_000,
+  });
+}
+
 export function useHomeSummary(slug: string) {
   return useQuery({
     queryKey: key(slug),
@@ -71,6 +105,43 @@ export async function markHomeSeen(slug: string): Promise<void> {
   } catch {
     /* not a member, or an older server: nothing to remember */
   }
+}
+
+/** "Mark all seen": "Since your last visit" starts again now. */
+export function useMarkAllSeen(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post(`/projects/${slug}/home-summary/seen`, { all: true }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: key(slug) }),
+  });
+}
+
+/** Tick one item of my first-week list ("start_here", "decisions", "data") or hide it ("dismissed"). */
+export function useTickFirstWeek(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (k: string) => api.post<FirstWeek>(`/projects/${slug}/home-summary/first-week`, { key: k }),
+    onSuccess: (first_week) => qc.setQueryData<HomeSummary | null>(key(slug), (old) => (old ? { ...old, first_week } : old)),
+  });
+}
+
+/**
+ * Tick a first-week item when the person opens a page of that kind (a decision, a dataset), but
+ * only when the cached Home summary says the list is open and the item is not done yet. Never
+ * fetches by itself, so other pages pay nothing.
+ */
+export function useFirstWeekTick(slug: string, itemKey: string | null) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!slug || !itemKey) return;
+    const summary = qc.getQueryData<HomeSummary | null>(key(slug));
+    const item = summary?.first_week?.show ? summary.first_week.items.find((i) => i.key === itemKey) : undefined;
+    if (!item || item.done) return;
+    api
+      .post<FirstWeek>(`/projects/${slug}/home-summary/first-week`, { key: itemKey })
+      .then((first_week) => qc.setQueryData<HomeSummary | null>(key(slug), (old) => (old ? { ...old, first_week } : old)))
+      .catch(() => undefined);
+  }, [qc, slug, itemKey]);
 }
 
 export function useSetChecklist(slug: string) {

@@ -60,6 +60,7 @@ export function Sidebar({
 
   const row = (item: NavItem) => {
     const active = navItemActive(item, rel, lite);
+    const hint = item.key ? `${item.label} (G ${item.key.toUpperCase()})` : item.label;
     return (
       <li key={item.label}>
         <Link
@@ -70,7 +71,9 @@ export function Sidebar({
           }}
           aria-current={active ? "page" : undefined}
           aria-label={collapsed ? item.label : undefined}
-          {...tipProps(item.label)}
+          aria-keyshortcuts={item.key ? `g ${item.key}` : undefined}
+          title={collapsed ? undefined : hint}
+          {...tipProps(hint)}
           className={clsx(
             "flex items-center rounded-md text-sm transition-colors",
             collapsed ? "h-8 w-8 justify-center" : "gap-2.5 px-2 py-1.5",

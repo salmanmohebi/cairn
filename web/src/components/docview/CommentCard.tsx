@@ -5,7 +5,7 @@
  * only on hover or keyboard focus. The card can take the focus.
  */
 import clsx from "clsx";
-import { ArrowRight, Check, CornerDownRight, Link2, MoreHorizontal, Pencil, Quote, RotateCcw, Trash2, Unlink, UserRound, X } from "lucide-react";
+import { ArrowRight, Check, CircleCheckBig, CornerDownRight, Link2, MoreHorizontal, Pencil, Quote, RotateCcw, Scale, Trash2, Unlink, UserRound, X } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { errorMessage } from "@/api/client";
 import { ActorBadge } from "../ActorBadge";
@@ -15,7 +15,11 @@ import { Markdown } from "../Markdown";
 import { MentionTextarea } from "../MentionTextarea";
 import { Menu, type MenuItem } from "../Menu";
 import { TimeAgo } from "../TimeAgo";
-import { useAddDocComment, useCommentAction, useDeleteDocComment, useEditDocComment, type DocComment } from "./api";
+import { showUndoToast } from "../UndoToast";
+import { useAddDocComment, useAnswerComment, useCommentAction, useDeleteDocComment, useEditDocComment, type DocComment } from "./api";
+
+/** P9: what a reply can do about the answer of its thread (the asker or an editor). */
+type AnswerControls = { mark: (c: DocComment, recordDecision: boolean) => void; unmark: (c: DocComment) => void; canRecord: boolean };
 
 export type Abilities = {
   /** may write comments and replies */
@@ -61,9 +65,37 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
   const [acceptError, setAcceptError] = useState<string | null>(null);
   const [accepting, setAccepting] = useState(false);
   const action = useCommentAction(projectSlug, targetType, targetId);
+  const answer = useAnswerComment(projectSlug, targetType, targetId);
   const isAuthor = !!can.myUserId && root.created_by.user?.id === can.myUserId;
   const canResolve = !can.guest && can.comment && (can.moderate || isAuthor);
   const sugg = root.suggestion !== null && root.suggestion !== undefined;
+  const answered = replies.some((r) => r.is_answer);
+  // P9: the person who asked (or an editor) marks the reply that answers; it resolves the thread
+  const answerControls: AnswerControls | undefined =
+    canResolve && !sugg
+      ? {
+          canRecord: can.moderate,
+          mark: (c, recordDecision) =>
+            answer.mutate(
+              { commentId: c.id, answer: true, recordDecision },
+              {
+                onSuccess: (r) =>
+                  showUndoToast(
+                    r?.decision
+                      ? { message: `Marked the answer and recorded decision D${r.decision.number}` }
+                      : {
+                          message: "Marked as the answer",
+                          undo: async () => {
+                            await answer.mutateAsync({ commentId: c.id, answer: false });
+                            if (!root.resolved) await action.mutateAsync({ commentId: root.id, action: "reopen" });
+                          },
+                        },
+                  ),
+              },
+            ),
+          unmark: (c) => answer.mutate({ commentId: c.id, answer: false }),
+        }
+      : undefined;
   const open = sugg && root.suggestion_status === "open";
   const folded = !active;
   const hiddenReplies = !active && !showAll && replies.length > 2 ? replies.length - 2 : 0;
@@ -186,7 +218,7 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
             </button>
           )}
           {shownReplies.map((r) => (
-            <CommentBody key={r.id} projectSlug={projectSlug} targetType={targetType} targetId={targetId} shareToken={shareToken} c={r} can={can} reply />
+            <CommentBody key={r.id} projectSlug={projectSlug} targetType={targetType} targetId={targetId} shareToken={shareToken} c={r} can={can} reply answer={answerControls} />
           ))}
         </div>
       )}
@@ -197,7 +229,7 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
       >
         {root.resolved && (
           <Badge tone="ok" icon={<Check size={12} />}>
-            {sugg && root.suggestion_status !== "open" ? "Done" : "Resolved"}
+            {sugg && root.suggestion_status !== "open" ? "Done" : answered ? "Answered" : "Resolved"}
           </Badge>
         )}
         {can.comment && !replying && (
@@ -219,12 +251,21 @@ export const CommentCard = forwardRef<HTMLDivElement, CardProps>(function Commen
             variant="ghost"
             loading={action.isPending && (action.variables?.action === "resolve" || action.variables?.action === "reopen")}
             icon={root.resolved ? <RotateCcw size={13} /> : <Check size={13} />}
-            onClick={() => action.mutate({ commentId: root.id, action: root.resolved ? "reopen" : "resolve" })}
+            onClick={() =>
+              root.resolved
+                ? action.mutate({ commentId: root.id, action: "reopen" })
+                : action.mutate(
+                    { commentId: root.id, action: "resolve" },
+                    // P6: resolve at once; Undo reopens the thread
+                    { onSuccess: () => showUndoToast({ message: "Comment resolved", undo: () => action.mutateAsync({ commentId: root.id, action: "reopen" }) }) },
+                  )
+            }
           >
             {root.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
         {action.error && <span className="text-xs text-danger">{errorMessage(action.error)}</span>}
+        {answer.error && <span className="text-xs text-danger">{errorMessage(answer.error)}</span>}
       </div>
 
       {replying && (
@@ -251,7 +292,7 @@ function Author({ c }: { c: DocComment }) {
   return <ActorBadge actor={c.created_by} size="sm" />;
 }
 
-function CommentBody({ projectSlug, targetType, targetId, shareToken, c, can, reply }: { projectSlug: string; targetType: string; targetId: string; shareToken?: string; c: DocComment; can: Abilities; reply?: boolean }) {
+function CommentBody({ projectSlug, targetType, targetId, shareToken, c, can, reply, answer }: { projectSlug: string; targetType: string; targetId: string; shareToken?: string; c: DocComment; can: Abilities; reply?: boolean; answer?: AnswerControls }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(c.body);
   const [copied, setCopied] = useState(false);
@@ -259,6 +300,13 @@ function CommentBody({ projectSlug, targetType, targetId, shareToken, c, can, re
   const del = useDeleteDocComment(projectSlug, targetType, targetId);
   const mine = !!can.myUserId && c.created_by.user?.id === can.myUserId;
   const items: MenuItem[] = [];
+  if (reply && answer) {
+    if (c.is_answer) items.push({ label: "Not the answer", icon: <RotateCcw size={14} />, onClick: () => answer.unmark(c) });
+    else {
+      items.push({ label: "Mark as the answer", icon: <CircleCheckBig size={14} />, onClick: () => answer.mark(c, false) });
+      if (answer.canRecord) items.push({ label: "Mark as the answer and record a decision", icon: <Scale size={14} />, onClick: () => answer.mark(c, true) });
+    }
+  }
   if (!can.guest) {
     items.push({
       label: copied ? "Copied" : "Copy link to comment",
@@ -296,6 +344,7 @@ function CommentBody({ projectSlug, targetType, targetId, shareToken, c, can, re
           <TimeAgo date={c.created_at} />
           {c.edited_at && " · edited"}
         </span>
+
         {items.length > 0 && !editing && (
           <span onClick={(e) => e.stopPropagation()} className="docview-noprint ml-auto">
             <Menu
@@ -310,6 +359,11 @@ function CommentBody({ projectSlug, targetType, targetId, shareToken, c, can, re
           </span>
         )}
       </div>
+      {c.is_answer && (
+        <p className="mt-0.5 inline-flex items-center gap-1 text-meta font-medium text-ok">
+          <CircleCheckBig size={12} aria-hidden /> The answer
+        </p>
+      )}
       {editing ? (
         <div className="mt-1.5 space-y-1.5" onClick={(e) => e.stopPropagation()}>
           <MentionTextarea

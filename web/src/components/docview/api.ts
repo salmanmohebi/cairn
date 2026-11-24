@@ -22,6 +22,8 @@ export type DocComment = Omit<Comment, "anchor"> & {
   external?: boolean;
   suggestion?: string | null;
   suggestion_status?: "open" | "accepted" | "rejected" | null;
+  /** P9: this reply is the answer to the question of its thread */
+  is_answer?: boolean;
 };
 
 export type DocContext = {
@@ -179,6 +181,24 @@ export function useCommentAction(slug: string, type: string, id: string) {
     mutationFn: ({ commentId, action, body }: { commentId: string; action: "resolve" | "reopen" | "reject" | "accept"; body?: Record<string, unknown> }) =>
       api.post<DocComment>(`/projects/${slug}/comments/${commentId}/${action}`, body ?? {}),
     onSuccess: done,
+  });
+}
+
+/** P9: mark a reply as the answer (resolves the thread), optionally recording a decision. */
+export type AnswerResult = { comment: DocComment; root: DocComment; decision: { id: string; number: number; title: string; status: string; url: string } | null };
+
+export function useAnswerComment(slug: string, type: string, id: string) {
+  const qc = useQueryClient();
+  const done = useInvalidateComments(slug, type, id);
+  return useMutation({
+    mutationFn: ({ commentId, answer, recordDecision }: { commentId: string; answer: boolean; recordDecision?: boolean }) =>
+      answer
+        ? api.post<AnswerResult>(`/projects/${slug}/comments/${commentId}/answer`, { record_decision: !!recordDecision })
+        : api.del(`/projects/${slug}/comments/${commentId}/answer`).then(() => null),
+    onSuccess: (r) => {
+      done();
+      if (r?.decision) qc.invalidateQueries({ queryKey: ["project", slug, "decisions"] });
+    },
   });
 }
 

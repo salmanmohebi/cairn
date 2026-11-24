@@ -4,11 +4,12 @@
  * (see layout/palette.ts). Inside a project it searches that project and lists its pages (the
  * sidebar rows of the mode, from layout/nav.ts, and a few "All …" lists); elsewhere it searches
  * all your projects. In a project you can write to, "Create" offers the "+ New" items and a
- * question (layout/newItem.ts).
+ * question (layout/newItem.ts). Pages show their keyboard key ("G H") as a hint; "Keyboard
+ * shortcuts" opens the cheat sheet (components/Shortcuts.tsx).
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, LogIn, Plus, Search, Settings, type LucideIcon } from "lucide-react";
+import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, Keyboard, LogIn, Plus, Search, Settings, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
@@ -18,6 +19,7 @@ import { NEW_ITEMS, openNewItem } from "@/layout/newItem";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { typeLabel } from "./EntityLink";
 import { useFocusTrap } from "./focusTrap";
+import { openShortcuts } from "./Shortcuts";
 import { Spinner } from "./Spinner";
 
 /** A palette entry: go to `to`, or call `run` (then `to` is unused). */
@@ -157,6 +159,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       icon: i.icon,
       to: `/p/${slug}${i.path ? `/${i.path}` : ""}`,
       keywords: i.keywords,
+      hint: i.key ? `G ${i.key.toUpperCase()}` : undefined,
     }));
   }, [slug]);
 
@@ -169,6 +172,7 @@ function Palette({ onClose }: { onClose: () => void }) {
         ]
       : [{ id: "g:login", label: "Log in", icon: LogIn, to: "/login" }]),
     { id: "g:search", label: "Search all projects", icon: Search, to: "/search" },
+    { id: "g:keys", label: "Keyboard shortcuts", icon: Keyboard, to: "", run: openShortcuts, keywords: ["keys", "hotkeys", "help"], hint: "?" },
     ...(loggedIn
       ? [
           { id: "g:agents", label: "Agents and tokens", icon: Bot, to: "/agents" },

@@ -127,6 +127,9 @@ class MeetingIn(BaseModel):
     raw: str = ""
     from_template: bool = False  # fill empty notes with the meeting template
     client_key: ClientKey = None
+    # M8: the meeting this one follows up (id, or "last" = the newest meeting with the same
+    # title). Its open tasks and what each attendee did since go into the new notes.
+    follow_up_of: str | None = Field(None, max_length=300)
 
 
 class MeetingPatch(BaseModel):
@@ -148,6 +151,15 @@ class ExtractedItemOut(BaseModel):
     assignee: dict[str, str] | None = None  # {id, name} when the owner matched one member
 
 
+class MeetingRef(BaseModel):
+    """A short reference to a meeting (follow-up chains)."""
+
+    id: str
+    title: str
+    date: dt.date
+    url: str = ""
+
+
 class MeetingListItem(EntityOut):
     date: dt.date
     title: str
@@ -156,6 +168,7 @@ class MeetingListItem(EntityOut):
     decision_count: int = 0
     has_raw: bool = False
     client_key: str | None = None
+    follow_up_of_id: str | None = None
 
 
 class MeetingOut(MeetingListItem):
@@ -164,6 +177,18 @@ class MeetingOut(MeetingListItem):
     url: str = ""
     tasks: list[ExtractedItemOut] = []
     decisions: list[ExtractedItemOut] = []
+    # M8: the meeting this one follows up, and the newest meeting that follows up this one
+    follow_up_of: MeetingRef | None = None
+    next_meeting: MeetingRef | None = None
+
+
+class FollowUpOut(BaseModel):
+    """M8: what a follow-up of `previous` starts with (also a preview before creating it)."""
+
+    previous: MeetingRef | None = None
+    attendees: list[str] = []
+    notes: str = ""  # "Open from last time" + "Since last time" (Markdown, plain wikilinks)
+    open_tasks: list[ExtractedItemOut] = []
 
 
 class ParsedItemOut(BaseModel):

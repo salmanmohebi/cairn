@@ -17,7 +17,7 @@ export const NEW_ITEMS: { kind: NewItemKind; label: string; icon: LucideIcon; ke
   { kind: "meeting", label: "Meeting notes", icon: CalendarDays, keywords: ["minutes", "meeting"] },
   { kind: "decision", label: "Decision", icon: Scale, keywords: ["record", "choice"] },
   { kind: "dataset", label: "Dataset", icon: Database, keywords: ["data"] },
-  { kind: "issue", label: "Issue", icon: Bug, keywords: ["bug", "problem", "error", "report", "erratum"] },
+  { kind: "issue", label: "Data issue", icon: Bug, keywords: ["issue", "bug", "problem", "error", "report", "erratum"] },
   { kind: "result", label: "Result", icon: Sparkles, keywords: ["finding", "share", "experiment"] },
   { kind: "doc", label: "Doc", icon: FileText, keywords: ["note", "report", "write"] },
 ];

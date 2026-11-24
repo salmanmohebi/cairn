@@ -27,6 +27,7 @@ import {
   typeLabel,
  } from "@/components";
 import { openLogStep } from "@/layout/logStep";
+import type { ProStep } from "@/api/runs";
 import { FormFooter, isSubmitShortcut, MoreDetails } from "@/pages/data/MoreDetails";
 import { openReportIssue } from "@/layout/reportIssue";
 import { CodeLine, JsonView, RefPicker, Section, formatDuration, sourceNote, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
@@ -293,6 +294,7 @@ export default function StepPage() {
           <RefList items={step.outputs} empty="No outputs linked." />
         </Section>
       </div>
+      <StepDataVersions step={step as ProStep} />
       {step.command && (
         <Section title="Command">
           <CodeLine>{step.command}</CodeLine>
@@ -343,5 +345,23 @@ export default function StepPage() {
         <ErrorBox error={del.error} />
       </Modal>
     </EntityPageShell>
+  );
+}
+
+/** The data versions the step used (pinned when it was logged), and what changed since. */
+function StepDataVersions({ step }: { step: ProStep }) {
+  const items = step.data_used ?? [];
+  if (items.length === 0) return null;
+  return (
+    <p className="text-sm text-muted">
+      Data versions used:{" "}
+      {items.map((u, i) => (
+        <span key={`${u.type}:${u.id}`}>
+          {u.title} <span className="font-mono text-xs text-fg">{u.version ?? "?"}</span>
+          {u.changed && <span className="text-warn"> (changed since: {u.note})</span>}
+          {i < items.length - 1 && ", "}
+        </span>
+      ))}
+    </p>
   );
 }

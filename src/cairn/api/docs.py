@@ -11,6 +11,8 @@ Routes:
   GET    "/{key}/versions"           version history, newest first
   GET    "/{key}/versions/{n}"       one version with its body
   GET    "/{key}/backlinks"          who mentions this doc + the wikilinks in it
+  POST   "/{key}/freeze"             D5 {base_version}: live numbers -> plain Markdown tables + date
+  GET    "/{key}/check-numbers"      D5: numbers in the text that no run or result backs
 
 Every save keeps a full copy in doc_versions and syncs `mentions` links from wikilinks.
 Service functions (create_doc, update_doc, append_to_doc, delete_doc) do not commit; the MCP
@@ -24,6 +26,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -530,6 +533,88 @@ def delete_doc_route(
     db.commit()
 
 
+class FreezeIn(BaseModel):
+    base_version: int = Field(ge=1)
+
+
+class FreezeOut(BaseModel):
+    doc: DocOut
+    frozen: int  # live parts replaced with plain Markdown
+
+
+class NumberOut(BaseModel):
+    value: str
+    line: int
+    text: str
+
+
+class NumberCheckOut(BaseModel):
+    live: bool  # the doc has live numbers (cards, values, run tables)
+    numbers: list[NumberOut]  # numbers in the text that no run or result backs
+
+
+def freeze_doc(
+    db: Session, project: Project, actor: Actor | None, doc: Doc, base_version: int
+) -> int:
+    """D5 "Freeze numbers": live parts -> plain Markdown tables with a date (a new version;
+    History has the live one). Returns how many parts were replaced (0: nothing saved)."""
+    from cairn.api.live_numbers import freeze_text
+
+    body, n = freeze_text(db, project, doc.body or "")
+    if n:
+        update_doc(
+            db,
+            project,
+            actor,
+            doc,
+            base_version=base_version,
+            body=body,
+            message=f"Froze {n} live number{'s' if n != 1 else ''}",
+        )
+    return n
+
+
+@router.post(
+    "/{key}/freeze",
+    response_model=FreezeOut,
+    responses={409: {"description": "The doc changed since base_version"}},
+)
+def freeze_doc_route(
+    slug: str,
+    key: str,
+    body: FreezeIn,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> FreezeOut:
+    """D5: replace the live numbers of a doc with plain Markdown tables and the date."""
+    project = require_project_role(db, slug, actor, "editor", section="docs")
+    doc = get_doc_or_404(db, project, key)
+    try:
+        n = freeze_doc(db, project, actor, doc, body.base_version)
+    except DocConflictError:
+        db.rollback()
+        raise HTTPException(
+            409, "Someone saved this doc meanwhile. Reload and try again."
+        ) from None
+    db.commit()
+    return FreezeOut(doc=doc_out(db, project, doc), frozen=n)
+
+
+@router.get("/{key}/check-numbers", response_model=NumberCheckOut)
+def check_numbers(
+    slug: str, key: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> NumberCheckOut:
+    """D5 "Check this doc": numbers in the text that are not linked to a run or result."""
+    from cairn.api.live_numbers import has_live_parts, unlinked_numbers
+
+    project = require_project_role(db, slug, actor, "viewer", section="docs")
+    doc = get_doc_or_404(db, project, key)
+    return NumberCheckOut(
+        live=has_live_parts(doc.body or ""),
+        numbers=[NumberOut(**n) for n in unlinked_numbers(doc.body or "")],
+    )
+
+
 @router.get("/{key}/versions", response_model=Page[DocVersionOut])
 def list_versions(
     slug: str,
@@ -605,6 +690,7 @@ def backlinks(
 
 __all__ = [
     "DocConflictError",
+    "freeze_doc",
     "append_to_doc",
     "create_doc",
     "delete_doc",

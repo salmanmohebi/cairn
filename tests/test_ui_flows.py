@@ -68,8 +68,16 @@ def server(
     assert doc.status_code == 201, doc.text
     meeting = client.post(f"{p}/meetings", json={"title": "Weekly sync", "notes": MEETING_NOTES})
     assert meeting.status_code == 201, meeting.text
+    run = client.post(f"{p}/runs", json={"name": "unet", "intent": "Baseline.", "status": "done"})
+    assert run.status_code == 201, run.text
+    # a result without evidence stays a draft (pro round, trust): give it its run
     result = client.post(
-        f"{p}/findings", json={"title": "RMSE drops by 17%", "status": "published"}
+        f"{p}/findings",
+        json={
+            "title": "RMSE drops by 17%",
+            "status": "published",
+            "evidence": [{"type": "run", "id": run.json()["id"]}],
+        },
     )
     assert result.status_code == 201, result.text
     tom_client = login(new_client(), tom, PASSWORD)
@@ -185,8 +193,9 @@ NEW_ITEMS = [
     ("Meeting notes", "Title", "Kick-off", "Create and write notes", "meetings", "title"),
     ("Decision", "Title", "Use daily data", "Record decision", "decisions", "title"),
     ("Dataset", "Name", "Station data", "Add dataset", "datasets", "name"),
-    ("Issue", "Title", "Station 12 has gaps", "Report issue", "issues", "title"),
-    ("Result", "Claim", "Elevation helps a little", "Share result", "findings", "title"),
+    ("Data issue", "Title", "Station 12 has gaps", "Report issue", "issues", "title"),
+    # without evidence a new result is saved as a draft (pro round, trust)
+    ("Result", "Claim", "Elevation helps a little", "Save draft", "findings", "title"),
     ("Doc", "Title", "Reading list", "Create and edit", "docs", "title"),
 ]
 
@@ -214,8 +223,9 @@ def test_new_menu_creates_every_type(server, browser):
         made = [x for x in items if x.get(key) == value]
         assert len(made) == 1, f"{item}: not created"
         if item == "Result":
-            # a person's result is published by default (bug 12)
-            assert made[0]["status"] == "published"
+            # a person's result is published by default (bug 12), but a claim without evidence
+            # stays a draft until it has a run or dataset behind it (pro round, trust)
+            assert made[0]["status"] == "draft"
     assert page.errors == []
 
 

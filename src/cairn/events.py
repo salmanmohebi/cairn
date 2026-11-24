@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from cairn import agent_sessions
 from cairn.auth import Actor
 from cairn.db import lock_project, utcnow
 from cairn.models.core import Event
@@ -74,6 +75,15 @@ def record_event(
     if stage is None and isinstance(payload.get("stage"), str):
         stage = payload["stage"]
     lock_project(db, project_id)  # no two writers compute the same seq (Postgres)
+    # D6: an agent's (or a CLI call's) events carry the id of its session (cairn.agent_sessions)
+    attached = _session_for(db, project_id, actor)
+    if attached is not None:
+        sess, is_new = attached
+        payload = {**payload, "session": sess.id}
+        if is_new:
+            payload["session_via"] = sess.source
+            if sess.client_key:
+                payload["session_key"] = sess.client_key
     last = db.scalar(
         select(Event).where(Event.project_id == project_id).order_by(Event.seq.desc()).limit(1)
     )
@@ -95,8 +105,25 @@ def record_event(
     ev.hash = compute_hash(prev_hash, ev)
     db.add(ev)
     db.flush()
+    if attached is not None:
+        agent_sessions.touch(attached[0], ev)
     _notify(db, ev)
     return ev
+
+
+def _session_for(db: Session, project_id: str, actor: Actor | None) -> Any:
+    """(session, is_new) for the actor's next event, or None. Never breaks the write."""
+    if actor is None or actor.user_id is None:
+        return None
+    hint = agent_sessions.current_hint()
+    if actor.agent_id is None and (hint is None or hint.source != "cli"):
+        return None  # a person in the web app: no session, no extra query
+    try:
+        with db.begin_nested():
+            return agent_sessions.attach(db, project_id, actor)
+    except Exception:  # noqa: BLE001
+        log.exception("agent session lookup failed")
+        return None
 
 
 def _notify(db: Session, ev: Event) -> None:

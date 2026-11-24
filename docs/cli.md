@@ -97,6 +97,63 @@ the server cannot be reached, the command still runs.
 If an open issue (for example a confirmed data bug) affects one of the inputs, or data they were
 made from, `cairn run` and `cairn step log` print a warning with the issue number and link.
 
+**What else `cairn run` keeps, so a run can be trusted and run again:**
+
+- **Uncommitted changes.** When the git work tree has changes, `git diff HEAD` is saved on the
+  run (at most 1 MB; text that looks like a secret is replaced with `[secret removed]`). New
+  files that git does not track are not in it. It is in the run's file as the section
+  "Uncommitted changes".
+- **The end of the output.** The last 40 lines of what the command printed (secrets removed)
+  show on the run page under "Output (end)". Your terminal still shows everything, and the
+  command still sees a terminal. `--no-output` keeps nothing.
+- **Killed runs.** When the job gets SIGTERM (a Slurm time limit, a preemption), `cairn run`
+  passes it on to the command, and marks the run **failed** with the reason "killed (time limit
+  or preempted)". The metrics the command wrote so far are kept.
+- **Lost runs.** While the command runs, `cairn run` tells Cairn every 10 minutes that the run is
+  alive. A run that is still "running" with no sign of life for 48 hours shows **Lost?** (the
+  status is not changed; set it when you know what happened).
+- **Data versions.** Each dataset or data file in `--in` is pinned with the version it has now
+  (dataset version, file checksum, size, change time). When it changes later, the run shows
+  "Data changed since this run".
+
+**A run with the same code and data already exists?** Before a new run starts, Cairn looks for
+an earlier run with the same commit (and the same uncommitted changes), the same command and the
+same inputs, whose data did not change since:
+
+```text
+A run with the same code and data exists: run:01JD… "unet-baseline" (val_rmse 0.212, done 3 days ago).
+Run again? [y/N]
+```
+
+In a terminal it asks; "no" stops (exit code 1). In a batch job (no terminal) it only warns and
+runs. `--force` skips the check.
+
+### `cairn rerun`: how to run a run again
+
+```sh
+cairn rerun <run-id>                    # the shell lines, and what the record misses
+cairn rerun <run-id> --patch | git apply   # the saved uncommitted changes
+```
+
+It prints `git clone` and `git checkout <commit>`, the line that applies the saved changes, the
+set-up for the lock file (`uv sync --frozen`, `pip install -r …`, …), the folder and the exact
+command. The run page shows the same lines under "How to rerun", with Copy. Agents use the MCP
+tool `get_rerun`.
+
+### `cairn doing`, `cairn missing`, `cairn result review`
+
+```sh
+cairn doing                      # who works on what now: steps, runs, agent sessions, tasks
+cairn missing                    # what the record lacks, for the whole project
+cairn missing run:<id>           # ... for one item, with how to fix it
+cairn result review <result-id>  # trust chip, numbers in the claim vs the runs, changes since the check
+```
+
+The same as Home "Doing now", the "Missing: ..." line of an item page and the check card of a
+result. Agents use `doing_now`, `whats_missing` and `review_result`. Every call of one `cairn`
+process sends the same `X-Cairn-Session` header, so the Agents page shows it as one work
+session.
+
 ### `cairn step log`: log something that already happened
 
 ```sh
@@ -288,6 +345,10 @@ Cairn decides "ok" or "changed" when it stores the result, by comparing with its
 values. So an old `pointers.json` is fine to reuse (for example in a cron job on the cluster):
 a file that grew since the last check is still reported as changed after `apply-report`, and a
 change that Cairn already knows is not reported twice.
+
+After a check, `cairn check` (and `cairn check apply-report`) lists the runs whose data changed
+since they used it, for example `eval-stations  (Station snow depth: version v1 -> v2)`. Those
+runs show "Data changed since this run" in Experiments.
 
 ### Online: the data machine can reach Cairn
 

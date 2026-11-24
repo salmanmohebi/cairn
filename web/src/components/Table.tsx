@@ -24,7 +24,7 @@ export type TableProps<T> = {
 export function Table<T>({ columns, rows, rowKey, onRowClick, empty, className }: TableProps<T>) {
   if (rows.length === 0 && empty) return <>{empty}</>;
   return (
-    <div className={clsx("overflow-x-auto", className)}>
+    <div className={clsx("relative overflow-x-auto", className)}>
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-line text-left text-xs font-medium uppercase tracking-wide text-muted">

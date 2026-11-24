@@ -68,6 +68,7 @@ export const projectRoutes: RouteObject[] = [
   { path: "locations", element: page(() => import("./pages/data/LocationsPage")) },
   // Experiments: results, runs, recent steps (+ the "All ..." lists)
   { path: "experiments", element: page(() => import("./pages/experiments/ExperimentsPage")) },
+  { path: "experiments/compare", element: page(() => import("./pages/experiments/ComparePage")) },
   { path: "results", element: page(() => import("./pages/log/ResultsPage")) },
   { path: "results/:findingId", element: page(() => import("./pages/log/ResultPage")) },
   { path: "runs", element: page(() => import("./pages/log/RunsPage")) },

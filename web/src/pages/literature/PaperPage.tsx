@@ -2,11 +2,12 @@ import { Check, Copy, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { useCanWrite, useProjectSlug } from "@/api/core";
+import { useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import { duplicateOf, PAPER_STATUS_LABELS, PAPER_STATUSES, parseTags, useDeletePaper, usePaper, useUpdatePaper, type Backlink, type PaperDetail, type PaperStatus } from "@/api/lit";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { ActorBadge, Button, ButtonLink, ConfirmDialog, DocumentView, EntityPageShell, ErrorBox, Input, Modal, PageSpinner, StatusBadge, TimeAgo, typeLabel } from "@/components";
-import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, TagChip, type PaperFormValues } from "./shared";
+import { useConfirmPaper } from "@/pages/log/resultTrust";
+import { formFromFields, fieldsFromForm, litPath, NotFoundNote, OutsideLink, PaperFormFields, TagChip, useLookupStates, type PaperFormValues } from "./shared";
 
 /** One paper (Literature): abstract, why it matters, notes, status, tags, comments and where it is used. */
 export default function PaperPage() {
@@ -34,6 +35,11 @@ function PaperView({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWri
   const [editOpen, setEditOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const properties = usePaperProperties(slug, p, canWrite);
+  // an agent's paper the lookup did not find waits until a person confirms it exists
+  const lookup = useLookupStates(slug, [p.id])[p.id];
+  const { data: me } = useMe();
+  const confirm = useConfirmPaper(slug);
+  const isPerson = !!me?.user && !me.agent;
 
   return (
     <EntityPageShell
@@ -46,16 +52,29 @@ function PaperView({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWri
         <span className="inline-flex flex-wrap items-center gap-x-2">
           {p.authors.length > 0 && <span>{p.authors.join(", ")}</span>}
           <OutsideLink fields={p} label="Open paper" />
+          {lookup === "not_found" && <NotFoundNote />}
         </span>
       }
       actions={
-        canWrite && (
+        canWrite &&
+        (lookup === "not_found" && isPerson ? (
+          <Button variant="primary" icon={<Check size={15} />} loading={confirm.isPending} onClick={() => confirm.mutate(p.id)}>
+            Confirm it exists
+          </Button>
+        ) : (
           <Button icon={<Pencil size={15} />} onClick={() => setEditOpen(true)}>
             Edit
           </Button>
-        )
+        ))
       }
-      moreItems={canWrite ? [{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: () => setConfirmRemove(true), danger: true }] : undefined}
+      moreItems={
+        canWrite
+          ? [
+              ...(lookup === "not_found" && isPerson ? [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditOpen(true) }] : []),
+              { label: "Remove paper", icon: <Trash2 size={14} />, onClick: () => setConfirmRemove(true), danger: true },
+            ]
+          : undefined
+      }
       properties={properties}
       side={<PaperTags slug={slug} p={p} canWrite={canWrite} />}
     >

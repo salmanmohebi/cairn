@@ -13,6 +13,7 @@ Routes:
   GET    /datasets?q=&role=&status=          list (with pointer / issue / annotation counts)
   POST   /datasets
   GET    /datasets/{key}                     key = id or slug
+  GET    /datasets/{key}/chain               runs that used it (with the version) -> results
   PATCH  /datasets/{key}
   DELETE /datasets/{key}                     also removes its pointers and annotations
   GET    /pointers?owner_type=&owner_id=&location_id=&status=&kind=&q=
@@ -490,6 +491,137 @@ def get_dataset(
     key: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
 ) -> DatasetOut:
     return dataset_out(ctx.db, get_dataset_or_404(ctx.db, ctx.project.id, key))
+
+
+def dataset_chain(db: Session, project: Project, ds: Dataset, vis: Any = None) -> dict[str, Any]:
+    """The chain data -> runs -> results of one dataset: the runs that used it (or one of its
+    data files) as an input, with the version they used (lane 1 pins, `data_used`) and whether
+    the data changed since, and the results whose evidence is one of those runs (or the data)."""
+    from cairn.models.log import Finding, Run, Step
+
+    pointer_ids = list(
+        db.scalars(
+            select(Pointer.id).where(Pointer.owner_type == "dataset", Pointer.owner_id == ds.id)
+        )
+    )
+    targets = [("dataset", ds.id)] + [("pointer", pid) for pid in pointer_ids]
+    cond = or_(*[and_(Link.dst_type == t, Link.dst_id == i) for t, i in targets])
+    users = list(
+        db.execute(
+            select(Link.src_type, Link.src_id).where(
+                Link.project_id == project.id,
+                Link.rel == "derived_from",
+                Link.src_type.in_(("run", "step")),
+                cond,
+            )
+        )
+    )
+    run_ids = {i for t, i in users if t == "run"}
+    step_ids = {i for t, i in users if t == "step"}
+    if step_ids:  # a step that read the data and belongs to a run counts for the run
+        run_ids |= {
+            rid
+            for rid in db.scalars(select(Step.run_id).where(Step.id.in_(step_ids)))
+            if rid is not None
+        }
+    runs = list(
+        db.scalars(
+            select(Run)
+            .where(Run.project_id == project.id, Run.id.in_(run_ids))
+            .order_by(Run.created_at.desc())
+        )
+    )
+    if vis is not None:
+        runs = [r for r in runs if vis.allows("run", r.id)]
+    uses: dict[str, Any] = {}
+    try:
+        from cairn.experiments import data_use_out
+
+        uses = data_use_out(db, project, runs)
+    except Exception:  # noqa: BLE001 - lane 1 pins are an extra; the chain works without them
+        uses = {}
+    wanted = {("dataset", ds.id)} | {("pointer", p) for p in pointer_ids}
+    out_runs = []
+    for r in runs[:50]:
+        use = next((u for u in uses.get(r.id, []) if (u.type, u.id) in wanted), None)
+        out_runs.append(
+            {
+                "id": r.id,
+                "title": r.name,
+                "url": entities.entity_url(db, project.slug, "run", r),
+                "status": r.status,
+                "group": r.group or "",
+                "version": use.version if use else None,
+                "changed": bool(use and use.changed),
+                "note": use.note if use else "",
+            }
+        )
+    ev_targets = [("run", r.id) for r in runs] + targets
+    results: list[dict[str, Any]] = []
+    if ev_targets:
+        ev_cond = or_(*[and_(Link.dst_type == t, Link.dst_id == i) for t, i in ev_targets])
+        rows = list(
+            db.execute(
+                select(Link.src_id, Link.dst_type, Link.dst_id).where(
+                    Link.project_id == project.id,
+                    Link.src_type == "finding",
+                    Link.rel == "evidence",
+                    ev_cond,
+                )
+            )
+        )
+        via: dict[str, str] = {}
+        for fid, dtype, did in rows:
+            via.setdefault(fid, did if dtype == "run" else "")
+        findings = list(
+            db.scalars(
+                select(Finding)
+                .where(Finding.project_id == project.id, Finding.id.in_(list(via)))
+                .order_by(Finding.created_at.desc())
+            )
+        )
+        if vis is not None:
+            findings = [f for f in findings if vis.allows("finding", f.id)]
+        chips: dict[str, Any] = {}
+        try:
+            from cairn.trust import finding_trust_states
+
+            chips = {
+                k: v.model_dump(mode="json")
+                for k, v in finding_trust_states(db, project, findings).items()
+            }
+        except Exception:  # noqa: BLE001 - lane 2 adds the chip
+            chips = {}
+        for f in findings[:50]:
+            results.append(
+                {
+                    "id": f.id,
+                    "title": f.title,
+                    "url": entities.entity_url(db, project.slug, "finding", f),
+                    "status": f.status,
+                    "outcome": getattr(f, "outcome", "") or "",
+                    "run_id": via.get(f.id) or None,
+                    "trust": chips.get(f.id),
+                }
+            )
+    return {
+        "runs": out_runs,
+        "run_count": len(runs),
+        "results": results,
+        "changed_count": sum(1 for r in out_runs if r["changed"]),
+    }
+
+
+@router.get("/datasets/{key}/chain")
+def get_dataset_chain(
+    key: str, ctx: ProjectContext = Depends(project_dep("viewer", "data"))
+) -> dict[str, Any]:
+    """The chain of one dataset: runs that used it (with the version) -> their results."""
+    from cairn.permissions import visibility_for
+
+    ds = get_dataset_or_404(ctx.db, ctx.project.id, key)
+    vis = visibility_for(ctx.db, ctx.project, ctx.actor)
+    return dataset_chain(ctx.db, ctx.project, ds, None if vis.full else vis)
 
 
 def update_dataset(

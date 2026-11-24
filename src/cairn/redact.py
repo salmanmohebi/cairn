@@ -44,6 +44,7 @@ _EMPTY: dict[str, tuple[str, ...]] = {
     "location": ("root", "access_note"),
     "pointer": ("full_path",),
     "step": ("cwd", "env"),
+    "run": ("output_tail", "patch"),  # they may name paths and hosts
 }
 # run.environment keys that name machines or jobs
 RUN_ENV_HIDDEN = ("host", "slurm_job_id")

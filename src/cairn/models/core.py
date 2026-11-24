@@ -327,7 +327,49 @@ class Notification(IdTimestampMixin, Base):
     event_id: Mapped[str] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), index=True)
     reason: Mapped[str] = mapped_column(
         String(32)
-    )  # mention | follow | assigned | reply | review_requested
+    )  # mention | follow | assigned | reply | review_requested | run
     read_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Pro round, lane 3 (M7 "an Inbox you can empty"). Personal state, kept only in the DB
+    # (like read_at): Done hides the row from "Needs you" / "Everything else"; a snoozed row is
+    # hidden until snooze_until and then comes back unread; Save keeps it in "Saved".
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    snooze_until: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    saved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # M6: when this item was sent by e-mail (null = not sent; it is never sent twice)
+    emailed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     event: Mapped[Event] = relationship(lazy="joined")
+
+
+class NotifyPrefs(IdTimestampMixin, Base):
+    """Per person (not per project): how Cairn e-mails your own unread Inbox items (M6).
+
+    `email`: "off" | "daily" | "now"; null = the default (daily for members, off for people who
+    are only guests). Used only when SMTP is configured (CAIRN_SMTP_HOST).
+    """
+
+    __tablename__ = "notify_prefs"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    email: Mapped[str | None] = mapped_column(String(10))
+    # the last daily e-mail (one a day at most)
+    last_digest_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class MemberProgress(IdTimestampMixin, Base):
+    """A new member's "first week" list (P1): which items they did, as {key: ISO time}.
+
+    Personal state like notifications (only in the DB). Items that Cairn can see by itself
+    (an agent connected, a dataset location opened) tick themselves off without a row here.
+    """
+
+    __tablename__ = "member_progress"
+    __table_args__ = (UniqueConstraint("user_id", "project_id"),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    done: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

@@ -48,7 +48,7 @@ def test_demo_seed_covers_every_module(settings: Settings, client) -> None:  # n
             assert counts[t] >= 1, t
         for t in ("annotation", "board", "note", "chapter"):  # removed features: not seeded
             assert counts[t] == 0, t
-        assert counts["dataset"] == 3 and counts["run"] >= 2 and counts["thread"] >= 2
+        assert counts["dataset"] >= 3 and counts["run"] >= 2 and counts["thread"] >= 2
         from cairn.models.data import Issue
 
         issue = db.scalar(select(Issue).where(Issue.project_id == project.id))

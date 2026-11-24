@@ -73,7 +73,7 @@ function NewMenu() {
       className="shrink-0"
       items={NEW_ITEMS.map((it) => ({ label: it.label, icon: <it.icon size={15} className="text-muted" aria-hidden />, onClick: () => openNewItem(it.kind) }))}
       trigger={
-        <span className="flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-sm font-medium text-fg hover:bg-subtle sm:px-2.5">
+        <span title="New (C)" className="flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-sm font-medium text-fg hover:bg-subtle sm:px-2.5">
           <Plus size={15} aria-hidden />
           <span className="hidden sm:inline">New</span>
         </span>

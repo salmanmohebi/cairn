@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, Pencil, Plus, Trash, X } from "lucide-react";
+import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, Pencil, Plus, Trash, Undo2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, useAttachments, useCanWrite, useProjectSlug, type Attachment } from "@/api/core";
@@ -14,11 +14,12 @@ import {
   type Result,
   type ResultStatus,
 } from "@/api/log";
-import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
-import { CheckLine, useCheckActions } from "./ResultCheck";
+import { TrustLine, useCheckActions } from "./ResultCheck";
 import { ResultFormModal } from "./ResultForm";
+import { LOCKED, OUTCOMES, OUTCOME_WORD, usePatchResult, type Outcome, type TrustResult } from "./resultTrust";
 import { RefPicker, Section, toRefs, type PickedRef } from "./shared";
 
 function Figures({ slug, resultId }: { slug: string; resultId: string }) {
@@ -71,6 +72,8 @@ function Figures({ slug, resultId }: { slug: string; resultId: string }) {
 }
 
 function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string; result: Result; canWrite: boolean; adding: boolean; setAdding: (on: boolean) => void }) {
+  // a published or retracted result loses evidence only through "Amend…" (with a reason)
+  const canRemove = canWrite && !LOCKED.includes(result.status);
   const add = useAddEvidence(slug, result.id);
   const remove = useRemoveEvidence(slug, result.id);
   const [picked, setPicked] = useState<PickedRef[]>([]);
@@ -79,8 +82,19 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
     setPicked([]);
     setAdding(false);
   };
-  // the section only when something is linked ("Add evidence" is in the "…" menu)
-  if (result.evidence.length === 0 && !adding) return null;
+  if (result.evidence.length === 0 && !adding)
+    return (
+      <Section title="Evidence">
+        <p className="text-sm text-muted">
+          No evidence yet. A result without evidence stays a draft and cannot be checked.{" "}
+          {canWrite && (
+            <button type="button" onClick={() => setAdding(true)} className="text-accent underline">
+              Add evidence
+            </button>
+          )}
+        </p>
+      </Section>
+    );
   return (
     <Section title="Evidence">
       <ul className="space-y-1">
@@ -91,7 +105,7 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
               {e.title}
             </Link>
             {e.status && <StatusBadge status={e.status} />}
-            {canWrite && (
+            {canRemove && (
               <button
                 type="button"
                 onClick={() => remove.mutate({ type: e.type, id: e.id })}
@@ -130,19 +144,25 @@ export default function ResultPage() {
   const { findingId = "" } = useParams();
   const navigate = useNavigate();
   const canWrite = useCanWrite(slug);
-  const { data: result, isLoading, error } = useResult(slug, findingId);
+  const { data, isLoading, error } = useResult(slug, findingId);
+  const result = data as TrustResult | undefined;
   const del = useDeleteResult(slug);
   const update = useUpdateResult(slug, findingId);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [addingEvidence, setAddingEvidence] = useState(false);
+  const [retracting, setRetracting] = useState(false);
+  const patch = usePatchResult(slug, findingId);
   const check = useCheckActions(slug, result, canWrite);
   if (isLoading) return <PageSpinner />;
   if (error || !result) return <ErrorBox error={error ?? "Result not found"} />;
 
+  const locked = LOCKED.includes(result.status);
+  const outcome: Outcome = result.outcome ?? "positive";
   const menu: MenuItem[] = [
     ...check.items,
     { label: "Add evidence", icon: <Plus size={14} />, onClick: () => setAddingEvidence(true) },
+    ...(result.status === "published" ? [{ label: "Retract…", icon: <Undo2 size={14} />, onClick: () => setRetracting(true) }] : []),
     {
       label: "Report an issue",
       icon: <Bug size={14} />,
@@ -172,8 +192,8 @@ export default function ResultPage() {
       }
       actions={
         canWrite && (
-          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-            Edit
+          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)} title={locked ? `This result is ${result.status}: a change needs a one-line reason.` : undefined}>
+            {locked ? "Amend…" : "Edit"}
           </Button>
         )
       }
@@ -185,32 +205,43 @@ export default function ResultPage() {
           {
             label: "Status",
             value: <StatusBadge status={result.status} />,
-            edit: {
-              type: "select",
-              value: result.status,
-              options: statusOptions,
-              onChange: (v) => (v === "checked" ? check.startCheck() : update.mutate({ status: v as ResultStatus })),
-            },
+            // published or retracted: the status changes through "Amend…" or "Retract…" (with a reason)
+            edit: locked
+              ? undefined
+              : {
+                  type: "select",
+                  value: result.status,
+                  options: statusOptions,
+                  onChange: (v) => (v === "checked" ? check.startCheck() : update.mutate({ status: v as ResultStatus })),
+                },
           },
-          { label: "Checked by", inline: true, hidden: !result.checked_by, value: result.checked_by?.name },
+          {
+            label: "Outcome",
+            inline: outcome !== "positive",
+            value: OUTCOME_WORD[outcome],
+            edit: locked
+              ? undefined
+              : { type: "select", value: outcome, options: OUTCOMES.map((o) => ({ value: o.value, label: o.label })), onChange: (v) => patch.mutate({ outcome: v as Outcome }) },
+          },
           { label: "Updated", inline: false, value: <TimeAgo date={result.updated_at} /> },
         ],
         footer: <p>{RESULT_STATUS_HELP[result.status]}</p>,
       }}
     >
-      {update.error && <ErrorBox error={update.error} />}
+      {(update.error || patch.error) && <ErrorBox error={update.error ?? patch.error} />}
       {result.status === "retracted" && (
         <div role="note" className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-2.5 text-sm text-danger">
           This result was retracted. It is kept so the trail stays complete.
         </div>
       )}
-      <CheckLine result={result} />
+      <TrustLine slug={slug} result={result} />
       {check.modals}
       <IssuesAlert hits={result.open_issues} noun="result" />
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
-      <ResultBody slug={slug} result={result} canWrite={canWrite} />
       <Evidence slug={slug} result={result} canWrite={canWrite} adding={addingEvidence} setAdding={setAddingEvidence} />
+      <ResultBody slug={slug} result={result} canWrite={canWrite && !locked} />
+      <RetractModal slug={slug} result={result} open={retracting} onClose={() => setRetracting(false)} />
 
       <ResultFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} result={result} />
       <Modal
@@ -236,19 +267,59 @@ export default function ResultPage() {
   );
 }
 
-/** The result's Markdown in the document view (margin comments, suggested edits). */
+/** "Interpretation and limits": the result's Markdown in the document view (margin comments,
+ * suggested edits), quieter than the claim. A published result is edited through "Amend…". */
 function ResultBody({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
   const update = useUpdateResult(slug, result.id);
   return (
-    <DocumentView
-      projectSlug={slug}
-      markdown={result.body}
-      target={{ type: "finding", id: result.id }}
-      variant="plain"
-      editable={canWrite}
-      onEdit={(body) => update.mutateAsync({ body })}
-      showEdit={false}
-      empty={<p className="text-sm text-muted">No details written.</p>}
-    />
+    <Section title="Interpretation and limits" className="text-muted">
+      <DocumentView
+        projectSlug={slug}
+        markdown={result.body}
+        target={{ type: "finding", id: result.id }}
+        variant="plain"
+        editable={canWrite}
+        onEdit={(body) => update.mutateAsync({ body })}
+        showEdit={false}
+        empty={<p className="text-sm text-muted">Nothing written yet: what it means and where it may not hold.</p>}
+      />
+    </Section>
+  );
+}
+
+/** Retract a published result with a one-line reason (it stays in the trail). */
+function RetractModal({ slug, result, open, onClose }: { slug: string; result: Result; open: boolean; onClose: () => void }) {
+  const patch = usePatchResult(slug, result.id);
+  const [reason, setReason] = useState("");
+  const submit = () => reason.trim() && patch.mutate({ status: "retracted", amend_reason: reason.trim() }, { onSuccess: onClose });
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Retract this result?"
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="danger" loading={patch.isPending} disabled={!reason.trim()} onClick={submit}>
+            Retract
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <p className="text-sm text-muted">The result stays in the trail, marked as retracted.</p>
+        <Input label="Why?" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} placeholder="The baseline used the wrong split." autoFocus />
+        <ErrorBox error={patch.error} />
+      </form>
+    </Modal>
   );
 }

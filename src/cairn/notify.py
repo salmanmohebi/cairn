@@ -13,6 +13,9 @@ Who gets a notification for an event (one row per user and event, never the acto
 - **assigned**: `payload["assignee_user_id"]` (or the owner of `assignee_agent_id`) on
   created/opened/assigned/claimed/reported events.
 - **review_requested**: `payload["reviewer_user_id(s)"]` / `payload["review_requested_user_ids"]`.
+- **run** (pro round, M6): a run that failed or was lost tells the person it belongs to (its
+  creator, or the person of the agent that made it), also when that person made the change
+  (the run usually ends while nobody watches it: a cluster job, an agent).
 - **reply**: `payload["reply_to_user_id(s)"]`, and the author of the thing that got a new
   comment (`comment.added`).
 - **follow**: followers of the entity, of its parent (`payload["target_type"/"target_id"]`,
@@ -35,7 +38,16 @@ from sqlalchemy.orm import Session
 
 from cairn.models.core import Agent, Event, Follow, Membership, Notification, Project, User
 
-REASON_RANK = {"mention": 5, "assigned": 4, "review_requested": 3, "reply": 2, "follow": 1}
+REASON_RANK = {
+    "mention": 6,
+    "assigned": 5,
+    "review_requested": 4,
+    "run": 3,
+    "reply": 2,
+    "follow": 1,
+}
+# M6: run statuses that reach the bell of the run's person ("lost": no update for a long time)
+RUN_ALERT_STATUSES = ("failed", "lost")
 
 # payload keys that may hold Markdown written by a person or an agent
 TEXT_KEYS = (
@@ -194,6 +206,27 @@ def _target_author(db: Session, project_id: str, payload: dict[str, Any]) -> str
     return getattr(row, "created_by_user_id", None)
 
 
+def _run_alert_owner(db: Session, ev: Event, payload: dict[str, Any]) -> str | None:
+    """The person a failed or lost run belongs to (None when the event is not such a change)."""
+    if ev.entity_type != "run" or not (ev.kind or "").startswith("run."):
+        return None
+    status = payload.get("status")
+    if status not in RUN_ALERT_STATUSES and ev.kind not in ("run.failed", "run.lost"):
+        return None
+    if payload.get("from") == status:
+        return None
+    from cairn.models.log import Run
+
+    run = db.get(Run, ev.entity_id)
+    if run is None:
+        return None
+    if run.created_by_user_id:
+        return run.created_by_user_id
+    if run.created_by_agent_id:
+        return db.scalar(select(Agent.owner_user_id).where(Agent.id == run.created_by_agent_id))
+    return None
+
+
 def recipients(db: Session, ev: Event) -> dict[str, str]:
     """{user_id: reason} for an event (see the module docstring)."""
     payload: dict[str, Any] = ev.payload or {}
@@ -258,6 +291,10 @@ def recipients(db: Session, ev: Event) -> dict[str, str]:
             replies.add(author)
     give(replies, "reply")
 
+    # a failed or lost run: the person it belongs to
+    run_owner = _run_alert_owner(db, ev, payload)
+    give([run_owner], "run")
+
     # followers
     if not kind.startswith(QUIET_FOR_FOLLOWERS):
         conds = [
@@ -273,7 +310,11 @@ def recipients(db: Session, ev: Event) -> dict[str, str]:
 
     # never the actor; in private projects only members. An agent may ask its own person to
     # check something (request_check): that one request still reaches the person.
-    if not (ev.actor_agent_id and out.get(ev.actor_user_id or "") == "review_requested"):
+    # A failed run always reaches its own person (they may have started it hours ago).
+    keep_actor = out.get(ev.actor_user_id or "") == "run" or (
+        ev.actor_agent_id and out.get(ev.actor_user_id or "") == "review_requested"
+    )
+    if not keep_actor:
         out.pop(ev.actor_user_id or "", None)
     if out:
         project = db.get(Project, ev.project_id)
@@ -317,7 +358,7 @@ def _drop_guests_who_cannot_see(
 # PLAN A10: agents cannot flood a person. At most this many follow/reply notifications per person
 # per hour come from agent events; mentions, assignments and check requests always come through.
 AGENT_NOTIFY_PER_HOUR = 5
-_ALWAYS = {"mention", "assigned", "review_requested"}
+_ALWAYS = {"mention", "assigned", "review_requested", "run"}
 
 
 def _agent_quota_left(db: Session, user_ids: list[str]) -> dict[str, int]:

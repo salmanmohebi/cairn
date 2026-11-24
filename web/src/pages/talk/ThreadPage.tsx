@@ -184,7 +184,17 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
           <MessagesSquare size={15} className="text-muted" /> {thread.reply_count} {thread.reply_count === 1 ? "reply" : "replies"}
         </h2>
         {tree.map((node) => (
-          <PostNode key={node.post.id} node={node} depth={0} slug={slug} thread={thread} perms={perms} canManage={canManage} onReply={setReplyTo} />
+          <PostNode
+            key={node.post.id}
+            node={node}
+            depth={0}
+            slug={slug}
+            thread={thread}
+            perms={perms}
+            canManage={canManage}
+            onReply={setReplyTo}
+            onRecordDecision={perms.canTalk && perms.isEditor && !thread.resolved_decision ? () => setModal("decision") : undefined}
+          />
         ))}
       </section>
 
@@ -242,7 +252,7 @@ function buildTree(posts: Post[]): { first: Post | null; tree: Node[] } {
   return { first, tree: roots };
 }
 
-type PostProps = { slug: string; thread: ThreadDetail; perms: Perms; canManage: boolean; onReply: (p: Post) => void };
+type PostProps = { slug: string; thread: ThreadDetail; perms: Perms; canManage: boolean; onReply: (p: Post) => void; onRecordDecision?: () => void };
 
 function PostNode({ node, depth, ...rest }: PostProps & { node: Node; depth: number }) {
   return (
@@ -259,7 +269,7 @@ function PostNode({ node, depth, ...rest }: PostProps & { node: Node; depth: num
   );
 }
 
-function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: PostProps & { post: Post; isFirst?: boolean }) {
+function PostCard({ slug, thread, post, perms, canManage, onReply, onRecordDecision, isFirst }: PostProps & { post: Post; isFirst?: boolean }) {
   const actions = useThreadActions(slug, thread.number);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(post.body);
@@ -342,6 +352,12 @@ function PostCard({ slug, thread, post, perms, canManage, onReply, isFirst }: Po
       </div>
       <footer className="flex flex-wrap items-center gap-2 px-4 pb-3">
         <span className="flex-1" />
+        {/* P9: the marked answer can become a decision in one step */}
+        {post.is_answer && onRecordDecision && (
+          <Button size="sm" variant="ghost" icon={<Scale size={13} />} onClick={onRecordDecision}>
+            Record as decision
+          </Button>
+        )}
         {!isFirst && canManage && thread.status !== "closed" && (
           <Button
             size="sm"

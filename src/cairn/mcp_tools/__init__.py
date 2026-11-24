@@ -28,6 +28,8 @@ How a module adds tools (example for module S, file cairn/mcp_tools/vault.py):
 from __future__ import annotations
 
 import importlib
+import logging
+import pkgutil
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -54,7 +56,8 @@ __all__ = [
     "tool",
 ]
 
-# One module per v2 module; each has register(mcp).
+# One module per v2 module; each has register(mcp). Modules named pro_*.py are found by
+# pro_modules() and need no line here (see load_all for the optional constants they may set).
 MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.vault",  # S
     "cairn.mcp_tools.github",  # K
@@ -64,9 +67,48 @@ MODULES: tuple[str, ...] = (
 )
 
 
+log = logging.getLogger(__name__)
+
+
+def pro_modules() -> list[str]:
+    """The newer tool modules `cairn/mcp_tools/pro_<lane>.py`, found by name (no list to edit)."""
+    return sorted(
+        f"{__name__}.{m.name}"
+        for m in pkgutil.iter_modules(__path__)
+        if m.name.startswith("pro_") and not m.ispkg
+    )
+
+
+def load_all() -> list[Any]:
+    """Import every tool module (their @tool functions join mcp_server.TOOLS) and merge the
+    optional tool lists of the pro_* modules into mcp_server (LOG_TOOLS, IDEMPOTENT_TOOLS,
+    DESTRUCTIVE_TOOLS, OPEN_WORLD_TOOLS, REMOVED_TOOLS). Safe to call more than once."""
+    from cairn import mcp_server
+
+    modules = []
+    for name in (*MODULES, *pro_modules()):
+        try:
+            module = importlib.import_module(name)
+        except Exception:  # a broken new module must not take the whole MCP server down
+            if name in MODULES:
+                raise
+            log.exception("MCP tool module %s failed to load", name)
+            continue
+        modules.append(module)
+        for attr in ("LOG_TOOLS", "IDEMPOTENT_TOOLS", "DESTRUCTIVE_TOOLS", "OPEN_WORLD_TOOLS"):
+            extra = getattr(module, attr, None)
+            if extra:
+                setattr(mcp_server, attr, frozenset(getattr(mcp_server, attr)) | frozenset(extra))
+        removed = getattr(module, "REMOVED_TOOLS", None)
+        if isinstance(removed, dict):
+            mcp_server.REMOVED_TOOLS.update(removed)
+    return modules
+
+
 def register_all(mcp: Any) -> None:
-    """Import every v2 tool module (their @tool functions join mcp_server.TOOLS) and call each
-    module's register(mcp) for extra resources or prompts. Called by mcp_server.build_mcp()."""
-    for name in MODULES:
-        module = importlib.import_module(name)
-        module.register(mcp)
+    """Load every tool module and call its register(mcp) (optional) for extra resources or
+    prompts. Called by mcp_server.build_mcp()."""
+    for module in load_all():
+        register = getattr(module, "register", None)
+        if callable(register):
+            register(mcp)

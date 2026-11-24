@@ -291,6 +291,13 @@ issue. Writing `status: checked` in the file does not check a result: the result
 last status and Vault health says "status 'checked' needs a check in the app by a person other
 than the author". `checked_by`, `checked_at` and `check_note` cannot be changed in the file.
 
+A check also pins the version it approved: `checked_sha` (claim, text and outcome),
+`checked_evidence_sha` (the evidence and its run metrics and dataset versions), `checked_commit`
+(the project folder's git commit) and `check_items` (the tick boxes). They cannot be changed in
+the file either. A later edit, in the app or in this file, shows "Needs a new check: edited
+after check". `outcome: negative` (it did not work) or `outcome: inconclusive` is written when
+the result is not `positive` (the default, not written).
+
 ```markdown
 ---
 title: Most remaining error is between 1,500 and 2,200 m
@@ -401,10 +408,24 @@ environment:
 seed: 42
 derived_from:
   - "[[training-tiles]]"
+data_used:
+  - data: "[[training-tiles]]"
+    version: v3
+    files: 9c1d2e3f...
+    at: 2026-11-10T12:56
 ---
 
 Same as the baseline, but the cloud flag is an extra input.
 ```
+
+`data_used` (runs and steps) keeps the version of each dataset (`data: "[[slug]]"`) or data file
+(`data: pointer:<id>`) at first use: `version`, `files` (a fingerprint of its files),
+`checksum`, `size`, `mtime` and `at`. Cairn compares it with the data now and shows "Data
+changed since this run". `end_reason` says why a run ended early ("killed (time limit or
+preempted)"). Two closing sections may follow the text: `## Output (end)` with the last lines
+of the command's output in a ```` ```text ```` fence, and `## Uncommitted changes` with the
+`git diff HEAD` that `cairn run` saw in a ```` ```diff ```` fence (it applies with
+`git apply`). Secrets are masked in both.
 
 ### Dataset (`datasets/<slug>.md`)
 
@@ -495,6 +516,11 @@ attendees:
 ## Decisions
 Decision: Treat cloudy pixels as missing, never as no-snow.
 ```
+
+A follow-up meeting has `follow_up_of: "[[<earlier meeting file>]]"`. Its notes start with
+`## Open from last time` (one checkbox line per task still open, with the task link: tick it
+to close the task) and `## Since last time` (per attendee: results, decisions, data issues and
+finished steps as links).
 
 ### Doc (`docs/<slug>.md`)
 
@@ -628,6 +654,8 @@ comments:
 <!-- comment:01M7S3BW6Q40FZE5P0GMR016B5 -->
 **claude-code (for lena)** · 2026-11-10 12:44: Also report RMSE per elevation band.
 ```
+
+A reply marked as the answer of its thread has `answer: true` in its entry of `comments:`.
 
 To comment by hand, add a line in the same form (your handle, the time, `: ` and the text);
 write `**lena** · 2026-11-18 10:32 (reply): ...` to reply to the comment above. A line in a
@@ -866,6 +894,8 @@ One JSON line per event, in a file per month (of the event's UTC time). Cairn on
 git merges the files of two clones by keeping the lines of both (`merge=union`). The files have
 no hash chain: the database keeps the chain and makes it again on a rebuild (events sorted by
 time and id). A line of a write that rolled back moves to `.cairn/events-dropped.jsonl`.
+The event of an agent (or a CLI call) has `payload.session`: the work session it belongs to.
+The Agents page rebuilds its session cards from these lines, so they survive a rebuild too.
 
 ```json
 {"id":"01M7S3BTMJK030QYATEBNAJ4XH","ts":"2026-11-05T09:08:00.000000Z","kind":"project.created","entity_type":"project","entity_id":"01M7S3BTMGSC0FPYSHQEP8JQ9A","stage":null,"summary":"Created project \"Alpine snow cover downscaling (demo)\"","payload":{},"actor_user_id":"01M7S3BTMD9QZ79W03QSWW402P","actor_agent_id":null,"actor":"Demo User","created_at":"2026-11-19T05:09:42.163002Z"}

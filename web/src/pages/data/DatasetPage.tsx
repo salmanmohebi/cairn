@@ -7,6 +7,7 @@ import { DATASET_ROLES, DATASET_STATUSES, useDataset, useDeleteDataset, useUpdat
 import { ActorBadge, Button, ButtonLink, ConfirmDialog, DocumentView, EntityPageShell, ErrorBox, IssuesAlert, PageSpinner, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
+import { DataChain } from "./DataChain";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
 import { DatasetFormModal } from "./DatasetForm";
 import { PipelineGraph } from "./PipelineGraph";
@@ -45,6 +46,8 @@ function DatasetBody({ slug, ds, canWrite, editingCard, setEditingCard, onSave }
           </ul>
         </section>
       )}
+      {/* the chain data -> runs -> results */}
+      <DataChain slug={slug} datasetId={ds.id} />
       <More title={`Where the data lives (${ds.pointer_count})`}>
         <PointersPanel projectSlug={slug} ownerType="dataset" ownerId={ds.id} />
       </More>

@@ -43,6 +43,7 @@ import {
   TimeAgo,
   type Column,
 } from "@/components";
+import { SessionsSection } from "./SessionCards";
 import { AgentIcon, AgentRulesCard, KindBadge, rememberToken, ScopeBadges, TokenLimits, TokenOptions, TokenRevealModal, type TokenChoice } from "./shared";
 
 /** /agents (my agents and tokens) and /p/:slug/agents (agents working in this project). */
@@ -597,11 +598,19 @@ function ProjectAgentsView({ slug }: { slug: string }) {
         </EmptyState>
       )}
       {active.length > 0 && (
-        <div className="space-y-3">
-          {active.map((a) => (
-            <ProjectAgentCard key={a.agent.id} slug={slug} row={a} />
-          ))}
-        </div>
+        <>
+          <SessionsSection slug={slug} />
+          <section className="mt-10" aria-labelledby="agents-here">
+            <h2 id="agents-here" className="mb-2 text-section text-fg">
+              Agents in this project
+            </h2>
+            <div className="space-y-3">
+              {active.map((a) => (
+                <ProjectAgentCard key={a.agent.id} slug={slug} row={a} />
+              ))}
+            </div>
+          </section>
+        </>
       )}
       {loggedIn && (
         <section className="mt-8" aria-label="Rules for agents">

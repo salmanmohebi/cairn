@@ -621,7 +621,15 @@ def apply_entity(
     return row, problems, created
 
 
-_CHECK_KEYS = ("checked_by_user_id", "checked_at", "check_note")
+_CHECK_KEYS = (
+    "checked_by_user_id",
+    "checked_at",
+    "check_note",
+    "check_items",
+    "checked_sha",
+    "checked_evidence_sha",
+    "checked_commit",
+)
 
 
 def _guard_check(row: Any, created: bool, values: dict[str, Any], problems: list) -> None:

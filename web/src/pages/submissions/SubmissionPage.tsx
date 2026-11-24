@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   ClipboardPaste,
   Download,
+  Bot,
   Ellipsis,
   ExternalLink,
   FilePlus2,
@@ -70,6 +71,7 @@ import {
   type MenuItem,
   typeLabel,
  } from "@/components";
+import { AiUseStatementModal } from "@/pages/agents/AiUseStatement";
 import { EntityPicker } from "@/pages/data/EntityPicker";
 import { DeadlineChip, PointStatusBadge, ProgressBar, statusOptions, SubmissionFormModal } from "./shared";
 
@@ -102,10 +104,12 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pasting, setPasting] = useState(false);
+  const [aiStatement, setAiStatement] = useState(false);
   const dateText = (d: string | null) => (d ? formatDate(d + "T00:00:00") : undefined);
 
   const menu: MenuItem[] = [
     { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    { label: "Draft AI-use statement and contributions", icon: <Bot size={14} />, onClick: () => setAiStatement(true) },
     ...(isOwner ? ([{ label: "Delete submission", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
   ];
 
@@ -192,6 +196,7 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
         />
       )}
       <DeleteModal slug={slug} s={s} open={deleting} onClose={() => setDeleting(false)} />
+      {aiStatement && <AiUseStatementModal projectSlug={slug} submission={s.slug} open onClose={() => setAiStatement(false)} />}
     </EntityPageShell>
   );
 }

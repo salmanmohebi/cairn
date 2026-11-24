@@ -15,6 +15,10 @@ Routes:
   POST   "/{id}/reopen"
   POST   "/{id}/accept"   {base_sha256?, applied?}  accept a suggested edit (editors)
   POST   "/{id}/reject"                    reject a suggested edit (editors or its author)
+  POST   "/{id}/answer"   {record_decision?, title?, status?}   P9: this reply is the answer to
+                                   the thread's question (the person who asked, or an editor);
+                                   resolves the thread; optionally records a decision
+  DELETE "/{id}/answer"                    not the answer any more
   DELETE "/{id}"                           (the author, or an editor; deletes the replies too)
 
 Who may comment: every project member (commenter, viewer, editor, owner; see
@@ -132,6 +136,21 @@ class CommentOutV2(CommentOut):
     suggestion: str | None = None
     suggestion_status: str | None = None
     reactions: list[ReactionCount] = []
+    is_answer: bool = False  # P9: this reply answers the question of its thread
+
+
+class AnswerIn(BaseModel):
+    """P9: mark a reply as the answer; optionally record the answer as a decision."""
+
+    record_decision: bool = False
+    title: str | None = Field(None, max_length=500)  # default: the question, shortened
+    status: str = Field("accepted", pattern="^(accepted|proposed)$")  # agents: always proposed
+
+
+class AnswerOut(BaseModel):
+    comment: CommentOutV2
+    root: CommentOutV2
+    decision: dict[str, Any] | None = None  # {id, number, title, status, url}
 
 
 class AcceptIn(BaseModel):
@@ -876,6 +895,121 @@ def set_resolved(
     return root
 
 
+def _question_title(text: str, n: int = 120) -> str:
+    """A decision title from the text of a question comment (first line, no Markdown marks)."""
+    from cairn.wikilinks import to_plain_text
+
+    first = next(
+        (ln for ln in plain_text(to_plain_text(text or "")).splitlines() if ln.strip()), ""
+    )
+    first = " ".join(first.split()).rstrip("?").strip() or "Answer to a comment"
+    return first if len(first) <= n else first[: n - 1].rstrip() + "…"
+
+
+def mark_answer(
+    db: Session,
+    project: Project,
+    actor: Actor | None,
+    c: Comment,
+    *,
+    record_decision: bool = False,
+    title: str | None = None,
+    status: str = "accepted",
+) -> tuple[Comment, Comment, Any]:
+    """P9: `c` (a reply) answers the question its thread asks. Other answers in the thread are
+    unmarked, the thread is resolved, and with `record_decision` the answer becomes a decision
+    (proposed when an agent records it) linked to the commented item and the comment.
+    No permission check, no commit. Returns (reply, root, decision or None)."""
+    if not c.parent_id:
+        raise HTTPException(422, "Only a reply can be the answer. Reply to the question first.")
+    root = comment_or_404(db, project, c.parent_id)
+    for other in db.scalars(
+        select(Comment).where(Comment.parent_id == root.id, Comment.is_answer.is_(True))
+    ):
+        other.is_answer = False
+    c.is_answer = True
+    target = entities.get_entity(db, project.id, root.target_type, root.target_id)
+    ttitle = entities.entity_title(root.target_type, target) if target else root.target_type
+    record_event(
+        db,
+        project.id,
+        actor,
+        "comment.answered",
+        "comment",
+        root.id,
+        f'Marked an answer to a question on "{_short(ttitle, 60)}"',
+        {
+            "target_type": root.target_type,
+            "target_id": root.target_id,
+            "answer_id": c.id,
+            "reply_to_user_ids": [c.created_by_user_id] if c.created_by_user_id else [],
+        },
+    )
+    if not root.resolved:
+        set_resolved(db, project, actor, root, True)
+    decision = None
+    if record_decision:
+        from cairn.api.decisions import create_decision
+        from cairn.links import add_link
+        from cairn.schemas.tasks import DecisionIn
+        from cairn.vault import engine as vault_engine
+
+        if actor is not None and actor.agent_id:
+            status = "proposed"  # agents propose; a person accepts (Principle 5)
+        about = (
+            vault_engine.body_link(db, project, root.target_type, target, _short(ttitle, 80))
+            if target is not None and root.target_type != "file"
+            else f"`{root.target_id}`"
+        )
+        question = (root.body or "").strip()
+        context = f"Question asked in a comment on {about}:\n\n> " + "\n> ".join(
+            question.splitlines() or [""]
+        )
+        decision = create_decision(
+            db,
+            project,
+            actor,  # type: ignore[arg-type]
+            DecisionIn(
+                title=(title or "").strip() or _question_title(question),
+                context=context,
+                decision=c.body or "",
+                status=status,  # type: ignore[arg-type]
+            ),
+            extra_payload={"source": "comment", "comment_id": root.id, "answer_id": c.id},
+        )
+        if target is not None and root.target_type in ENTITY_TYPES:
+            add_link(
+                db,
+                project.id,
+                actor,
+                ("decision", decision.id),
+                "relates",
+                (root.target_type, root.target_id),
+                "decided in a comment",
+                record=False,
+            )
+    db.flush()
+    return c, root, decision
+
+
+def unmark_answer(db: Session, project: Project, actor: Actor | None, c: Comment) -> Comment:
+    if not c.is_answer:
+        return c
+    c.is_answer = False
+    record_event(
+        db,
+        project.id,
+        actor,
+        "comment.unanswered",
+        "comment",
+        c.parent_id or c.id,
+        "Removed the answer mark from a reply",
+        {"target_type": c.target_type, "target_id": c.target_id, "answer_id": c.id},
+    )
+    db.flush()
+    return c
+
+
 def _decide(db: Session, actor: Actor | None, c: Comment, status: str) -> None:
     c.suggestion_status = status
     if not c.resolved:
@@ -1202,6 +1336,64 @@ def _resolve(slug: str, comment_id: str, value: bool, actor: Actor, db: Session)
     root = set_resolved(db, project, actor, root, value)
     db.commit()
     return comments_out(db, [root], actor)[0]
+
+
+@router.post("/{comment_id}/answer", response_model=AnswerOut)
+def answer_comment(
+    slug: str,
+    comment_id: str,
+    body: AnswerIn | None = None,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> AnswerOut:
+    """P9: mark a reply as the answer (the person who asked, or an editor). With
+    `record_decision`, the answer also becomes a decision (needs edit access to decisions)."""
+    body = body or AnswerIn()
+    project, role = require_commenter(db, slug, actor)
+    c = comment_or_404(db, project, comment_id)
+    root = comment_or_404(db, project, c.parent_id) if c.parent_id else c
+    if not _may_moderate(role, actor, root):
+        raise HTTPException(403, "Only the person who asked or an editor can mark the answer")
+    if body.record_decision:
+        require_project_role(db, slug, actor, "editor", section="decisions")
+    c, root, d = mark_answer(
+        db,
+        project,
+        actor,
+        c,
+        record_decision=body.record_decision,
+        title=body.title,
+        status=body.status,
+    )
+    db.commit()
+    rows = comments_out(db, [c, root], actor)
+    dec = None
+    if d is not None:
+        dec = {
+            "id": d.id,
+            "number": d.number,
+            "title": d.title,
+            "status": d.status,
+            "url": entities.entity_url(db, project.slug, "decision", d),
+        }
+    return AnswerOut(comment=rows[0], root=rows[1], decision=dec)
+
+
+@router.delete("/{comment_id}/answer", response_model=CommentOutV2)
+def unanswer_comment(
+    slug: str,
+    comment_id: str,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> CommentOutV2:
+    project, role = require_commenter(db, slug, actor)
+    c = comment_or_404(db, project, comment_id)
+    root = comment_or_404(db, project, c.parent_id) if c.parent_id else c
+    if not _may_moderate(role, actor, root):
+        raise HTTPException(403, "Only the person who asked or an editor can change the answer")
+    unmark_answer(db, project, actor, c)
+    db.commit()
+    return comments_out(db, [c], actor)[0]
 
 
 @router.post("/{comment_id}/accept", response_model=CommentOutV2)

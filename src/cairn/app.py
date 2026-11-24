@@ -42,7 +42,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import URL
 
-from cairn import __version__
+from cairn import (
+    __version__,
+    agent_sessions,  # noqa: F401 - registers the agent_sessions table
+)
 from cairn.auth import LoginLimiter
 from cairn.body_limit import BodyLimitMiddleware
 from cairn.config import (
@@ -139,6 +142,12 @@ LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("notes", "node_id", "0009"),
     ("users", "disabled_at", "0010"),  # 0011: the final-round hardening migration
     ("datasets", "client_key", "0011"),  # 0012: client_key on datasets, meetings, pointers, threads
+    ("runs", "data_used", "0012"),  # pro_lane1_experiments: patch, output tail, data pins
+    ("findings", "outcome", "pro_lane1_experiments"),  # pro_lane2_trust: outcome, check pins
+    ("notifications", "done_at", "pro_lane2_trust"),  # pro_lane3: inbox Done/Snooze/Save, e-mail
+    ("meetings", "follow_up_of_id", "pro_lane3"),  # pro_lane4: meeting follow-ups
+    ("comments", "is_answer", "pro_lane3"),  # pro_lane4: the answer of a comment thread
+    ("agent_sessions", "", "pro_lane4"),  # pro_lane5: a whole new table ("" = table check)
 )
 
 
@@ -150,7 +159,10 @@ def _lacks_late_columns(engine: Any) -> str | None:
     insp = inspect(engine)
     tables = set(insp.get_table_names())
     for table, column, before in LATE_COLUMNS:
-        if table in tables and column not in {c["name"] for c in insp.get_columns(table)}:
+        if not column:
+            if "projects" in tables and table not in tables:
+                return before
+        elif table in tables and column not in {c["name"] for c in insp.get_columns(table)}:
             return before
     return None
 
@@ -487,6 +499,26 @@ class _RequestBaseUrl:
             reset_request_base_url(token)
 
 
+class _SessionHint:
+    """D6: REST writes of agents and of the CLI join a work session. The CLI sends
+    `X-Cairn-Session: cli-<id>` (one per call); other clients may send their own key."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or not str(scope.get("path", "")).startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        value = None
+        for k, v in scope.get("headers") or []:
+            if k.lower() == agent_sessions.HEADER.encode():
+                value = v.decode("latin-1")
+                break
+        with agent_sessions.use_hint(agent_sessions.hint_from_header(value, default="api")):
+            await self.app(scope, receive, send)
+
+
 class _MCPPathFix:
     """Let clients use /mcp (no trailing slash) for the mounted MCP app."""
 
@@ -513,15 +545,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
-        from cairn import github
+        from cairn import github, mail
         from cairn.vault import engine as vault_engine
 
-        # v2: project folder watcher + git committer (S), GitHub sync (K).
+        # v2: project folder watcher + git committer (S), GitHub sync (K), personal e-mail (M6).
         async with (
             mcp.session_manager.run(),
             session_purger(settings),
             vault_engine.lifespan(settings),
             github.scheduler(settings),
+            mail.scheduler(settings),
         ):
             yield
 
@@ -638,7 +671,7 @@ def _wrap(app: FastAPI, settings: Settings) -> FastAPI:
 
     def build() -> Any:
         inner = RateLimitMiddleware(BodyLimitMiddleware(original(), settings), app)
-        return _MCPPathFix(_RequestBaseUrl(SecurityHeaders(inner, settings)))
+        return _MCPPathFix(_RequestBaseUrl(_SessionHint(SecurityHeaders(inner, settings))))
 
     app.build_middleware_stack = build  # type: ignore[method-assign]
     return app

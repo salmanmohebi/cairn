@@ -108,6 +108,8 @@ def _comment_dict(
         "body": c.body if kind != "external" or include_external else EXTERNAL_HIDDEN,
         "created_at": iso(c.created_at),
     }
+    if getattr(c, "is_answer", False):
+        out["answer"] = True  # this reply answers the question of the thread
     if c.parent_id is None:
         out["resolved"] = c.resolved
         if c.anchor:

@@ -431,6 +431,9 @@ def steps_out(db: Session, project: Project, rows: list[Step]) -> list[StepOut]:
         out.open_issues = issues.get(Ref("step", r.id), [])
         out.fixed_issues = old_issues.get(Ref("step", r.id), [])
         result.append(out)
+    from cairn import experiments as xp
+
+    xp.decorate_steps(db, project, rows, result)  # lane 1: data used, "data changed"
     return result
 
 
@@ -551,6 +554,10 @@ def _create_step(
     db.add(step)
     db.flush()
     set_links(db, project, actor, _io_links(step, inputs, outputs))
+    from cairn import experiments as xp
+
+    # lane 1 (pro M4): the version of each dataset and data file the step uses now
+    step.data_used = xp.pin_data(db, project.id, [(r.type, r.id) for r in inputs])
     mentions = sync_mentions_safe(
         db, project.id, actor, ("step", step.id), step.why, step.how, step.outcome
     )
@@ -580,8 +587,12 @@ def _create_step(
         },
     )
     _index(db, step)
+    # lane 1 (pro D3): an earlier run with the same commit, command and data
+    same = xp.same_runs_for(db, project, step) if status == "running" else []
     db.commit()
-    return step_out(db, project, step)
+    out = step_out(db, project, step)
+    out.same_runs = same
+    return out
 
 
 @router.post("", response_model=StepOut, status_code=201)
@@ -658,6 +669,11 @@ def update_step(
             payload["inputs"] = ref_strings(inputs)
             payload["outputs"] = ref_strings(outputs)
             payload["changed"] = sorted({*changed, "links"})
+            from cairn import experiments as xp
+
+            step.data_used = xp.pin_data(
+                db, project.id, [(r.type, r.id) for r in inputs], step.data_used
+            )
     if not payload["changed"]:
         return step_out(db, project, step)
     if "status" in changed:

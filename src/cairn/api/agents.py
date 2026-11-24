@@ -18,6 +18,7 @@ Routes:
   GET    /api/projects/{slug}/agents     agents that work in this project (+ my own agents)
   GET    /api/projects/{slug}/agent-rules  the project's "Rules for agents" (Markdown)
   PUT    /api/projects/{slug}/agent-rules  {agent_rules} (owners and editors)
+  GET    /api/projects/{slug}/agent-sessions ...  agent work sessions (D6, see below)
 
 Final round (PLAN A9, D6, C2):
 - Token scopes: "read", "log" (add work: steps, runs, draft results, comments, ideas, issues,
@@ -39,12 +40,14 @@ Rules:
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from cairn import agent_sessions as sessions
 from cairn.auth import Actor, create_api_token, current_actor, require_user
 from cairn.config import public_base_url
 from cairn.db import get_db, utcnow
@@ -747,3 +750,282 @@ def set_agent_rules(
     return ProjectRulesOut(
         slug=project.slug, name=project.name, agent_rules=project.agent_rules or "", can_edit=True
     )
+
+
+# --------------------------------------------------------------------------- agent sessions (D6)
+#
+#   GET    /api/projects/{slug}/agent-sessions?active=&agent=&unreviewed=&limit=&offset=
+#   GET    /api/projects/{slug}/agent-sessions/for/{type}/{id}   the session that made an item
+#   GET    /api/projects/{slug}/agent-sessions/{sid}             one session with its items
+#   GET    /api/projects/{slug}/agent-sessions/{sid}/diff        its file changes as one patch
+#   POST   /api/projects/{slug}/agent-sessions/{sid}/review      "Mark reviewed" (people only)
+#   DELETE /api/projects/{slug}/agent-sessions/{sid}/review      undo "Mark reviewed"
+#   GET    /api/projects/{slug}/ai-use-statement?submission=     draft AI-use statement + CFF
+#
+# Sessions are an index of the events (cairn.agent_sessions); the review is an event too.
+
+
+class SessionPerson(BaseModel):
+    id: str | None = None
+    name: str
+
+
+class SessionAgent(BaseModel):
+    id: str
+    name: str
+    kind: str
+
+
+class AgentSessionOut(BaseModel):
+    id: str
+    who: str
+    agent: SessionAgent | None = None
+    for_: SessionPerson | None = Field(default=None, alias="for", serialization_alias="for")
+    source: str
+    started_at: datetime
+    last_at: datetime
+    active: bool
+    n_events: int
+    last_summary: str = ""
+    note: str = ""
+    reviewed_at: datetime | None = None
+    reviewed_by: SessionPerson | None = None
+    counts: dict[str, int] = {}
+    counts_text: str = ""
+
+    model_config = {"populate_by_name": True}
+
+
+class SessionItemOut(BaseModel):
+    type: str
+    id: str
+    title: str
+    url: str
+    status: str | None = None
+    did: list[str] = []
+    summary: str = ""
+    at: datetime | None = None
+    file_edit: bool = False
+
+
+class AgentSessionDetailOut(AgentSessionOut):
+    items: list[SessionItemOut] = []
+
+
+class AgentSessionPage(BaseModel):
+    items: list[AgentSessionOut]
+    total: int
+
+
+class SessionDiffFile(BaseModel):
+    path: str
+    added: int
+    removed: int
+
+
+class SessionDiffOut(BaseModel):
+    available: bool
+    files: list[SessionDiffFile] = []
+    patch: str = ""
+    truncated: bool = False
+
+
+class AiUseStatementOut(BaseModel):
+    markdown: str
+    cff: str
+    agents: int
+    agent_results: int
+    agent_results_checked: int
+    sessions: int
+    sessions_reviewed: int
+
+
+ENTITY_ALIASES = {"result": "finding", "question": "thread", "discussion": "thread"}
+
+
+def _session_out(s: dict[str, Any]) -> AgentSessionOut:
+    return AgentSessionOut.model_validate(s)
+
+
+def _one_session(db: Session, project: Project, sid: str) -> sessions.AgentSession:
+    row = sessions.get_session(db, project.id, sid)
+    if row is None:
+        raise HTTPException(404, "Session not found.")
+    return row
+
+
+def _summary(
+    db: Session,
+    project: Project,
+    row: sessions.AgentSession,
+    actor: Actor | None = None,
+    *,
+    items: bool = False,
+) -> AgentSessionOut:
+    from cairn.permissions import visibility_for
+
+    events = sessions.session_events(db, project.id, row)
+    agents = sessions.agents_by_id(db, {row.agent_id})
+    people = sessions.people_names(db, {row.user_id, row.reviewed_by_user_id})
+    data = sessions.summary_dict(row, agents, people, sessions.counts(events))
+    if items:
+        if actor is not None:
+            visibility_for(db, project, actor)  # guests: items that are not shared stay hidden
+        data["items"] = sessions.session_items(db, project, events)
+        return AgentSessionDetailOut.model_validate(data)
+    return _session_out(data)
+
+
+@router.get(
+    "/projects/{slug}/agent-sessions", response_model=AgentSessionPage, response_model_by_alias=True
+)
+def list_agent_sessions(
+    slug: str,
+    active: bool | None = None,
+    agent: str | None = None,
+    unreviewed: bool | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> AgentSessionPage:
+    """Agent work sessions, newest first. `active=true`: sessions with work in the last 30
+    minutes (Home "Doing now")."""
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    items, total = sessions.list_sessions(
+        db,
+        project.id,
+        active=active,
+        agent_id=agent,
+        unreviewed=unreviewed,
+        limit=limit,
+        offset=offset,
+    )
+    return AgentSessionPage(items=[_session_out(s) for s in items], total=total)
+
+
+@router.get(
+    "/projects/{slug}/agent-sessions/for/{entity_type}/{entity_id}",
+    response_model=AgentSessionOut | None,
+    response_model_by_alias=True,
+)
+def session_for_item(
+    slug: str,
+    entity_type: str,
+    entity_id: str,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> AgentSessionOut | None:
+    """The agent session that made this item ("part of session ..."), or null."""
+    from cairn import entities
+
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    etype = ENTITY_ALIASES.get(entity_type, entity_type)
+    row_id = entity_id
+    if etype in entities.REGISTRY and etype != "file":
+        found = entities.get_entity(db, project.id, etype, entity_id)
+        if found is None:
+            raise HTTPException(404, "Item not found.")
+        row_id = found.id
+    sid = sessions.session_for(db, project.id, etype, row_id)
+    row = sessions.get_session(db, project.id, sid) if sid else None
+    return _summary(db, project, row) if row is not None else None
+
+
+@router.get(
+    "/projects/{slug}/agent-sessions/{sid}",
+    response_model=AgentSessionDetailOut,
+    response_model_by_alias=True,
+)
+def get_agent_session(
+    slug: str, sid: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> AgentSessionDetailOut:
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    out = _summary(db, project, _one_session(db, project, sid), actor, items=True)
+    assert isinstance(out, AgentSessionDetailOut)
+    return out
+
+
+@router.get("/projects/{slug}/agent-sessions/{sid}/diff", response_model=SessionDiffOut)
+def agent_session_diff(
+    slug: str, sid: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> SessionDiffOut:
+    """The file changes of a session in the project folder (one combined patch)."""
+    project = require_project_role(db, slug, actor, "viewer", section="files")
+    row = _one_session(db, project, sid)
+    events = sessions.session_events(db, project.id, row)
+    try:
+        out = sessions.session_diff(project.slug, events, row)
+    except Exception:  # noqa: BLE001 - git trouble: say "not available"
+        out = {"available": False}
+    return SessionDiffOut.model_validate(out)
+
+
+def _review(db: Session, slug: str, sid: str, actor: Actor, on: bool) -> AgentSessionOut:
+    if actor.agent is not None:
+        raise HTTPException(403, "Only a person can review an agent session.")
+    project = require_project_role(db, slug, actor, "editor", section="project")
+    row = _one_session(db, project, sid)
+    if bool(row.reviewed_at) == on:
+        return _summary(db, project, row)
+    agents = sessions.agents_by_id(db, {row.agent_id})
+    people = sessions.people_names(db, {row.user_id})
+    who = sessions.who(row, agents, people)
+    ev = record_event(
+        db,
+        project.id,
+        actor,
+        "session.reviewed" if on else "session.review_undone",
+        "project",
+        project.id,
+        f"Reviewed the work session of {who}" if on else f"Took back the review of {who}'s session",
+        {"about": row.id},
+    )
+    row.reviewed_at = ev.ts if on else None
+    row.reviewed_by_user_id = actor.user_id if on else None
+    db.commit()
+    return _summary(db, project, row)
+
+
+@router.post(
+    "/projects/{slug}/agent-sessions/{sid}/review",
+    response_model=AgentSessionOut,
+    response_model_by_alias=True,
+)
+def review_agent_session(
+    slug: str, sid: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> AgentSessionOut:
+    """Mark a session reviewed (a person who can edit the project)."""
+    return _review(db, slug, sid, actor, True)
+
+
+@router.delete(
+    "/projects/{slug}/agent-sessions/{sid}/review",
+    response_model=AgentSessionOut,
+    response_model_by_alias=True,
+)
+def unreview_agent_session(
+    slug: str, sid: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> AgentSessionOut:
+    """Undo "Mark reviewed" (the compensating event; the log keeps both)."""
+    return _review(db, slug, sid, actor, False)
+
+
+@router.get("/projects/{slug}/ai-use-statement", response_model=AiUseStatementOut)
+def ai_use_statement(
+    slug: str,
+    submission: str | None = None,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> AiUseStatementOut:
+    """A draft AI-use statement and CRediT contributions (Markdown + CITATION.cff) from the
+    agent sessions and the log. Members only (it names people and agents)."""
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    if project_role(db, project, actor) in (None, "guest"):
+        raise HTTPException(403, "Only project members can draft this.")
+    title = None
+    if submission:
+        from cairn.api import submissions as sub_service
+
+        title = sub_service.get_submission_or_404(db, project, submission).title
+    return AiUseStatementOut.model_validate(sessions.ai_use_statement(db, project, title=title))

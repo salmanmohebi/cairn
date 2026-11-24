@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, LogOut, Settings } from "lucide-react";
+import { BookOpen, Bot, Keyboard, LogOut, Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe } from "@/api/core";
 import { Avatar } from "@/components/ActorBadge";
 import { ButtonLink } from "@/components/Button";
 import { Menu } from "@/components/Menu";
+import { openShortcuts } from "@/components/Shortcuts";
 import { useInstance } from "./instance";
 import { useTheme } from "./theme";
 import { NEXT_THEME, THEME_ICON, THEME_LABEL } from "./ThemeToggle";
@@ -56,6 +57,7 @@ export function UserMenu() {
         { label: "My agents", icon: <Bot size={15} />, to: "/agents" },
         { label: "Account settings", icon: <Settings size={15} />, to: "/settings" },
         { label: "How Cairn works", icon: <BookOpen size={15} />, to: "/guide" },
+        { label: "Keyboard shortcuts", icon: <Keyboard size={15} />, onClick: openShortcuts, shortcut: "?" },
         { label: `Use the ${THEME_LABEL[NEXT_THEME[theme]].toLowerCase()}`, icon: <NextIcon size={15} />, onClick: () => setTheme(NEXT_THEME[theme]) },
         { divider: true },
         { label: "Log out", icon: <LogOut size={15} />, onClick: logout },

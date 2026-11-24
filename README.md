@@ -24,8 +24,8 @@ next to the text.
 - **Only the menu changes.** The pages, the API, the agent (MCP) tools, the Markdown files and
   the data are the same in both.
 
-The top bar is the same everywhere: project switcher, Search, **+ New** (Idea, Task, Meeting
-notes, Decision, Dataset, Issue, Result, Doc), notifications and your account menu (Help, Theme).
+The top bar is the same everywhere: project switcher, Search, **+ New** (Idea, Question, Task, Meeting
+notes, Decision, Dataset, Data issue, Result, Doc), notifications and your account menu (Help, Theme).
 
 **Comments in the margin.** Decisions, meeting minutes, datasets, tasks, ideas, results, runs,
 issues and docs show their text like a shared document, with comments in the right margin. Select
@@ -40,12 +40,23 @@ comments are listed below the text. They are normal Cairn comments (the same API
   folder in Obsidian or VS Code, edit a file, and Cairn picks up the change. Every change is a git
   commit, with a side-by-side diff and Restore in **History**. See [docs/VAULT.md](docs/VAULT.md).
 - **Home** shows where the project stands (summary, data in use, best results, open questions),
-  what needs you, and what changed.
+  what needs you (with agent proposals to Accept or Decline: "Waiting for you"), **Doing now**
+  (running steps and runs, agent work sessions, tasks in Doing with the agent's state) and what
+  changed since your last visit. The **Inbox** has Done, Snooze and Save, and an optional e-mail.
 - **Experiments.** `cairn run` makes a run, logs the step (command, git commit, exit code, the
-  experiment's Python), saves the metrics the command writes and marks the run done or failed.
-  Experiments shows results, runs and the recent steps. Results link to the runs behind them.
-- **Checked results.** Ask a teammate to check a result. Only a person who is not the author can
-  mark it checked, and a result built on data with a new issue shows "Needs a new check".
+  experiment's Python), saves the metrics, the end of the output and the uncommitted changes, and
+  marks the run done, failed or "killed (time limit or preempted)". Pick 2-8 runs to **Compare**
+  (seeds fold into "0.176 ± 0.003", changes against the group's baseline, copy as Markdown, LaTeX
+  or CSV). "How to rerun" gives the exact lines. The version of each dataset a run used is
+  pinned, so a later change shows "Data changed since this run".
+- **One trust chip.** Every result and run shows one computed chip: "Checked by Tom", "Needs a
+  new check: edited after check" (or data issue, data changed), "Made by agent, not reviewed",
+  "Not checked". A check pins the version it approved; a result without evidence stays a draft;
+  a result that did not work is kept too ("Did not work").
+- **Docs with live numbers.** `![[run:<name>]]`, `[[run:<name>#metric]]` and a `cairn-runs`
+  table show numbers from the runs, with the trust chip; "Freeze numbers" makes them plain text.
+  Meetings can follow up the last one ("Open from last time", "Since last time"), and a reply
+  can be marked as the answer of a comment thread.
 - **Data and issues.** Datasets with their lineage and data locations; an issue lists every run,
   result and dataset it affects.
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a

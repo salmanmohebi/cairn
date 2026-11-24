@@ -74,7 +74,8 @@ def test_figures_and_filters(client, new_client, login, setup, make_user, add_me
         "/api/projects/priv/findings", json={"title": "A", "evidence": ["dataset:snow"]}
     ).json()
     b = client.post(
-        "/api/projects/priv/findings", json={"title": "B", "status": "draft", "stage": "eval"}
+        "/api/projects/priv/findings",
+        json={"title": "B", "status": "draft", "stage": "eval", "evidence": ["idea:1"]},
     ).json()
     # final round (decision D5): a person other than the author checks it, with a note
     ed = make_user("ed@example.org", "Ed")
@@ -117,16 +118,25 @@ def test_update_status_and_evidence(client, login, setup, db):
     login(client, setup["ana"])
     f = client.post("/api/projects/priv/findings", json={"title": "Claim"}).json()
     url = f"/api/projects/priv/findings/{f['id']}"
+    # a result without evidence stays a draft (Lane 2 trust)
+    r = client.patch(url, json={"status": "published", "body": "more"})
+    assert r.status_code == 422 and "evidence" in r.json()["detail"]
+    r = client.post(f"{url}/evidence", json={"type": "run", "id": setup["run"].id})
+    assert [e["type"] for e in r.json()["evidence"]] == ["run"]
     r = client.patch(url, json={"status": "published", "body": "more"})
     assert r.status_code == 200 and r.json()["status"] == "published"
     ev = db.scalar(select(Event).where(Event.kind == "finding.published"))
     assert ev.payload["from"] == "draft"
-    r = client.post(f"{url}/evidence", json={"type": "run", "id": setup["run"].id})
-    assert [e["type"] for e in r.json()["evidence"]] == ["run"]
     r = client.post(f"{url}/evidence", json=f"finding:{f['id']}")
     assert r.status_code == 422
+    # published: a change needs a one-line reason ("Amend")
     r = client.patch(url, json={"evidence": ["idea:1"]})
+    assert r.status_code == 409 and "reason" in r.json()["detail"]
+    r = client.patch(url, json={"evidence": ["idea:1"], "amend_reason": "wrong run linked"})
     assert [e["type"] for e in r.json()["evidence"]] == ["idea"]
+    # the last evidence of a shared result stays
+    assert client.delete(f"{url}/evidence/idea/1?reason=x").status_code == 422
+    assert client.patch(url, json={"status": "draft", "amend_reason": "redo"}).status_code == 200
     r = client.delete(f"{url}/evidence/idea/1")
     assert r.status_code == 200 and r.json()["evidence"] == []
     assert client.delete(f"{url}/evidence/idea/1").status_code == 404

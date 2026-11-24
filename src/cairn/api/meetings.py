@@ -8,6 +8,14 @@ Routes:
   PATCH  "/{id}"                 {date?, title?, attendees?, notes?, raw?}
   DELETE "/{id}"
   POST   "/{id}/extract"         ?dry_run=true: action items -> tasks, "Decision:" lines -> decisions
+  GET    "/follow-up?of=&title=&attendees="   M8: the notes a follow-up starts with (preview);
+                                 of = a meeting id, else the newest meeting with `title`
+
+Follow-ups (M8, pro round): a meeting can follow up an earlier one (`follow_up_of`, front matter
+`follow_up_of: [[file]]`). Its notes start with "Open from last time" (tasks from the earlier
+meeting, or carried in its own "Open from last time", that are not done; ticking one closes the
+task) and "Since last time" (per attendee: results, decisions, data issues and finished steps
+since the earlier meeting's date, as plain wikilinks that also work in Obsidian).
 
 The minutes format (the same one `cairn import minutes` reads):
 
@@ -53,10 +61,12 @@ from cairn.schemas.core import Page
 from cairn.schemas.docs import (
     ExtractedItemOut,
     ExtractOut,
+    FollowUpOut,
     MeetingIn,
     MeetingListItem,
     MeetingOut,
     MeetingPatch,
+    MeetingRef,
     ParsedItemOut,
 )
 from cairn.wikilinks import sync_mentions
@@ -99,6 +109,7 @@ _KNOWN_SECTIONS = (
     _ACTION_SECTIONS
     | _DECISION_SECTIONS
     | {"notes", "discussion", "agenda", "summary", "minutes", "updates", "attendees", "date"}
+    | {"open from last time", "since last time"}
 )
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
 _LABEL = re.compile(
@@ -522,6 +533,7 @@ def _base_fields(m: Meeting) -> dict[str, Any]:
         "attendees": list(m.attendees or []),
         "has_raw": bool((m.raw or "").strip()),
         "client_key": m.client_key,
+        "follow_up_of_id": m.follow_up_of_id,
     }
 
 
@@ -584,8 +596,26 @@ def _owner_from_body(body: str) -> str | None:
     return m.group(1) if m else None
 
 
+def meeting_ref(db: Session, project: Project, m: Meeting | None) -> MeetingRef | None:
+    if m is None:
+        return None
+    return MeetingRef(
+        id=m.id,
+        title=_meeting_title(m),
+        date=m.date,
+        url=entity_url(db, project.slug, "meeting", m),
+    )
+
+
 def meeting_out(db: Session, project: Project, m: Meeting) -> MeetingOut:
     tasks, decisions = _extracted(db, project, m)
+    prev = db.get(Meeting, m.follow_up_of_id) if m.follow_up_of_id else None
+    nxt = db.scalar(
+        select(Meeting)
+        .where(Meeting.project_id == project.id, Meeting.follow_up_of_id == m.id)
+        .order_by(Meeting.date.desc(), Meeting.created_at.desc())
+        .limit(1)
+    )
     return MeetingOut(
         **_base_fields(m),
         task_count=len(tasks),
@@ -595,12 +625,280 @@ def meeting_out(db: Session, project: Project, m: Meeting) -> MeetingOut:
         url=entity_url(db, project.slug, "meeting", m),
         tasks=tasks,
         decisions=decisions,
+        follow_up_of=meeting_ref(
+            db, project, prev if prev and prev.project_id == project.id else None
+        ),
+        next_meeting=meeting_ref(db, project, nxt),
     )
 
 
 def _index(db: Session, m: Meeting) -> None:
     body = "\n".join([", ".join(m.attendees or []), m.notes or "", m.raw or ""])
     search.index_entity(db, m.project_id, "meeting", m.id, _meeting_title(m), body)
+
+
+# --------------------------------------------------------------------------- follow-ups (M8)
+
+FOLLOW_OPEN = "Open from last time"
+FOLLOW_SINCE = "Since last time"
+_SINCE_CAP = 5  # links per kind and person; the rest is "+N more"
+_TICKED = re.compile(r"^\s*(?:[-*+]\s+)\[[xX]\]")
+_OPEN_LINE = re.compile(r"^\s*(?:[-*+]\s+)\[[ xX]\]")
+
+
+def latest_with_title(
+    db: Session, project: Project, title: str, *, exclude_id: str | None = None
+) -> Meeting | None:
+    """The newest meeting with this title (case and spaces ignored), else None."""
+    want = " ".join((title or "").split()).lower()
+    if not want:
+        return None
+    stmt = (
+        select(Meeting)
+        .where(Meeting.project_id == project.id, func.lower(Meeting.title) == want)
+        .order_by(Meeting.date.desc(), Meeting.created_at.desc())
+    )
+    if exclude_id:
+        stmt = stmt.where(Meeting.id != exclude_id)
+    return db.scalar(stmt.limit(1))
+
+
+def resolve_follow_up(
+    db: Session, project: Project, key: str | None, *, title: str = ""
+) -> Meeting | None:
+    """The meeting a new one follows up: an id, a [[wikilink]] or a meeting title; "last" (or
+    "auto") = the newest meeting with `title`. Raises 404 when a key names no meeting."""
+    key = (key or "").strip()
+    if not key:
+        return None
+    if key.lower() in ("last", "auto", "latest"):
+        return latest_with_title(db, project, title)
+    m = db.get(Meeting, key)
+    if m is not None and m.project_id == project.id:
+        return m
+    from cairn.wikilinks import parse_wikilinks, resolve_wikilink
+
+    refs = parse_wikilinks(key if key.startswith("[[") else f"[[meeting:{key}]]")
+    for ref in refs:
+        hit = resolve_wikilink(db, project.id, ref)
+        if hit is not None and hit[0] == "meeting":
+            return hit[1]
+    m = latest_with_title(db, project, key)
+    if m is None:
+        raise HTTPException(404, "Meeting to follow up not found")
+    return m
+
+
+def _section_lines(notes: str, heading: str) -> list[str]:
+    """The lines under `## <heading>` (until the next heading of the same or a higher level)."""
+    out: list[str] = []
+    level = 0
+    in_code = False
+    for line in (notes or "").splitlines():
+        if line.strip().startswith(("```", "~~~")):
+            in_code = not in_code
+        hm = None if in_code else re.match(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$", line)
+        if hm:
+            if level and len(hm.group(1)) <= level:
+                break
+            if not level and _norm_section(hm.group(2)) == heading.lower():
+                level = len(hm.group(1))
+                continue
+        if level:
+            out.append(line)
+    return out
+
+
+def _open_section_tasks(
+    db: Session, project: Project, notes: str, *, ticked: bool | None = None
+) -> list[Task]:
+    """Tasks linked from checkbox lines under "Open from last time" (ticked=True: only ticked
+    lines, False: only open boxes, None: all)."""
+    from cairn.wikilinks import parse_wikilinks, resolve_wikilink
+
+    out: list[Task] = []
+    seen: set[str] = set()
+    for line in _section_lines(notes, FOLLOW_OPEN):
+        if not _OPEN_LINE.match(line):
+            continue
+        is_ticked = bool(_TICKED.match(line))
+        if ticked is not None and is_ticked != ticked:
+            continue
+        for ref in parse_wikilinks(line)[:1]:
+            hit = resolve_wikilink(db, project.id, ref)
+            if hit is not None and hit[0] == "task" and hit[1].id not in seen:
+                seen.add(hit[1].id)
+                out.append(hit[1])
+    return out
+
+
+def open_tasks_of(db: Session, project: Project, prev: Meeting) -> list[Task]:
+    """Tasks that are not done: made from `prev`, or carried in its "Open from last time"."""
+    rows = list(
+        db.scalars(
+            select(Task)
+            .where(
+                Task.project_id == project.id,
+                Task.source_meeting_id == prev.id,
+                Task.status != "done",
+            )
+            .order_by(Task.number)
+        )
+    )
+    have = {t.id for t in rows}
+    for t in _open_section_tasks(db, project, prev.notes):
+        if t.id not in have and t.status != "done" and t.project_id == project.id:
+            have.add(t.id)
+            rows.append(t)
+    return rows
+
+
+def _task_line(db: Session, project: Project, t: Task) -> str:
+    bits = []
+    if t.assignee_user_id:
+        u = db.get(User, t.assignee_user_id)
+        if u is not None and u.name:
+            bits.append(u.name)
+    elif _owner_from_body(t.body):
+        bits.append(str(_owner_from_body(t.body)))
+    if t.status in ("doing", "review"):
+        bits.append("in progress" if t.status == "doing" else "in review")
+    if t.due_date:
+        bits.append(f"due {t.due_date.isoformat()}")
+    label = f"#{t.number}"
+    from cairn.vault import engine
+
+    link = engine.body_link(db, project, "task", t, label)
+    tail = f" ({', '.join(bits)})" if bits else ""
+    return f"- [ ] {link} {_one_line(t.title)}{tail}"
+
+
+def _one_line(text: str, n: int = 120) -> str:
+    text = " ".join((text or "").split()).replace("[[", "(").replace("]]", ")")
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def _since_items(
+    db: Session, project: Project, user_id: str, since: dt.datetime
+) -> list[tuple[str, list[str]]]:
+    """[(kind label, [links])] of what one person (and their agents) recorded since `since`."""
+    from cairn.models.data import Issue
+    from cairn.models.log import Finding, Step
+    from cairn.vault import engine
+
+    def links(etype: str, rows: list[Any], label: Any) -> list[str]:
+        out = [engine.body_link(db, project, etype, r, _one_line(label(r), 80)) for r in rows]
+        if len(rows) > _SINCE_CAP:
+            out = out[:_SINCE_CAP] + [f"+{len(rows) - _SINCE_CAP} more"]
+        return out
+
+    def rows(model: Any, *extra: Any, when: Any = None) -> list[Any]:
+        col = when if when is not None else model.created_at
+        return list(
+            db.scalars(
+                select(model)
+                .where(
+                    model.project_id == project.id,
+                    model.created_by_user_id == user_id,
+                    col >= since,
+                    *extra,
+                )
+                .order_by(col)
+                .limit(_SINCE_CAP + 50)
+            )
+        )
+
+    out: list[tuple[str, list[str]]] = []
+    results = rows(Finding)
+    if results:
+        out.append(("Results", links("finding", results, lambda r: r.title)))
+    decisions = rows(Decision)
+    if decisions:
+        out.append(("Decisions", links("decision", decisions, lambda r: f"D{r.number} {r.title}")))
+    issues = rows(Issue)
+    if issues:
+        out.append(("Data issues", links("issue", issues, lambda r: f"#{r.number} {r.title}")))
+    steps = rows(Step, Step.status == "done", when=func.coalesce(Step.ended_at, Step.created_at))
+    if steps:
+        out.append(("Finished steps", links("step", steps, lambda r: r.title)))
+    return out
+
+
+def follow_up_text(
+    db: Session,
+    project: Project,
+    prev: Meeting,
+    *,
+    attendees: list[str] | None = None,
+    now: dt.datetime | None = None,
+) -> str:
+    """The start of a follow-up's notes: "Open from last time" and "Since last time".
+
+    Plain Markdown: checkbox lines with a task wikilink (ticking one closes the task), and per
+    attendee one line per kind (results, decisions, data issues, finished steps) with
+    wikilinks. Names that match no member are left out of "Since last time"; without attendees
+    it lists every member who recorded something."""
+    lines = [f"## {FOLLOW_OPEN}", ""]
+    open_rows = open_tasks_of(db, project, prev)
+    if open_rows:
+        lines += [_task_line(db, project, t) for t in open_rows]
+    else:
+        lines.append("Nothing open.")
+    since = dt.datetime.combine(prev.date, dt.time.min, tzinfo=dt.UTC)
+    lines += ["", f"## {FOLLOW_SINCE}", ""]
+    members = _members(db, project.id)
+    handles = _member_handles(db, project.id, members)
+    people: list[User] = []
+    for name in attendees if attendees is not None else list(prev.attendees or []):
+        u = match_member(name, members) or handles.get(name.strip().lstrip("@").lower())
+        if u is not None and u not in people:
+            people.append(u)
+    if not people:
+        people = sorted(members, key=lambda u: (u.name or "").lower())
+        only_active = True
+    else:
+        only_active = False
+    wrote = False
+    for u in people:
+        items = _since_items(db, project, u.id, since)
+        if not items and only_active:
+            continue
+        wrote = True
+        lines.append(f"**{u.name}**")
+        lines.append("")
+        if items:
+            lines += [f"- {kind}: {', '.join(found)}" for kind, found in items]
+        else:
+            lines.append("- Nothing new in Cairn.")
+        lines.append("")
+    if not wrote:
+        lines += [f"Nothing new in Cairn since {prev.date.isoformat()}.", ""]
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def follow_up_preview(
+    db: Session, project: Project, prev: Meeting | None, attendees: list[str] | None = None
+) -> FollowUpOut:
+    if prev is None:
+        return FollowUpOut()
+    names = [a for a in (attendees or prev.attendees or []) if a.strip()]
+    tasks = open_tasks_of(db, project, prev)
+    return FollowUpOut(
+        previous=meeting_ref(db, project, prev),
+        attendees=names,
+        notes=follow_up_text(db, project, prev, attendees=names),
+        open_tasks=[
+            ExtractedItemOut(
+                type="task",
+                id=t.id,
+                number=t.number,
+                title=t.title,
+                status=t.status,
+                url=entity_url(db, project.slug, "task", t),
+            )
+            for t in tasks
+        ],
+    )
 
 
 # --------------------------------------------------------------------------- services
@@ -618,23 +916,34 @@ def create_meeting(
     raw: str = "",
     from_template: bool = False,
     client_key: str | None = None,
+    follow_up_of: Meeting | None = None,
 ) -> Meeting:
-    """Create a meeting. With `raw` minutes, missing date/title/attendees/notes come from it."""
+    """Create a meeting. With `raw` minutes, missing date/title/attendees/notes come from it.
+
+    With `follow_up_of` (M8) the title and attendees default to the earlier meeting's, and the
+    notes start with "Open from last time" and "Since last time" (unless they have them)."""
     parsed = parse_minutes(raw) if raw.strip() else None
     if notes is None or not notes.strip():
         notes = parsed.notes if parsed else ""
     if not notes.strip() and from_template:
         notes = TEMPLATE
+    names = [a.strip() for a in (attendees or (parsed.attendees if parsed else [])) if a.strip()]
+    if follow_up_of is not None:
+        if not names:
+            names = [a for a in (follow_up_of.attendees or []) if a.strip()]
+        title = title or (parsed.title if parsed else "") or follow_up_of.title
+        if FOLLOW_OPEN.lower() not in notes.lower():
+            intro = follow_up_text(db, project, follow_up_of, attendees=names)
+            notes = intro + ("\n" + notes if notes.strip() else "\n" + TEMPLATE)
     m = Meeting(
         project_id=project.id,
         date=date or (parsed.date if parsed else None) or dt.date.today(),
         title=(title or (parsed.title if parsed else "")).strip()[:300],
-        attendees=[
-            a.strip() for a in (attendees or (parsed.attendees if parsed else [])) if a.strip()
-        ],
+        attendees=names,
         notes=notes,
         raw=raw or "",
         client_key=client_key,
+        follow_up_of_id=follow_up_of.id if follow_up_of is not None else None,
         **(actor.creator_fields() if actor else {}),
     )
     db.add(m)
@@ -653,6 +962,7 @@ def create_meeting(
             "title": m.title,
             "attendees": m.attendees,
             "from_raw": bool(raw.strip()),
+            **({"follow_up_of": follow_up_of.id} if follow_up_of is not None else {}),
             **synced.as_payload(),
         },
     )
@@ -699,9 +1009,14 @@ def sync_done_items(db: Session, project: Project, actor: Actor | None, m: Meeti
 
     parsed, _members_, _handles = _parsed_items(db, project, m)
     done = {task_key(it.title) for it in parsed.items if it.type == "task" and it.done}
-    if not done:
-        return []
     closed: list[str] = []
+    # M8: a ticked line under "Open from last time" closes the task it links to
+    for t in _open_section_tasks(db, project, m.notes, ticked=True):
+        if t.status != "done":
+            update_task(db, project, actor, t, TaskPatch(status="done"))  # type: ignore[arg-type]
+            closed.append(t.id)
+    if not done:
+        return closed
     for t in db.scalars(
         select(Task).where(
             Task.project_id == project.id, Task.source_meeting_id == m.id, Task.status != "done"
@@ -948,6 +1263,23 @@ def template(
     return {"notes": TEMPLATE}
 
 
+@router.get("/follow-up", response_model=FollowUpOut)
+def follow_up(
+    slug: str,
+    of: str | None = Query(None, description='meeting id, or "last" with `title`'),
+    title: str = Query("", description="the title of the new meeting"),
+    attendees: str | None = Query(None, description="comma-separated names"),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> FollowUpOut:
+    """M8: the meeting a new one would follow up and the notes it starts with. Without `of`, the
+    newest meeting with the same title (none: an empty answer)."""
+    project = require_project_role(db, slug, actor, "viewer", section="meetings")
+    prev = resolve_follow_up(db, project, of or ("last" if title.strip() else None), title=title)
+    names = [a.strip() for a in (attendees or "").split(",") if a.strip()] or None
+    return follow_up_preview(db, project, prev, names)
+
+
 @router.post("", response_model=MeetingOut, status_code=201)
 def create_meeting_route(
     slug: str,
@@ -970,6 +1302,7 @@ def create_meeting_route(
         raw=body.raw,
         from_template=body.from_template,
         client_key=body.client_key,
+        follow_up_of=resolve_follow_up(db, project, body.follow_up_of, title=body.title),
     )
     db.commit()
     return meeting_out(db, project, m)

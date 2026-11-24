@@ -1,4 +1,5 @@
 /** Shared pieces of the tasks and decisions pages (module D). */
+import { SimilarItems } from "@/components/SimilarItems";
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import { MoreDetails } from "@/pages/data/MoreDetails";
 import clsx from "clsx";
@@ -200,6 +201,7 @@ export function NewTaskModal({
         }}
       >
         <Input label="Title" value={f.title} onChange={(e) => set({ title: e.target.value })} placeholder="What needs to be done?" autoFocus />
+        <SimilarItems projectSlug={projectSlug} title={f.title} kind="task" />
         <MentionTextarea
           projectSlug={projectSlug}
           label="Details"

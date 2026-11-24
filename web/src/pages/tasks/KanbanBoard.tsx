@@ -25,6 +25,9 @@ import { errorMessage } from "@/api/client";
 import { TASK_STATUSES, TASK_STATUS_LABELS, useCreateTask, useMoveTask, type Task, type TaskStatus } from "@/api/tasks";
 import { ErrorBox, Menu, type MenuItem } from "@/components";
 import { isTyping } from "@/components/collapse";
+import { showUndoToast } from "@/components/UndoToast";
+import { AgentStateChip } from "@/pages/home/DoingNow";
+import { useDoingNow } from "@/pages/home/homeSummary";
 import { AssigneeAvatar, DueDate, PriorityBadge } from "./shared";
 
 type Columns = Record<TaskStatus, string[]>;
@@ -86,6 +89,15 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
   const cols = dragCols ?? derived;
   const [live, setLive] = useState("");
 
+  // P6: a move to another lane acts at once; Undo moves it back (both events stay in the log)
+  const undoMove = (task: Task, to: TaskStatus) => {
+    if (to === laneOf(task.status)) return;
+    showUndoToast({
+      message: `Moved “${task.title}” to ${TASK_STATUS_LABELS[to]}`,
+      undo: () => move.mutateAsync({ id: task.id, status: task.status, position: task.position }),
+    });
+  };
+
   const moveBy: MoveFn = (task, to, where) => {
     const list = derived[to].filter((id) => id !== task.id);
     let index = list.length;
@@ -100,7 +112,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
     const prevId = index > 0 ? list[index - 1] : null;
     const nextId = index < list.length ? list[index] : null;
     const position = positionBetween(prevId ? (byId.get(prevId)?.position ?? null) : null, nextId ? (byId.get(nextId)?.position ?? null) : null);
-    move.mutate({ id: task.id, status: statusIn(task, to), position });
+    move.mutate({ id: task.id, status: statusIn(task, to), position }, { onSuccess: () => undoMove(task, to) });
     setLive(to === laneOf(task.status) ? `Moved “${task.title}” to place ${index + 1} in ${TASK_STATUS_LABELS[to]}.` : `Moved “${task.title}” to ${TASK_STATUS_LABELS[to]}.`);
   };
 
@@ -176,6 +188,7 @@ export function KanbanBoard({ projectSlug, tasks, canWrite, newTaskDefaults }: {
     move.mutate(
       { id: task.id, status: statusIn(task, to), position },
       {
+        onSuccess: () => undoMove(task, to),
         onSettled: () => {
           if (pending.current === token) setDragCols((cur) => (cur === finalCols ? null : cur));
         },
@@ -424,6 +437,9 @@ function MoveMenu({ task }: { task: Task }) {
 export function TaskCard({ task, projectSlug, overlay, handle }: { task: Task; projectSlug: string; overlay?: boolean; handle?: ReactNode }) {
   const url = `/p/${projectSlug}/tasks/${task.number}`;
   const done = task.status === "done";
+  // the agent state of a task an agent works on ("Waiting for you"): one request per board
+  const doing = useDoingNow(projectSlug, task.status === "doing" && !!task.assignee_agent_id);
+  const agentState = doing.data?.task_states?.[task.id];
   return (
     <article
       className={clsx(
@@ -449,6 +465,7 @@ export function TaskCard({ task, projectSlug, overlay, handle }: { task: Task; p
         {(task.status === "backlog" || task.status === "review") && <span className="rounded bg-subtle px-1.5 py-px text-meta text-muted">{TASK_STATUS_LABELS[task.status]}</span>}
         {task.priority !== "normal" && <PriorityBadge priority={task.priority} />}
         <DueDate task={task} />
+        {agentState && <AgentStateChip state={agentState.state} title={agentState.note || undefined} />}
         <span className="ml-auto">
           <AssigneeAvatar actor={task.assignee} />
         </span>

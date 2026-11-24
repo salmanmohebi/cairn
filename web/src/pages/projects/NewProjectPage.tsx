@@ -6,6 +6,7 @@ import { Navigate, useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe, type Project } from "@/api/core";
 import { applyProjectTemplate, useProjectTemplates, type ProjectTemplate } from "@/api/extras";
+import { useCreateExampleProject } from "@/api/inbox";
 import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { ErrorBox } from "@/components/ErrorBox";
@@ -44,6 +45,7 @@ export default function NewProjectPage() {
       navigate(`/p/${p.slug}`);
     },
   });
+  const example = useCreateExampleProject();
   if (isLoading) return <PageSpinner />;
   if (!me?.user) return <Navigate to="/login?next=/new" replace />;
   const submit = (e: FormEvent) => {
@@ -95,6 +97,20 @@ export default function NewProjectPage() {
           </div>
         </form>
       </Card>
+      <section aria-labelledby="example-title" className="mt-6 flex flex-col gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h2 id="example-title" className="text-sm font-semibold text-fg">
+            Want to look around first?
+          </h2>
+          <p className="mt-0.5 text-sm text-muted">
+            Start from the example project: a small, fictional study with data, runs, results and a data issue. It is clearly labelled and you can delete it any time.
+          </p>
+        </div>
+        <Button className="shrink-0" onClick={() => example.mutate(undefined, { onSuccess: (p) => navigate(p.url) })} loading={example.isPending}>
+          Start from the example project
+        </Button>
+      </section>
+      <ErrorBox error={example.error} className="mt-2" />
     </div>
   );
 }
@@ -117,13 +133,7 @@ function TemplateOption({ t, selected, onSelect }: { t: ProjectTemplate; selecte
         {selected && <Check size={15} className="ml-auto text-accent" aria-hidden />}
       </span>
       <span className="text-sm text-muted">{t.description}</span>
-      {(t.chapters.length > 0 || t.docs.length > 0) && (
-        <span className="text-xs text-muted">
-          {t.chapters.length > 0 && `${t.chapters.length} story chapters`}
-          {t.chapters.length > 0 && t.docs.length > 0 && " · "}
-          {t.docs.length > 0 && `${t.docs.length} docs: ${t.docs.map((d) => d.title).join(", ")}`}
-        </span>
-      )}
+      {t.docs.length > 0 && <span className="text-meta text-muted">{`${t.docs.length} docs: ${t.docs.map((d) => d.title).join(", ")}`}</span>}
     </button>
   );
 }

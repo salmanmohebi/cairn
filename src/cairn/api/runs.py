@@ -5,26 +5,36 @@ A run is one training or evaluation run: why it exists (intent), its config, met
 Routes:
   GET    ""                 list (?group=&status=&q=&sort=new|old|name|metric:<name>)
   GET    "/groups"          [{group, count}]
-  GET    "/compare?ids=a,b,c"  config diff + metrics of 2 or 3 runs
-  POST   ""                 register a run (`inputs` -> derived_from links)
+  GET    "/compare?ids=a,b,c"  2-8 runs side by side (?baseline=&fold_seeds=&format=md|latex|csv)
+  GET    "/now"             what runs now: runs and steps with status running (who, how long)
+  GET    "/same?commit=&command=&config=&inputs="  earlier runs with the same code and data
+  GET    "/data-changed"    runs whose data changed since they used it
+  POST   ""                 register a run (`inputs` -> derived_from links, data versions pinned)
   GET    "/{run_id}"        run + inputs, upstream, steps, results, issues that affect it
-  PATCH  "/{run_id}"
+  GET    "/{run_id}/rerun"  how to run it again: shell lines and what is missing
+  GET    "/{run_id}/patch"  the uncommitted changes `cairn run` saved (text/x-diff)
+  POST   "/{run_id}/baseline"  set (or clear) it as the baseline of its group (status.md)
+  PATCH  "/{run_id}"        (also `heartbeat: true`: a sign of life of a running run)
   POST   "/{run_id}/metrics"  merge metrics
   DELETE "/{run_id}"
+
+Lane 1 (pro: experiments) services live in cairn/experiments.py.
 """
 
 from __future__ import annotations
 
 import json
-import math
+import re
 from collections import deque
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from cairn import entities, search
+from cairn import experiments as xp
 from cairn.api.steps import (
     duration_s,
     existing_by_client_key,
@@ -44,11 +54,17 @@ from cairn.links import Ref, remove_links_of
 from cairn.models.core import Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_dep
-from cairn.redact import redact_for
+from cairn.redact import needs_redaction, redact_for
 from cairn.schemas.core import Page
+from cairn.schemas.experiments import (
+    BaselineIn,
+    DataChangedOut,
+    NowOut,
+    RerunOut,
+    SameRunOut,
+)
 from cairn.schemas.log import (
     CompareOut,
-    CompareRow,
     GroupCount,
     IssueHit,
     MetricsIn,
@@ -95,7 +111,8 @@ def run_out(row: Run) -> RunOut:
 
 
 def runs_out(db: Session, project: Project, rows: list[Run]) -> list[RunOut]:
-    """RunOut for a list, with the unresolved issues that may affect each run."""
+    """RunOut for a list, with the unresolved issues that may affect each run, and the lane 1
+    fields (lost, data used and changed, seed group, baseline and deltas)."""
     issues = known_issues(db, project, [Ref("run", r.id) for r in rows])
     old_issues = fixed_issues(db, project, [Ref("run", r.id) for r in rows])
     out = []
@@ -104,7 +121,33 @@ def runs_out(db: Session, project: Project, rows: list[Run]) -> list[RunOut]:
         o.open_issues = issues.get(Ref("run", r.id), [])
         o.fixed_issues = old_issues.get(Ref("run", r.id), [])
         out.append(o)
+    xp.decorate_runs(db, project, rows, out)
+    from cairn import trust
+
+    chips = trust.run_trust_states(db, project, rows)
+    for r, o in zip(rows, out, strict=True):
+        o.trust = chips.get(r.id)
     return out
+
+
+def _outsider(ctx: ProjectContext) -> bool:
+    """People outside the team (guests, share links, public readers) see no output or patch."""
+    return needs_redaction(ctx.actor, role=ctx.role)
+
+
+def _clean_run_text(data: dict[str, Any]) -> list[str]:
+    """Remove secrets from patch and output_tail in a create / patch body (in place); returns
+    notes for the answer (a patch over 1 MB is not kept)."""
+    notes: list[str] = []
+    if data.get("patch") is not None:
+        data["patch"], note = xp.clean_patch(data["patch"])
+        if note:
+            notes.append(note)
+    if data.get("output_tail") is not None:
+        data["output_tail"] = xp.clean_output(data["output_tail"])
+    if data.get("end_reason") is not None:
+        data["end_reason"] = " ".join(str(data["end_reason"]).split())[:300]
+    return notes
 
 
 def _index(db: Session, run: Run) -> None:
@@ -177,13 +220,13 @@ def list_runs(
         # Metrics are JSON; sort in Python (fine for the size of a project's run list).
         key = sort.split(":", 1)[1]
         rows = list(db.scalars(stmt))
-        low = lower_is_better(key)
+        goal = xp.metric_goal(key, xp._status_models(project))
 
         def sort_key(r: Run) -> tuple[int, float]:
-            v = _num((r.metrics or {}).get(key))
+            v = xp.numeric_metrics(r).get(key)
             if v is None:
                 return (1, 0.0)
-            return (0, v if low else -v)
+            return (0, -v if goal == "max" else abs(v) if goal == "zero" else v)
 
         rows.sort(key=sort_key)
         sliced = rows[page.offset : page.offset + page.limit]
@@ -218,85 +261,112 @@ def list_groups(ctx: ProjectContext = Depends(project_dep("viewer", "runs"))) ->
 
 def flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     """{"a": {"b": 1}} -> {"a.b": 1}. Lists stay as values."""
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for k, v in value.items():
-            key = f"{prefix}.{k}" if prefix else str(k)
-            if isinstance(v, dict) and v:
-                out.update(flatten(v, key))
-            else:
-                out[key] = v
-        return out
-    return {prefix: value} if prefix else {}
+    return xp.flatten(value, prefix)
 
 
 def _num(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int | float) and math.isfinite(value):
-        return float(value)
-    if isinstance(value, dict):  # e.g. {"value": 0.3} or {"last": 0.3}
-        for k in ("value", "last", "best", "final", "mean"):
-            if k in value:
-                return _num(value[k])
-    return None
+    return xp.num(value)
 
 
-_MISSING = object()
-
-
-def _same(values: list[Any]) -> bool:
-    keys = [
-        json.dumps(v, sort_keys=True, default=str) if v is not _MISSING else "\0" for v in values
-    ]
-    return len(set(keys)) <= 1
+def compare_out(
+    db: Session,
+    project: Project,
+    run_ids: list[str],
+    *,
+    baseline: str | None = None,
+    fold_seeds: bool = True,
+) -> CompareOut:
+    """2-8 runs side by side (also used by the MCP tool compare_runs). No redaction here."""
+    run_ids = list(dict.fromkeys(run_ids))
+    if not 2 <= len(run_ids) <= xp.MAX_COMPARE:
+        raise HTTPException(422, f"Pick 2 to {xp.MAX_COMPARE} runs to compare")
+    runs = [_get_run(db, project, rid) for rid in run_ids]
+    if baseline and baseline not in run_ids:
+        raise HTTPException(422, "The baseline must be one of the compared runs")
+    data = xp.compare(db, project, runs, baseline_id=baseline, fold_seeds=fold_seeds)
+    return CompareOut(runs=runs_out(db, project, runs), **data)
 
 
 @router.get("/compare", response_model=CompareOut)
 def compare_runs(
-    ids: str = Query(..., description="2 or 3 run ids, comma-separated"),
+    ids: str = Query(..., description="2 to 8 run ids, comma-separated"),
+    baseline: str | None = Query(None, description="the reference run (default: group baseline)"),
+    fold_seeds: bool = Query(True, description="runs that differ only by seed: one column"),
+    format: str | None = Query(
+        None, pattern="^(json|markdown|md|latex|csv)$", description="a table as text"
+    ),
+    all_rows: bool = Query(False, description="text formats: also the rows that are the same"),
     ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
-) -> CompareOut:
-    db, project = ctx.db, ctx.project
-    run_ids = list(dict.fromkeys(split_csv(ids)))
-    if not 2 <= len(run_ids) <= 3:
-        raise HTTPException(422, "Pick 2 or 3 runs to compare")
-    runs = [_get_run(db, project, rid) for rid in run_ids]
-    flats = [flatten(r.config or {}) for r in runs]
-    keys = sorted(set().union(*flats))
-    config_rows = []
-    for k in keys:
-        values = [f.get(k, _MISSING) for f in flats]
-        config_rows.append(
-            CompareRow(
-                key=k,
-                values=[None if v is _MISSING else v for v in values],
-                differs=not _same(values),
-            )
-        )
-    # differing keys first, then the rest; both alphabetical
-    config_rows.sort(key=lambda r: (not r.differs, r.key))
-    mflats = [flatten(r.metrics or {}) for r in runs]
-    metric_rows = []
-    for k in sorted(set().union(*mflats)):
-        values = [m.get(k, _MISSING) for m in mflats]
-        nums = [_num(v) if v is not _MISSING else None for v in values]
-        low = lower_is_better(k)
-        best = None
-        candidates = [(n, i) for i, n in enumerate(nums) if n is not None]
-        if len(candidates) >= 2:
-            best = (min(candidates) if low else max(candidates))[1]
-        metric_rows.append(
-            CompareRow(
-                key=k,
-                values=[None if v is _MISSING else v for v in values],
-                differs=not _same(values),
-                best=best,
-                lower_is_better=low,
-            )
-        )
-    outs = redact_for(ctx.actor, [run_out(r) for r in runs], "run", role=ctx.role)
-    return CompareOut(runs=outs, config=config_rows, metrics=metric_rows)
+) -> Any:
+    out = compare_out(ctx.db, ctx.project, split_csv(ids), baseline=baseline, fold_seeds=fold_seeds)
+    out.runs = redact_for(ctx.actor, out.runs, "run", role=ctx.role)
+    if format and format != "json":
+        fmt = "markdown" if format == "md" else format
+        media = {"csv": "text/csv", "latex": "text/x-tex"}.get(fmt, "text/markdown")
+        text = xp.compare_table(out, fmt, only_differences=not all_rows)
+        return PlainTextResponse(text, media_type=f"{media}; charset=utf-8")
+    return out
+
+
+# --------------------------------------------------------------------------- now, same, changed
+
+
+@router.get("/now", response_model=NowOut)
+def runs_now(ctx: ProjectContext = Depends(project_dep("viewer", "runs"))) -> NowOut:
+    """What runs now (DOING): runs and steps with status running, who runs them (person or
+    agent) and for how long; `lost` after 48 hours without a sign of life."""
+    return xp.running_now(ctx.db, ctx.project)
+
+
+@router.get("/same", response_model=list[SameRunOut])
+def same_runs(
+    commit: str = Query(..., min_length=4, max_length=64),
+    command: str = Query("", max_length=20_000),
+    config: str = Query("", max_length=100_000, description="the run config as a JSON object"),
+    inputs: str = Query("", description="comma-separated refs, e.g. dataset:era5"),
+    dirty: bool | None = None,
+    diff_sha256: str | None = Query(None, max_length=64),
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
+) -> list[SameRunOut]:
+    """Earlier runs with the same code (commit and diff), command or config, and data. `cairn
+    run` asks this before it starts a run ("A run with the same code and data exists")."""
+    from cairn.schemas.log import RefIn
+
+    conf: dict[str, Any] | None = None
+    if config.strip():
+        try:
+            conf = json.loads(config)
+        except ValueError as e:
+            raise HTTPException(422, "config must be a JSON object") from e
+        if not isinstance(conf, dict):
+            raise HTTPException(422, "config must be a JSON object")
+    refs: list[Ref] = []
+    for raw in split_csv(inputs):
+        try:
+            ref = RefIn.model_validate(raw)
+        except ValueError as e:
+            raise HTTPException(422, f"Bad input {raw!r}: use type:key") from e
+        row = entities.get_entity(ctx.db, ctx.project.id, ref.type, ref.id)
+        if row is None:
+            return []  # an input Cairn does not know: no earlier run used it
+        refs.append(Ref(ref.type, row.id))
+    return xp.same_runs(
+        ctx.db,
+        ctx.project,
+        commit=commit,
+        command=command,
+        config=conf,
+        inputs=[(r.type, r.id) for r in refs],
+        dirty=dirty,
+        diff_sha256=diff_sha256,
+    )
+
+
+@router.get("/data-changed", response_model=DataChangedOut)
+def data_changed(ctx: ProjectContext = Depends(project_dep("viewer", "runs"))) -> DataChangedOut:
+    """Runs built on data that changed since they used it ("Data changed since this run")."""
+    items = xp.data_changed_items(ctx.db, ctx.project)
+    return DataChangedOut(items=items, total=len(items))
 
 
 # --------------------------------------------------------------------------- detail
@@ -416,7 +486,16 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     detail.issues = issues_affecting(db, project, me, upstream)
     detail.open_issues = known_issues(db, project, [me]).get(me, [])
     detail.fixed_issues = fixed_issues(db, project, [me]).get(me, [])
+    detail.output_tail = run.output_tail or ""
+    xp.decorate_runs(db, project, [run], [detail])
     return detail
+
+
+def _for_reader(ctx: ProjectContext, out: RunDetailOut) -> RunDetailOut:
+    out = redact_for(ctx.actor, out, "run", role=ctx.role)
+    if _outsider(ctx):
+        out.output_tail = ""
+    return out
 
 
 @router.get("/{run_id}", response_model=RunDetailOut)
@@ -424,7 +503,60 @@ def get_run(
     run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
 ) -> RunDetailOut:
     out = run_detail(ctx.db, ctx.project, _get_run(ctx.db, ctx.project, run_id))
-    return redact_for(ctx.actor, out, "run", role=ctx.role)
+    return _for_reader(ctx, out)
+
+
+@router.get("/{run_id}/rerun", response_model=RerunOut)
+def get_rerun(
+    run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
+) -> RerunOut:
+    """How to run it again: the shell lines (checkout, apply the saved changes, set up the
+    environment, the folder and the command) and what the trail still misses."""
+    from cairn.config import public_base_url
+
+    run = _get_run(ctx.db, ctx.project, run_id)
+    return xp.rerun_info(
+        ctx.db, ctx.project, run, insider=not _outsider(ctx), base_url=public_base_url()
+    )
+
+
+@router.get("/{run_id}/patch")
+def get_patch(
+    run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
+) -> Response:
+    """The uncommitted changes `cairn run` saved, for `git apply` (members only)."""
+    run = _get_run(ctx.db, ctx.project, run_id)
+    if _outsider(ctx) or not run.patch:
+        raise HTTPException(404, "This run has no saved changes")
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", run.name).strip("-")[:60] or "run"
+    return Response(
+        run.patch + "\n",
+        media_type="text/x-diff; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}.patch"'},
+    )
+
+
+@router.post("/{run_id}/baseline", response_model=RunDetailOut)
+def set_baseline(
+    run_id: str,
+    body: BaselineIn | None = None,
+    ctx: ProjectContext = Depends(project_dep("editor", "runs")),
+) -> RunDetailOut:
+    """Set this run as the baseline of its group (or clear the group's baseline with
+    {"clear": true}). Kept in status.md as `models.groups.<group>.baseline`, the key Home
+    reads; one event and one git commit (the Files path)."""
+    from cairn.status import ConfigIn, set_config
+
+    db, project = ctx.db, ctx.project
+    run = _get_run(db, project, run_id)
+    if not run.group:
+        raise HTTPException(422, "Give the run a group first: a baseline is per group")
+    clear = bool(body and body.clear)
+    set_config(
+        db, project, ctx.actor, ConfigIn(group=run.group, baseline="" if clear else f"run:{run.id}")
+    )
+    db.commit()
+    return _for_reader(ctx, run_detail(db, project, _get_run(db, project, run_id)))
 
 
 # --------------------------------------------------------------------------- writes
@@ -436,11 +568,13 @@ def create_run(
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     if (old := existing_by_client_key(db, Run, project, actor, body.client_key)) is not None:
-        return run_detail(db, project, old)
+        return _for_reader(ctx, run_detail(db, project, old))
     inputs = resolve_refs(db, project, body.inputs, "Input")
+    fields = body.model_dump(exclude={"inputs", "compare_to"})
+    notes = _clean_run_text(fields)
     run = Run(
         project_id=project.id,
-        **body.model_dump(exclude={"inputs", "compare_to"}),
+        **fields,
         compare_to=_check_compare_to(db, project, body.compare_to, None),
         **actor.creator_fields(),
     )
@@ -450,6 +584,8 @@ def create_run(
     db.flush()
     me = Ref("run", run.id)
     set_links(db, project, actor, [(me, "derived_from", r) for r in inputs])
+    # lane 1 (pro M4): the version of each dataset and data file the run uses now
+    run.data_used = xp.pin_data(db, project.id, [(r.type, r.id) for r in inputs])
     mentions = sync_mentions_safe(db, project.id, actor, me, run.intent)
     record_event(
         db,
@@ -466,12 +602,16 @@ def create_run(
             "status": run.status,
             "intent": run.intent,
             "inputs": ref_strings(inputs),
+            **({"notes": notes} if notes else {}),
             **mentions,
         },
     )
     _index(db, run)
+    same = xp.same_runs_for(db, project, run)
     db.commit()
-    return run_detail(db, project, run)
+    out = run_detail(db, project, run)
+    out.same_runs = same
+    return _for_reader(ctx, out)
 
 
 @router.patch("/{run_id}", response_model=RunDetailOut)
@@ -480,7 +620,7 @@ def update_run(
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     run = _get_run(db, project, run_id)
-    data = body.model_dump(exclude_unset=True, exclude={"inputs"})
+    data = body.model_dump(exclude_unset=True, exclude={"inputs", "heartbeat"})
     for f in (
         "name",
         "group",
@@ -491,9 +631,16 @@ def update_run(
         "metrics",
         "compare_to",
         "tracker_url",
+        "patch",
+        "output_tail",
+        "end_reason",
     ):
         if f in data and data[f] is None:
             data.pop(f)
+    _clean_run_text(data)
+    if body.heartbeat:
+        # a sign of life only: no event, nothing in the file (heartbeat_at stays in the DB)
+        run.heartbeat_at = utcnow()
     if "compare_to" in data:
         data["compare_to"] = _check_compare_to(db, project, data["compare_to"], run.id)
     old_status = run.status
@@ -515,8 +662,13 @@ def update_run(
         if added or removed:
             links_changed = True
             payload["inputs"] = ref_strings(inputs)
+            run.data_used = xp.pin_data(
+                db, project.id, [(r.type, r.id) for r in inputs], run.data_used
+            )
     if not changed and not links_changed:
-        return run_detail(db, project, run)
+        if body.heartbeat:
+            db.commit()
+        return _for_reader(ctx, run_detail(db, project, run))
     if run.status == "running" and run.started_at is None:
         run.started_at = utcnow()
     if run.status in ("done", "failed") and old_status != run.status and run.ended_at is None:
@@ -534,13 +686,18 @@ def update_run(
         kind, verb = "run.updated", "Updated"
     if "metrics" in changed:
         payload["metrics"] = run.metrics
+    if "end_reason" in changed and run.end_reason:
+        payload["end_reason"] = run.end_reason
     if "intent" in changed:
         payload["intent"] = run.intent
         payload.update(sync_mentions_safe(db, project.id, actor, ("run", run.id), run.intent))
-    record_event(db, project.id, actor, kind, "run", run.id, f'{verb} run "{run.name}"', payload)
+    why = f" ({run.end_reason})" if run.end_reason and "status" in changed else ""
+    record_event(
+        db, project.id, actor, kind, "run", run.id, f'{verb} run "{run.name}"{why}', payload
+    )
     _index(db, run)
     db.commit()
-    return run_detail(db, project, run)
+    return _for_reader(ctx, run_detail(db, project, run))
 
 
 @router.post("/{run_id}/metrics", response_model=RunDetailOut)
@@ -564,7 +721,7 @@ def log_metrics(
         {"stage": RUN_STAGE, "metrics": body.metrics},
     )
     db.commit()
-    return run_detail(db, project, run)
+    return _for_reader(ctx, run_detail(db, project, run))
 
 
 @router.delete("/{run_id}", status_code=204)

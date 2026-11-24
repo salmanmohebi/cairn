@@ -80,7 +80,10 @@ are).
 
 - Start of a session: `briefing(project)` (rules for agents, your running steps and tasks,
   mentions, what changed since your last session, open issues with workarounds, newest
-  decisions; about 4,000 characters). `briefing(project, detail="full")` adds a long overview
+  decisions, and: `doing_now`, `waiting_for_you` (what people did with your proposals),
+  `waiting_for_your_person`, `running_runs`, `runs_failed_or_lost`, `data_changed_runs`,
+  `trust` (results that need a new check), `last_meeting` with its open tasks,
+  `answered_questions`, `missing_count`, `your_last_session`; about 4,000 characters). `briefing(project, detail="full")` adds a long overview
   and "Where we stand" (the same as the Home page). Then
   `search` and `get_entity` before you write. If a task matches your work, `claim_task`.
 - Short work that is done: `log_step`.
@@ -93,7 +96,26 @@ are).
   (`python`, `lockfile` {`name`, `sha256`}, `container_image`, `uenv`, `cuda`, `gpu`, `host`,
   `slurm_job_id`), `seed` and `compute` (`gpu_hours`, `nodes`, `wall_s`).
 - A result (a claim with evidence): `share_result` with the claim, the evidence refs, an
-  optional body and small figures. Then `request_check` to ask a teammate to check it.
+  optional body and small figures, and `outcome` (`positive`, `negative` = it did not work, or
+  `inconclusive`). A result without evidence stays a draft. Call `review_result` and fix any
+  number mismatch, then `request_check` to ask a teammate to check it. A published result
+  changes only with `amend_result(reason=...)`. When you report a number, give its trust chip
+  (`get_trust`).
+- Before you spend compute: `doing_now` (is someone on it?), `similar_items` (was it tried?).
+  `register_run` and `start_step` answer `same_runs` when a run with the same code, command and
+  data exists: read it before you rerun (`compare_runs`, `get_rerun`). Linking a dataset as an
+  input pins its version; a later change shows as "Data changed".
+- How your work on a task goes: `update_task(task, state="working" | "waiting" | "done" |
+  "failed", state_note=...)`. "waiting" asks your person (it reaches their Inbox). Allowed for
+  log tokens.
+- Meetings: `create_meeting_notes(..., follow_up_of="last")` starts the notes with "Open from
+  last time" and "Since last time".
+- Docs can show live numbers: `![[result:<id>]]`, `![[run:<name>]]` (a card),
+  `[[run:<name>#<metric>]]` (one value) and a fenced `cairn-runs` block (`group:` or `runs:`,
+  `metric:`, `columns:`, `baseline:`, `limit:`).
+- End of a session: `wrap_up_session(note)`: what you did, what is open, what to check. People
+  review the session as one card on the Agents page. `briefing` starts a new session; a client
+  may name its session with the header `X-Cairn-Session` (the `cairn` CLI sends one per call).
 - A choice others should know: `record_decision` (`links` relates it to issues, runs, results).
 - Ideas and open questions: `propose_idea`, `vote_idea`, `start_thread` (an open question is a
   discussion of category `question`), `reply_thread`. To critique an idea, use `add_comment` on
@@ -104,7 +126,7 @@ are).
 - `request_check(people=[...])`: name a member by handle (`tom` or
   `@tom`), full name or e-mail.
 
-## All tools (58)
+## All tools (76)
 
 Every project tool takes `project` (the project's short name). Read tools never change
 anything. A guest's agent sees only the parts that are shared with that guest. Tools marked *log*
@@ -126,6 +148,12 @@ are allowed for a **Log work** token (some only in a limited way, for example a 
 | Submissions | `list_submissions`, `get_submission`, `add_review_point`, `draft_response` (both *log*), `update_review_point` | track a paper and its reviews; draft answers for a person to check |
 | GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (with the token of the person you act for), or bring a GitHub issue into Cairn |
 | Members | `list_members` | see who is in the project. People invite and make share links in the web app |
+| Doing now and the record | `doing_now`, `runs_now`, `whats_missing(ref?)`, `waiting_for_you`, `similar_items(title, kind)` | what people and agents work on now (check it before you start), runs that run now, what the record lacks, which of your proposals wait for your person, whether something similar was tried |
+| Compare and rerun | `compare_runs(runs[2-8], baseline?, fold_seeds?, only_differences?)`, `get_rerun(run)` | one table of metrics, config and code (Markdown, best column per metric); the exact lines to run a run again |
+| Trust | `get_trust(refs)`, `review_result(result)`, `amend_result(result, reason, ...)` (*log*: own drafts only) | the one trust chip of results and runs; the check card (number mismatches, changes since the check); change a published result with a one-line reason |
+| Meetings and answers | `meeting_follow_up(of, title)`, `mark_answer(reply, record_decision?)` | preview a follow-up meeting (open items, since last time); mark the reply that answers a question |
+| Docs with numbers | `check_doc_numbers(doc)`, `freeze_doc_numbers(doc)` | find numbers in a doc that no run backs; turn live numbers into plain text |
+| Work sessions | `wrap_up_session(note)` (*log*), `list_sessions`, `get_session(id)`, `draft_ai_statement(submission?)` | close your session with a note people read when they review it; a draft AI-use statement |
 
 Resources: `cairn://guide`, `cairn://<project>/briefing`, `cairn://<project>/doc/<slug>`,
 `cairn://<project>/<type>/<key>`. Prompts: `start-session`, `wrap-up`, `log-my-work`,

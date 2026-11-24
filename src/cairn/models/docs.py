@@ -5,7 +5,17 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cairn.db import Base, IdTimestampMixin, UTCDateTime
@@ -48,6 +58,11 @@ class Meeting(ClientKeyMixin, ProjectScopedMixin, Base):
     attendees: Mapped[list[str]] = mapped_column(JSON, default=list)
     notes: Mapped[str] = mapped_column(Text, default="")
     raw: Mapped[str] = mapped_column(Text, default="")
+    # M8 (pro, lane 4): the meeting this one follows up (a series: weekly sync -> next sync).
+    # Its open tasks and what happened since are written into the new notes.
+    follow_up_of_id: Mapped[str | None] = mapped_column(
+        ForeignKey("meetings.id", ondelete="SET NULL"), index=True
+    )
 
 
 class Comment(ClientKeyMixin, ProjectScopedMixin, Base):
@@ -74,3 +89,5 @@ class Comment(ClientKeyMixin, ProjectScopedMixin, Base):
     # (open / accepted / rejected). None for plain comments.
     suggestion: Mapped[str | None] = mapped_column(Text)
     suggestion_status: Mapped[str | None] = mapped_column(String(16))
+    # P9 (pro, lane 4): this reply is the answer to the question its thread asks.
+    is_answer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

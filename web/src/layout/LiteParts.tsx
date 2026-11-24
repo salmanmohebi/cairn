@@ -88,7 +88,7 @@ export function LiteRow({
   dim?: boolean;
 }) {
   return (
-    <li className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 sm:px-2">
+    <li data-row className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 focus-within:bg-subtle/50 sm:px-2">
       {leading && <div className="mt-0.5 shrink-0">{leading}</div>}
       <div className="min-w-0 flex-1">
         <Link to={to} className={clsx("font-medium break-words after:absolute after:inset-0 after:content-[''] group-hover:text-accent", dim ? "text-muted" : "text-fg")}>

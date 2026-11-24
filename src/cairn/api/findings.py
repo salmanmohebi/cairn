@@ -8,6 +8,8 @@ Routes:
   POST   ""                       share a result {title, body, status, stage?, evidence: [refs]}
   GET    "/{finding_id}"
   PATCH  "/{finding_id}"          `evidence` replaces the evidence set when given
+  GET    "/trust?refs=run:a,finding:b"       the trust chips of results and runs (Lane 2)
+  GET    "/{finding_id}/check-card"          numbers vs run metrics, tick boxes, what changed
   POST   "/{finding_id}/request-check"       ask teammates to check it {user_ids, note}
   POST   "/{finding_id}/evidence"            add one evidence ref {type, id}
   DELETE "/{finding_id}/evidence/{type}/{id}" remove one evidence ref
@@ -20,11 +22,23 @@ Checked results (PLAN C3, decision D5): only a person other than the author may 
 stores who checked it and when. `needs_recheck` is true when an issue that affects the evidence
 was opened or fixed after the check. PATCH with status "checked" and a new `check_note` on a
 checked result records a new check (for example after a re-check).
+
+Lane 2 trust (M2, M5, D2; rules in cairn.trust):
+- A check pins the version it approved (checked_sha, checked_evidence_sha, checked_commit) and
+  saves the ticked boxes (`check_items`). A later edit gives "Needs a new check: edited after
+  check"; nothing is locked.
+- A result without evidence stays a draft: a new one is saved as a draft, and it cannot be
+  published or checked until it has evidence.
+- A published or retracted result changes only with a one-line `amend_reason` ("Amend…"); the
+  event is `finding.amended`. Checks and check notes do not need one.
+- `outcome`: positive (default), negative or inconclusive; `?outcome=negative` lists what did
+  not work.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,7 +47,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from cairn import entities, search
+from cairn import entities, search, trust
 from cairn.api.steps import (
     LINK_COLUMNS,
     existing_by_client_key,
@@ -66,6 +80,7 @@ from cairn.models.log import Finding
 from cairn.permissions import ProjectContext, project_dep
 from cairn.schemas.core import Page, UserRef
 from cairn.schemas.log import EvidenceOut, FigureOut, FindingIn, FindingOut, FindingPatch, RefIn
+from cairn.schemas.trust import CheckCardOut, PaperCheck, TrustOut
 from cairn.wikilinks import sync_mentions_safe
 
 router = APIRouter(tags=["log"])
@@ -130,6 +145,7 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
     issues = known_issues(db, project, me, impact_map, info)
     old_issues = fixed_issues(db, project, me)
     recheck = needs_recheck(db, project, rows)
+    chips = trust.finding_trust_states(db, project, rows, recheck)
     checker_ids = {r.checked_by_user_id for r in rows if r.checked_by_user_id}
     checkers = (
         dict(db.execute(select(User.id, User.name).where(User.id.in_(checker_ids))).all())
@@ -140,6 +156,7 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
     for r in rows:
         o = FindingOut.model_validate(r)
         o.needs_recheck = r.id in recheck
+        o.trust = chips.get(r.id)
         # from the id (the relationship may still hold the old person right after a check)
         uid = r.checked_by_user_id
         o.checked_by = UserRef(id=uid, name=checkers[uid]) if uid in checkers else None
@@ -292,6 +309,9 @@ def list_findings(
     evidence: str | None = Query(None, description="only results with this evidence: type:id"),
     has_figures: bool | None = None,
     actor_id: str | None = Query(None, alias="actor"),
+    outcome: str | None = Query(
+        None, description="comma-separated: positive, negative, inconclusive"
+    ),
     sort: str = Query("new", pattern="^(new|old|title)$"),
     page: PageParams = Depends(page_params),
     ctx: ProjectContext = Depends(project_dep("viewer", "results")),
@@ -302,6 +322,8 @@ def list_findings(
         stmt = stmt.where(Finding.status.in_(statuses))
     if stages := split_csv(stage):
         stmt = stmt.where(Finding.stage.in_(stages))
+    if outcomes := split_csv(outcome):
+        stmt = stmt.where(Finding.outcome.in_(outcomes))
     if actor_id:
         stmt = stmt.where(
             or_(Finding.created_by_user_id == actor_id, Finding.created_by_agent_id == actor_id)
@@ -339,6 +361,81 @@ def list_findings(
     return Page(items=findings_out(db, project, rows), total=total)
 
 
+@router.get("/trust", response_model=dict[str, TrustOut])
+def get_trust(
+    refs: str = Query(
+        ..., max_length=8000, description='comma-separated "run:<id>", "finding:<id>"'
+    ),
+    ctx: ProjectContext = Depends(project_dep("viewer", "results")),
+) -> dict[str, Any]:
+    """The one trust chip of each result and run (for lists, Home and share views)."""
+    wanted = split_csv(refs)[:200]
+    return trust.trust_for_refs(ctx.db, ctx.project, wanted)
+
+
+@router.get("/{finding_id}/check-card", response_model=CheckCardOut)
+def get_check_card(
+    finding_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "results"))
+) -> CheckCardOut:
+    """What a checker needs: the chip, the numbers of the claim against the run metrics, the
+    default tick boxes (with hints), what changed since the last check, and papers that a
+    person must confirm."""
+    return check_card(ctx.db, ctx.project, ctx.actor, _get(ctx.db, ctx.project, finding_id))
+
+
+def check_card(db: Session, project: Project, actor: Actor, f: Finding) -> CheckCardOut:
+    """The check card of a result (the REST route and MCP review_result use it)."""
+    from cairn.api.papers import paper_lookup_states
+    from cairn.models.data import Dataset
+    from cairn.models.lit import Paper
+    from cairn.models.log import Run
+    from cairn.vault import context as vctx
+
+    refs = trust.evidence_refs(db, [f.id]).get(f.id, [])
+    ids = defaultdict(list)
+    for t, i in refs:
+        ids[t].append(i)
+    runs = list(db.scalars(select(Run).where(Run.id.in_(ids["run"])))) if ids["run"] else []
+    sets = (
+        list(db.scalars(select(Dataset).where(Dataset.id.in_(ids["dataset"]))))
+        if ids["dataset"]
+        else []
+    )
+    papers: list[PaperCheck] = []
+    if ids["paper"]:
+        states = paper_lookup_states(db, project.id, ids["paper"])
+        for p in db.scalars(select(Paper).where(Paper.id.in_(ids["paper"]))):
+            st = states.get(p.id)
+            if st is None:
+                continue
+            text = {
+                "found": "Found in a paper index",
+                "not_found": "Not found: a person must confirm",
+                "confirmed": "Confirmed by a person",
+            }[st]
+            papers.append(PaperCheck(ref=f"paper:{p.id}", title=p.title, state=st, text=text))
+    chip = trust.finding_trust_states(db, project, [f])[f.id]
+    blocker = check_refusal(actor, f)
+    if blocker is None and not refs:
+        blocker = trust.NO_EVIDENCE
+    since = None
+    if f.checked_at is not None:
+        try:
+            path = vctx.path_of(db, project.id, "finding", f.id)
+        except Exception:  # noqa: BLE001 - no file yet (vault off)
+            path = None
+        since = trust.since_check(db, project, f, path)
+    return CheckCardOut(
+        trust=chip,
+        can_check=blocker is None and f.status != "retracted",
+        blocker=blocker,
+        numbers=trust.number_checks(f.title, runs),
+        items=trust.check_item_hints(runs, sets),
+        since_check=since,
+        papers=papers,
+    )
+
+
 @router.get("/{finding_id}", response_model=FindingOut)
 def get_finding(
     finding_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "results"))
@@ -369,8 +466,10 @@ def create_finding(
         project_id=project.id,
         title=body.title.strip(),
         body=body.body,
-        status=body.status,
+        # a claim without evidence stays a draft (Lane 2 trust)
+        status=body.status if evidence else "draft",
         stage=body.stage,
+        outcome=body.outcome,
         client_key=body.client_key,
         **actor.creator_fields(),
     )
@@ -392,6 +491,7 @@ def create_finding(
             "title": f.title,
             "body": f.body,
             "status": f.status,
+            "outcome": f.outcome,
             "evidence": ref_strings(evidence),
             **mentions,
         },
@@ -408,6 +508,31 @@ _STATUS_KIND = {
 }
 
 
+# a change to these needs a one-line reason when the result is published or retracted
+AMEND_FIELDS = ("title", "body", "status", "outcome", "evidence")
+LOCKED_STATUSES = ("published", "retracted")
+AMEND_HINT = "Use Amend with a one-line reason (amend_reason)."
+
+
+def amend_refusal(f: Finding, changed: Iterable[str], reason: str | None) -> str | None:
+    """Why this change to a published or retracted result needs a reason (None = fine)."""
+    if f.status not in LOCKED_STATUSES or (reason or "").strip():
+        return None
+    fields = sorted(set(changed) & set(AMEND_FIELDS))
+    if not fields:
+        return None
+    return f"This result is {f.status}: a change ({', '.join(fields)}) needs a reason. {AMEND_HINT}"
+
+
+def _clean_items(items: list[str] | None) -> list[str]:
+    out = [str(x).strip() for x in items or [] if str(x).strip()]
+    unknown = sorted(set(out) - trust.CHECK_ITEM_KEYS)
+    if unknown:
+        keys = ", ".join(k for k, _ in trust.CHECK_ITEMS)
+        raise HTTPException(422, f"Unknown check items: {', '.join(unknown)}. Use: {keys}")
+    return [k for k, _ in trust.CHECK_ITEMS if k in out]
+
+
 @router.patch("/{finding_id}", response_model=FindingOut)
 def update_finding(
     finding_id: str,
@@ -416,22 +541,38 @@ def update_finding(
 ) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
-    data = body.model_dump(exclude_unset=True, exclude={"evidence"})
-    for k in ("title", "body", "status"):
+    if apply_patch(db, project, actor, f, body):
+        db.commit()
+    return finding_out(db, project, f)
+
+
+def apply_patch(
+    db: Session, project: Project, actor: Actor, f: Finding, body: FindingPatch
+) -> bool:
+    """Change a result (the PATCH route and MCP amend_result): checks, the evidence rule and the
+    "Amend" rule. Records the event; does not commit. False when nothing changed."""
+    data = body.model_dump(exclude_unset=True, exclude={"evidence", "check_items", "amend_reason"})
+    for k in ("title", "body", "status", "outcome"):
         if k in data and data[k] is None:
             data.pop(k)
     if "title" in data:
         data["title"] = data["title"].strip()
+    reason = (body.amend_reason or "").strip() or None
     note = data.pop("check_note", None)
     note = note.strip() if isinstance(note, str) else None
-    # a check: status becomes "checked", or a new check note on a checked result (re-check)
-    checking = data.get("status") == "checked" and (f.status != "checked" or bool(note))
+    items = _clean_items(body.check_items) if body.check_items is not None else None
+    # a check: status becomes "checked", or a new check note (or boxes) on a checked result
+    checking = data.get("status") == "checked" and (
+        f.status != "checked" or bool(note) or items is not None
+    )
     if checking:
         if (problem := check_refusal(actor, f)) is not None:
             raise HTTPException(403, problem)
-        if not note:
+        if not note and not items:
             raise HTTPException(
-                422, "Add a check note: one line on what you checked (for example a re-run)"
+                422,
+                "Add a check note: one line on what you checked (for example a re-run), "
+                "or tick what you checked",
             )
     elif note is not None and f.status == "checked" and note != f.check_note:
         if actor.agent is not None or actor.user_id != f.checked_by_user_id:
@@ -439,34 +580,53 @@ def update_finding(
         data["check_note"] = note
     old_status = f.status
     changed = {k: v for k, v in data.items() if getattr(f, k) != v}
+    new_refs = (
+        resolve_refs(db, project, body.evidence, "Evidence") if body.evidence is not None else None
+    )
+    if new_refs is not None:
+        _check_evidence(new_refs, f.id)
+    ev_changes = new_refs is not None and {(r.type, r.id) for r in new_refs} != set(
+        trust.evidence_refs(db, [f.id]).get(f.id, [])
+    )
+    amended = [*changed, *(["evidence"] if ev_changes else [])]
+    if checking:
+        amended = [k for k in amended if k != "status"]
+    if (problem := amend_refusal(f, amended, reason)) is not None:
+        raise HTTPException(409, problem)
     for k, v in changed.items():
         setattr(f, k, v)
-    if checking:
-        f.checked_by_user_id, f.checked_at, f.check_note = actor.user_id, utcnow(), note or ""
-        changed["checked_by_user_id"] = f.checked_by_user_id
-    elif "status" in changed and f.status == "draft":
-        # back to draft: the old check does not hold any more
-        f.checked_by_user_id, f.checked_at, f.check_note = None, None, ""
     payload: dict[str, Any] = {"stage": f.stage, "changed": sorted(changed)}
-    if body.evidence is not None:
-        refs = resolve_refs(db, project, body.evidence, "Evidence")
-        _check_evidence(refs, f.id)
+    if new_refs is not None:
         me = Ref("finding", f.id)
         added, removed = set_links(
             db,
             project,
             actor,
-            [(me, "evidence", r) for r in refs],
+            [(me, "evidence", r) for r in new_refs],
             keep=_evidence_links(db, [f.id]),
         )
         if added or removed:
-            payload["evidence"] = ref_strings(refs)
+            payload["evidence"] = ref_strings(new_refs)
             payload["changed"] = sorted({*changed, "evidence"})
+    has_evidence = bool(trust.evidence_refs(db, [f.id]).get(f.id))
+    if not has_evidence and (checking or ("status" in changed and f.status == "published")):
+        raise HTTPException(422, trust.NO_EVIDENCE)
+    if checking:
+        f.checked_by_user_id, f.checked_at, f.check_note = actor.user_id, utcnow(), note or ""
+        f.check_items = items or []
+        changed["checked_by_user_id"] = f.checked_by_user_id
+        payload["changed"] = sorted({*payload["changed"], "checked_by_user_id"})
+    elif "status" in changed and f.status == "draft":
+        # back to draft: the old check does not hold any more
+        f.checked_by_user_id, f.checked_at, f.check_note = None, None, ""
+        trust.clear_pin(f)
     if not payload["changed"]:
-        return finding_out(db, project, f)
+        return False
     if "body" in changed:
         payload["body"] = f.body
         payload.update(sync_mentions_safe(db, project.id, actor, ("finding", f.id), f.body))
+    if "outcome" in changed:
+        payload["outcome"] = f.outcome
     kind, summary = "finding.updated", f'Updated result "{f.title}"'
     if "status" in changed:
         payload["status"], payload["from"] = f.status, old_status
@@ -476,14 +636,23 @@ def update_finding(
     if checking:
         kind, summary = "finding.checked", f'Checked result "{f.title}"'
         payload.update(
-            {"status": "checked", "from": old_status, "check_note": f.check_note},
+            {
+                "status": "checked",
+                "from": old_status,
+                "check_note": f.check_note,
+                "check_items": f.check_items,
+                "pin": trust.pin(db, project, f),
+            },
             checked_by_user_id=f.checked_by_user_id,
         )
+        payload["checked_sha"] = f.checked_sha
+    elif old_status in LOCKED_STATUSES and reason and amended:
+        kind, summary = "finding.amended", f'Amended result "{f.title}": {reason}'
+        payload["reason"] = reason
     f.updated_at = utcnow()
     record_event(db, project.id, actor, kind, "finding", f.id, summary, payload)
     _index(db, f)
-    db.commit()
-    return finding_out(db, project, f)
+    return True
 
 
 @router.post("/{finding_id}/request-check", response_model=FindingOut)
@@ -542,10 +711,13 @@ def remove_evidence(
     finding_id: str,
     entity_type: str,
     entity_id: str,
+    reason: str | None = Query(None, max_length=300, description="needed when published"),
     ctx: ProjectContext = Depends(project_dep("editor", "results")),
 ) -> FindingOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     f = _get(db, project, finding_id)
+    if (problem := amend_refusal(f, ["evidence"], reason)) is not None:
+        raise HTTPException(409, problem)
     row = entities.get_entity(db, project.id, entity_type, entity_id)
     target_id = row.id if row is not None else entity_id
     link = db.scalar(
@@ -559,6 +731,10 @@ def remove_evidence(
     )
     if link is None:
         raise HTTPException(404, "This evidence is not linked to the result")
+    if f.status != "draft" and len(trust.evidence_refs(db, [f.id]).get(f.id, [])) <= 1:
+        raise HTTPException(
+            422, "This is the last evidence of a shared result. Add other evidence first."
+        )
     remove_link(db, project.id, actor, link, record=False)
     record_event(
         db,
@@ -568,7 +744,11 @@ def remove_evidence(
         "finding",
         f.id,
         f'Removed evidence from result "{f.title}"',
-        {"stage": f.stage, "evidence": f"{entity_type}:{target_id}"},
+        {
+            "stage": f.stage,
+            "evidence": f"{entity_type}:{target_id}",
+            **({"reason": reason.strip()} if (reason or "").strip() else {}),
+        },
     )
     db.commit()
     return finding_out(db, project, f)

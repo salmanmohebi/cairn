@@ -2,11 +2,15 @@
  * Home: one calm page, the same in Lite and Full.
  * 1. "Get started": a short checklist while a new project is set up (editors; can be hidden).
  * 2. "Start here": the project's welcome text (editors can write and edit it here).
- * 3. "For you": your tasks, mentions and checks, only when there are some.
- * 4. "Where we stand": the summary and the key items (data now, best results, open questions),
+ * 3. "Your first week": a new member's short list that ticks itself off (can be hidden).
+ * 4. "For you": what waits for you (agent proposals with Accept / Decline), your checks,
+ *    mentions, failed runs, tasks and issues, and at most 3 tidy-up items. Only when there are some.
+ * 5. "Doing now": people and agents and what they work on right now. Hidden when empty.
+ * 6. "Where we stand": the summary and the key items (data now, best results, open questions),
  *    from GET /status (the same data the agents get).
- * 5. "What changed": the latest ideas, results, questions, decisions and issues, with a link to
- *    the full log ("All activity").
+ * 7. "What changed": "Since Tue: 2 results, 1 decision, …" with the items that touch your work
+ *    first and "Mark all seen"; otherwise the latest ideas, results, questions, decisions and
+ *    issues, with a link to the full log ("All activity").
  */
 import clsx from "clsx";
 import { ArrowUp, Bug, Check, ChevronDown, Circle, Lightbulb, MessagesSquare, Scale, Sparkles, type LucideIcon } from "lucide-react";
@@ -16,10 +20,14 @@ import { useProject, useProjectSlug, useUpdateProject, type Project } from "@/ap
 import { useStatus, useStatusText, type StatusItem } from "@/api/status";
 import { useFeed, useFeedLive, type FeedItem, type FeedType } from "@/api/talk";
 import { ActorBadge, Button, ErrorBox, Markdown, PageHeader, PageSpinner, Textarea, TimeAgo } from "@/components";
+import { formatDate } from "@/components/TimeAgo";
 import { useCollapsed } from "@/components/collapse";
 import { LiteEmpty, LiteLink, LiteSection, plainText } from "@/layout/LiteParts";
 import { openNewItem } from "@/layout/newItem";
-import { markHomeSeen, useHomeSummary, useSetChecklist, type Checklist, type ChecklistItem, type HomeItem } from "./homeSummary";
+import { TrustChip, useTrust } from "@/components/TrustChip";
+import { DoingNowSection } from "./DoingNow";
+import { markHomeSeen, useFirstWeekTick, useHomeSummary, useMarkAllSeen, useSetChecklist, useTickFirstWeek, type Checklist, type ChecklistItem, type FirstWeek, type HomeSummary, type SinceVisit, type TidyItem } from "./homeSummary";
+import { WaitingRows } from "./WaitingList";
 
 export default function HomePage() {
   const slug = useProjectSlug();
@@ -43,9 +51,11 @@ export default function HomePage() {
       {project && (project.start_here || (editStart && project.can_write)) && (
         <StartHere project={project} editing={editStart && project.can_write} setEditing={setEditStart} />
       )}
-      {summary.data && summary.data.needs_you.total > 0 && <ForYou slug={slug} needs={summary.data.needs_you} />}
+      {summary.data?.first_week?.show && <FirstWeekList slug={slug} week={summary.data.first_week} />}
+      {summary.data && <ForYou slug={slug} summary={summary.data} />}
+      <DoingNowSection data={summary.data?.doing_now} />
       {member && <WhereWeStand slug={slug} />}
-      <WhatChanged slug={slug} />
+      <WhatChanged slug={slug} since={summary.data?.since ?? null} />
     </div>
   );
 }
@@ -59,10 +69,10 @@ function stepAction(slug: string, item: ChecklistItem, onStartHere: () => void):
       return { run: onStartHere };
     case "invite":
       return { to: `/p/${slug}/settings/sharing` };
+    case "agent":
+      return { to: `/agents/connect?project=${slug}` };
     case "dataset":
       return { run: () => openNewItem("dataset") };
-    case "agent":
-      return { to: `/p/${slug}/agents` };
     case "result":
       return { run: () => openNewItem("result") };
     default:
@@ -124,6 +134,8 @@ function GetStarted({ slug, checklist, onStartHere }: { slug: string; checklist:
 function StartHere({ project, editing, setEditing }: { project: Project; editing: boolean; setEditing: (v: boolean) => void }) {
   const [closed, setClosed] = useCollapsed("cairn-start-here-closed", false);
   const update = useUpdateProject(project.slug);
+  // a new member who sees the text open has read "Start here" (first-week list)
+  useFirstWeekTick(project.slug, !closed && !editing ? "start_here" : null);
   const text = project.start_here ?? "";
   const [draft, setDraft] = useState(text);
   useEffect(() => {
@@ -200,6 +212,8 @@ function WhereWeStand({ slug }: { slug: string }) {
   const save = useStatusText(slug);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
+  // the one trust chip of each result shown (one request)
+  const chips = useTrust(slug, (st?.results.items ?? []).slice(0, 3).filter((it) => it.type === "finding" || it.type === "run").map((it) => `${it.type}:${it.id}`));
   if (isLoading) return <PageSpinner />;
   // a member page; if it fails, Home still shows what changed
   if (error || !st) return null;
@@ -277,6 +291,7 @@ function WhereWeStand({ slug }: { slug: string }) {
                       {noNumber(it.title)}
                     </Link>
                     {it.line && <p className="truncate text-meta text-muted">{plainText(it.line)}</p>}
+                    {chips[`${it.type}:${it.id}`] && <TrustChip trust={chips[`${it.type}:${it.id}`]} short className="mt-0.5" />}
                   </li>
                 ))}
               </ul>
@@ -291,29 +306,104 @@ function WhereWeStand({ slug }: { slug: string }) {
   );
 }
 
-// ---------------------------------------------------------------- for you
+// ---------------------------------------------------------------- your first week
 
-function ForYou({ slug, needs }: { slug: string; needs: { tasks: HomeItem[]; mentions: HomeItem[]; checks: HomeItem[]; issues: HomeItem[]; total: number } }) {
-  const items = [
-    ...needs.checks.map((i) => ({ ...i, kind: "Check" })),
-    ...needs.mentions.map((i) => ({ ...i, kind: "Mention" })),
-    ...needs.tasks.map((i) => ({ ...i, kind: "Task" })),
-    ...needs.issues.map((i) => ({ ...i, kind: "Issue" })),
-  ].slice(0, 5);
-  if (items.length === 0) return null;
+/** A new member's first-week list (P1): ticks itself off; the person can hide it. */
+function FirstWeekList({ slug, week }: { slug: string; week: FirstWeek }) {
+  const tick = useTickFirstWeek(slug);
   return (
-    <LiteSection id="for-you" title="For you" count={needs.total} link={{ to: "/inbox", label: "Inbox" }}>
-      <ul className="space-y-1.5">
-        {items.map((i) => (
-          <li key={`${i.kind}:${i.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
-            <span className="w-16 shrink-0 text-meta text-muted">{i.kind}</span>
-            <Link to={i.url.startsWith("/") ? i.url : `/p/${slug}/${i.url}`} className="min-w-0 truncate text-fg hover:text-accent">
-              {i.title}
+    <LiteSection
+      id="first-week"
+      title="Your first week"
+      action={
+        <button type="button" onClick={() => tick.mutate("dismissed")} disabled={tick.isPending} className="text-sm text-muted hover:text-accent">
+          Hide
+        </button>
+      }
+    >
+      <p className="mb-2 text-meta text-muted">
+        {week.done} of {week.total} done · the list ticks itself off
+      </p>
+      <ul className="divide-y divide-line border-y border-line">
+        {week.items.map((it) => (
+          <li key={it.key}>
+            <Link to={it.url} className="flex w-full items-center gap-2.5 py-2.5 text-left text-sm text-fg hover:text-accent sm:px-2">
+              {it.done ? <Check size={15} className="shrink-0 text-ok" aria-hidden /> : <Circle size={15} className="shrink-0 text-muted" aria-hidden />}
+              <span className={clsx(it.done && "text-muted line-through decoration-line-strong")}>{it.label}</span>
+              <span className="sr-only">{it.done ? "(done)" : "(to do)"}</span>
             </Link>
           </li>
         ))}
       </ul>
+      <ErrorBox error={tick.error} className="mt-2" />
     </LiteSection>
+  );
+}
+
+// ---------------------------------------------------------------- for you
+
+/** What needs me: proposals waiting for me (max 5), my checks, mentions, failed runs, tasks and
+ * issues (max 5), and at most 3 tidy-up items. Hidden when all are empty. */
+function ForYou({ slug, summary }: { slug: string; summary: HomeSummary }) {
+  const needs = summary.needs_you;
+  const waiting = summary.waiting ?? { items: [], total: 0 };
+  const tidy = summary.tidy_up ?? [];
+  const items = [
+    ...needs.checks.map((i) => ({ ...i, kind: "Check" })),
+    ...needs.mentions.map((i) => ({ ...i, kind: "Mention" })),
+    ...(needs.runs ?? []).map((i) => ({ ...i, kind: "Run failed" })),
+    ...needs.tasks.map((i) => ({ ...i, kind: "Task" })),
+    ...needs.issues.map((i) => ({ ...i, kind: "Issue" })),
+  ].slice(0, 5);
+  if (items.length === 0 && waiting.total === 0 && tidy.length === 0) return null;
+  return (
+    <LiteSection id="for-you" title="For you" count={needs.total + waiting.total || undefined} link={{ to: "/inbox", label: "Inbox" }}>
+      {waiting.total > 0 && (
+        <div className="mb-5">
+          <h3 className="mb-1 flex items-baseline justify-between gap-2 text-sm font-semibold text-muted">
+            <span>Waiting for you</span>
+            {waiting.total > waiting.items.length && (
+              <Link to={`/inbox?tab=approve&project=${slug}`} className="text-sm font-normal text-muted hover:text-accent">
+                All {waiting.total}
+              </Link>
+            )}
+          </h3>
+          <WaitingRows items={waiting.items} />
+        </div>
+      )}
+      {items.length > 0 && (
+        <ul className="space-y-1.5">
+          {items.map((i) => (
+            <li key={`${i.kind}:${i.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+              <span className="w-20 shrink-0 text-meta text-muted">{i.kind}</span>
+              <Link to={i.url.startsWith("/") ? i.url : `/p/${slug}/${i.url}`} className="min-w-0 truncate text-fg hover:text-accent">
+                {i.title}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {tidy.length > 0 && <TidyUp items={tidy} />}
+    </LiteSection>
+  );
+}
+
+/** At most 3 small tidy-up items for my own things (P3). */
+function TidyUp({ items }: { items: TidyItem[] }) {
+  return (
+    <div className="mt-5">
+      <h3 className="mb-1 text-sm font-semibold text-muted">Tidy up</h3>
+      <ul className="space-y-1.5">
+        {items.map((i) => (
+          <li key={i.ref} className="min-w-0 text-sm">
+            <Link to={i.url} className="text-fg hover:text-accent">
+              {i.title}
+            </Link>
+            <span className="text-meta text-muted"> · {i.line}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -330,13 +420,71 @@ const CHANGED: Partial<Record<FeedType, { icon: LucideIcon; verb: string }>> = {
 const CHANGED_TYPES = { types: Object.keys(CHANGED).join(",") };
 const ROWS = 8;
 
-function WhatChanged({ slug }: { slug: string }) {
+/** "Since Tue", "Since 10:32" (today) or "Since 3 Nov". */
+function sinceLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return `Since ${formatDate(d, "HH:mm")}`;
+  if (now.getTime() - d.getTime() < 6 * 24 * 3600 * 1000) return `Since ${formatDate(d, "EEE")}`;
+  return `Since ${formatDate(d, "d MMM")}`;
+}
+
+const SINCE_ICONS: Record<string, LucideIcon> = { result: Sparkles, decision: Scale, issue: Bug, idea: Lightbulb, question: MessagesSquare };
+
+/** "Since your last visit" (P2): one line, then the new items (what touches my work first). */
+function SinceYourLastVisit({ slug, since }: { slug: string; since: SinceVisit }) {
+  const markAll = useMarkAllSeen(slug);
+  return (
+    <div className="mb-3">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className="text-sm text-fg">
+          <span className="font-medium">{sinceLabel(since.since!)}:</span> {since.summary}
+        </p>
+        <button type="button" onClick={() => markAll.mutate()} disabled={markAll.isPending} className="text-sm text-muted hover:text-accent">
+          Mark all seen
+        </button>
+      </div>
+      <ul className="divide-y divide-line border-y border-line">
+        {since.items.map((it) => {
+          const Icon = SINCE_ICONS[it.kind] ?? Sparkles;
+          return (
+            <li key={it.url} className="group relative flex items-start gap-3 py-2.5 hover:bg-subtle/50 sm:px-2">
+              <Icon size={15} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <Link to={it.url} className="line-clamp-2 text-sm font-medium text-fg after:absolute after:inset-0 after:content-[''] group-hover:text-accent">
+                  {noNumber(it.title)}
+                </Link>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
+                  <ActorBadge actor={it.by} size="sm" showAvatar={false} />
+                  <span aria-hidden>·</span>
+                  <TimeAgo date={it.at} />
+                  {it.why && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="font-medium text-fg">{it.why}</span>
+                    </>
+                  )}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorBox error={markAll.error} className="mt-2" />
+    </div>
+  );
+}
+
+function WhatChanged({ slug, since }: { slug: string; since: SinceVisit | null }) {
   const feed = useFeed(slug, CHANGED_TYPES);
   const { newCount, showNew } = useFeedLive(slug, CHANGED_TYPES);
   const items = (feed.data?.pages.flatMap((p) => p.items) ?? []).filter((i) => CHANGED[i.type] && !i.group).slice(0, ROWS);
+  const showSince = !!since?.since && (since.items?.length ?? 0) > 0;
   return (
     <LiteSection id="what-changed" title="What changed" link={{ to: `/p/${slug}/timeline`, label: "All activity" }}>
-      {feed.isLoading ? (
+      {showSince ? (
+        <SinceYourLastVisit slug={slug} since={since!} />
+      ) : feed.isLoading ? (
         <PageSpinner />
       ) : feed.error ? (
         <ErrorBox error={feed.error} />

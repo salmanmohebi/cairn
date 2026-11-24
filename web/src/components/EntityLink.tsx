@@ -16,6 +16,7 @@ const TYPE_LABELS: Record<string, string> = {
   note: "Sticky note",
   pointer: "Data file",
   location: "Data location",
+  issue: "Data issue",
   presentation: "Presentation",
 };
 export function typeLabel(type: string): string {

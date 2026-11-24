@@ -1,4 +1,4 @@
-import { AlertTriangle, Bug, ExternalLink, Pencil, Plus, Trash } from "lucide-react";
+import { AlertTriangle, Bug, Columns3, ExternalLink, Pencil, Plus, Target, Trash } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { errorMessage } from "@/api/client";
@@ -12,11 +12,15 @@ import {
   type RunDetail,
   type RunStatus,
 } from "@/api/log";
+import { compareUrl, useSetBaseline, type DataUse, type ProRunDetail } from "@/api/runs";
 import { Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, formatDate, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { TrustChip, useTrust } from "@/components/TrustChip";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
-import { ReproduceCard } from "./Reproduce";
+import { RunState } from "../experiments/RunTable";
+import { fmtFor } from "../experiments/format";
+import { OutputTail, RerunSection } from "./Reproduce";
 import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, formatDuration, formatValue } from "./shared";
 import { WandbRunPanel } from "@/components/slots/WandbRunPanel";
@@ -81,6 +85,69 @@ function IssuesAlert({ run }: { run: RunDetail }) {
   );
 }
 
+/** "Data used: Snow daily v3", with "changed since" when the data has a new version now. */
+function DataUsed({ items }: { items: DataUse[] }) {
+  return (
+    <ul className="space-y-1">
+      {items.map((u) => (
+        <li key={`${u.type}:${u.id}`} className="flex flex-wrap items-baseline gap-x-2 text-sm">
+          {u.url ? (
+            <Link to={u.url} className="min-w-0 truncate text-accent hover:underline">
+              {u.title}
+            </Link>
+          ) : (
+            <span className="text-muted">{u.title}</span>
+          )}
+          {u.version && <span className="font-mono text-xs text-fg">{u.version}</span>}
+          {u.changed ? (
+            <span className="inline-flex items-center gap-1 text-meta text-warn">
+              <AlertTriangle size={12} aria-hidden />
+              changed since: {u.note}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One quiet line each: why the run ended early, and data that changed since it ran. */
+function TrustNotes({ run }: { run: ProRunDetail }) {
+  const changed = (run.data_used ?? []).filter((u) => u.changed);
+  const lines: { key: string; text: React.ReactNode }[] = [];
+  if (run.end_reason) lines.push({ key: "end", text: <>Ended early: {run.end_reason}. The metrics written before are kept.</> });
+  if (run.lost)
+    lines.push({
+      key: "lost",
+      text: <>Lost? Still “running”, but no sign of life since {run.heartbeat_at || run.updated_at ? <TimeAgo date={(run.heartbeat_at || run.updated_at) as string} /> : "a long time"}. It may have crashed or been killed; set the status when you know.</>,
+    });
+  if (changed.length)
+    lines.push({
+      key: "data",
+      text: (
+        <>
+          Data changed since this run: {changed.map((u, i) => (
+            <span key={u.id}>
+              {u.title} ({u.note}){i < changed.length - 1 && ", "}
+            </span>
+          ))}
+          . A rerun uses the new data.
+        </>
+      ),
+    });
+  if (!lines.length) return null;
+  return (
+    <div className="space-y-1">
+      {lines.map((l) => (
+        <p key={l.key} role="note" className="flex items-start gap-1.5 text-sm text-muted">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+          <span>{l.text}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /** A short section with a quiet heading. */
 function PlainSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -110,7 +177,10 @@ export default function RunPage() {
   const { runId = "" } = useParams();
   const navigate = useNavigate();
   const canWrite = useCanWrite(slug);
-  const { data: run, isLoading, error } = useRun(slug, runId);
+  const { data: runData, isLoading, error } = useRun(slug, runId);
+  const run = runData as ProRunDetail | undefined;
+  const setBaseline = useSetBaseline(slug);
+  const trust = useTrust(slug, runId ? [`run:${runId}`] : []);
   const groups = useRunGroups(slug);
   const update = useUpdateRun(slug, runId);
   const del = useDeleteRun(slug);
@@ -122,11 +192,23 @@ export default function RunPage() {
   if (error || !run) return <ErrorBox error={error ?? "Run not found"} />;
 
   const tracker = /^https?:\/\//i.test(run.tracker_url) ? run.tracker_url : null;
+  const compareWith = run.baseline_id && run.baseline_id !== run.id ? [run.baseline_id, run.id] : null;
   const menu: MenuItem[] = [
+    compareWith
+      ? { label: "Compare with the baseline", icon: <Columns3 size={14} />, to: compareUrl(slug, compareWith) }
+      : { label: "Compare with…", icon: <Columns3 size={14} />, to: `/p/${slug}/runs?${run.group ? `group=${encodeURIComponent(run.group)}&` : ""}pick=${run.id}` },
+    ...(compareWith ? [{ label: "Compare with…", icon: <Columns3 size={14} />, to: `/p/${slug}/runs?${run.group ? `group=${encodeURIComponent(run.group)}&` : ""}pick=${run.id}` }] : []),
     ...(tracker ? [{ label: "Open in the tracker", icon: <ExternalLink size={14} />, onClick: () => window.open(tracker, "_blank", "noopener,noreferrer") }] : []),
     ...(canWrite
       ? [
           { label: "Log a step for this run", icon: <Plus size={14} />, onClick: () => setLoggingStep(true) },
+          ...(run.group
+            ? [
+                run.is_baseline
+                  ? { label: `Stop using as the baseline of ${run.group}`, icon: <Target size={14} />, onClick: () => setBaseline.mutate({ id: run.id, clear: true }) }
+                  : { label: `Set as baseline for ${run.group}`, icon: <Target size={14} />, onClick: () => setBaseline.mutate({ id: run.id }) },
+              ]
+            : []),
           { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "run", id: run.id, title: run.name }] }) },
           { label: "Delete run", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
         ]
@@ -138,10 +220,10 @@ export default function RunPage() {
     rows: [
       {
         label: "Status",
-        value: <StatusBadge status={run.status} />,
+        value: run.lost ? <RunState run={run} /> : <StatusBadge status={run.status} />,
         edit: { type: "select", value: run.status, options: RUN_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as RunStatus }) },
       },
-      { label: "Group", inline: true, hidden: !run.group, value: run.group },
+      { label: "Group", inline: true, hidden: !run.group, value: run.is_baseline ? `${run.group} (baseline)` : run.group },
       { label: "Started", inline: true, value: run.started_at ? formatDate(run.started_at, "d MMM yyyy HH:mm") : undefined },
       { label: "Duration", inline: true, hidden: run.duration_s === null, value: run.duration_s !== null ? formatDuration(run.duration_s) : undefined },
       { label: "Ended", value: run.ended_at ? formatDate(run.ended_at, "d MMM yyyy HH:mm") : undefined },
@@ -170,11 +252,15 @@ export default function RunPage() {
       title={<span className="break-all">{run.name}</span>}
       // the "Started" row says when; a run that never started says when it was added
       subtitle={
-        !run.started_at && (
-          <span>
-            Added <TimeAgo date={run.created_at} />
-          </span>
-        )
+        <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+          {!run.started_at && (
+            <span>
+              Added <TimeAgo date={run.created_at} />
+            </span>
+          )}
+          {run.status === "running" && run.started_at && !run.lost && <span>Running for {fmtFor((Date.now() - new Date(run.started_at).getTime()) / 1000)}</span>}
+          <TrustChip trust={trust[`run:${run.id}`]} />
+        </span>
       }
       actions={
         canWrite && (
@@ -188,6 +274,8 @@ export default function RunPage() {
       side={<WandbRunPanel projectSlug={slug} runId={run.id} />}
     >
       <IssuesAlert run={run} />
+      <TrustNotes run={run} />
+      {setBaseline.error && <ErrorBox error={errorMessage(setBaseline.error)} />}
       <FixedIssuesAlert hits={run.fixed_issues} noun="run" />
       {update.error && <ErrorBox error={errorMessage(update.error)} />}
       <div className="space-y-8">
@@ -215,9 +303,14 @@ export default function RunPage() {
             <p className="text-sm whitespace-pre-wrap text-fg">{run.model_summary}</p>
           </PlainSection>
         )}
-        {run.inputs.length > 0 && (
+        {(run.data_used ?? []).length > 0 && (
+          <PlainSection title="Data used">
+            <DataUsed items={run.data_used ?? []} />
+          </PlainSection>
+        )}
+        {run.inputs.filter((i) => !(run.data_used ?? []).some((u) => u.type === i.type && u.id === i.id)).length > 0 && (
           <PlainSection title="Made from">
-            <EntityList items={run.inputs} />
+            <EntityList items={run.inputs.filter((i) => !(run.data_used ?? []).some((u) => u.type === i.type && u.id === i.id))} />
           </PlainSection>
         )}
         {run.results.length > 0 && (
@@ -253,7 +346,10 @@ export default function RunPage() {
             <PointersPanel projectSlug={slug} ownerType="run" ownerId={run.id} />
           </More>
         </div>
-        <ReproduceCard run={run} />
+        <div className="space-y-3">
+          <RerunSection slug={slug} run={run} />
+          <OutputTail text={run.output_tail ?? ""} />
+        </div>
       </div>
 
       <RunFormModal projectSlug={slug} open={editing} onClose={() => setEditing(false)} run={run} groups={(groups.data ?? []).map((g) => g.group)} />

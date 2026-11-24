@@ -244,9 +244,16 @@ def test_files_share_shows_free_notes_only(lab, anon_client) -> None:  # noqa: A
 
 def test_shared_result_shows_its_figure(lab, anon_client) -> None:  # noqa: ANN001
     o = lab["owner"]
+    # a result without evidence stays a draft (Lane 2 trust): give it a dataset
+    ds = o.post("/api/projects/lab/datasets", json={"name": "Masks"}).json()
     f = o.post(
         "/api/projects/lab/findings",
-        json={"title": "Masks help", "body": "text", "status": "published"},
+        json={
+            "title": "Masks help",
+            "body": "text",
+            "status": "published",
+            "evidence": [f"dataset:{ds['id']}"],
+        },
     ).json()
     a = o.post(
         "/api/projects/lab/attachments",

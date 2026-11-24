@@ -12,10 +12,23 @@ Routes:
   PATCH  /api/projects/{slug}/attachments/{id}  {caption}
   DELETE /api/projects/{slug}/attachments/{id}
   GET    /api/projects/{slug}/attachments/{id}/download[?download=1]
-  GET    /api/notifications?unread=true&project=slug
+  GET    /api/notifications?unread=true&project=slug&view=needs|other|saved|done
   GET    /api/notifications/unread_count
+  GET    /api/notifications/counts         unread per Inbox tab (+ "to_approve")
   POST   /api/notifications/read          {ids: [...] | null = all}
   POST   /api/notifications/{id}/read
+  POST   /api/notifications/{id}/done     {done: true|false}           (M7, Undo = false)
+  POST   /api/notifications/{id}/snooze   {preset: later_today|tomorrow|next_week} | {until}
+  POST   /api/notifications/{id}/save     {saved: true|false}
+  GET    /api/notifications/email          {mode, is_default, available}       (M6)
+  PUT    /api/notifications/email          {mode: off|daily|now}
+  GET    /api/waiting?project=slug         agent proposals waiting for you (D1, all projects)
+  POST   /api/example-project              a new fictional example project (P1 day one)
+
+Inbox (pro round, M7): "Needs you" holds mentions, assignments, check requests, replies and
+failed runs; "Everything else" holds news about things you follow. Done hides a row (Undo
+brings it back), Snooze hides it until a time and then it comes back unread, Save keeps it in
+"Saved". These are personal state like read_at: no events, only in the database.
 
 Who may do what: follows need only read access (you may follow a public project); attachments need
 the editor role. Attachments record events; follows and notification reads are personal state and
@@ -24,12 +37,13 @@ do not.
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from cairn import attachments as att_service
@@ -38,7 +52,7 @@ from cairn.auth import Actor, current_actor, require_user, require_writer
 from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.enums import ENTITY_TYPES
 from cairn.events import record_event
-from cairn.models.core import Attachment, Follow, Notification, Project
+from cairn.models.core import Attachment, Follow, Membership, Notification, Project
 from cairn.permissions import (
     PROJECT_WIDE,
     require_project_role,
@@ -347,17 +361,66 @@ def notification_out(db: Session, n: Notification, projects: dict[str, Project])
     )
 
 
-@router.get("/notifications", response_model=Page[NotificationOut])
+# Inbox tabs (M7). "approve" is not a notification list: see GET /waiting.
+NEEDS_YOU_REASONS = ("mention", "assigned", "review_requested", "reply", "run")
+InboxView = Literal["needs", "other", "saved", "done", "snoozed"]
+
+
+class InboxItemOut(NotificationOut):
+    done_at: datetime | None = None
+    snooze_until: datetime | None = None
+    saved_at: datetime | None = None
+    needs_you: bool = False
+
+
+def inbox_item_out(db: Session, n: Notification, projects: dict[str, Project]) -> InboxItemOut:
+    base = notification_out(db, n, projects)
+    return InboxItemOut(
+        **base.model_dump(),
+        done_at=n.done_at,
+        snooze_until=n.snooze_until,
+        saved_at=n.saved_at,
+        needs_you=n.reason in NEEDS_YOU_REASONS,
+    )
+
+
+def _not_snoozed(now: datetime) -> Any:
+    return or_(Notification.snooze_until.is_(None), Notification.snooze_until <= now)
+
+
+def _open(now: datetime) -> Any:
+    """In the Inbox now: not Done and not snoozed."""
+    return and_(Notification.done_at.is_(None), _not_snoozed(now))
+
+
+def _view_filter(view: str | None, now: datetime) -> list[Any]:
+    if view == "needs":
+        return [_open(now), Notification.reason.in_(NEEDS_YOU_REASONS)]
+    if view == "other":
+        return [_open(now), Notification.reason.not_in(NEEDS_YOU_REASONS)]
+    if view == "saved":
+        return [Notification.saved_at.is_not(None)]
+    if view == "done":
+        return [Notification.done_at.is_not(None)]
+    if view == "snoozed":
+        return [Notification.done_at.is_(None), Notification.snooze_until > now]
+    return [_open(now)]
+
+
+@router.get("/notifications", response_model=Page[InboxItemOut])
 def list_notifications(
     unread: bool = False,
     project: str | None = Query(None, description="project slug"),
+    view: InboxView | None = Query(None, description="Inbox tab; empty = everything open"),
     page: PageParams = Depends(page_params),
     actor: Actor = Depends(require_user),
     db: Session = Depends(get_db),
-) -> Page[NotificationOut]:
+) -> Page[InboxItemOut]:
+    now = utcnow()
     stmt = select(Notification).where(
         Notification.user_id == actor.user_id,
         visible_to(Notification.project_id, actor.user_id),
+        *_view_filter(view, now),
     )
     if unread:
         stmt = stmt.where(Notification.read_at.is_(None))
@@ -366,13 +429,18 @@ def list_notifications(
             Project.slug == project
         )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    order = {
+        "saved": Notification.saved_at.desc(),
+        "done": Notification.done_at.desc(),
+        "snoozed": Notification.snooze_until,
+    }.get(view or "", Notification.created_at.desc())
     rows = db.scalars(
-        stmt.order_by(Notification.created_at.desc(), Notification.id.desc())
+        stmt.order_by(order, Notification.created_at.desc(), Notification.id.desc())
         .limit(page.limit)
         .offset(page.offset)
     )
     cache: dict[str, Project] = {}
-    return Page(items=[notification_out(db, n, cache) for n in rows], total=total)
+    return Page(items=[inbox_item_out(db, n, cache) for n in rows], total=total)
 
 
 @router.get("/notifications/unread_count")
@@ -386,12 +454,47 @@ def unread_count(
             .where(
                 Notification.user_id == actor.user_id,
                 Notification.read_at.is_(None),
+                _open(utcnow()),
                 visible_to(Notification.project_id, actor.user_id),
             )
         )
         or 0
     )
     return {"count": count}
+
+
+class InboxCountsOut(BaseModel):
+    needs: int  # unread in "Needs you"
+    other: int  # unread in "Everything else"
+    saved: int  # all saved
+    to_approve: int  # waiting for you (D1), all projects
+
+
+@router.get("/notifications/counts", response_model=InboxCountsOut)
+def inbox_counts(
+    project: str | None = Query(None, description="project slug"),
+    actor: Actor = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> InboxCountsOut:
+    now = utcnow()
+    base = [
+        Notification.user_id == actor.user_id,
+        visible_to(Notification.project_id, actor.user_id),
+    ]
+    if project:
+        pid = db.scalar(select(Project.id).where(Project.slug == project))
+        base.append(Notification.project_id == (pid or ""))
+
+    def count(*conds: Any) -> int:
+        return db.scalar(select(func.count()).select_from(Notification).where(*base, *conds)) or 0
+
+    unread = Notification.read_at.is_(None)
+    return InboxCountsOut(
+        needs=count(unread, *_view_filter("needs", now)),
+        other=count(unread, *_view_filter("other", now)),
+        saved=count(*_view_filter("saved", now)),
+        to_approve=len(_waiting_all(db, actor, project)),
+    )
 
 
 @router.post("/notifications/read")
@@ -408,10 +511,7 @@ def mark_read(
     return {"marked": result.rowcount or 0}  # type: ignore[attr-defined]
 
 
-@router.post("/notifications/{notification_id}/read", response_model=NotificationOut)
-def mark_one_read(
-    notification_id: str, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
-) -> NotificationOut:
+def _my_notification(db: Session, actor: Actor, notification_id: str) -> Notification:
     n = db.scalar(
         select(Notification).where(
             Notification.id == notification_id,
@@ -421,7 +521,199 @@ def mark_one_read(
     )
     if n is None:
         raise HTTPException(404, "Notification not found")
+    return n
+
+
+@router.post("/notifications/{notification_id}/read", response_model=InboxItemOut)
+def mark_one_read(
+    notification_id: str, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
+) -> InboxItemOut:
+    n = _my_notification(db, actor, notification_id)
     if n.read_at is None:
         n.read_at = utcnow()
         db.commit()
-    return notification_out(db, n, {})
+    return inbox_item_out(db, n, {})
+
+
+class DoneIn(BaseModel):
+    done: bool = True
+
+
+@router.post("/notifications/{notification_id}/done", response_model=InboxItemOut)
+def mark_done(
+    notification_id: str,
+    body: DoneIn | None = None,
+    actor: Actor = Depends(require_writer),
+    db: Session = Depends(get_db),
+) -> InboxItemOut:
+    """Done (E): the row leaves the Inbox; it is also read. done=false is the Undo."""
+    n = _my_notification(db, actor, notification_id)
+    now = utcnow()
+    if body is None or body.done:
+        n.done_at = n.done_at or now
+        n.read_at = n.read_at or now
+        n.snooze_until = None
+    else:
+        n.done_at = None
+    db.commit()
+    return inbox_item_out(db, n, {})
+
+
+class SnoozeIn(BaseModel):
+    preset: Literal["later_today", "tomorrow", "next_week"] | None = None
+    until: datetime | None = None  # a date and time; null with no preset = wake up now
+
+
+def snooze_time(preset: str, now: datetime, tz: Any) -> datetime:
+    """Later today = in 3 hours; tomorrow and next week = 08:00 in the person's time zone."""
+    from datetime import UTC
+
+    if preset == "later_today":
+        return now + timedelta(hours=3)
+    local = now.astimezone(tz)
+    if preset == "tomorrow":
+        day = local.date() + timedelta(days=1)
+    else:  # next week: next Monday
+        day = local.date() + timedelta(days=7 - local.weekday())
+    at = datetime(day.year, day.month, day.day, 8, 0, tzinfo=tz)
+    return at.astimezone(UTC)
+
+
+@router.post("/notifications/{notification_id}/snooze", response_model=InboxItemOut)
+def snooze(
+    notification_id: str,
+    body: SnoozeIn,
+    actor: Actor = Depends(require_writer),
+    db: Session = Depends(get_db),
+) -> InboxItemOut:
+    """Snooze (H): hide the row until a time; then it comes back unread."""
+    from cairn.mail import user_tz
+
+    n = _my_notification(db, actor, notification_id)
+    now = utcnow()
+    if body.preset:
+        until = snooze_time(body.preset, now, user_tz(db, actor.user_id or ""))
+    elif body.until is not None:
+        until = body.until if body.until.tzinfo else body.until.replace(tzinfo=now.tzinfo)
+        if until <= now:
+            raise HTTPException(422, "Pick a time in the future")
+    else:
+        until = None
+    n.snooze_until = until
+    if until is not None:
+        n.read_at = None  # it comes back unread
+        n.done_at = None
+    db.commit()
+    return inbox_item_out(db, n, {})
+
+
+class SaveIn(BaseModel):
+    saved: bool = True
+
+
+@router.post("/notifications/{notification_id}/save", response_model=InboxItemOut)
+def save(
+    notification_id: str,
+    body: SaveIn | None = None,
+    actor: Actor = Depends(require_writer),
+    db: Session = Depends(get_db),
+) -> InboxItemOut:
+    """Save (S): keep the row in "Saved" (also after Done)."""
+    n = _my_notification(db, actor, notification_id)
+    n.saved_at = (n.saved_at or utcnow()) if (body is None or body.saved) else None
+    db.commit()
+    return inbox_item_out(db, n, {})
+
+
+# --------------------------------------------------------------------------- e-mail (M6)
+
+
+class EmailPrefsOut(BaseModel):
+    mode: str  # off | daily | now
+    is_default: bool
+    available: bool  # SMTP is configured on this server
+
+
+class EmailPrefsIn(BaseModel):
+    mode: Literal["off", "daily", "now"]
+
+
+def _email_out(db: Session, actor: Actor) -> EmailPrefsOut:
+    from cairn.config import get_settings
+    from cairn.mail import email_mode
+
+    mode, is_default = email_mode(db, actor.user_id or "")
+    return EmailPrefsOut(mode=mode, is_default=is_default, available=get_settings().smtp_enabled)
+
+
+@router.get("/notifications/email", response_model=EmailPrefsOut)
+def get_email_prefs(
+    actor: Actor = Depends(require_user), db: Session = Depends(get_db)
+) -> EmailPrefsOut:
+    return _email_out(db, actor)
+
+
+@router.put("/notifications/email", response_model=EmailPrefsOut)
+def put_email_prefs(
+    body: EmailPrefsIn, actor: Actor = Depends(require_writer), db: Session = Depends(get_db)
+) -> EmailPrefsOut:
+    from cairn.mail import set_email_mode
+
+    if actor.agent_id is not None:
+        raise HTTPException(403, "Only the person can change their e-mail settings")
+    set_email_mode(db, actor.user_id or "", body.mode)
+    db.commit()
+    return _email_out(db, actor)
+
+
+# --------------------------------------------------------------------------- waiting (D1)
+
+
+def _waiting_all(db: Session, actor: Actor, project: str | None = None) -> list[Any]:
+    """Waiting-for-you items in all my projects (or one)."""
+    from cairn.waiting import waiting_for
+
+    if not actor.user_id:
+        return []
+    stmt = (
+        select(Project, Membership.role)
+        .join(Membership, Membership.project_id == Project.id)
+        .where(Membership.user_id == actor.user_id, Project.archived_at.is_(None))
+    )
+    if project:
+        stmt = stmt.where(Project.slug == project)
+    items: list[Any] = []
+    for p, role in db.execute(stmt).all():
+        vis = visibility_for(db, p, actor)
+        items += waiting_for(db, p, actor, role, visible=None if vis.full else vis.allows)
+    from cairn.waiting import _MIN
+
+    items.sort(key=lambda i: i.at or _MIN, reverse=True)
+    return items
+
+
+@router.get("/waiting")
+def list_waiting(
+    project: str | None = Query(None, description="project slug"),
+    actor: Actor = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Agent proposals that wait for me (D1): proposed decisions, suggested edits on my text,
+    suggested papers, draft results of my agents, draft rebuttal answers, GitHub issue drafts."""
+    items = _waiting_all(db, actor, project)
+    return {"items": [i.model_dump(mode="json") for i in items], "total": len(items)}
+
+
+# --------------------------------------------------------------------------- day one (P1)
+
+
+@router.post("/example-project", status_code=201)
+async def create_example_project(request: Request) -> dict[str, Any]:
+    """Make a new fictional example project for me (clearly labelled; delete it any time).
+
+    It is filled through the normal API as the person who asked (same events, files and search
+    index as hand-made items). This route takes no database session itself, so the write gate
+    is free for the calls it makes."""
+    from cairn.example_project import create_example
+
+    return await create_example(request)

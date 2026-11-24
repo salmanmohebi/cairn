@@ -1,13 +1,16 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, errorMessage } from "@/api/client";
 import type { Attachment, Stage } from "@/api/core";
-import { RESULT_STATUSES, RESULT_STATUS_HELP, useCreateResult, useUpdateResult, type Result, type ResultStatus } from "@/api/log";
+import { RESULT_STATUSES, RESULT_STATUS_HELP, createResult, type Result, type ResultStatus } from "@/api/log";
 import { Button, ErrorBox, Input, Modal, Select, Textarea } from "@/components";
+import { Segmented } from "@/layout/LiteParts";
 import { RefPicker, pickedFromInfo, toRefs, type PickedRef } from "./shared";
+import { LOCKED, OUTCOMES, usePatchResult, type Outcome, type TrustResult } from "./resultTrust";
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
+import { SimilarItems } from "@/components/SimilarItems";
 
 const RESULT_LABELS: Record<ResultStatus, string> = { draft: "Draft", checked: "Checked", published: "Published", retracted: "Retracted" };
 
@@ -31,15 +34,26 @@ export async function uploadFigures(slug: string, resultId: string, files: { fil
   return errors;
 }
 
-/** Share a new result (claim, Markdown, figures, evidence), or edit one (pass `result`). */
-export function ResultFormModal({ projectSlug, open, onClose, result, defaults }: { projectSlug: string; open: boolean; onClose: () => void; result?: Result; defaults?: { evidence?: PickedRef[] } }) {
+/**
+ * Share a new result, or edit one (pass `result`). A result is a Claim (one sentence) + its
+ * Evidence (refs) + optional "Interpretation and limits", with an outcome (worked / did not work
+ * / inconclusive) and figures. Without evidence it is saved as a draft. A published or retracted
+ * result changes only with a one-line reason ("Amend…").
+ */
+export function ResultFormModal({ projectSlug, open, onClose, result, defaults }: { projectSlug: string; open: boolean; onClose: () => void; result?: TrustResult; defaults?: { evidence?: PickedRef[]; outcome?: Outcome } }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const create = useCreateResult(projectSlug);
-  const update = useUpdateResult(projectSlug, result?.id ?? "");
+  const create = useMutation({
+    mutationFn: (body: Parameters<typeof createResult>[1] & { outcome?: Outcome }) => createResult(projectSlug, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["project", projectSlug] }),
+  });
+  const update = usePatchResult(projectSlug, result?.id ?? "");
   const m = result ? update : create;
+  const amending = !!result && LOCKED.includes(result.status);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [outcome, setOutcome] = useState<Outcome>("positive");
+  const [reason, setReason] = useState("");
   // a person shares a result to be seen: Published by default (agents with a log-only token make drafts)
   const [status, setStatus] = useState<ResultStatus>("published");
   // the stage is kept as it is (no field for it any more)
@@ -53,6 +67,8 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
     if (!open) return;
     setTitle(result?.title ?? "");
     setBody(result?.body ?? "");
+    setOutcome(result?.outcome ?? defaults?.outcome ?? "positive");
+    setReason("");
     setStatus(result?.status ?? "published");
     setStage(result?.stage ?? "");
     setEvidence(result ? pickedFromInfo(result.evidence) : (defaults?.evidence ?? []));
@@ -76,13 +92,16 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
     setFiles((cur) => [...cur, ...Array.from(list).map((file) => ({ file, caption: "", preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : "" }))]);
   };
 
+  const noEvidence = evidence.length === 0;
+  // a claim without evidence stays a draft (the server says the same)
+  const shownStatus: ResultStatus = noEvidence && status !== "retracted" && !result?.checked_at ? "draft" : status;
+  const ready = !!title.trim() && (!amending || !!reason.trim());
   const submit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!title.trim()) return;
-    m.mutate(
-      { title: title.trim(), body, status, stage: (stage || null) as Stage | null, evidence: toRefs(evidence) },
-      {
-        onSuccess: async (r) => {
+    if (!ready) return;
+    const fields = { title: title.trim(), body, status: shownStatus, outcome, evidence: toRefs(evidence) };
+    const done = {
+      onSuccess: async (r: Result) => {
           if (files.length) {
             setUploading(true);
             const errs = await uploadFigures(projectSlug, r.id, files);
@@ -97,23 +116,24 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
           onClose();
           if (!result) navigate(`/p/${projectSlug}/results/${r.id}`);
         },
-      },
-    );
+    };
+    if (result) update.mutate({ ...fields, ...(amending ? { amend_reason: reason.trim() } : {}) }, done);
+    else create.mutate({ ...fields, stage: (stage || null) as Stage | null }, done);
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={result ? "Edit result" : "Share a result"}
+      title={amending ? "Amend result" : result ? "Edit result" : "New result"}
       size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" loading={m.isPending || uploading} disabled={!title.trim()} onClick={() => submit()}>
-            {result ? "Save" : "Share result"}
+          <Button variant="primary" loading={m.isPending || uploading} disabled={!ready} onClick={() => submit()}>
+            {amending ? "Amend" : result ? "Save" : shownStatus === "draft" ? "Save draft" : "Share result"}
           </Button>
         </>
       }
@@ -128,16 +148,31 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
           required
           autoFocus
         />
+        {!result && <SimilarItems projectSlug={projectSlug} title={title} kind="result" />}
+        <RefPicker
+          projectSlug={projectSlug}
+          label="Evidence"
+          hint={noEvidence ? "Which run or data? Without evidence the result stays a draft and cannot be checked." : "Runs, datasets, steps or papers that support the claim."}
+          value={evidence}
+          onChange={setEvidence}
+        />
+        <div>
+          <div className="mb-1.5 text-sm font-medium text-fg" id="outcome-label">
+            Outcome
+          </div>
+          <Segmented<Outcome> label="Outcome" value={outcome} onChange={setOutcome} options={OUTCOMES.map((o) => ({ value: o.value, label: o.label }))} />
+          <p className="mt-1 text-meta text-muted">{OUTCOMES.find((o) => o.value === outcome)?.help}</p>
+        </div>
         <Textarea
-          label="Details"
+          label="Interpretation and limits (optional)"
           hint={
             <>
-              How you got it, numbers, caveats. Markdown works. <FormattingHelp />
+              What it means, how you got it, and where it may not hold. Markdown works. <FormattingHelp />
             </>
           }
           value={body}
           onChange={(e) => setBody(e.target.value)}
-          rows={6}
+          rows={5}
         />
         {!result && (
           <div>
@@ -168,16 +203,27 @@ export function ResultFormModal({ projectSlug, open, onClose, result, defaults }
             <p className="mt-1 text-xs text-muted">PNG, JPG, SVG, GIF, WebP or PDF. Small files only.</p>
           </div>
         )}
-        <RefPicker projectSlug={projectSlug} label="Evidence" hint="Runs, datasets, ideas or papers that support the claim." value={evidence} onChange={setEvidence} />
         <Select
           label="Status"
           wrapperClassName="sm:max-w-xs"
-          hint={result?.status === "checked" ? undefined : "A teammate marks it checked on the result page."}
-          value={status}
+          hint={noEvidence ? "Add evidence to share it." : result?.status === "checked" ? undefined : "A teammate marks it checked on the result page."}
+          value={shownStatus}
+          disabled={noEvidence && shownStatus === "draft"}
           onChange={(e) => setStatus(e.target.value as ResultStatus)}
           // "checked" is set by a teammate with a note on the result page (decision D5)
           options={RESULT_STATUSES.filter((s) => s !== "checked" || result?.status === "checked").map((s) => ({ value: s, label: `${RESULT_LABELS[s]}: ${RESULT_STATUS_HELP[s].toLowerCase()}` }))}
         />
+        {amending && (
+          <Input
+            label="Why this change?"
+            hint="One line. It is kept in the log with the change."
+            value={reason}
+            maxLength={300}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Fixed a typo in the number; the run is the same."
+            required
+          />
+        )}
         {m.error && <ErrorBox error={errorMessage(m.error)} />}
         {uploadErrors.length > 0 && <ErrorBox title="The result was saved, but some figures were not uploaded" error={uploadErrors.join("\n")} />}
         <button type="submit" hidden />

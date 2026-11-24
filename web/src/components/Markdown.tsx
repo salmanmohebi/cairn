@@ -14,6 +14,7 @@ import { ApiError } from "@/api/client";
 import { useEntity } from "@/api/core";
 import { typeLabel } from "./EntityLink";
 import { shareAttachmentUrl, shareRequest } from "./docview/api";
+import { LiveCard, LiveRunsTable, LiveValue, liveType } from "./docview/LiveNumbers";
 import { toggleTask } from "./docview/markdownSource";
 import { GitHubIssueChip } from "./slots/GitHubChips";
 
@@ -43,8 +44,9 @@ function loadHighlight(): Promise<unknown> {
 
 /** Math: "$…$" or "$$…$$" (a "$" followed later by another on the same line, or "$$"). */
 const HAS_MATH = /\$\$|\$[^$\n]+\$/;
-/** A fenced code block with a language ("```python"), the only kind rehype-highlight colors. */
-const HAS_CODE = /^\s*(?:```|~~~)\s*[\w+#.-]+/m;
+/** A fenced code block with a language ("```python"), the only kind rehype-highlight colors.
+ * (```cairn-runs is a live table, not code: it does not load the highlighter.) */
+const HAS_CODE = /^\s*(?:```|~~~)\s*(?!cairn-runs\b)[\w+#.-]+/m;
 
 /** Loads the plugins a text needs and re-renders once they are there. */
 function useLazyPlugins(text: string) {
@@ -75,6 +77,8 @@ function useLazyPlugins(text: string) {
  *
  * With `projectSlug`, wikilinks become entity chips: [[issue:12]], [[dataset:era5]],
  * [[gh:owner/name#12]] (GitHub issue with its state), [[Doc title]]; "@Name" becomes a mention.
+ * Live numbers (D5, docview/LiveNumbers): ![[run:x]] / ![[result:3]] render a card with the
+ * trust chip, [[run:x#rmse]] the value inline, and a ```cairn-runs block a table of runs.
  * With `shareToken` (a share link, module L), refs resolve through the share API and items that
  * are not shared show as "private item" (no title leak).
  * With `onChange`, task-list checkboxes can be toggled: onChange gets the new Markdown.
@@ -193,7 +197,7 @@ function textOf(node: ElementContent | HastElement | undefined): string {
 }
 
 const MATH_OPTIONS = { trust: false, strict: "ignore" as const, throwOnError: false, output: "htmlAndMathml" as const };
-const HIGHLIGHT_OPTIONS = { detect: false, plainText: ["mermaid", "text", "txt", "plain", "math"] };
+const HIGHLIGHT_OPTIONS = { detect: false, plainText: ["mermaid", "text", "txt", "plain", "math", "cairn-runs"] };
 
 export function Markdown({ children, projectSlug, className, compact, onChange, shareToken, headingAnchors, dropTitle }: MarkdownProps) {
   const text = children ?? "";
@@ -226,6 +230,12 @@ export function Markdown({ children, projectSlug, className, compact, onChange, 
         if (href?.startsWith("cairn:")) {
           const [type, ...rest] = href.slice(6).split("/");
           const id = decodeURIComponent(rest.join("/"));
+          // D5: [[run:x#metric]] is a live value (not inside share links: no live data there)
+          const live = liveType(type);
+          const hash = id.indexOf("#");
+          if (live && hash > 0 && projectSlug && !shareToken) {
+            return <LiveValue projectSlug={projectSlug} type={live} id={id.slice(0, hash)} metric={id.slice(hash + 1)} />;
+          }
           const label = typeof kids === "string" && kids !== `${type}:${id}` && kids !== id ? kids : undefined;
           if (projectSlug) return <WikiChip projectSlug={projectSlug} shareToken={shareToken} type={type} id={id} label={label} />;
           return <span className="text-muted">{kids}</span>;
@@ -240,6 +250,15 @@ export function Markdown({ children, projectSlug, className, compact, onChange, 
       },
       img({ src, alt }) {
         let url = typeof src === "string" ? src : undefined;
+        // D5: ![[run:x]] / ![[result:3]] is a live card; other ![[...]] embeds show as a chip
+        if (url?.startsWith("cairn:")) {
+          const [type, ...rest] = url.slice(6).split("/");
+          const id = decodeURIComponent(rest.join("/"));
+          const live = liveType(type);
+          if (live && projectSlug && !shareToken) return <LiveCard projectSlug={projectSlug} type={live} id={id.split("#")[0]} />;
+          if (projectSlug) return <WikiChip projectSlug={projectSlug} shareToken={shareToken} type={type} id={id} label={alt || undefined} />;
+          return <span className="text-muted">{alt}</span>;
+        }
         const m = url ? ATTACHMENT.exec(url) : null;
         if (m && projectSlug) {
           url = shareToken ? shareAttachmentUrl(shareToken, m[1]) : `/api/projects/${projectSlug}/attachments/${m[1]}/download`;
@@ -269,6 +288,9 @@ export function Markdown({ children, projectSlug, className, compact, onChange, 
         const code = node?.children.find((c): c is HastElement => c.type === "element" && c.tagName === "code");
         const cls = code?.properties?.className;
         const classes = Array.isArray(cls) ? cls.map(String) : typeof cls === "string" ? [cls] : [];
+        if (classes.includes("language-cairn-runs") && projectSlug && !shareToken) {
+          return <LiveRunsTable projectSlug={projectSlug} source={textOf(code)} />;
+        }
         if (classes.includes("language-mermaid")) {
           const src = textOf(code);
           return (

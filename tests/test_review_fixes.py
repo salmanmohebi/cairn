@@ -102,7 +102,12 @@ def test_meeting_decision_does_not_repeat_its_title(lab, db) -> None:  # noqa: A
 
 def test_section_share_hides_draft_results(lab, anon_client) -> None:  # noqa: ANN001
     c = lab["c"]
-    pub = c.post(f"{P}/findings", json={"title": "Masks help", "status": "published"}).json()
+    # a result without evidence stays a draft (Lane 2 trust): give it a dataset
+    ds = c.post(f"{P}/datasets", json={"name": "Masks"}).json()
+    pub = c.post(
+        f"{P}/findings",
+        json={"title": "Masks help", "status": "published", "evidence": [f"dataset:{ds['id']}"]},
+    ).json()
     draft = c.post(f"{P}/findings", json={"title": "Maybe elevation", "status": "draft"}).json()
     s = c.post(f"{P}/shares", json={"target": {"kind": "section", "section": "results"}}).json()
     view = anon_client.get(f"/api/share/{s['token']}").json()

@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { CalendarDays, CheckSquare, FileText, Gavel, Pencil, Sparkles, Trash2, Users } from "lucide-react";
+import { CalendarDays, CalendarPlus, CheckSquare, FileText, Gavel, Pencil, Sparkles, Trash2, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError } from "@/api/client";
@@ -7,6 +7,8 @@ import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useDeleteMeeting, useExtractMeeting, useMeeting, useUpdateMeeting, type ExtractedItem, type Meeting, type ParsedItem } from "@/api/docs";
 import { ActorBadge, Avatar, Badge, Button, ButtonLink, DocumentView, EmptyState, EntityPageShell, ErrorBox, formatDate, Input, Modal, PageSpinner, SideProp, Spinner, StatusBadge, TimeAgo } from "@/components";
 import { LazyMarkdownEditor as MarkdownEditor } from "@/components/LazyMarkdownEditor";
+import { NewMeetingModal } from "./MeetingsPage";
+import type { MeetingPro } from "./proApi";
 import { ConfirmDialog } from "./shared";
 
 /** "2026-11-03" as a local date (new Date("2026-11-03") would be UTC midnight). */
@@ -45,9 +47,13 @@ export default function MeetingPage() {
   return <MeetingView m={m} slug={slug} canWrite={canWrite} editing={editing} setEditing={setEditing} />;
 }
 
-function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; slug: string; canWrite: boolean; editing: boolean; setEditing: (on: boolean) => void }) {
+function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: MeetingPro; slug: string; canWrite: boolean; editing: boolean; setEditing: (on: boolean) => void }) {
   const navigate = useNavigate();
-  const [extractOpen, setExtractOpen] = useState(false);
+  // ?fix=action_items (from "Missing: N action items as tasks" and whats_missing) opens the
+  // Extract preview at once
+  const [params] = useSearchParams();
+  const [extractOpen, setExtractOpen] = useState(() => canWrite && params.get("fix") === "action_items" && !!m.notes.trim());
+  const [followUp, setFollowUp] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const del = useDeleteMeeting(slug);
   const update = useUpdateMeeting(slug, m.id);
@@ -73,6 +79,22 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
               · <Users size={13} aria-hidden /> {m.attendees.length <= 4 ? m.attendees.join(", ") : `${m.attendees.length} attendees`}
             </span>
           )}
+          {m.follow_up_of && (
+            <span>
+              · follows{" "}
+              <Link to={m.follow_up_of.url} className="underline hover:text-fg">
+                {formatDate(localDate(m.follow_up_of.date), "d MMM")}
+              </Link>
+            </span>
+          )}
+          {m.next_meeting && (
+            <span>
+              · next{" "}
+              <Link to={m.next_meeting.url} className="underline hover:text-fg">
+                {formatDate(localDate(m.next_meeting.date), "d MMM")}
+              </Link>
+            </span>
+          )}
         </span>
       }
       breadcrumbs={[{ label: "Meetings", to: `/p/${slug}/meetings` }, { label: meetingTitle(m) }]}
@@ -94,6 +116,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
           ? [
               ...(hasNotes && !extracted && !editing ? [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }] : []),
               ...(hasNotes && extracted ? [{ label: "Extract again", icon: <Sparkles size={14} />, onClick: () => setExtractOpen(true) }] : []),
+              { label: "New follow-up meeting", icon: <CalendarPlus size={14} />, onClick: () => setFollowUp(true) },
               { label: "Delete meeting", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
@@ -153,6 +176,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
       )}
       <FromMeeting m={m} canWrite={canWrite} hasNotes={hasNotes} />
       {extractOpen && <ExtractModal m={m} slug={slug} onClose={() => setExtractOpen(false)} />}
+      {followUp && <NewMeetingModal open slug={slug} onClose={() => setFollowUp(false)} followUpOf={{ id: m.id, title: m.title }} />}
       <ConfirmDialog
         open={confirmDelete}
         title="Delete this meeting?"

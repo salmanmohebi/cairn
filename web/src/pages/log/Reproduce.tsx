@@ -1,109 +1,46 @@
 /**
- * The Reproduce card on the Run page (PLAN C4): a copy block to get the same code, environment
- * and command again, and a checklist of what the trail still misses.
+ * "How to rerun" on the Run page (pro M3): one closed section with the exact shell lines from
+ * the server (checkout, the saved uncommitted changes, the environment, the folder and the
+ * command) and a Copy button, the patch to download, and what the record still misses.
+ * "Output (end)": the last lines of the command's output, also closed.
+ * The same lines come from `cairn rerun <id>` and the MCP tool get_rerun.
  */
-import { Check, CircleHelp, X } from "lucide-react";
+import { Check, CircleHelp, Download, X } from "lucide-react";
 import type { ReactNode } from "react";
-import type { RunDetail, Step } from "@/api/log";
+import type { RunDetail } from "@/api/log";
+import { useRerun, type RerunItem } from "@/api/runs";
+import { ErrorBox, Spinner } from "@/components";
 import { CodeLine, formatDuration } from "./shared";
 
-type State = "ok" | "missing" | "unknown";
-type Item = { label: string; state: State; detail?: ReactNode; fix?: string };
-
-const LOCKFILE_SETUP: Record<string, string> = {
-  "uv.lock": "uv sync --frozen",
-  "pixi.lock": "pixi install --frozen",
-  "environment.yml": "conda env create -f environment.yml",
-  "poetry.lock": "poetry install --no-root",
-};
-
-function setupLine(name: string | undefined): string | null {
-  if (!name) return null;
-  if (LOCKFILE_SETUP[name]) return LOCKFILE_SETUP[name];
-  if (/^requirements.*\.txt$/.test(name)) return `pip install -r ${name}`;
-  return `# install from ${name}`;
-}
-
-/** The step that holds the run's command: the newest train step with a command, else any. */
-export function runCommandStep(steps: Step[]): Step | null {
-  const withCmd = steps.filter((s) => s.command.trim());
-  if (withCmd.length === 0) return null;
-  const train = withCmd.filter((s) => s.stage === "train");
-  return (train.length ? train : withCmd)[(train.length ? train : withCmd).length - 1];
-}
-
-function seedText(seed: RunDetail["seed"]): string | null {
-  if (seed === null || seed === undefined) return null;
-  return Array.isArray(seed) ? seed.join(", ") : String(seed);
-}
-
-/** The shell lines that bring back the run's code, environment and command. */
-export function reproduceScript(run: RunDetail): string {
-  const code = run.code ?? {};
-  const env = run.environment ?? {};
-  const step = runCommandStep(run.steps);
-  const lines: string[] = [];
-  if (code.repo) {
-    const dir = code.repo.replace(/\.git$/, "").split("/").pop() || "repo";
-    lines.push(`git clone ${code.repo}`, `cd ${dir}`);
-  }
-  if (code.commit) lines.push(`git checkout ${code.commit}`);
-  else lines.push("# commit not recorded: use the code as it was on " + (run.started_at ?? run.created_at).slice(0, 10));
-  if (code.dirty) lines.push("# the work tree had uncommitted changes: the commit alone is not the exact code");
-  if (env.container_image) lines.push(`# container: ${env.container_image}`);
-  if (env.uenv) lines.push(`uenv start ${env.uenv}`);
-  const setup = setupLine(env.lockfile?.name);
-  if (setup) lines.push(setup);
-  if (step?.cwd) lines.push(`cd ${step.cwd}`);
-  const seed = seedText(run.seed);
-  if (step) lines.push(step.command.trim());
-  else lines.push("# command not recorded: log the step that ran this run");
-  if (seed) lines.push(`# seed: ${seed}`);
-  return lines.join("\n");
-}
-
-export function reproduceChecklist(run: RunDetail): Item[] {
-  const code = run.code ?? {};
-  const env = run.environment ?? {};
-  const step = runCommandStep(run.steps);
-  const seed = seedText(run.seed);
-  const envPinned = !!(env.lockfile?.sha256 || env.container_image || env.uenv);
-  const fill = "Run `cairn run --run " + run.id + "` in the repo to record it.";
-  return [
-    {
-      label: "Code pinned",
-      state: code.commit ? "ok" : "missing",
-      detail: code.commit ? <code className="font-mono">{code.commit.slice(0, 12)}</code> : undefined,
-      fix: fill,
-    },
-    {
-      label: "Clean work tree",
-      state: code.dirty === false ? "ok" : code.dirty ? "missing" : "unknown",
-      detail: code.dirty ? "uncommitted changes" : undefined,
-      fix: "Commit your changes before the run starts.",
-    },
-    {
-      label: "Environment pinned",
-      state: envPinned ? "ok" : "missing",
-      detail: env.lockfile?.name ?? env.container_image ?? env.uenv,
-      fix: "Keep a lock file (uv.lock, requirements.txt, environment.yml) or a container image. " + fill,
-    },
-    { label: "Seed", state: seed ? "ok" : "missing", detail: seed ?? undefined, fix: "Set and record the random seed (seed in the run)." },
-    {
-      label: "Command known",
-      state: step ? "ok" : "missing",
-      detail: step ? step.title : undefined,
-      fix: "Log the step that ran it, with its command (cairn run -- <command>).",
-    },
-  ];
-}
-
-const ICONS: Record<State, ReactNode> = {
+const ICONS: Record<"ok" | "missing" | "unknown", ReactNode> = {
   ok: <Check size={14} className="text-ok" aria-hidden />,
   missing: <X size={14} className="text-danger" aria-hidden />,
   unknown: <CircleHelp size={14} className="text-muted" aria-hidden />,
 };
-const WORDS: Record<State, string> = { ok: "yes", missing: "missing", unknown: "not known" };
+const WORDS = { ok: "yes", missing: "missing", unknown: "not known" };
+
+function state(i: RerunItem): "ok" | "missing" | "unknown" {
+  return i.ok === true ? "ok" : i.ok === false ? "missing" : "unknown";
+}
+
+function kb(bytes: number): string {
+  return bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** A quiet "Title · summary · Show" disclosure, closed by default. */
+export function Disclosure({ title, summary, children }: { title: string; summary?: ReactNode; children: ReactNode }) {
+  return (
+    <details className="group text-sm">
+      <summary className="inline-flex cursor-pointer list-none flex-wrap items-center gap-x-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+        <span className="font-medium text-fg">{title}</span>
+        {summary && <span>· {summary}</span>}
+        <span className="text-accent group-open:hidden">Show</span>
+        <span className="hidden text-accent group-open:inline">Hide</span>
+      </summary>
+      <div className="mt-3">{children}</div>
+    </details>
+  );
+}
 
 function Details({ run }: { run: RunDetail }) {
   const env = run.environment ?? {};
@@ -132,33 +69,58 @@ function Details({ run }: { run: RunDetail }) {
   );
 }
 
-/** One quiet line ("Can it be run again? 4 of 5 things recorded (…)"); the commands and the
- * checklist open on demand. */
-export function ReproduceCard({ run }: { run: RunDetail }) {
-  const items = reproduceChecklist(run);
-  const done = items.filter((i) => i.state === "ok").length;
+export function RerunSection({ slug, run }: { slug: string; run: RunDetail }) {
+  const { data, isLoading, error } = useRerun(slug, run.id);
+  if (isLoading) return <Spinner label="Loading how to rerun…" />;
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return null;
+  const known = data.checklist.filter((i) => i.ok !== null);
+  const done = known.filter((i) => i.ok).length;
   return (
-    <details className="group text-sm">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-        Can it be run again? {done} of {items.length} things recorded (code version, clean tree, environment, seed, command).
-        <span className="text-accent group-open:hidden">Show</span>
-        <span className="hidden text-accent group-open:inline">Hide</span>
-      </summary>
-      <div className="mt-3 space-y-3">
-        <CodeLine>{reproduceScript(run)}</CodeLine>
-        <ul className="space-y-1.5" aria-label="Reproducibility checklist">
-          {items.map((i) => (
-            <li key={i.label} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-              <span className="inline-flex translate-y-0.5">{ICONS[i.state]}</span>
-              <span className="text-fg">{i.label}</span>
-              <span className="sr-only">: {WORDS[i.state]}</span>
-              {i.detail && <span className="min-w-0 truncate text-muted">{i.detail}</span>}
-              {i.state !== "ok" && i.fix && <span className="basis-full pl-6 text-xs text-muted">{i.fix}</span>}
-            </li>
-          ))}
+    <Disclosure title="How to rerun" summary={`${done} of ${known.length} things recorded`}>
+      <div className="space-y-4">
+        <CodeLine>{data.script}</CodeLine>
+        {data.has_patch && (
+          <p className="text-sm text-muted">
+            <a href={data.patch_url || `/api/projects/${slug}/runs/${run.id}/patch`} download className="inline-flex items-center gap-1 text-accent underline">
+              <Download size={14} aria-hidden />
+              Download the uncommitted changes
+            </a>{" "}
+            ({kb(data.patch_bytes)}), or run <code className="font-mono text-xs">cairn rerun {run.id} --patch | git apply</code>.
+          </p>
+        )}
+        <ul className="space-y-1.5" aria-label="What the record has">
+          {data.checklist.map((i) => {
+            const st = state(i);
+            return (
+              <li key={i.key} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                <span className="inline-flex translate-y-0.5">{ICONS[st]}</span>
+                <span className="text-fg">{i.label}</span>
+                <span className="sr-only">: {WORDS[st]}</span>
+                {i.detail && <span className="min-w-0 truncate font-mono text-xs text-muted">{i.detail}</span>}
+                {st === "missing" && i.fix && <span className="basis-full pl-6 text-meta text-muted">{i.fix}</span>}
+              </li>
+            );
+          })}
         </ul>
         <Details run={run} />
       </div>
-    </details>
+    </Disclosure>
   );
 }
+
+/** The last lines of the command's output, as `cairn run` saw them (secrets removed). */
+export function OutputTail({ text }: { text: string }) {
+  if (!text) return null;
+  const n = text.split("\n").length;
+  return (
+    <Disclosure title="Output (end)" summary={`last ${n} line${n === 1 ? "" : "s"}`}>
+      <pre tabIndex={0} role="region" aria-label="The end of the output" className="max-h-96 overflow-auto rounded-md border border-line bg-subtle px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre text-fg focus-visible:outline-2 focus-visible:outline-accent">
+        {text}
+      </pre>
+    </Disclosure>
+  );
+}
+
+/** Kept for old imports. */
+export const ReproduceCard = RerunSection;

@@ -37,6 +37,13 @@ from cairn.schemas.core import (
     IssueHit,
     UserRef,
 )
+from cairn.schemas.experiments import (
+    DataUseOut,
+    MetricDelta,
+    SameRunOut,
+    SeedSummary,
+)
+from cairn.schemas.trust import Outcome, TrustOut
 
 OUTCOME_HELP = "What came out of the step: the result, numbers, what changed (Markdown)"
 DONE_ON_HELP = "The day the work was done, when it is not the day it is logged (YYYY-MM-DD)"
@@ -174,6 +181,11 @@ class StepOut(EntityOut):
     open_issues: list[IssueHit] = []
     # issues that affected it and were fixed after it was made: it may need a re-run
     fixed_issues: list[IssueHit] = []
+    # lane 1 (pro M4): the data it used, with the version at that time; true when it changed
+    data_used: list[DataUseOut] = []
+    data_changed: bool = False
+    # lane 1 (pro D3): on start / create only: earlier runs with the same code, command and data
+    same_runs: list[SameRunOut] = []
 
 
 # --------------------------------------------------------------------------- runs
@@ -252,6 +264,11 @@ class RunIn(_RunTrail):
     environment: RunEnvironment | None = None
     seed: RunSeed | None = None
     compute: RunCompute | None = None
+    # lane 1 (pro M3): what `cairn run` saw: the uncommitted diff, the end of the output and
+    # why the run ended early. The server removes secrets and keeps at most PATCH_MAX_BYTES.
+    patch: str = Field("", max_length=1_100_000)
+    output_tail: str = Field("", max_length=50_000)
+    end_reason: str = Field("", max_length=300)
     client_key: ClientKey = None
 
 
@@ -273,6 +290,12 @@ class RunPatch(_RunTrail):
     environment: RunEnvironment | None = None
     seed: RunSeed | None = None
     compute: RunCompute | None = None
+    # lane 1 (pro M3): null = no change, "" clears
+    patch: str | None = Field(None, max_length=1_100_000)
+    output_tail: str | None = Field(None, max_length=50_000)
+    end_reason: str | None = Field(None, max_length=300)
+    # true: a sign of life of a running run (no event, no file change; see heartbeat_at)
+    heartbeat: bool | None = None
 
 
 class MetricsIn(BaseModel):
@@ -303,6 +326,22 @@ class RunOut(EntityOut):
     open_issues: list[IssueHit] = []
     # issues that affected it and were fixed after it was made: it may need a re-run
     fixed_issues: list[IssueHit] = []
+    # lane 1 (pro): trust and rerun
+    end_reason: str = ""  # why it ended early ("killed (time limit or preempted)")
+    patch_bytes: int = 0  # size of the saved uncommitted diff (GET /runs/{id}/patch)
+    heartbeat_at: datetime | None = None
+    lost: bool = False  # running, but no sign of life for 48 hours: "Lost?"
+    data_used: list[DataUseOut] = []  # the data it used, with the version at that time
+    data_changed: bool = False  # some of that data changed since: "Data changed since this run"
+    # runs that differ only by seed (same group, config, code) share a seed_group
+    seed_group: str | None = None
+    seeds: SeedSummary | None = None
+    # the group's baseline (status.md, or a run named "...baseline...") and the deltas to it
+    baseline_id: str | None = None
+    is_baseline: bool = False
+    deltas: dict[str, MetricDelta] = {}
+    # Lane 2 trust: the one chip (through the checked results that use it as evidence)
+    trust: TrustOut | None = None
 
 
 class RunDetailOut(RunOut):
@@ -312,6 +351,9 @@ class RunDetailOut(RunOut):
     results: list[EntityInfoOut] = []  # findings with this run as evidence
     issues: list[IssueHit] = []
     compare_runs: list[EntityInfoOut] = []
+    output_tail: str = ""  # the last lines of the output (members only)
+    # on create only: earlier runs with the same code and data (pro D3)
+    same_runs: list[SameRunOut] = []
 
 
 class GroupCount(BaseModel):
@@ -321,16 +363,37 @@ class GroupCount(BaseModel):
 
 class CompareRow(BaseModel):
     key: str
-    values: list[Any]
+    values: list[Any]  # one per column (a seed group's mean for metrics)
     differs: bool
     best: int | None = None  # index of the best value (metrics only)
     lower_is_better: bool | None = None
+    # lane 1 (pro M1/P8)
+    section: str = ""  # metrics | config | status | code | environment | data | seed
+    goal: str | None = None  # metrics: min | max | zero
+    spread: list[float | None] | None = None  # metrics: std over the seeds of a column
+    deltas: list[float | None] | None = None  # metrics: value - the baseline column's value
+    better: list[bool | None] | None = None  # metrics: the delta is better for the goal
+
+
+class CompareColumn(BaseModel):
+    label: str
+    run_ids: list[str]  # one run, or the runs of one seed group
+    url: str
+    group: str = ""
+    status: str = ""
+    seeds: int = 1
 
 
 class CompareOut(BaseModel):
     runs: list[RunOut]
     config: list[CompareRow]
     metrics: list[CompareRow]
+    # lane 1 (pro M1): columns (seed groups fold into one), the reference column and the other
+    # rows (status, code, environment, data, seed)
+    columns: list[CompareColumn] = []
+    baseline: int | None = None  # index of the reference column
+    baseline_source: str = ""  # group (status.md / name) | picked (?baseline=) | first
+    details: list[CompareRow] = []
 
 
 # --------------------------------------------------------------------------- findings (Results)
@@ -341,6 +404,8 @@ class FindingIn(BaseModel):
     body: str = ""
     status: FindingStatus = "draft"
     stage: Stage | None = None
+    # Lane 2 trust (M5): did it work? A negative result is a result too.
+    outcome: Outcome = "positive"
     evidence: list[RefIn] = Field(default_factory=list)
     client_key: ClientKey = None
 
@@ -355,6 +420,11 @@ class FindingPatch(BaseModel):
     # final round (PLAN C3): the note of the person who checks the result; needed with
     # status "checked" (the API sets checked_by and checked_at). Null clears it ("").
     check_note: str | None = Field(None, max_length=5000)
+    # Lane 2 trust: outcome (M5); the tick boxes of a check (D2, keys of trust.CHECK_ITEMS);
+    # the one-line reason that a change to a published or retracted result needs (M2 "Amend").
+    outcome: Outcome | None = None
+    check_items: list[str] | None = Field(None, max_length=10)
+    amend_reason: str | None = Field(None, max_length=300)
 
     @field_validator("check_note")
     @classmethod
@@ -387,6 +457,13 @@ class FindingOut(EntityOut):
     check_note: str = ""
     # true when an issue about its evidence was opened or fixed after checked_at
     needs_recheck: bool = False
+    # Lane 2 trust: outcome, the version the check pinned, its tick boxes, and the one chip
+    outcome: str = "positive"
+    check_items: list[str] = []
+    checked_sha: str | None = None
+    checked_evidence_sha: str | None = None
+    checked_commit: str | None = None
+    trust: TrustOut | None = None
     client_key: str | None = None
     evidence: list[EvidenceOut] = []
     figures: list[FigureOut] = []

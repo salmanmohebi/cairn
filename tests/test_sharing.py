@@ -48,6 +48,8 @@ def lab(db, client, new_client, login, make_user, make_project, add_member):
             "title": "Snow masks help",
             "body": f"Read [[doc:{doc['id']}]].",
             "status": "published",
+            # a result without evidence stays a draft (Lane 2 trust)
+            "evidence": [f"doc:{doc['id']}"],
         },
     ).json()
     return {

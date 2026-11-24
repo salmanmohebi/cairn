@@ -1,7 +1,8 @@
 import { ChevronRight, MoreHorizontal } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router";
 import { OpenFileLink } from "@/pages/files/OpenFileLink";
+import { useFirstWeekTick } from "@/pages/home/homeSummary";
 import { AttachmentUploader } from "./AttachmentUploader";
 import { buttonClass } from "./Button";
 import { EntityNotes } from "./docview/EntityNotes";
@@ -9,16 +10,22 @@ import { marginKey, useHasPageNotes } from "./docview/marginRegistry";
 import { useFollowAction } from "./FollowButton";
 import { LinksPanel } from "./LinksPanel";
 import { Menu, type MenuItem } from "./Menu";
+import { MissingLine } from "./MissingLine";
 import type { Crumb } from "./PageHeader";
 import { PropertiesPanel, PropertyValue, type PropertiesPanelProps } from "./PropertiesPanel";
 import { GitHubChips } from "./slots/GitHubChips";
 import { useGitHubIssueAction } from "./slots/GitHubIssueButton";
 import { useShareAction } from "./slots/ShareButton";
 
+/** "Part of the session …" (D6), loaded on demand: the shell bundle stays small. */
+const SessionLine = lazy(() => import("@/pages/agents/SessionLine").then((m) => ({ default: m.SessionLine })));
+
 /** "Create a GitHub issue" is offered on these pages only (the work items). */
 const GITHUB_ISSUE_TYPES = new Set(["task", "issue", "decision"]);
 /** Pages whose replies are the conversation: no separate comments list. */
 const NO_COMMENTS_TYPES = new Set(["thread"]);
+/** A new member's first-week list ticks "decisions" / "data" when they open one (P1). */
+const FIRST_WEEK_KEY: Record<string, string> = { decision: "decisions", dataset: "data" };
 
 export type EntityPageShellProps = {
   projectSlug: string;
@@ -53,6 +60,8 @@ export type EntityPageShellProps = {
  * doc, meeting, thread, paper, submission): one column.
  *   header: breadcrumbs, title, status + one meta line, the one main action and one "…" menu
  *           (page actions, Follow, Share with a link…, Create a GitHub issue, then Delete)
+ *   one quiet "Missing: license, location" line when the record has gaps (P3, MissingLine);
+ *   a link with ?fix=<key> opens "Details", where the missing field is
  *   the most useful properties under the title; a closed "Details" section with the other
  *   properties, Attachments, Links and backlinks, the item's file and GitHub chips
  *   the page content (its DocumentView shows the comments in the margin)
@@ -81,6 +90,18 @@ export function EntityPageShell({
   const github = useGitHubIssueAction(target);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const hasPageNotes = useHasPageNotes(marginKey(projectSlug, targetType, targetId));
+  useFirstWeekTick(projectSlug, FIRST_WEEK_KEY[targetType] ?? null);
+  // ?fix=<key> (from "Missing: …" or Home "Tidy up"): open Details, where the field is
+  const [params] = useSearchParams();
+  const fix = params.get("fix");
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const el = detailsRef.current;
+    if (!fix || !el) return;
+    el.open = true;
+    setDetailsOpen(true);
+    el.scrollIntoView({ block: "nearest" });
+  }, [fix]);
 
   // properties: Status -> header badge; inline rows with a value under the title; the rest
   // (and empty ones, e.g. "no due date") -> Details
@@ -150,8 +171,9 @@ export function EntityPageShell({
             )}
           </div>
         </div>
+        <MissingLine projectSlug={projectSlug} targetType={targetType} targetId={targetId} className="mt-2" />
         {inlineRows.length > 0 && <PropertiesPanel className="mt-4 max-w-md" rows={inlineRows} canEdit={canEdit} saving={properties?.saving} />}
-        <details className="group mt-2" onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <details ref={detailsRef} className="group mt-2" onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
           <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-control py-1 pr-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
             <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden />
             Details
@@ -161,6 +183,9 @@ export function EntityPageShell({
             <div className="mt-2 max-w-xl space-y-6 pb-2 pl-5">
               {(detailRows.length > 0 || properties?.footer) && <PropertiesPanel rows={detailRows} canEdit={canEdit} footer={properties?.footer} />}
               {side}
+              <Suspense fallback={null}>
+                <SessionLine projectSlug={projectSlug} targetType={targetType} targetId={targetId} />
+              </Suspense>
               <OpenFileLink {...target} />
               <GitHubChips {...target} />
               {showAttachments && <AttachmentUploader {...target} />}

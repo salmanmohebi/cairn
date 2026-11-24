@@ -2,9 +2,20 @@
 
 Prefix: /api/projects/{slug} (register in app.ROUTERS as ("cairn.api.home", "/api/projects/{slug}")).
 
-GET  /home-summary              "Needs you", "Since your last visit", the first-run checklist.
-POST /home-summary/seen         remember that I saw Home now (memberships.last_seen_at).
+GET  /home-summary              "Needs you", "Since your last visit", the first-run checklist,
+                                and (pro round) Doing now, Waiting for you, tidy-up, first week.
+POST /home-summary/seen         remember that I saw Home now (memberships.last_seen_at);
+                                {all: true} = "Mark all seen" (empties "Since your last visit").
 POST /home-summary/checklist    hide or show the first-run checklist again (owners and editors).
+POST /home-summary/first-week   tick an item of my first-week list ({key}), or "dismissed".
+GET  /doing                     Doing now: people and agents and what they work on right now.
+GET  /waiting                   Waiting for you (D1) in this project.
+POST /waiting/act               {ref, action}: accept / decline / share / discard (people only).
+GET  /missing?ref=type:key      record health (P3) of one item, or of the project (no ref).
+POST /task-agent-state/{key}    {state, note}: an agent says how its work on a task goes.
+
+Pro round (lane 3): "Doing now" is live work only (open steps, running runs, agent activity in
+the last 30 minutes, tasks in Doing with someone on them); an empty list hides the section.
 
 "Since your last visit" stays the same during one visit: a visit ends after VISIT_GAP without a
 "seen" call. The GET never writes (GET requests do not take the write gate); the page calls
@@ -16,24 +27,40 @@ project.md, and these two columns are not part of the file, so no file write is 
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor, current_actor
-from cairn.db import get_db, utcnow
+from cairn.db import get_db, get_or_404, utcnow
 from cairn.entities import entity_url
 from cairn.enums import ROLE_RANK
-from cairn.models.core import Agent, ApiToken, Event, Membership, Notification, Project
+from cairn.models.core import (
+    Agent,
+    ApiToken,
+    Event,
+    Follow,
+    Link,
+    MemberProgress,
+    Membership,
+    Notification,
+    Project,
+    actor_dict,
+)
 from cairn.models.data import Dataset, Issue
-from cairn.models.log import Finding, Step
+from cairn.models.log import Finding, Run, Step
 from cairn.models.sharing import Invite
-from cairn.models.tasks import Task
+from cairn.models.tasks import Decision, Task
 from cairn.permissions import membership_of, project_role, require_project_role, visibility_for
+from cairn.record_health import ItemHealth, ProjectHealth, TidyItem
+from cairn.waiting import ActIn, ActOut, WaitingItem
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["home"])
 
@@ -84,7 +111,19 @@ class NeedsYou(BaseModel):
     checks_total: int = 0
     stale_steps: list[HomeItem] = []
     stale_total: int = 0
+    runs: list[HomeItem] = []  # unread "run failed" (M6)
+    runs_total: int = 0
     total: int = 0
+
+
+class SinceItem(BaseModel):
+    kind: str  # result | decision | issue | idea | question
+    title: str
+    url: str
+    by: dict[str, Any]
+    at: datetime
+    touches_you: bool = False
+    why: str = ""  # "on data you use", "your item", "you follow it"
 
 
 class SinceVisit(BaseModel):
@@ -94,6 +133,54 @@ class SinceVisit(BaseModel):
     total: int
     by_people: int
     by_agents: int
+    # pro round P2: "2 results, 1 decision, 1 data issue on data you use" and the items,
+    # the ones that touch your work first
+    summary: str = ""
+    items: list[SinceItem] = []
+    issues_on_your_data: int = 0
+
+
+class DoingRow(BaseModel):
+    kind: str  # step | run | task | session
+    id: str
+    who: dict[str, Any]  # {user, agent}: "claude-code (for Sara)"
+    what: str
+    url: str
+    since: datetime | None
+    state: str | None = None  # task: working | waiting | done | failed (agent state); run: lost
+
+
+class AgentState(BaseModel):
+    state: str  # working | waiting | done | failed
+    label: str  # "Agent working", "Waiting for you", ...
+    since: datetime | None = None
+    note: str = ""
+    agent: dict[str, Any] | None = None
+
+
+class DoingOut(BaseModel):
+    items: list[DoingRow]
+    total: int
+    task_states: dict[str, AgentState] = {}  # task id -> agent state (open tasks with an agent)
+
+
+class WaitingSummary(BaseModel):
+    items: list[WaitingItem]
+    total: int
+
+
+class FirstWeekItem(BaseModel):
+    key: str
+    label: str
+    done: bool
+    url: str
+
+
+class FirstWeek(BaseModel):
+    show: bool
+    items: list[FirstWeekItem]
+    done: int
+    total: int
 
 
 class ChecklistItem(BaseModel):
@@ -120,10 +207,23 @@ class HomeSummaryOut(BaseModel):
     since: SinceVisit | None
     checklist: Checklist
     last_seen_at: datetime | None
+    # pro round (lane 3)
+    doing_now: DoingOut = DoingOut(items=[], total=0)
+    waiting: WaitingSummary = WaitingSummary(items=[], total=0)
+    tidy_up: list[TidyItem] = []
+    first_week: FirstWeek = FirstWeek(show=False, items=[], done=0, total=0)
 
 
 class SeenOut(BaseModel):
     last_seen_at: datetime
+
+
+class SeenIn(BaseModel):
+    all: bool = False  # "Mark all seen": "Since your last visit" starts again now
+
+
+class FirstWeekIn(BaseModel):
+    key: str
 
 
 class ChecklistIn(BaseModel):
@@ -225,6 +325,7 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
 
     out.mentions, out.mentions_total = unread("mention")
     out.checks, out.checks_total = unread("review_requested", "finding")
+    out.runs, out.runs_total = unread("run", "run")
 
     # running steps of my agents that have run for a long time
     if agent_ids:
@@ -248,7 +349,12 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
             for s in db.scalars(sq.order_by(start).limit(LIST_LIMIT))
         ]
     out.total = (
-        out.tasks_total + out.issues_total + out.mentions_total + out.checks_total + out.stale_total
+        out.tasks_total
+        + out.issues_total
+        + out.mentions_total
+        + out.checks_total
+        + out.stale_total
+        + out.runs_total
     )
     return out
 
@@ -299,6 +405,7 @@ def _since(db: Session, project: Project, actor: Actor, start: datetime | None) 
         )
         or 0
     )
+    items, on_my_data = _since_items(db, project, actor, start)
     return SinceVisit(
         since=start,
         first_visit=False,
@@ -306,7 +413,192 @@ def _since(db: Session, project: Project, actor: Actor, start: datetime | None) 
         total=total,
         by_people=max(0, sum(int(v) for v in by_kind.values()) - by_agents),
         by_agents=by_agents,
+        summary=_since_summary(counts, on_my_data),
+        items=items,
+        issues_on_your_data=on_my_data,
     )
+
+
+# "Since your last visit" items (P2): what was made, by kind of event
+SINCE_ITEM_KINDS: dict[str, str] = {
+    "finding.created": "result",
+    "decision.created": "decision",
+    "issue.opened": "issue",
+    "issue.created": "issue",
+    "idea.created": "idea",
+    "thread.created": "question",
+}
+SINCE_ITEM_LIMIT = 8
+
+
+def _plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _since_summary(counts: dict[str, int], on_my_data: int) -> str:
+    parts: list[str] = []
+    if counts.get("results"):
+        parts.append(_plural(counts["results"], "result"))
+    if counts.get("decisions"):
+        parts.append(_plural(counts["decisions"], "decision"))
+    issues = counts.get("issues", 0)
+    if on_my_data:
+        parts.append(_plural(on_my_data, "data issue") + " on data you use")
+    if issues - on_my_data > 0:
+        parts.append(_plural(issues - on_my_data, "issue"))
+    if counts.get("ideas"):
+        parts.append(_plural(counts["ideas"], "idea"))
+    if counts.get("discussions"):
+        parts.append(_plural(counts["discussions"], "question"))
+    return ", ".join(parts)
+
+
+def my_data_ids(db: Session, project: Project, user_id: str, agent_ids: list[str]) -> set[str]:
+    """Datasets I use: made by me (or my agents), or inputs/evidence of my runs, steps, results."""
+    pid = project.id
+
+    def mine(model: Any) -> Any:
+        conds = [model.created_by_user_id == user_id]
+        if agent_ids:
+            conds.append(model.created_by_agent_id.in_(agent_ids))
+        return or_(*conds)
+
+    ids = set(db.scalars(select(Dataset.id).where(Dataset.project_id == pid, mine(Dataset))))
+    srcs: list[str] = []
+    for model in (Run, Step, Finding):
+        srcs += list(
+            db.scalars(
+                select(model.id)
+                .where(model.project_id == pid, mine(model))
+                .order_by(model.created_at.desc())
+                .limit(300)
+            )
+        )
+    if srcs:
+        hops = list(
+            db.execute(
+                select(Link.dst_type, Link.dst_id).where(
+                    Link.project_id == pid,
+                    Link.src_id.in_(srcs),
+                    Link.rel.in_(("derived_from", "evidence")),
+                )
+            ).all()
+        )
+        ids |= {i for t, i in hops if t == "dataset"}
+        runs = [i for t, i in hops if t == "run"]
+        if runs:  # the data of the runs behind my results
+            ids |= set(
+                db.scalars(
+                    select(Link.dst_id).where(
+                        Link.project_id == pid,
+                        Link.src_type == "run",
+                        Link.src_id.in_(runs),
+                        Link.rel == "derived_from",
+                        Link.dst_type == "dataset",
+                    )
+                )
+            )
+    return ids
+
+
+def _since_items(
+    db: Session, project: Project, actor: Actor, start: datetime
+) -> tuple[list[SinceItem], int]:
+    """New results, decisions, issues, ideas and questions since `start` (not mine), the ones
+    that touch my work first; and how many new issues affect data I use."""
+    from cairn.entities import REGISTRY
+
+    uid = actor.user_id or ""
+    agent_ids = _my_agent_ids(db, uid) if uid else []
+    not_me = or_(
+        Event.actor_user_id.is_(None), Event.actor_user_id != uid, Event.actor_agent_id.is_not(None)
+    )
+    events = list(
+        db.scalars(
+            select(Event)
+            .where(
+                Event.project_id == project.id,
+                Event.ts > start,
+                Event.kind.in_(list(SINCE_ITEM_KINDS)),
+                not_me,
+            )
+            .order_by(Event.seq.desc())
+            .limit(100)
+        )
+    )
+    if not events:
+        return [], 0
+    vis = visibility_for(db, project, actor)
+    my_data = my_data_ids(db, project, uid, agent_ids) if uid else set()
+    issue_ids = [e.entity_id for e in events if e.entity_type == "issue"]
+    on_data: set[str] = set()
+    if issue_ids and my_data:
+        rows = db.execute(
+            select(Link.src_id, Link.dst_type, Link.dst_id).where(
+                Link.project_id == project.id,
+                Link.src_type == "issue",
+                Link.src_id.in_(issue_ids),
+                Link.rel == "affects",
+            )
+        ).all()
+        pointer_ids = [d for _s, t, d in rows if t == "pointer"]
+        owners: dict[str, str] = {}
+        if pointer_ids:
+            from cairn.models.data import Pointer
+
+            owners = dict(
+                db.execute(
+                    select(Pointer.id, Pointer.owner_id).where(Pointer.id.in_(pointer_ids))
+                ).all()
+            )
+        for src, t, d in rows:
+            if (t == "dataset" and d in my_data) or (t == "pointer" and owners.get(d) in my_data):
+                on_data.add(src)
+    followed = {
+        (t, i)
+        for t, i in db.execute(
+            select(Follow.target_type, Follow.target_id).where(
+                Follow.project_id == project.id, Follow.user_id == uid
+            )
+        ).all()
+    }
+    items: list[SinceItem] = []
+    seen: set[tuple[str, str]] = set()
+    for ev in events:
+        key = (ev.entity_type, ev.entity_id)
+        if key in seen or not vis.event(ev):
+            continue
+        seen.add(key)
+        kind = REGISTRY.get(ev.entity_type)
+        row = db.get(kind.model, ev.entity_id) if kind else None
+        if row is None:
+            continue
+        why = ""
+        if ev.entity_id in on_data:
+            why = "on data you use"
+        elif key in followed:
+            why = "you follow it"
+        elif getattr(row, "created_by_user_id", None) == uid and ev.actor_agent_id in agent_ids:
+            why = "by your agent"
+        items.append(
+            SinceItem(
+                kind=SINCE_ITEM_KINDS[ev.kind],
+                title=_entity_title(ev.entity_type, row),
+                url=entity_url(db, project.slug, ev.entity_type, row),
+                by=ev.actor,
+                at=ev.ts,
+                touches_you=bool(why),
+                why=why,
+            )
+        )
+    items.sort(key=lambda i: (not i.touches_you, -i.at.timestamp()))
+    return items[:SINCE_ITEM_LIMIT], len(on_data)
+
+
+def _entity_title(etype: str, row: Any) -> str:
+    from cairn.entities import entity_title
+
+    return entity_title(etype, row)
 
 
 def _checklist(db: Session, project: Project, role: str | None) -> Checklist:
@@ -334,7 +626,7 @@ def _checklist(db: Session, project: Project, role: str | None) -> Checklist:
         ),
         ChecklistItem(
             key="invite",
-            label="Invite a teammate",
+            label="Invite one teammate",
             done=members > 1 or invites > 0,
             url=f"{base}/settings/sharing",
         ),
@@ -410,6 +702,20 @@ def home_summary(
     start, _first = _since_start(m, now)
     since = _since(db, project, actor, start) if full_member else None
     checklist = _checklist(db, project, role)
+    doing = (
+        doing_now(db, project, actor) if m is not None or vis.full else DoingOut(items=[], total=0)
+    )
+    waiting = WaitingSummary(items=[], total=0)
+    tidy: list[TidyItem] = []
+    first_week = FirstWeek(show=False, items=[], done=0, total=0)
+    if full_member and actor.user_id:
+        from cairn.record_health import tidy_up
+        from cairn.waiting import waiting_for
+
+        w = waiting_for(db, project, actor, role)
+        waiting = WaitingSummary(items=w[:LIST_LIMIT], total=len(w))
+        tidy = tidy_up(db, project, actor.user_id, now)
+        first_week = _first_week(db, project, m, actor, now)
     new_member = bool(
         m is not None
         and m.role != "owner"
@@ -425,12 +731,17 @@ def home_summary(
         since=since,
         checklist=checklist,
         last_seen_at=m.last_seen_at if m is not None else None,
+        doing_now=doing,
+        waiting=waiting,
+        tidy_up=tidy,
+        first_week=first_week,
     )
 
 
 @router.post("/home-summary/seen", response_model=SeenOut)
 def mark_seen(
     slug: str,
+    body: SeenIn | None = None,
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> SeenOut:
@@ -445,7 +756,9 @@ def mark_seen(
     start, _first = _since_start(m, now)
     values: dict[str, Any] = {"last_seen_at": now}
     # a new visit: keep where it started, so "Since your last visit" stays the same for a while
-    if m.last_seen_at is None or now - m.last_seen_at > VISIT_GAP:
+    if body is not None and body.all:
+        visit_from = now.isoformat()  # "Mark all seen": nothing is new from now on
+    elif m.last_seen_at is None or now - m.last_seen_at > VISIT_GAP:
         visit_from = (start or now).isoformat()
     else:
         visit_from = _VISIT_START.get(m.id)
@@ -489,3 +802,569 @@ def set_checklist(
     db.commit()
     db.refresh(project)
     return _checklist(db, project, project_role(db, project, actor))
+
+
+# --------------------------------------------------------------------------- first week (P1)
+
+FIRST_WEEK_KEYS = ("start_here", "decisions", "data")  # ticked by the person's own views
+FIRST_WEEK_DAYS = 14
+
+
+def _progress(db: Session, project: Project, user_id: str) -> MemberProgress | None:
+    return db.scalar(
+        select(MemberProgress).where(
+            MemberProgress.user_id == user_id, MemberProgress.project_id == project.id
+        )
+    )
+
+
+def _first_week(
+    db: Session, project: Project, m: Membership | None, actor: Actor, now: datetime
+) -> FirstWeek:
+    """A new member's short list that ticks itself off (not for owners and guests)."""
+    empty = FirstWeek(show=False, items=[], done=0, total=0)
+    uid = actor.user_id
+    if m is None or uid is None or m.role in ("owner", "guest") or m.created_at is None:
+        return empty
+    if now - m.created_at > timedelta(days=FIRST_WEEK_DAYS):
+        return empty
+    prog = _progress(db, project, uid)
+    done = dict(prog.done or {}) if prog is not None else {}
+    if done.get("dismissed"):
+        return empty
+    pid, base = project.id, f"/p/{project.slug}"
+    agent_ids = _my_agent_ids(db, uid)
+    items: list[FirstWeekItem] = []
+    if (project.start_here or "").strip():
+        items.append(
+            FirstWeekItem(
+                key="start_here", label="Read Start here", done="start_here" in done, url=base
+            )
+        )
+    if db.scalar(select(Decision.id).where(Decision.project_id == pid).limit(1)):
+        items.append(
+            FirstWeekItem(
+                key="decisions",
+                label="Read the decisions in force",
+                done="decisions" in done,
+                url=f"{base}/decisions",
+            )
+        )
+    if db.scalar(select(Dataset.id).where(Dataset.project_id == pid).limit(1)):
+        items.append(
+            FirstWeekItem(
+                key="data",
+                label="Find the data and how to get access",
+                done="data" in done,
+                url=f"{base}/datasets",
+            )
+        )
+    agent_done = bool(agent_ids) and (
+        db.scalar(
+            select(Event.id)
+            .where(Event.project_id == pid, Event.actor_agent_id.in_(agent_ids))
+            .limit(1)
+        )
+        is not None
+        or any(
+            r[0] is None or pid in (r[0] or [])
+            for r in db.execute(
+                select(ApiToken.project_ids).where(
+                    ApiToken.user_id == uid,
+                    ApiToken.agent_id.is_not(None),
+                    ApiToken.revoked_at.is_(None),
+                )
+            ).all()
+        )
+    )
+    items.append(
+        FirstWeekItem(
+            key="agent",
+            label="Connect your agent",
+            done=agent_done,
+            url=f"/agents/connect?project={project.slug}",
+        )
+    )
+    mine = [Run.created_by_user_id == uid]
+    if agent_ids:
+        mine.append(Run.created_by_agent_id.in_(agent_ids))
+    ran = db.scalar(select(Run.id).where(Run.project_id == pid, or_(*mine)).limit(1)) is not None
+    items.append(
+        FirstWeekItem(
+            key="run",
+            label="Rerun the reference run",
+            done=ran,
+            url=f"{base}/experiments",
+        )
+    )
+    n_done = sum(1 for i in items if i.done)
+    return FirstWeek(show=n_done < len(items), items=items, done=n_done, total=len(items))
+
+
+@router.post("/home-summary/first-week", response_model=FirstWeek)
+def tick_first_week(
+    slug: str,
+    body: FirstWeekIn,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> FirstWeek:
+    """Tick one item of my first-week list (start_here, decisions, data), or hide the list
+    ("dismissed"). Personal state: no event, no file."""
+    if actor.is_anonymous or actor.user_id is None:
+        raise HTTPException(401, "Log in first")
+    if body.key not in (*FIRST_WEEK_KEYS, "dismissed"):
+        raise HTTPException(422, f"Use one of: {', '.join((*FIRST_WEEK_KEYS, 'dismissed'))}")
+    project = require_project_role(db, slug, actor, "viewer", section="home")
+    m = membership_of(db, project, actor)
+    if m is None:
+        raise HTTPException(404, "You are not a member of this project")
+    prog = _progress(db, project, actor.user_id)
+    now = utcnow()
+    if prog is None:
+        prog = MemberProgress(user_id=actor.user_id, project_id=project.id, done={})
+        db.add(prog)
+    if body.key not in (prog.done or {}):
+        prog.done = {**(prog.done or {}), body.key: now.isoformat()}
+    db.commit()
+    return _first_week(db, project, m, actor, now)
+
+
+# --------------------------------------------------------------------------- doing now
+
+SESSION_GAP = timedelta(minutes=30)  # an agent counts as active this long after its last action
+LIVE_DAYS = 7  # a step or run open for longer is stale (tidy-up), not "now"
+DOING_LIMIT = 8
+AGENT_STATES = {
+    "working": "Agent working",
+    "waiting": "Waiting for you",
+    "done": "Agent done",
+    "failed": "Agent failed",
+}
+
+
+def _who(user: Any, agent: Any) -> dict[str, Any]:
+    return actor_dict(user, agent)
+
+
+def doing_now(db: Session, project: Project, actor: Actor) -> DoingOut:
+    """What people and agents work on right now in this project (newest first)."""
+    from cairn.models.core import User
+    from cairn.models.tasks import Task
+
+    now = utcnow()
+    pid = project.id
+    vis = visibility_for(db, project, actor)
+    live_from = now - timedelta(days=LIVE_DAYS)
+    rows: list[DoingRow] = []
+    busy_agents: set[str] = set()
+
+    start = func.coalesce(Step.started_at, Step.created_at)
+    steps = list(
+        db.scalars(
+            select(Step)
+            .where(Step.project_id == pid, Step.status == "running", start >= live_from)
+            .order_by(start.desc())
+            .limit(50)
+        )
+    )
+    step_runs = {s.run_id for s in steps if s.run_id}
+    for s in steps:
+        if not vis.allows("step", s.id):
+            continue
+        if s.created_by_agent_id:
+            busy_agents.add(s.created_by_agent_id)
+        rows.append(
+            DoingRow(
+                kind="step",
+                id=s.id,
+                who=s.created_by,
+                what=s.title,
+                url=entity_url(db, project.slug, "step", s),
+                since=s.started_at or s.created_at,
+            )
+        )
+    from cairn import experiments as xp
+
+    rstart = func.coalesce(Run.started_at, Run.created_at)
+    for r in db.scalars(
+        select(Run)
+        .where(Run.project_id == pid, Run.status == "running", rstart >= live_from)
+        .order_by(rstart.desc())
+        .limit(50)
+    ):
+        if r.id in step_runs or not vis.allows("run", r.id):
+            continue
+        if r.created_by_agent_id:
+            busy_agents.add(r.created_by_agent_id)
+        rows.append(
+            DoingRow(
+                kind="run",
+                id=r.id,
+                who=r.created_by,
+                what=f"Run {r.name}",
+                url=entity_url(db, project.slug, "run", r),
+                since=r.started_at or r.created_at,
+                # no sign of life for 48 h: computed, never written to the record
+                state="lost" if xp.is_lost(r) else None,
+            )
+        )
+    tasks = list(
+        db.scalars(
+            select(Task)
+            .where(
+                Task.project_id == pid,
+                Task.status == "doing",
+                or_(Task.assignee_user_id.is_not(None), Task.assignee_agent_id.is_not(None)),
+            )
+            .order_by(Task.updated_at.desc())
+            .limit(50)
+        )
+    )
+    states = task_agent_states(db, project, tasks)
+    moved = _moved_to_doing(db, pid, [t.id for t in tasks])
+    for t in tasks:
+        if not vis.allows("task", t.id):
+            continue
+        agent = t.assignee_agent
+        user = t.assignee_user or (agent.owner if agent is not None else None)
+        st = states.get(t.id)
+        rows.append(
+            DoingRow(
+                kind="task",
+                id=t.id,
+                who=_who(user, agent),
+                what=t.title,
+                url=entity_url(db, project.slug, "task", t),
+                since=moved.get(t.id) or t.updated_at,
+                state=st.state if st else None,
+            )
+        )
+        if agent is not None and st is not None and st.state == "working":
+            busy_agents.add(agent.id)
+    if vis.full:
+        rows += _agent_sessions(db, project, now, busy_agents)
+    rows.sort(key=lambda r: r.since or now, reverse=True)
+    _ = User  # keep the model registry loaded for relationships
+    return DoingOut(items=rows[:DOING_LIMIT], total=len(rows), task_states=states)
+
+
+def _moved_to_doing(db: Session, project_id: str, task_ids: list[str]) -> dict[str, datetime]:
+    """When each task last moved (or was created) into Doing, from the event log."""
+    if not task_ids:
+        return {}
+    out: dict[str, datetime] = {}
+    for eid, ts, payload in db.execute(
+        select(Event.entity_id, Event.ts, Event.payload)
+        .where(
+            Event.project_id == project_id,
+            Event.entity_type == "task",
+            Event.entity_id.in_(task_ids),
+            Event.kind.in_(("task.moved", "task.created", "task.updated")),
+        )
+        .order_by(Event.seq)
+    ):
+        p = payload or {}
+        to = p.get("to") or p.get("status")
+        if isinstance(to, dict):
+            to = to.get("to")
+        if to == "doing" or (isinstance(p.get("changes"), dict) and "status" in p["changes"]):
+            out[eid] = ts
+    return out
+
+
+def _agent_sessions(db: Session, project: Project, now: datetime, busy: set[str]) -> list[DoingRow]:
+    """Agents that did something in the last 30 minutes: one row per work session (D6, the
+    index in cairn.agent_sessions), unless a step, run or task row already shows the agent.
+    Links to the session card on the Agents page."""
+    from cairn import agent_sessions
+
+    try:
+        with db.begin_nested():
+            sessions = agent_sessions.active_sessions(db, project.id)
+    except Exception:  # noqa: BLE001 - fall back to the plain event rule below
+        log.exception("active agent sessions failed")
+        sessions = None
+    if sessions is not None:
+        rows: list[DoingRow] = []
+        for s in sessions:
+            agent = s.get("agent") or None
+            if agent and agent.get("id") in busy:
+                continue
+            what = s.get("last_summary") or "Working"
+            if s.get("counts_text"):
+                what = f"{what} ({s['counts_text']})"
+            rows.append(
+                DoingRow(
+                    kind="session",
+                    id=s["id"],
+                    who={"user": s.get("for"), "agent": agent},
+                    what=what,
+                    url=f"/p/{project.slug}/agents?session={s['id']}",
+                    since=s.get("started_at"),
+                )
+            )
+        return rows
+    return _agent_events(db, project, now, busy)
+
+
+def _agent_events(db: Session, project: Project, now: datetime, busy: set[str]) -> list[DoingRow]:
+    """Fallback without the session index: agents with events in the last 30 minutes."""
+    recent = list(
+        db.scalars(
+            select(Event)
+            .where(
+                Event.project_id == project.id,
+                Event.actor_agent_id.is_not(None),
+                Event.ts >= now - timedelta(hours=6),
+            )
+            .order_by(Event.seq.desc())
+            .limit(500)
+        )
+    )
+    by_key: dict[str, list[Event]] = {}
+    for ev in recent:
+        if ev.actor_agent_id in busy:
+            continue
+        session = getattr(ev, "session_id", None)
+        by_key.setdefault(f"{ev.actor_agent_id}:{session or ''}", []).append(ev)
+    rows: list[DoingRow] = []
+    for key, evs in by_key.items():
+        last = evs[0]
+        if now - last.ts > SESSION_GAP:
+            continue
+        first = last
+        for ev in evs[1:]:  # newest first: walk back while the gaps are short
+            if first.ts - ev.ts > SESSION_GAP:
+                break
+            first = ev
+        rows.append(
+            DoingRow(
+                kind="session",
+                id=key,
+                who=last.actor,
+                what=last.summary or last.kind,
+                url=_event_url(db, project.slug, last),
+                since=first.ts,
+            )
+        )
+    return rows
+
+
+def task_agent_states(db: Session, project: Project, tasks: list[Any]) -> dict[str, AgentState]:
+    """The agent state of each task that an agent works on (or that has a state event).
+
+    1. done task -> done; 2. the newest `task.agent_state` event (set by the agent) ->
+    its state; 3. a running step of the agent linked to the task -> working; 4. in Review ->
+    waiting for you; 5. the newest linked step failed -> failed; 6. in Doing -> working."""
+    if not tasks:
+        return {}
+    ids = [t.id for t in tasks]
+    explicit: dict[str, Event] = {}
+    for ev in db.scalars(
+        select(Event)
+        .where(
+            Event.project_id == project.id,
+            Event.entity_type == "task",
+            Event.entity_id.in_(ids),
+            Event.kind == "task.agent_state",
+        )
+        .order_by(Event.seq)
+    ):
+        explicit[ev.entity_id] = ev
+    linked = db.execute(
+        select(Link.src_id, Link.dst_id).where(
+            Link.project_id == project.id,
+            or_(
+                and_(Link.src_type == "step", Link.dst_type == "task", Link.dst_id.in_(ids)),
+                and_(Link.src_type == "task", Link.src_id.in_(ids), Link.dst_type == "step"),
+            ),
+        )
+    ).all()
+    step_of: dict[str, set[str]] = {}
+    for a, b in linked:
+        task_id, step_id = (b, a) if b in ids else (a, b)
+        step_of.setdefault(task_id, set()).add(step_id)
+    all_steps = {s for v in step_of.values() for s in v}
+    steps = (
+        {s.id: s for s in db.scalars(select(Step).where(Step.id.in_(list(all_steps))))}
+        if all_steps
+        else {}
+    )
+    out: dict[str, AgentState] = {}
+    for t in tasks:
+        ev = explicit.get(t.id)
+        agent = t.assignee_agent
+        if agent is None and ev is None:
+            continue
+        agent_out = (
+            {"id": agent.id, "name": agent.name, "kind": agent.kind} if agent is not None else None
+        )
+        if ev is not None and agent_out is None and ev.actor_agent_id:
+            agent_out = (ev.actor.get("agent") if isinstance(ev.actor, dict) else None) or None
+        mine = sorted(
+            (steps[s] for s in step_of.get(t.id, ()) if s in steps),
+            key=lambda s: s.started_at or s.created_at,
+        )
+        state, since, note = None, None, ""
+        if t.status == "done":
+            state, since = "done", t.updated_at
+        elif ev is not None and (ev.payload or {}).get("state") in AGENT_STATES:
+            state, since, note = ev.payload["state"], ev.ts, (ev.payload or {}).get("note", "")
+        elif any(s.status == "running" for s in mine):
+            state = "working"
+            since = next(s.started_at or s.created_at for s in mine if s.status == "running")
+        elif t.status == "review":
+            state, since = "waiting", t.updated_at
+        elif mine and mine[-1].status == "failed":
+            state, since = "failed", mine[-1].ended_at or mine[-1].created_at
+        elif t.status == "doing":
+            state, since = "working", t.updated_at
+        if state is None:
+            continue
+        out[t.id] = AgentState(
+            state=state, label=AGENT_STATES[state], since=since, note=note, agent=agent_out
+        )
+    return out
+
+
+def set_task_agent_state(
+    db: Session, project: Project, actor: Actor, task: Any, state: str, note: str = ""
+) -> AgentState:
+    """An agent (or a person) says how the agent's work on a task goes. Records the event
+    `task.agent_state`; "waiting" and "failed" reach the agent's person in the Inbox. No commit.
+    MCP: update_task(state=...) calls this."""
+    from cairn.events import record_event
+
+    if state not in AGENT_STATES:
+        raise HTTPException(422, f"Use one of: {', '.join(AGENT_STATES)}")
+    person = actor.user_id
+    if task.assignee_agent is not None:
+        person = task.assignee_agent.owner_user_id
+    payload: dict[str, Any] = {"state": state, "stage": task.stage}
+    if note.strip():
+        payload["note"] = note.strip()[:500]
+    if state in ("waiting", "failed") and person:
+        payload["review_requested_user_ids"] = [person]
+    words = {
+        "working": "is working on",
+        "waiting": "waits for you on",
+        "done": "finished",
+        "failed": "could not finish",
+    }
+    record_event(
+        db,
+        project.id,
+        actor,
+        "task.agent_state",
+        "task",
+        task.id,
+        f'Agent {words[state]} task #{task.number} "{task.title}"',
+        payload,
+    )
+    return task_agent_states(db, project, [task])[task.id]
+
+
+class AgentStateIn(BaseModel):
+    state: str
+    note: str = ""
+
+
+@router.post("/task-agent-state/{key}", response_model=AgentState)
+def post_task_agent_state(
+    slug: str,
+    key: str,
+    body: AgentStateIn,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> AgentState:
+    from cairn.models.tasks import Task
+
+    project = require_project_role(db, slug, actor, "commenter", section="tasks")
+    if not actor.can_write:
+        raise HTTPException(403, "This token is read-only")
+    task = get_or_404(db, Task, project.id, key, "Task")
+    out = set_task_agent_state(db, project, actor, task, body.state, body.note)
+    db.commit()
+    return out
+
+
+@router.get("/doing", response_model=DoingOut)
+def get_doing(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> DoingOut:
+    """Doing now: open steps, running runs, active agents and tasks in Doing (with the agent
+    state of tasks an agent works on)."""
+    project = require_project_role(db, slug, actor, "viewer", section="home")
+    return doing_now(db, project, actor)
+
+
+# --------------------------------------------------------------------------- waiting (D1)
+
+
+@router.get("/waiting", response_model=WaitingSummary)
+def get_waiting(
+    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> WaitingSummary:
+    from cairn.waiting import waiting_for
+
+    project = require_project_role(db, slug, actor, "viewer", section="home")
+    vis = visibility_for(db, project, actor)
+    items = waiting_for(
+        db,
+        project,
+        actor,
+        project_role(db, project, actor),
+        visible=None if vis.full else vis.allows,
+    )
+    return WaitingSummary(items=items, total=len(items))
+
+
+@router.post("/waiting/act", response_model=ActOut)
+def post_waiting_act(
+    slug: str, body: ActIn, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> ActOut:
+    """Accept / decline (share / discard) one waiting item, through its normal write path."""
+    from cairn.waiting import act
+
+    if actor.is_anonymous:
+        raise HTTPException(401, "Log in first")
+    project = require_project_role(db, slug, actor, "commenter")
+    out = act(db, project, actor, project_role(db, project, actor), body.ref, body.action)
+    db.commit()
+    return out
+
+
+# --------------------------------------------------------------------------- record health (P3)
+
+
+@router.get("/missing", response_model=ItemHealth | ProjectHealth)
+def get_missing(
+    slug: str,
+    ref: str | None = None,
+    limit: int = 50,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> ItemHealth | ProjectHealth:
+    """What is missing on one item (`ref` = "type:key", e.g. "dataset:snow" or "result:<id>"),
+    or on the whole project (items with gaps, newest first, and counts per gap)."""
+    from cairn.entities import REGISTRY
+    from cairn.permissions import section_for_entity
+    from cairn.record_health import item_health, normalize_type, project_health
+
+    if ref:
+        etype, _, key = ref.partition(":")
+        etype = normalize_type(etype.strip())
+        kind = REGISTRY.get(etype)
+        if kind is None or not key:
+            raise HTTPException(422, 'Use ref="type:key", for example "dataset:snow-maps"')
+        project = require_project_role(db, slug, actor, "viewer", section=section_for_entity(etype))
+        row = get_or_404(db, kind.model, project.id, key.strip(), etype.capitalize())
+        vis = visibility_for(db, project, actor)
+        if not vis.allows(etype, row.id):
+            raise HTTPException(404, f"{etype.capitalize()} not found")
+        return item_health(db, project, etype, row)
+    project = require_project_role(db, slug, actor, "viewer", section="home")
+    vis = visibility_for(db, project, actor)
+    return project_health(
+        db, project, limit=max(0, min(limit, 200)), visible=None if vis.full else vis.allows
+    )

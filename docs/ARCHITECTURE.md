@@ -521,3 +521,64 @@ create through + New, meeting extract, margin comments, `cairn run` in Experimen
   command)` finds the Python of the experiment (the interpreter in the command, the project's
   `.venv`, the active env, `.python-version`, or the first `python3` on `PATH` of the child
   environment), not the CLI's own interpreter.
+
+## Pro round: doing now, compare runs, trust, review queue, follow-ups, live numbers (2026-11)
+
+The goal of this round: one honest record of what was DONE, what people and agents are DOING
+now, and the chain data -> runs -> results, the same for people (web app) and agents (MCP, CLI).
+No new sidebar rows. Migrations `pro_lane1_experiments` -> `pro_lane2_trust` -> `pro_lane3` ->
+`pro_lane4` -> `pro_lane5` (one chain after `0012`) add columns and tables only; `LATE_COLUMNS`
+in `app.py` stamps a `create_all` database at the right revision (an entry with an empty column
+name checks for a whole table).
+
+**Experiments (`cairn/experiments.py`, `api/runs.py`, `schemas/experiments.py`).**
+- Data pinned at use: when a run or step links a dataset or data file as input, `data_used`
+  keeps its version, files fingerprint, checksum, size and mtime (`pin_inputs`, at first use).
+  A change is computed at read time ("version v1 -> v2"); `GET /runs/data-changed` lists them.
+- "Lost?" is computed (running, no sign of life for 48 h: heartbeat, update); never written.
+- Runs with the same group, commit and config but other seeds share a `seed_group` (mean ±
+  std). The group baseline lives in `status.md` (`models.groups.<g>.baseline`).
+- `GET /runs/compare` (2-8 runs, Markdown / LaTeX / CSV), `GET /runs/{id}/rerun`,
+  `GET /runs/{id}/patch`, `GET /runs/same`, `GET /runs/now`. `cairn run` saves the patch
+  (`git diff HEAD`, max 1 MB, secrets masked), the output tail, a heartbeat every 10 min and
+  catches SIGTERM ("killed (time limit or preempted)").
+- MCP: `compare_runs`, `get_rerun`, `runs_now`; `register_run` and `start_step` pin data and
+  answer `same_runs`.
+
+**Trust (`cairn/trust.py`, `api/findings.py`, `schemas/trust.py`).** One computed chip per
+result and run: "Checked by Tom" / "Needs a new check: <reason>" / "Made by agent, not
+reviewed" / "Not checked" / "Retracted". A check pins `checked_sha` (claim + text + outcome),
+`checked_evidence_sha` (evidence and its run metrics, dataset versions) and `checked_commit`.
+Reasons: edited after check, evidence changed after check, data issue, data changed (a run in
+the evidence used data that changed since). A run takes the chip of the checked results that
+cite it. Results have an `outcome` (positive / negative / inconclusive); a result without
+evidence stays a draft; a published result changes only with an `amend_reason`. Agent papers
+are looked up (`papers.agent_lookup`, network, before the write gate: for MCP the wrapper does
+it before it takes the gate) and wait for a person when not found.
+
+**Home, Inbox, record health (pro lane 3).** `api/home.py` `doing_now` (running steps, runs
+with "Lost?", tasks in Doing with an agent state, active agent sessions from
+`agent_sessions.active_sessions`), `waiting.py` (one rule for what waits for a person: proposed
+decisions, suggested edits and papers, agent draft results; Accept/Decline go through each
+item's own service), `record_health.py` (built-in "Missing: ..." rules, `GET /missing`),
+`example_project.py` (Start from the example project). The Inbox columns `done_at`,
+`snooze_until`, `saved_at`, `emailed_at`, the table `notify_prefs` (E-mail me: off / daily /
+right away; `mail.scheduler` runs in the app lifespan) and `member_progress` (first-week list)
+are personal instance state: they live only in the database, like notifications.
+
+**Meetings, answers, live numbers, similar items (pro lane 4).** `meetings.follow_up_of_id`
+(file: `follow_up_of: "[[...]]"`): a follow-up starts with "Open from last time" (open tasks
+carry over) and "Since last time". `comments.is_answer` (file: `answer: true`). Routes
+`GET /meetings/follow-up`, `POST|DELETE /comments/{id}/answer`, `POST /docs/{key}/freeze`,
+`GET /docs/{key}/check-numbers`, `GET /similar`, `GET /live/{type}/{key}`, `GET /live-runs`,
+`GET /datasets/{key}/chain` (dataset -> runs with the version they used -> results with their
+chip). Modules `api/live_numbers.py`, `api/similar_items.py`. `[[run:x#metric]]` links the run.
+
+**Agent sessions (D6, `cairn/agent_sessions.py`).** `record_event` writes `payload.session` for
+an agent (or a CLI call with `X-Cairn-Session: cli-...`); the id is in the hash chain and the
+`.cairn/events/*.jsonl` files, so `reindex()` / `ensure_index()` rebuild the `agent_sessions`
+table from the project folder. `session.wrapped_up`, `session.reviewed`,
+`session.review_undone` are events too. REST: `/projects/{slug}/agent-sessions` (list, one,
+`/diff`, `/review`, `/for/{type}/{id}`) and `/ai-use-statement`. MCP modules
+`mcp_tools/pro_*.py` are found by name; they may set `LOG_TOOLS`, `IDEMPOTENT_TOOLS`,
+`DESTRUCTIVE_TOOLS`, `OPEN_WORLD_TOOLS`, `REMOVED_TOOLS`, `GUIDE` and `BRIEFING`.

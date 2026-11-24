@@ -40,6 +40,7 @@ from cairn.models.log import Finding, Run, Step
 from cairn.models.talk import Post, Thread
 from cairn.models.tasks import Decision, Task
 from cairn.vault import context as vctx
+from cairn.vault import run_extras
 from cairn.vault.fmt import (
     find_markers,
     join_sections,
@@ -923,10 +924,26 @@ register(
         body="why",
         sections=[("How", "how"), ("Outcome", "outcome")],
         search=lambda o: (o.title, "\n\n".join(x for x in (o.why, o.how, o.command) if x)),
+        # lane 1 (pro M4): `data_used:` the data versions the step used (vault/run_extras.py)
+        write_extra=run_extras.write_data_used,
+        read_extra=run_extras.read_data_used,
+        extra_keys=(run_extras.DATA_USED_KEY,),
     )
 )
 
 _run_write, _run_read, _run_apply = _with_pointers("run")
+
+
+def _run_write_all(db: Session, obj: Any, fm: dict[str, Any], body: str) -> str:
+    # pointers, then lane 1 (pro M3/M4): `data_used:`, "## Output (end)", "## Uncommitted changes"
+    return run_extras.write_run(db, obj, fm, _run_write(db, obj, fm, body))
+
+
+def _run_read_all(db: Session, project: Any, fm: dict[str, Any], body: str, values: dict) -> str:
+    body = _run_read(db, project, fm, body, values)
+    return run_extras.read_run(db, project, fm, body, values)
+
+
 register(
     Spec(
         "run",
@@ -954,14 +971,15 @@ register(
             F("environment", "environment", "json"),
             F("seed", "seed", "json"),
             F("compute", "compute", "json"),
+            F("end_reason", "end_reason"),  # lane 1 (pro M3): "killed (time limit or preempted)"
         ],
         body="intent",
         title_col="name",
-        write_extra=_run_write,
-        read_extra=_run_read,
+        write_extra=_run_write_all,
+        read_extra=_run_read_all,
         apply=_run_apply,
         child_refs=_pointer_refs("run"),
-        extra_keys=("pointers",),
+        extra_keys=("pointers", run_extras.DATA_USED_KEY),
     )
 )
 
@@ -981,9 +999,22 @@ register(
                 always=True,
             ),
             F("stage", "stage", "choice", choices=STAGES),
+            # Lane 2 trust: negative and inconclusive results (positive is not written)
+            F(
+                "outcome",
+                "outcome",
+                "choice",
+                choices=("positive", "negative", "inconclusive"),
+                default="positive",
+            ),
             F("checked_by", "checked_by_user_id", "person"),
             F("checked_at", "checked_at", "dt"),
             F("check_note", "check_note"),
+            # the version the check approved (cairn.trust) and the boxes the checker ticked
+            F("check_items", "check_items", "list"),
+            F("checked_sha", "checked_sha"),
+            F("checked_evidence_sha", "checked_evidence_sha"),
+            F("checked_commit", "checked_commit"),
         ],
         body="body",
     )
@@ -1088,6 +1119,8 @@ register(
             F("title", "title"),
             F("date", "date", "date", always=True),
             F("attendees", "attendees", "list"),
+            # M8 (pro, lane 4): the meeting this one follows up, as a wikilink
+            F("follow_up_of", "follow_up_of_id", "ref", to=("meeting",)),
         ],
         body="notes",
         sections=[("Raw minutes", "raw")],
@@ -2234,6 +2267,8 @@ def comments_to_file(
         if c.suggestion is not None:
             e["suggestion"] = c.suggestion
         _put(e, "suggestion_status", c.suggestion_status)
+        if c.is_answer:  # P9 (pro, lane 4): this reply answers the thread's question
+            e["answer"] = True
         _put(e, "share", c.share_id)
         e.update(child_social(db, project_id, "comment", c.id))
         if parsed.get(c.id) != (c.body or ""):
@@ -2278,6 +2313,7 @@ def comments_from_file(
             "suggestion_status": str(e["suggestion_status"])
             if e.get("suggestion_status")
             else None,
+            "is_answer": bool(e.get("answer")),
         }
         _entry_common(db, project, e, v)
         if "by" not in e:

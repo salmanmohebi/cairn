@@ -6,6 +6,8 @@ v2 (SPEC-V2) modules: github (K), sharing (L), story (M), submissions (O), vault
 Final round: account (calendar feeds), presentations (P, an index of the deck files).
 """
 
+# Pro round, lane 5: the index of agent work sessions lives next to its logic (rebuilt from events)
+from cairn.agent_sessions import AgentSession  # noqa: F401
 from cairn.models.account import CalendarFeed  # noqa: F401
 from cairn.models.core import (  # noqa: F401
     Agent,
@@ -15,8 +17,10 @@ from cairn.models.core import (  # noqa: F401
     Event,
     Follow,
     Link,
+    MemberProgress,
     Membership,
     Notification,
+    NotifyPrefs,
     Project,
     ProjectScopedMixin,
     Reaction,

@@ -17,6 +17,7 @@ import {
   type Severity,
 } from "@/api/data";
 import { Badge, ErrorBox, Input, MentionTextarea, Modal, Select, StatusBadge, Textarea, typeLabel } from "@/components";
+import { SimilarItems } from "@/components/SimilarItems";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { FormFooter, isSubmitShortcut, MoreDetails } from "./MoreDetails";
 
@@ -169,6 +170,8 @@ export function IssueFormModal({
             </ul>
           </div>
         )}
+        {/* D3: past results, decisions and ideas about the same thing (issues are listed above) */}
+        {!issue && <SimilarItems projectSlug={projectSlug} title={title} kind="issue" hideTypes={["issue"]} />}
         <MentionTextarea projectSlug={projectSlug} label="What is wrong?" rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What did you see, how did you find it, how to check it. Markdown works." />
         {!issue && (
           <div className="space-y-2">

@@ -12,6 +12,8 @@ import { COLLAPSE_KEYS, isTyping, useCollapsed } from "@/components/collapse";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBox } from "@/components/ErrorBox";
 import { PageSpinner } from "@/components/Spinner";
+import { ShortcutsHost } from "@/components/Shortcuts";
+import { UndoToastHost } from "@/components/UndoToast";
 import { useLite } from "./lite";
 import { LogStepHost } from "./LogStepHost";
 import { NewItemHost } from "./NewItemHost";
@@ -107,6 +109,8 @@ export function ProjectLayout() {
           </main>
         </div>
       )}
+      <ShortcutsHost />
+      <UndoToastHost />
     </div>
   );
 }

@@ -24,6 +24,8 @@ import {
   formatDate,
 } from "@/components";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
+import { AgentStateChip } from "@/pages/home/DoingNow";
+import { useDoingNow } from "@/pages/home/homeSummary";
 import { assigneeFields, assigneeOptions, assigneeValue, EntityHistory, isOverdue, LabelChips, parseLabels, PriorityBadge, priorityOptions, stageOptions, statusOptions } from "./shared";
 
 export default function TaskPage() {
@@ -163,6 +165,8 @@ function EditTask({ slug, task, onDone }: { slug: string; task: Task; onDone: ()
 /** The properties: status in the header; assignee, priority and due date under the title; the rest in "Details". */
 function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: (p: TaskPatch) => void, saving: boolean): PropertiesPanelProps {
   const { data: assignees } = useAssignees(slug);
+  const doing = useDoingNow(slug, task.status === "doing" && !!task.assignee_agent_id);
+  const agentState = doing.data?.task_states?.[task.id];
   return {
       canEdit: canWrite,
       saving,
@@ -171,7 +175,14 @@ function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: 
         {
           label: "Assignee",
           inline: true,
-          value: task.assignee ? <ActorBadge actor={task.assignee} size="sm" /> : <span className="text-muted">Nobody</span>,
+          value: task.assignee ? (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <ActorBadge actor={task.assignee} size="sm" />
+              {agentState && <AgentStateChip state={agentState.state} title={agentState.note || undefined} />}
+            </span>
+          ) : (
+            <span className="text-muted">Nobody</span>
+          ),
           edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
         },
         // the default "normal" priority is not shown under the title (it is in Details)

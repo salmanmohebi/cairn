@@ -2,9 +2,10 @@ import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { useCreateMeeting, useMeetings } from "@/api/docs";
-import { Button, ErrorBox, Input, Modal, PageHeader, Spinner } from "@/components";
+import { useMeetings } from "@/api/docs";
+import { Button, ErrorBox, Input, Modal, PageHeader, Select, Spinner } from "@/components";
 import { LiteEmpty, LiteList, LiteRow, LiteSearch } from "@/layout/LiteParts";
+import { useCreateMeetingPro, useFollowUp } from "./proApi";
 
 function today(): string {
   const d = new Date();
@@ -91,11 +92,29 @@ export default function MeetingsPage() {
   );
 }
 
-export function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClose: () => void; slug: string }) {
+/** "New meeting". A meeting can follow up an earlier one (M8): by default the newest meeting with
+ * the same title. Its notes then start with the open tasks from last time and what each person
+ * recorded since (the server writes them). */
+export function NewMeetingModal({ open, onClose, slug, followUpOf }: { open: boolean; onClose: () => void; slug: string; followUpOf?: { id: string; title: string } }) {
   const [date, setDate] = useState(today);
-  const [title, setTitle] = useState("");
-  const create = useCreateMeeting(slug);
+  const [title, setTitle] = useState(followUpOf?.title ?? "");
+  // null: not chosen by hand (follow the title); "": not a follow-up; else a meeting id
+  const [picked, setPicked] = useState<string | null>(followUpOf?.id ?? null);
+  const create = useCreateMeetingPro(slug);
+  const { data: list } = useMeetings(slug, "");
   const navigate = useNavigate();
+  const recent = (list?.items ?? []).slice(0, 30);
+  const sameTitle = title.trim() ? recent.find((m) => m.title.trim().toLowerCase() === title.trim().toLowerCase()) : undefined;
+  const of = picked ?? sameTitle?.id ?? "";
+  const { data: follow } = useFollowUp(slug, { of }, open && !!of);
+  const options = [
+    { value: "", label: "Not a follow-up" },
+    ...recent.map((m) => {
+      const p = dateParts(m.date);
+      return { value: m.id, label: `${m.title || "Meeting"} (${p.day} ${p.month} ${p.year})` };
+    }),
+  ];
+  if (followUpOf && !recent.some((m) => m.id === followUpOf.id)) options.splice(1, 0, { value: followUpOf.id, label: followUpOf.title || "Meeting" });
   const submit = () =>
     create.mutate(
       {
@@ -103,15 +122,18 @@ export function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClos
         title: title.trim(),
         attendees: [],
         from_template: true,
+        follow_up_of: of || null,
       },
       {
         onSuccess: (m) => {
           onClose();
           setTitle("");
+          setPicked(null);
           navigate(`/p/${slug}/meetings/${m.id}?edit=1`);
         },
       },
     );
+  const openCount = follow?.open_tasks.length ?? 0;
   return (
     <Modal
       open={open}
@@ -139,7 +161,20 @@ export function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClos
           <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Weekly sync" />
         </div>
-        <p className="text-xs text-muted">The notes start from a short template (notes, action items, decisions).</p>
+        {recent.length > 0 && (
+          <Select
+            label="Follow-up of"
+            value={of}
+            onChange={(e) => setPicked(e.target.value)}
+            options={options}
+            hint={
+              of && follow?.previous
+                ? `Starts with ${openCount === 0 ? "no open tasks" : openCount === 1 ? "1 open task" : `${openCount} open tasks`} from last time and what each person recorded since.`
+                : undefined
+            }
+          />
+        )}
+        <p className="text-xs text-muted">The notes start from a short template (discussion, action items, decisions).</p>
         {create.error ? <ErrorBox error={create.error} /> : null}
       </form>
     </Modal>

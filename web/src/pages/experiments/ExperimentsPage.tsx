@@ -1,20 +1,23 @@
 /**
- * Experiments: what the team found and the work behind it, on one page. Results first, then the
- * latest runs as a compact table, then the recent steps (from people, agents and `cairn run`).
+ * Experiments: what the team found and the work behind it, on one page. What runs now (people
+ * and agents) first when something runs, then results, the latest runs as a compact table (pick
+ * 2-8 to compare; seeds fold into one row; changes against the group's baseline), then the
+ * recent steps (from people, agents and `cairn run`).
  * "All results", "All runs" and "All steps" are the full lists.
  */
-import { Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
+import { AlertTriangle, Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { useRunGroups, useResults, useRuns, useSteps, type Run } from "@/api/log";
-import { Button, ErrorBox, Menu, PageHeader, PageSpinner, Table, TimeAgo, type Column } from "@/components";
-import { LiteEmpty, LiteList, LiteSection, QuietStatus, notShared } from "@/layout/LiteParts";
+import { useRunGroups, useResults, useRuns, useSteps } from "@/api/log";
+import { useRunsNow, type NowItem, type ProRun } from "@/api/runs";
+import { ActorBadge, Button, ErrorBox, Menu, PageHeader, PageSpinner } from "@/components";
+import { LiteEmpty, LiteList, LiteSection, notShared } from "@/layout/LiteParts";
 import { openLogStep } from "@/layout/logStep";
 import { ResultFormModal } from "../log/ResultForm";
 import { RunFormModal } from "../log/RunForm";
-import { topMetricKeys } from "../log/RunsPage";
-import { formatValue } from "../log/shared";
+import { fmtFor } from "./format";
+import { CompareBar, RunTable, sharedMetricKeys, togglePicked } from "./RunTable";
 import { ResultRow, StepRow } from "./rows";
 
 const RESULTS = 8;
@@ -42,7 +45,7 @@ export default function ExperimentsPage() {
           canWrite && (
             <>
               <Button variant="primary" icon={<Plus size={15} />} onClick={() => setSharing(true)}>
-                Share a result
+                New result
               </Button>
               <Menu
                 label="More actions"
@@ -60,6 +63,7 @@ export default function ExperimentsPage() {
           )
         }
       />
+      <RunningNow slug={slug} />
       <ResultsSection slug={slug} />
       <RunsSection slug={slug} />
       <StepsSection slug={slug} />
@@ -71,6 +75,9 @@ export default function ExperimentsPage() {
 
 function ResultsSection({ slug }: { slug: string }) {
   const { data, isLoading, error } = useResults(slug, { sort: "new", limit: RESULTS });
+  // what was tried and did not help is part of the record (M5): one quiet link
+  const negative = useResults(slug, { outcome: "negative", limit: 1 });
+  const nNegative = negative.data?.total ?? 0;
   const items = data?.items ?? [];
   if (notShared(error)) return null;
   return (
@@ -88,58 +95,58 @@ function ResultsSection({ slug }: { slug: string }) {
           ))}
         </LiteList>
       )}
+      {nNegative > 0 && (
+        <p className="mt-1.5 text-meta text-muted">
+          <Link to={`/p/${slug}/results?status=negative`} className="hover:text-accent">
+            Did not work ({nNegative})
+          </Link>
+        </p>
+      )}
+    </LiteSection>
+  );
+}
+
+/** DOING: runs and steps that run now, who runs them (a person or an agent) and for how long.
+ * Hidden when nothing runs. */
+function RunningNow({ slug }: { slug: string }) {
+  const { data, error } = useRunsNow(slug);
+  const items: NowItem[] = [...(data?.runs ?? []), ...(data?.steps ?? []).filter((s) => !s.run_id)];
+  if (error || items.length === 0) return null;
+  return (
+    <LiteSection id="running" title="Running now" count={items.length}>
+      <LiteList>
+        {items.map((i) => (
+          <li key={`${i.type}:${i.id}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5 sm:px-2">
+            <Link to={i.url} className="min-w-0 font-medium break-words text-fg hover:text-accent">
+              {i.title}
+            </Link>
+            <span className="text-meta text-muted">{i.type === "run" ? "run" : "step"}</span>
+            <span className="text-meta text-muted">
+              {i.lost ? (
+                <span className="inline-flex items-center gap-1 text-warn" title={`No sign of life for ${data?.lost_after_hours ?? 48} hours. It may have crashed or been killed.`}>
+                  <AlertTriangle size={12} aria-hidden />
+                  Lost?
+                </span>
+              ) : (
+                <>running for {fmtFor(i.running_for_s)}</>
+              )}
+            </span>
+            <ActorBadge actor={i.by} size="sm" showAvatar={false} className="ml-auto text-meta" />
+          </li>
+        ))}
+      </LiteList>
     </LiteSection>
   );
 }
 
 function RunsSection({ slug }: { slug: string }) {
-  const navigate = useNavigate();
   const { data, isLoading, error } = useRuns(slug, { sort: "new", limit: RUNS });
-  const runs = useMemo(() => data?.items ?? [], [data]);
-  // metric names the shown runs share go first; each run still shows its own numbers
-  const shared = useMemo(() => topMetricKeys(runs), [runs]);
+  const runs = useMemo(() => (data?.items ?? []) as ProRun[], [data]);
+  const keys = useMemo(() => sharedMetricKeys(runs, 2), [runs]);
+  const [picked, setPicked] = useState<string[]>([]);
   if (notShared(error)) return null;
-  const columns: Column<Run>[] = [
-    {
-      key: "name",
-      header: "Run",
-      render: (r) => (
-        <div className="min-w-0">
-          <Link to={`/p/${slug}/runs/${r.id}`} className="font-medium text-fg hover:text-accent" onClick={(e) => e.stopPropagation()}>
-            {r.name}
-          </Link>
-          {r.group && <span className="ml-2 text-meta text-muted">{r.group}</span>}
-          <div className="mt-1 md:hidden">
-            <QuietStatus status={r.status} />
-          </div>
-        </div>
-      ),
-    },
-    { key: "status", header: "Status", hideOnMobile: true, render: (r) => <QuietStatus status={r.status} /> },
-    {
-      key: "metrics",
-      header: "Key metrics",
-      hideOnMobile: true,
-      render: (r) => {
-        const top = runMetrics(r, shared);
-        return top.length === 0 ? (
-          <span className="text-muted">–</span>
-        ) : (
-          <span className="font-mono text-xs whitespace-nowrap">
-            {top.map(([k, v]) => `${k} ${formatValue(v)}`).join(" · ")}
-          </span>
-        );
-      },
-    },
-    { key: "when", header: "When", className: "text-right", render: (r) => <TimeAgo date={r.started_at ?? r.created_at} className="text-xs whitespace-nowrap text-muted" /> },
-  ];
   return (
-    <LiteSection
-      id="runs"
-      title="Runs"
-      count={data?.total}
-      link={{ to: `/p/${slug}/runs`, label: "All runs" }}
-    >
+    <LiteSection id="runs" title="Runs" count={data?.total} link={{ to: `/p/${slug}/runs`, label: "All runs" }}>
       {isLoading ? (
         <PageSpinner />
       ) : error ? (
@@ -147,19 +154,15 @@ function RunsSection({ slug }: { slug: string }) {
       ) : runs.length === 0 ? (
         <LiteEmpty>No runs yet. Use “cairn run -- your command” on your machine, register a run here, or let your agent call register_run.</LiteEmpty>
       ) : (
-        <div className="border-y border-line">
-          <Table columns={columns} rows={runs} rowKey={(r) => r.id} onRowClick={(r) => navigate(`/p/${slug}/runs/${r.id}`)} />
-        </div>
+        <>
+          <div className="border-y border-line">
+            <RunTable slug={slug} runs={runs} metricKeys={keys} showGroup selected={picked} onToggle={(ids) => setPicked((s) => togglePicked(s, ids))} />
+          </div>
+          <CompareBar slug={slug} selected={picked} onClear={() => setPicked([])} />
+        </>
       )}
     </LiteSection>
   );
-}
-
-/** A run's first two numeric metrics, names that other shown runs use first. */
-function runMetrics(r: Run, shared: string[]): [string, unknown][] {
-  const nums = Object.entries(r.metrics ?? {}).filter(([, v]) => typeof v === "number");
-  const rank = (k: string) => (shared.includes(k) ? shared.indexOf(k) : shared.length);
-  return nums.sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).slice(0, 2);
 }
 
 /** The latest steps: what was done, why and how (people, agents and `cairn run` log them). */

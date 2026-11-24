@@ -3,8 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 export type MenuItem =
-  | { label: ReactNode; icon?: ReactNode; to: string; danger?: boolean }
-  | { label: ReactNode; icon?: ReactNode; onClick: () => void; danger?: boolean }
+  | { label: ReactNode; icon?: ReactNode; to: string; danger?: boolean; shortcut?: string }
+  | { label: ReactNode; icon?: ReactNode; onClick: () => void; danger?: boolean; shortcut?: string }
   | { divider: true }
   | { heading: ReactNode };
 
@@ -66,6 +66,17 @@ export function Menu({
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
+  /** the keys of an item ("G T", "?"), right-aligned: menus show their shortcuts (P5) */
+  const keys = (shortcut?: string) =>
+    shortcut ? (
+      <span className="ml-auto inline-flex shrink-0 items-center gap-1 pl-3" aria-hidden>
+        {shortcut.split(" ").map((k, j) => (
+          <kbd key={j} className="inline-flex min-w-5 items-center justify-center rounded border border-line bg-subtle px-1 font-sans text-meta text-muted">
+            {k}
+          </kbd>
+        ))}
+      </span>
+    ) : null;
   const itemClass = (danger?: boolean) =>
     clsx("flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-sm", danger ? "text-danger hover:bg-danger-soft" : "text-fg hover:bg-subtle");
   return (
@@ -106,9 +117,10 @@ export function Menu({
               );
             if ("to" in item)
               return (
-                <Link key={i} role="menuitem" to={item.to} onClick={() => setOpen(false)} className={itemClass(item.danger)}>
+                <Link key={i} role="menuitem" to={item.to} onClick={() => setOpen(false)} className={itemClass(item.danger)} aria-keyshortcuts={item.shortcut?.replace(/ /g, "+")}>
                   {item.icon}
                   <span className="truncate">{item.label}</span>
+                  {keys(item.shortcut)}
                 </Link>
               );
             return (
@@ -121,9 +133,11 @@ export function Menu({
                   item.onClick();
                 }}
                 className={itemClass(item.danger)}
+                aria-keyshortcuts={item.shortcut?.replace(/ /g, "+")}
               >
                 {item.icon}
                 <span className="truncate">{item.label}</span>
+                {keys(item.shortcut)}
               </button>
             );
           })}

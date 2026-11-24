@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { useMe } from "@/api/core";
 import { ButtonLink } from "@/components/Button";
 import { PageHeader } from "@/components/PageHeader";
+import { Keys, openShortcuts } from "@/components/Shortcuts";
 import { NAV } from "@/layout/nav";
 
 /** What each sidebar row is for (the rows come from layout/nav.ts NAV). */
@@ -43,7 +44,7 @@ const WEEK: { when: string; what: ReactNode }[] = [
     when: "A data bug",
     what: (
       <>
-        Use <b>+ New › Issue</b>. The issue page lists every run, result and dataset built from the broken data, and those pages show a warning.
+        Use <b>+ New › Data issue</b>. The issue page lists every run, result and dataset built from the broken data, and those pages show a warning.
       </>
     ),
   },
@@ -81,7 +82,9 @@ const WORDS: [string, string][] = [
   ["Run", "One training or evaluation job. It groups its steps, config and metrics."],
   ["Result", "Something you learned and want to share, with figures and links to the runs behind it."],
   ["Dataset", "A description of data and where it lives. Cairn never stores the data itself."],
-  ["Issue", "A known problem in data or code, with its impact and its fix."],
+  ["Data issue", "A known problem in data or code, with its impact and its fix."],
+  ["Comment", "A remark in the margin of a page, on one passage or on the whole page. A suggested edit is a comment with new text."],
+  ["Session", "What one agent did in one sitting: its steps, runs, results and file changes, with a wrap-up note. A person reviews it on the Agents page."],
   ["Decision", "What the team chose, why, and what it replaced."],
   ["Link", "Any item can point to any other, for example [[issue:3]] or [[dataset:era5]]. Links are how Cairn shows impact."],
   ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). Open it in Obsidian or VS Code; Cairn picks up your changes."],
@@ -123,7 +126,11 @@ export default function GuidePage() {
         <Rows rows={full} />
         <p className="mt-3 text-sm text-muted">
           At the top of every page: <b className="font-medium text-fg">Search</b>, <b className="font-medium text-fg">+ New</b> (idea, task, meeting
-          notes, decision, dataset, issue, result, doc) and your notifications. Press <Kbd>[</Kbd> to make the sidebar small.
+          notes, decision, dataset, data issue, result, doc) and your notifications. Press <Kbd>?</Kbd> for all{" "}
+          <button type="button" onClick={openShortcuts} className="underline underline-offset-2 hover:text-accent">
+            keyboard shortcuts
+          </button>
+          : <Kbd>G</Kbd> then a letter opens a row, <Kbd>C</Kbd> creates, <Kbd>/</Kbd> searches.
         </p>
       </Section>
 
@@ -134,7 +141,9 @@ export default function GuidePage() {
             Your own agent (Claude Code, Codex, …) connects to Cairn through its MCP server and works for you: it reads the context, logs steps,
             reports issues and drafts results. Its work shows as “agent (for you)”. Open <b>Agents</b> at the bottom of the sidebar to connect one,
             and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
-            anything.
+            anything. What an agent does in one sitting is one <b>session</b>: on the Agents page you see its steps, runs, results and file
+            changes with its wrap-up note, and you <b>Mark reviewed</b>. Decisions, results and edits that an agent proposes wait for a person in{" "}
+            <b>Waiting for you</b> on Home.
           </p>
         </div>
       </Section>
@@ -183,6 +192,11 @@ function Rows({ rows }: { rows: typeof NAV }) {
             <span className="text-sm font-medium text-fg">{r.label}</span>
             <span className="text-sm text-muted [&_b]:font-medium [&_b]:text-fg">{ROW_TEXT[r.label] ?? ""}</span>
           </div>
+          {r.key && (
+            <span className="hidden shrink-0 sm:block" title={`Press G then ${r.key.toUpperCase()}`}>
+              <Keys keys={`G ${r.key.toUpperCase()}`} />
+            </span>
+          )}
         </li>
       ))}
     </ul>

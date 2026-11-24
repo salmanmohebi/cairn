@@ -1,7 +1,8 @@
 /**
  * All results (Experiments › All results): every result as one calm list, newest first, with a
  * status filter and a search box. `?evidence=type:id` (from a dataset or run page) shows only
- * the results that use that item as evidence.
+ * the results that use that item as evidence. "Did not work" (`?status=negative`) lists the
+ * negative results: what was tried and did not help is part of the record.
  */
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
@@ -16,13 +17,16 @@ import { ResultFormModal } from "./ResultForm";
 
 const PAGE = 30;
 
-type Show = "" | "published" | "checked" | "draft" | "retracted";
+type Show = "" | "published" | "checked" | "draft" | "retracted" | "negative";
 
 export default function ResultsPage() {
   const slug = useProjectSlug();
   const canWrite = useCanWrite(slug);
   const [params, setParams] = useSearchParams();
-  const status = (["published", "checked", "draft", "retracted"].includes(params.get("status") ?? "") ? params.get("status") : "") as Show;
+  const show = (["published", "checked", "draft", "retracted", "negative"].includes(params.get("status") ?? "") ? params.get("status") : "") as Show;
+  // "Did not work" filters by outcome, the others by status
+  const status = show === "negative" ? "" : show;
+  const outcome = show === "negative" ? "negative" : "";
   const evidence = params.get("evidence") ?? "";
   const q = params.get("q") ?? "";
   const [limit, setLimit] = useState(PAGE);
@@ -36,9 +40,9 @@ export default function ResultsPage() {
     setLimit(PAGE);
   };
 
-  const { data, isLoading, error, isFetching } = useResults(slug, { status, evidence, sort: "new", q, limit });
+  const { data, isLoading, error, isFetching } = useResults(slug, { status, outcome, evidence, sort: "new", q, limit });
   const items = data?.items ?? [];
-  const filtered = !!(status || evidence || q);
+  const filtered = !!(show || evidence || q);
   const [evType, evId] = evidence.split(":");
 
   return (
@@ -56,17 +60,20 @@ export default function ResultsPage() {
         }
       />
       <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="-mx-1 max-w-full overflow-x-auto px-1 [&_button]:whitespace-nowrap">
         <Segmented<Show>
           label="Status"
-          value={status}
+          value={show}
           onChange={(v) => set("status", v)}
           options={[
             { value: "", label: "All" },
             { value: "published", label: "Published" },
             { value: "checked", label: "Checked" },
             { value: "draft", label: "Draft" },
+            { value: "negative", label: "Did not work" },
           ]}
         />
+        </div>
         <LiteSearch value={q} onChange={(v) => set("q", v)} placeholder="Search results" className="sm:ml-auto sm:w-64" />
       </div>
       {evidence && (
@@ -82,7 +89,13 @@ export default function ResultsPage() {
       ) : isLoading ? (
         <PageSpinner />
       ) : items.length === 0 ? (
-        <LiteEmpty>{filtered ? "No results match." : "No results yet. A result is a claim with a figure and the evidence behind it."}</LiteEmpty>
+        <LiteEmpty>
+          {show === "negative" && !evidence && !q
+            ? "Nothing marked “Did not work” yet. When something does not help, share it with the outcome “Did not work”: it saves the next person the run."
+            : filtered
+              ? "No results match."
+              : "No results yet. A result is a claim with the evidence behind it."}
+        </LiteEmpty>
       ) : (
         <>
           <LiteList>

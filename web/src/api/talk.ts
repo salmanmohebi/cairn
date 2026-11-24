@@ -331,4 +331,5 @@ export const REASON_LABELS: Record<Notification["reason"], string> = {
   assigned: "assigned to you",
   reply: "replied to you",
   review_requested: "review requested",
+  run: "run failed",
 };

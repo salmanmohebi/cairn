@@ -155,7 +155,7 @@ export type Notification = {
   id: string;
   project_id: string;
   project_slug: string;
-  reason: "mention" | "follow" | "assigned" | "reply" | "review_requested";
+  reason: "mention" | "follow" | "assigned" | "reply" | "review_requested" | "run";
   read_at: string | null;
   created_at: string;
   event: CairnEvent;

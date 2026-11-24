@@ -12,6 +12,11 @@ Routes:
   GET    /api/projects/{slug}/entities?refs=type:id,type:id
   GET    /api/projects/{slug}/graph?types=&rels=&focus=type:id&depth=
   GET    /api/search?q=                                  search all projects you can see
+  GET    /api/projects/{slug}/similar?title=&kind=&exclude=type:id&limit=3
+                                     D3 "Has this been tried?": past items close to a title
+  GET    /api/projects/{slug}/live/{type}/{key}          D5 live numbers: one run or result
+  GET    /api/projects/{slug}/live-runs?group=&metric=&runs=&status=&limit=
+                                     D5 live numbers: a table of runs with deltas
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -395,6 +401,109 @@ def search_all(
     )
     hits = [h for h in hits if views[h.project_id].allows(h.entity_type, h.entity_id)]
     return Page(items=_hits_out(db, projects, hits[offset : offset + limit]), total=len(hits))
+
+
+# --------------------------------------------------------------------------- similar (D3)
+
+
+class SimilarItemOut(BaseModel):
+    type: str
+    id: str
+    title: str
+    url: str
+    status: str
+    why: str
+    score: float
+    warn: bool
+
+
+@router.get("/projects/{slug}/similar", response_model=list[SimilarItemOut])
+def similar(
+    slug: str,
+    title: str = Query("", max_length=500, description="the title being typed"),
+    kind: str = Query("idea", description="what is being made: idea, task, issue, result"),
+    exclude: str | None = Query(None, description="type:id of the item itself (when editing)"),
+    limit: int = Query(3, ge=1, le=10),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> list[SimilarItemOut]:
+    """D3: up to `limit` past items close to `title`: rejected ideas, results that did not work,
+    decisions, open data issues, and items of the same kind. Empty when nothing is close."""
+    from cairn.api.similar_items import similar_items
+
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    vis = visibility_for(db, project, actor)
+    ex = tuple(exclude.split(":", 1)) if exclude and ":" in exclude else None
+    hits = similar_items(
+        db,
+        project,
+        title,
+        kind=kind,
+        exclude=ex,  # type: ignore[arg-type]
+        limit=limit,
+        allows=None if vis.full else vis.allows,
+    )
+    return [SimilarItemOut(**h.as_dict()) for h in hits]
+
+
+# --------------------------------------------------------------------------- live numbers (D5)
+
+
+@router.get("/projects/{slug}/live/{entity_type}/{key:path}")
+def live_entity(
+    slug: str,
+    entity_type: str,
+    key: str,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """D5: what a live card (`![[run:x]]`, `![[result:3]]`) or value (`[[run:x#rmse]]`) shows:
+    title, status, the trust chip, metrics and the open issues that affect it."""
+    from cairn.api.live_numbers import LIVE_TYPES, find_row, live_item
+
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    etype = LIVE_TYPES.get(entity_type.lower())
+    if etype is None:
+        raise HTTPException(404, "Live numbers work for runs and results only")
+    row = find_row(db, project, etype, key)
+    if row is None or not visibility_for(db, project, actor).allows(etype, row.id):
+        raise HTTPException(404, "Run or result not found")
+    return live_item(db, project, etype, row)
+
+
+@router.get("/projects/{slug}/live-runs")
+def live_runs_table(
+    slug: str,
+    group: str = Query("", max_length=200),
+    runs: str = Query("", max_length=4000, description="comma-separated run refs"),
+    metric: str = Query("", max_length=200),
+    columns: str = Query("", max_length=1000),
+    baseline: str = Query("", max_length=300),
+    status: str = Query("done", max_length=20),
+    limit: int = Query(10, ge=1, le=50),
+    sort: str = Query("best", pattern="^(best|newest)$"),
+    goal: str = Query("", max_length=10),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """D5: the table of a ```cairn-runs``` block: runs of a group (or a list), the metric,
+    deltas to the baseline, the trust chip and open issues of each run."""
+    from cairn.api.live_numbers import RunsQuery, live_runs
+
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    vis = visibility_for(db, project, actor)
+    q = RunsQuery(
+        group=group.strip(),
+        runs=_split(runs),
+        metric=metric.strip(),
+        columns=_split(columns),
+        baseline=baseline.strip(),
+        status=status.strip().lower() or "done",
+        limit=limit,
+        sort=sort,
+        goal=goal.strip().lower(),
+    )
+    return live_runs(db, project, q, allows=None if vis.full else vis.allows)
 
 
 # --------------------------------------------------------------------------- entity resolver

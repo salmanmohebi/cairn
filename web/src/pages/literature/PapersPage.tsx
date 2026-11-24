@@ -26,7 +26,7 @@ import { Dot } from "@/components/Badge";
 import { statusTone } from "@/components/StatusBadge";
 import { LiteEmpty, LiteList, LiteRow, LiteSearch, LiteSection } from "@/layout/LiteParts";
 import { FullNote } from "@/pages/guide/FullNote";
-import { AddPaperModal, litPath, OutsideLink } from "./shared";
+import { AddPaperModal, litPath, NotFoundNote, OutsideLink, useLookupStates } from "./shared";
 
 const PAGE = 50;
 
@@ -108,13 +108,7 @@ export default function PapersPage() {
         {list.data && items.length === 0 && (
           <LiteEmpty>{filtered ? "No papers match." : "No papers yet. Add papers by arXiv link, DOI or OpenReview link, with a line on why they matter."}</LiteEmpty>
         )}
-        {items.length > 0 && (
-          <LiteList>
-            {items.map((p) => (
-              <PaperRow key={p.id} slug={slug} paper={p} />
-            ))}
-          </LiteList>
-        )}
+        {items.length > 0 && <PaperRows slug={slug} items={items} />}
         {items.length < total && (
           <div className="mt-4 flex justify-center">
             <Button variant="ghost" loading={list.isFetching} onClick={() => setLimit((l) => l + PAGE)}>
@@ -129,7 +123,22 @@ export default function PapersPage() {
   );
 }
 
-function PaperRow({ slug, paper: p }: { slug: string; paper: Paper }) {
+/** The rows, with the lookup state of the papers an agent added (one request). */
+function PaperRows({ slug, items }: { slug: string; items: Paper[] }) {
+  const states = useLookupStates(
+    slug,
+    items.filter((p) => !!p.created_by?.agent).map((p) => p.id),
+  );
+  return (
+    <LiteList>
+      {items.map((p) => (
+        <PaperRow key={p.id} slug={slug} paper={p} notFound={states[p.id] === "not_found"} />
+      ))}
+    </LiteList>
+  );
+}
+
+function PaperRow({ slug, paper: p, notFound = false }: { slug: string; paper: Paper; notFound?: boolean }) {
   const venue = p.venue && p.venue !== "arXiv" ? p.venue : p.arxiv_id ? "arXiv" : "";
   const meta = [shortAuthors(p.authors), venue, p.year].filter(Boolean).join(" · ");
   return (
@@ -143,6 +152,7 @@ function PaperRow({ slug, paper: p }: { slug: string; paper: Paper }) {
           {p.tags.slice(0, 4).map((t) => (
             <span key={t}>#{t}</span>
           ))}
+          {notFound && <NotFoundNote />}
         </>
       }
       right={<PaperStatusText status={p.status} />}
@@ -171,6 +181,11 @@ function Suggested({ slug, canWrite, focus }: { slug: string; canWrite: boolean;
   const ref = useRef<HTMLDivElement>(null);
   const items = list.data?.items ?? [];
   const total = list.data?.total ?? 0;
+  const lookups = useLookupStates(
+    slug,
+    items.filter((s) => s.source === "agent").map((s) => s.id),
+    "suggestion",
+  );
 
   useEffect(() => {
     if (focus && list.data) ref.current?.scrollIntoView({ block: "start" });
@@ -212,6 +227,7 @@ function Suggested({ slug, canWrite, focus }: { slug: string; canWrite: boolean;
                         suggested by <ActorBadge actor={s.created_by} size="sm" showAvatar={false} />
                       </span>
                       <OutsideLink fields={s} label="Open paper" />
+                      {lookups[s.id] === "not_found" && <NotFoundNote />}
                     </div>
                   </div>
                   {canWrite && (

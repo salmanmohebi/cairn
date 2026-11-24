@@ -1,6 +1,8 @@
 import { FolderPlus, Plus, Search, Star } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { useMe, useProjects } from "@/api/core";
+import { useCreateExampleProject } from "@/api/inbox";
 import { useProjectList } from "@/api/sharing";
 import { ButtonLink } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -125,7 +127,8 @@ export default function ProjectsPage() {
             </ButtonLink>
           }
         >
-          Create a project, invite your team, and connect your agents. Got an invite link? Open it to join.
+          Create a project, invite your team, and connect your agents. Got an invite link? Open it to join.{" "}
+          <ExampleLink />
         </EmptyState>
       )}
       {others.length > 0 && (
@@ -149,5 +152,19 @@ export default function ProjectsPage() {
         </section>
       )}
     </div>
+  );
+}
+
+/** "Look around in the example project first" (P1 day one): a new fictional project, deletable. */
+function ExampleLink() {
+  const example = useCreateExampleProject();
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => example.mutate(undefined, { onSuccess: (p) => navigate(p.url) })} disabled={example.isPending} className="text-accent underline hover:no-underline">
+        {example.isPending ? "Making the example project…" : "Or look around in a fictional example project first."}
+      </button>
+      {example.error ? <span className="block text-danger">Could not make the example project.</span> : null}
+    </>
   );
 }

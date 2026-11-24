@@ -59,7 +59,12 @@ export default function DecisionsPage() {
       {items.length > 0 && (
         <LiteList>
           {items.map((d) => {
-            const summary = (d.decision || d.context).replace(/[#*_`>[\]]/g, "").trim();
+            // wikilinks show their label ("[[file|Weekly sync]]" -> "Weekly sync"), then no Markdown marks
+            const summary = (d.decision || d.context)
+              .replace(/\[\[[^\]|]*\|([^\]]+)\]\]/g, "$1")
+              .replace(/\[\[(?:[a-z_]+:)?([^\]]+)\]\]/g, "$1")
+              .replace(/[#*_`>[\]]/g, "")
+              .trim();
             return (
               <LiteRow
                 key={d.id}

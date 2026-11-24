@@ -4,6 +4,7 @@ import { Archive, ArchiveRestore, ChevronDown, FolderGit2, Globe, HardDrive, Loc
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "@/api/client";
+import { useUndoToast } from "@/components/UndoToast";
 import { useArchiveProject, useDeleteProject, useProject, useProjectSlug, useUpdateProject, type Project } from "@/api/core";
 import { useRepos } from "@/api/github";
 import { ConnectRepoModal } from "@/pages/repos/shared";
@@ -242,6 +243,7 @@ function DangerZone({ project }: { project: Project }) {
   const del = useDeleteProject(project.slug);
   const archive = useArchiveProject(project.slug);
   const archived = !!project.archived_at;
+  const undoToast = useUndoToast();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const close = () => {
@@ -265,7 +267,15 @@ function DangerZone({ project }: { project: Project }) {
         <Button
           icon={archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
           loading={archive.isPending}
-          onClick={() => archive.mutate(!archived)}
+          onClick={() =>
+            archive.mutate(!archived, {
+              onSuccess: () =>
+                undoToast({
+                  message: archived ? "Project unarchived" : "Project archived. It is read-only now.",
+                  undo: () => archive.mutateAsync(archived),
+                }),
+            })
+          }
           className="shrink-0"
         >
           {archived ? "Unarchive" : "Archive"}

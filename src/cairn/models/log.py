@@ -37,6 +37,21 @@ class Run(ClientKeyMixin, ProjectScopedMixin, Base):
     seed: Mapped[Any | None] = mapped_column(JSON)
     # compute: {gpu_hours, nodes, wall_s}
     compute: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # Lane 1 (pro M3/M4): runs you can rerun and trust. All in the run's file (VAULT.md).
+    # patch: the uncommitted `git diff HEAD` of the run (max 1 MB, secrets removed)
+    patch: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    # output_tail: the last lines of the command's output (secrets removed)
+    output_tail: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    # end_reason: why a run ended early, e.g. "killed (time limit or preempted)"
+    end_reason: Mapped[str] = mapped_column(String(300), default="", server_default=text("''"))
+    # data_used: the version of each dataset / data file at the time the run used it:
+    # [{type, id, version, checksum, size_bytes, mtime, at}] (see cairn.experiments)
+    data_used: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'")
+    )
+    # last sign of life of a running run (`cairn run` sends one every few minutes). Churn: it
+    # stays in the database, like a pointer's last check (S.5.11).
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class Step(ClientKeyMixin, ProjectScopedMixin, Base):
@@ -62,6 +77,10 @@ class Step(ClientKeyMixin, ProjectScopedMixin, Base):
     # done when it differs from the day it was logged (lists sort by done_on when set).
     outcome: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
     done_on: Mapped[date | None] = mapped_column(Date)
+    # Lane 1 (pro M4): the version of each dataset / data file when the step used it
+    data_used: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'")
+    )
 
 
 class Finding(ClientKeyMixin, ProjectScopedMixin, Base):
@@ -79,6 +98,17 @@ class Finding(ClientKeyMixin, ProjectScopedMixin, Base):
     )
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     check_note: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    # Lane 2 trust (M2, M5, D2): what the result says (positive / negative / inconclusive), and
+    # the version a check approved: the content hash of the claim, the hash of its evidence, the
+    # git commit of the project folder at the check, and the tick boxes the checker ticked.
+    # Null hashes = checked before checks were pinned (or never checked). See cairn.trust.
+    outcome: Mapped[str] = mapped_column(
+        String(16), default="positive", server_default=text("'positive'")
+    )
+    checked_sha: Mapped[str | None] = mapped_column(String(64))
+    checked_evidence_sha: Mapped[str | None] = mapped_column(String(64))
+    checked_commit: Mapped[str | None] = mapped_column(String(64))
+    check_items: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     checked_by_user: Mapped[User | None] = relationship(
         User, foreign_keys=[checked_by_user_id], lazy="selectin", viewonly=True

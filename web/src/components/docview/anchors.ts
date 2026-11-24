@@ -10,7 +10,8 @@ const CONTEXT = 32;
 export type TextIndex = { text: string; nodes: { node: Text; start: number }[] };
 
 /** Text nodes inside these elements are not part of the readable text (heading "#" links, KaTeX MathML). */
-const SKIP_SELECTOR = ".docview-noprint, .katex-mathml, [aria-hidden='true']";
+// live numbers (D5) are not part of the Markdown source: comment anchors skip them
+const SKIP_SELECTOR = ".docview-noprint, .docview-live, .katex-mathml, [aria-hidden='true']";
 
 /** All readable text of `root`, plus where each text node starts in it. */
 export function indexText(root: HTMLElement): TextIndex {

@@ -162,6 +162,29 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
 - Suggested edits can be accepted only on types whose text the backend can change
   (`SUGGEST_TYPES` in `DocumentView.tsx`); tasks, datasets, runs and steps take comments only.
 
+### Shared parts of the pro round
+
+- **Trust chip** (`TrustChip`, `useTrust`): the ONE computed trust signal of a result or run:
+  "Checked by Tom" / "Needs a new check: <reason>" / "Made by agent, not reviewed" / "Not
+  checked" / "Retracted". Same words everywhere (result and run pages, lists, Home, docs, share
+  views). Run lists show it only when a check covers the run (quiet otherwise). No settings.
+- **Doing now** (Home) and **Running now** (Experiments): one row per thing going on: who
+  ("claude-code (for Lena)") · what · since when. Hidden when empty. "Lost?" is computed.
+- **Waiting for you**: agent proposals with inline Accept / Decline (Home "For you", Inbox
+  "To approve"). Only record-changing proposals wait; logging never waits.
+- **Missing: ...** (`MissingLine`): one quiet line under the title; each word links to
+  `?fix=<key>`, which opens Details (or the Extract preview of a meeting).
+- **Similar items** (`SimilarItems`): one quiet strip under a title field ("Has this been
+  tried?"), hidden when nothing is close.
+- **Live numbers in docs**: cards, values and tables carry `docview-live`; orange means an open
+  issue affects the number. "Freeze numbers" makes them plain text (Undo restores).
+- **Keys (P5)**: G then a letter opens a row (the letter is in the sidebar tooltip), C creates,
+  E edits, L logs a step, J/K move between rows (`data-row`), ? shows the cheat sheet. Menus
+  show keys at the right (`MenuItem.shortcut`).
+- **Undo over "Are you sure?" (P6)**: act at once, then `useUndoToast()` with the compensating
+  write (task moves, resolve comment, inbox Done and Snooze, mark reviewed, archive, mark as the
+  answer). Keep `ConfirmDialog` for real deletes and permission changes.
+
 ### Look
 
 - Fewer boxes: white space and headings group things, not cards inside cards. Lists are

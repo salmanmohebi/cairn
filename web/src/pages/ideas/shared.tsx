@@ -1,4 +1,5 @@
 /** Shared pieces for the ideas and brainstorm pages (module I). */
+import { SimilarItems } from "@/components/SimilarItems";
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import { ChevronDown, ChevronUp } from "lucide-react";
@@ -195,6 +196,7 @@ export function NewIdeaModal({ slug, open, onClose, onCreated, parent, initialTi
       >
         {parent && <p className="text-sm text-muted">Part of: #{parent.number} {parent.title}</p>}
         <Input label="Idea in one line" placeholder="e.g. Add terrain slope as an input" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus maxLength={500} />
+        <SimilarItems projectSlug={slug} title={title} kind="idea" />
         <MentionTextarea projectSlug={slug} label="The idea" hint={<>Markdown works. <FormattingHelp /></>} rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
         {more ? (
           <>

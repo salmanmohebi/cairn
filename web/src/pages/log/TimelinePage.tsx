@@ -143,7 +143,7 @@ function DayList({ slug, query, filtered }: { slug: string; query: Record<string
                   {format(new Date(item.ts), "HH:mm")}
                 </time>
                 <ActorIcon actor={item.actor} />
-                {item.step ? <StepLine slug={slug} item={item} /> : <EventLine item={item} times={item.times} />}
+                {item.step ? <StepLine slug={slug} item={item} /> : <EventLine slug={slug} item={item} times={item.times} />}
               </li>
             ))}
           </ul>
@@ -201,12 +201,19 @@ function StepLine({ slug, item }: { slug: string; item: TimelineItem }) {
 }
 
 /** One event: who, then what (the text is the link to the item, when there is one). */
-function EventLine({ item, times }: { item: TimelineItem; times?: number }) {
+function EventLine({ slug, item, times }: { slug: string; item: TimelineItem; times?: number }) {
   const text = lowerFirst(item.summary);
+  // agent work sessions (D6): the wrap-up and the review open the session card
+  const payload = (item.event?.payload ?? {}) as Record<string, unknown>;
+  const session = item.kind.startsWith("session.") ? String(payload.session ?? payload.about ?? "") : "";
   return (
     <p className="min-w-0 flex-1 text-sm">
       <span className="font-medium text-fg">{actorName(item.actor)}</span>{" "}
-      {item.entity ? (
+      {session ? (
+        <Link to={`/p/${slug}/agents?session=${session}`} className="text-muted hover:text-accent hover:underline">
+          {text}
+        </Link>
+      ) : item.entity ? (
         <Link to={item.entity.url} className="text-muted hover:text-accent hover:underline" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
           {text}
         </Link>
