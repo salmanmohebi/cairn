@@ -29,7 +29,7 @@ import {
 import { openLogStep } from "@/layout/logStep";
 import { FormFooter, isSubmitShortcut, MoreDetails } from "@/pages/data/MoreDetails";
 import { openReportIssue } from "@/layout/reportIssue";
-import { CodeLine, JsonView, RefPicker, Section, formatDuration, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
+import { CodeLine, JsonView, RefPicker, Section, formatDuration, sourceNote, pickedFromInfo, shortCommit, toRefs, type PickedRef } from "./shared";
 
 function RefList({ items, empty }: { items: EntityInfo[]; empty: string }) {
   if (items.length === 0) return <p className="text-sm text-muted">{empty}</p>;
@@ -203,7 +203,7 @@ export default function StepPage() {
           <span>·</span>
           <TimeAgo date={step.started_at ?? step.created_at} />
           {step.duration_s !== null && <span>· took {formatDuration(step.duration_s)}</span>}
-          {step.source !== "web" && <span>· via {step.source}</span>}
+          {sourceNote(step.source) && <span>· {sourceNote(step.source)}</span>}
           {step.exit_code !== null && step.exit_code !== 0 && <Badge tone="danger">exit {step.exit_code}</Badge>}
           <IssueBadge hits={step.open_issues} />
           <FixedIssueBadge hits={step.fixed_issues} />

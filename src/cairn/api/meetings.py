@@ -869,7 +869,9 @@ def _create_decision(
             f"Decided in the meeting {meeting_link(db, project, m, mtitle)} on "
             f"{m.date.isoformat()}."
         ),
-        decision=it.text or it.title,
+        # the line is the title; repeat it in the body only when it says more (a long line
+        # whose title was cut)
+        decision=it.text if it.text and it.text != it.title else "",
         alternatives="",
         status="accepted",
         decided_on=m.date,

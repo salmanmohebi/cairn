@@ -130,7 +130,7 @@ def test_comment_url_opens_the_thread(lab) -> None:
         },
     ).json()
     info = ana.get(f"/api/projects/lab/entities/comment/{reply['id']}").json()
-    assert info["url"] == f"/p/lab/docs/{lab['shared']['id']}?tab=comments&comment={root['id']}"
+    assert info["url"] == f"/p/lab/docs/{lab['shared']['id']}?comment={root['id']}"
 
 
 def test_open_file_lookup_is_soft(lab) -> None:

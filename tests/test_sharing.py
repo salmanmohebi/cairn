@@ -43,7 +43,12 @@ def lab(db, client, new_client, login, make_user, make_project, add_member):
     ).json()
     finding = client.post(
         "/api/projects/lab/findings",
-        json={"title": "Snow masks help", "body": f"Read [[doc:{doc['id']}]]."},
+        # published: a section link does not list drafts
+        json={
+            "title": "Snow masks help",
+            "body": f"Read [[doc:{doc['id']}]].",
+            "status": "published",
+        },
     ).json()
     return {
         "p": p,

@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import type { Result, Step } from "@/api/log";
 import { ActorBadge, IssueBadge, StatusBadge, TimeAgo } from "@/components";
 import { LiteRow, QuietStatus } from "@/layout/LiteParts";
-import { formatDuration } from "../log/shared";
+import { formatDuration, sourceNote } from "../log/shared";
 
 /** One result: a small figure, the claim, who and when; status and open issues on the right. */
 export function ResultRow({ slug, r }: { slug: string; r: Result }) {
@@ -68,7 +68,7 @@ export function StepRow({ slug, step }: { slug: string; step: Step }) {
       meta={
         <>
           <ActorBadge actor={step.created_by} size="sm" showAvatar={false} />
-          {step.source !== "web" && <span>via {step.source}</span>}
+          {sourceNote(step.source) && <span>{sourceNote(step.source)}</span>}
           <span aria-hidden>·</span>
           <When step={step} />
           {step.duration_s !== null && (

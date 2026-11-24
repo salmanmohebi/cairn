@@ -1,6 +1,5 @@
 /** One submission (module O1): status, deadline, linked paper and repos, and the rebuttal:
  * every reviewer point with our response, grouped by reviewer, with progress and export. */
-import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import {
   Check,
@@ -53,6 +52,7 @@ import {
   Badge,
   Button,
   ButtonLink,
+  DocumentView,
   EmptyState,
   EntityPageShell,
   ErrorBox,
@@ -105,7 +105,7 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
   const dateText = (d: string | null) => (d ? formatDate(d + "T00:00:00") : undefined);
 
   const menu: MenuItem[] = [
-    { label: "Edit details", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
+    { label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) },
     ...(isOwner ? ([{ label: "Delete submission", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] as MenuItem[]) : []),
   ];
 
@@ -159,8 +159,25 @@ function SubmissionView({ slug, s }: { slug: string; s: SubmissionDetail }) {
       side={<SubmissionSide slug={slug} s={s} canWrite={canWrite} />}
     >
       <ErrorBox error={update.error} />
+      {/* the one text body, with comments in the margin like every item page */}
+      <DocumentView
+        projectSlug={slug}
+        markdown=""
+        target={{ type: "submission", id: s.id }}
+        variant="plain"
+        editable={canWrite}
+        showEdit={false}
+        sections={[
+          {
+            field: "notes",
+            title: <h2 className="mb-2 text-sm font-semibold text-muted">About this submission</h2>,
+            markdown: s.notes,
+            onEdit: (notes: string) => update.mutateAsync({ notes }),
+            empty: <p className="text-sm text-muted">Nothing written yet. Page limit, format rules, who submits, the plan for the rebuttal: use Edit in the … menu.</p>,
+          },
+        ]}
+      />
       <RebuttalSection slug={slug} s={s} canWrite={canWrite} pasting={pasting} setPasting={setPasting} />
-      <NotesSection slug={slug} s={s} canWrite={canWrite} />
 
       {editing && (
         <SubmissionFormModal
@@ -295,47 +312,6 @@ function LinkedList({ items, onRemove, empty }: { items: LinkedRef[]; onRemove?:
         </li>
       ))}
     </ul>
-  );
-}
-
-// ---------------------------------------------------------------- notes
-
-function NotesSection({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; canWrite: boolean }) {
-  const update = useUpdateSubmission(slug, s.id);
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(s.notes);
-  useEffect(() => setText(s.notes), [s.notes]);
-  return (
-    <section aria-labelledby="submission-notes">
-      <SectionTitle
-        right={
-          canWrite &&
-          !editing && (
-            <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => setEditing(true)}>
-              {s.notes.trim() ? "Edit notes" : "Write notes"}
-            </Button>
-          )
-        }
-      >
-        <span id="submission-notes">Notes</span>
-      </SectionTitle>
-      {editing ? (
-        <div className="space-y-3">
-          <MentionTextarea projectSlug={slug} aria-label="Notes" rows={10} value={text} onChange={(e) => setText(e.target.value)} hint={<>Markdown works. <FormattingHelp /></>} autoFocus />
-          <ErrorBox error={update.error} />
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setEditing(false)}>Cancel</Button>
-            <Button variant="primary" loading={update.isPending} onClick={() => update.mutate({ notes: text }, { onSuccess: () => setEditing(false) })}>
-              Save notes
-            </Button>
-          </div>
-        </div>
-      ) : s.notes.trim() ? (
-        <Markdown projectSlug={slug}>{s.notes}</Markdown>
-      ) : (
-        <p className="text-sm text-muted">No notes yet. Page limit, format rules, who submits, the plan for the rebuttal: anything the team should know.</p>
-      )}
-    </section>
   );
 }
 
@@ -654,13 +630,6 @@ function PointCard({ slug, s, p, canWrite, highlighted }: { slug: string; s: Sub
                 </button>
               </div>
             )}
-          </div>
-        )}
-        {canWrite && p.status === "drafted" && !writing && (
-          <div className="flex justify-end">
-            <Button size="sm" icon={<Check size={13} />} onClick={() => setStatus("done")} loading={update.isPending && update.variables?.patch.status === "done"}>
-              Mark done
-            </Button>
           </div>
         )}
         <ErrorBox error={makeTask.error || link.error || del.error || (!writing && update.error)} />

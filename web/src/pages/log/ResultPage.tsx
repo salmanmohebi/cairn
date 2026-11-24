@@ -14,7 +14,7 @@ import {
   type Result,
   type ResultStatus,
 } from "@/api/log";
-import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssueBadge, FixedIssuesAlert, formatDate, IssueBadge, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { CheckLine, useCheckActions } from "./ResultCheck";
@@ -113,7 +113,7 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
               Cancel
             </Button>
             <Button size="sm" variant="primary" loading={add.isPending} disabled={picked.length === 0} onClick={save}>
-              Link evidence
+              Add evidence
             </Button>
           </div>
         </div>
@@ -168,8 +168,6 @@ export default function ResultPage() {
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1.5">
           Shared by <ActorBadge actor={result.created_by} size="sm" /> · <TimeAgo date={result.created_at} />
-          <IssueBadge hits={result.open_issues} />
-          <FixedIssueBadge hits={result.fixed_issues} />
         </span>
       }
       actions={
@@ -194,9 +192,8 @@ export default function ResultPage() {
               onChange: (v) => (v === "checked" ? check.startCheck() : update.mutate({ status: v as ResultStatus })),
             },
           },
-          { label: "Shared", value: formatDate(result.created_at) },
-          { label: "Checked by", hidden: !result.checked_by, value: result.checked_by?.name },
-          { label: "Updated", value: <TimeAgo date={result.updated_at} /> },
+          { label: "Checked by", inline: true, hidden: !result.checked_by, value: result.checked_by?.name },
+          { label: "Updated", inline: false, value: <TimeAgo date={result.updated_at} /> },
         ],
         footer: <p>{RESULT_STATUS_HELP[result.status]}</p>,
       }}

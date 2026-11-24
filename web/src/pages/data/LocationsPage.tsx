@@ -171,7 +171,7 @@ export default function LocationsPage() {
   const items = data?.items ?? [];
 
   return (
-    <div>
+    <div className="mx-auto max-w-4xl">
       <PageHeader
         title="Data locations"
         breadcrumbs={[{ label: "Data", to: `/p/${slug}/datasets` }, { label: "Data locations" }]}

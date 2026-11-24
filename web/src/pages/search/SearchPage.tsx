@@ -65,7 +65,7 @@ export default function SearchPage() {
     <div className="max-w-3xl">
       <PageHeader
         title="Search"
-        description={slug ? "Search everything in this project: ideas, discussions, results, data, runs, docs and more." : "Search across all your projects."}
+        description={slug ? "Search everything in this project: ideas, questions, results, data, runs, docs and more." : "Search across all your projects."}
       />
       <form
         role="search"
@@ -165,7 +165,7 @@ function HitRow({ hit, q, project }: { hit: SearchHit; q: string; project: strin
         <p className="mt-1 font-medium text-fg">
           <Highlight text={hit.title} q={q} />
         </p>
-        {hit.snippet && (
+        {hit.snippet && !sameText(hit.snippet, hit.title) && (
           <p className="mt-0.5 line-clamp-2 text-sm text-muted">
             <Highlight text={hit.snippet} q={q} />
           </p>
@@ -173,4 +173,12 @@ function HitRow({ hit, q, project }: { hit: SearchHit; q: string; project: strin
       </Link>
     </li>
   );
+}
+
+/** A comment hit has its text as the title too: do not show it twice. */
+function sameText(a: string, b: string): boolean {
+  const norm = (x: string) => x.replace(/[…\s]+/g, " ").trim().toLowerCase();
+  const na = norm(a);
+  const nb = norm(b);
+  return na === nb || na.startsWith(nb) || nb.startsWith(na);
 }

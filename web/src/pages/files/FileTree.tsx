@@ -70,7 +70,8 @@ export function FileTree({ slug, items, selected, onPick }: { slug: string; item
     const s = new Set<string>();
     if (selected) {
       const parts = selected.split("/");
-      for (let i = 1; i < parts.length; i++) s.add(parts.slice(0, i).join("/"));
+      // the folders above it (and the selected path itself, when it is a folder)
+      for (let i = 1; i <= parts.length; i++) s.add(parts.slice(0, i).join("/"));
     }
     return s;
   });

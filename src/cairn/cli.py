@@ -98,7 +98,11 @@ CLIENT_FACTORY: Callable[[str, dict[str, str]], httpx.Client] | None = None
 
 
 class CliError(Exception):
-    pass
+    """An API call failed. `status` is the HTTP status (None when Cairn could not be reached)."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def fail(message: str, code: int = 1) -> NoReturn:
@@ -172,7 +176,7 @@ class Api:
                     for d in detail
                     if isinstance(d, dict)
                 )
-            raise CliError(f"{r.status_code}: {detail or r.reason_phrase}")
+            raise CliError(f"{r.status_code}: {detail or r.reason_phrase}", r.status_code)
         if r.status_code == 204 or not r.content:
             return None
         return r.json()
@@ -424,24 +428,79 @@ def _up_to_git_top(cwd: Path) -> list[Path]:
     return folders
 
 
+# Commands that run their arguments in the project's own environment (.venv first).
+_ENV_RUNNERS = {"uv", "poetry", "pdm", "hatch", "rye", "pipenv", "pixi"}
+
+
+def _command_tokens(command: list[str]) -> list[str]:
+    """The words of a command, also inside shell strings (`bash -c "python3 train.py"`)."""
+    out: list[str] = []
+    for part in command:
+        if " " in part.strip():
+            try:
+                out.extend(shlex.split(part))
+                continue
+            except ValueError:
+                pass
+        out.append(part)
+    return out
+
+
+def _shebang_python(exe: str) -> str | None:
+    """The interpreter of a Python console script (torchrun, accelerate, ...), or None."""
+    try:
+        with open(exe, "rb") as f:
+            first = f.readline(300).decode(errors="replace").strip()
+    except OSError:
+        return None
+    if not first.startswith("#!") or "python" not in first:
+        return None
+    parts = first[2:].split()
+    if parts and Path(parts[0]).name == "env":
+        parts = [p for p in parts[1:] if not p.startswith("-")]
+        return shutil.which(parts[0]) if parts else None
+    return parts[0] if parts else None
+
+
 def experiment_python(cwd: Path, command: list[str]) -> str | None:
     """The Python version the command itself runs with, not the one of this CLI.
 
-    In this order: the command's own interpreter (`python3 train.py`), the project's `.venv`
-    (`uv run ...`), the active $VIRTUAL_ENV, a `.python-version` file, then the first python on
-    PATH. None when no Python is found."""
-    first = Path(command[0]).name if command else ""
-    if _PYTHON_NAME_RE.match(first):
-        exe = command[0] if "/" in command[0] else shutil.which(command[0])
-        if exe and (version := _python_version_of(exe)):
-            return version
+    In this order: a Python inside the command (`python3 train.py`, `srun python train.py`,
+    `bash -c "python3 train.py"`), the project's `.venv` for `uv run` and similar runners, the
+    interpreter of a Python console script (`torchrun train.py`), the active $VIRTUAL_ENV or
+    $CONDA_PREFIX, the project's `.venv`, a `.python-version` file, then the first python on PATH.
+    None when no Python is found."""
+    tokens = _command_tokens(command)
     folders = _up_to_git_top(cwd)
-    for folder in folders:
-        exe = folder / ".venv" / "bin" / "python"
-        if exe.exists() and (version := _python_version_of(exe)):
+
+    def venv_version() -> str | None:
+        for folder in folders:
+            exe = folder / ".venv" / "bin" / "python"
+            if exe.exists() and (version := _python_version_of(exe)):
+                return version
+        return None
+
+    if tokens and Path(tokens[0]).name in _ENV_RUNNERS:
+        if version := venv_version():
             return version
-    venv = os.environ.get("VIRTUAL_ENV")
-    if venv and (version := _python_version_of(Path(venv) / "bin" / "python")):
+    else:
+        for tok in tokens:
+            if _PYTHON_NAME_RE.match(Path(tok).name):
+                exe = shutil.which(tok) if "/" not in tok else str(cwd / tok)
+                if exe and (version := _python_version_of(exe)):
+                    return version
+        for tok in tokens:
+            if tok.startswith("-") or "=" in tok:
+                continue
+            exe = shutil.which(tok) if "/" not in tok else str(cwd / tok)
+            interpreter = _shebang_python(exe) if exe else None
+            if interpreter and (version := _python_version_of(interpreter)):
+                return version
+    for var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env_dir = os.environ.get(var)
+        if env_dir and (version := _python_version_of(Path(env_dir) / "bin" / "python")):
+            return version
+    if version := venv_version():
         return version
     for folder in folders:
         pin = folder / ".python-version"
@@ -621,6 +680,18 @@ def run(
     if run_id and no_run:
         fail("Use either --run ID or --no-run, not both.")
     api, slug = connection(project)
+    if run_id:
+        # fail before the command runs: a wrong id would lose the step
+        try:
+            api.get(proj(slug, f"/runs/{run_id}"))
+        except CliError as e:
+            if e.status == 404:
+                fail(
+                    f"Run {run_id} was not found in project {slug}. Check the id, or leave out --run."
+                )
+            typer.secho(
+                f"Could not check the run ({e}); running anyway.", fg=typer.colors.YELLOW, err=True
+            )
     cwd = Path.cwd()
     git = git_info(cwd)
     python = experiment_python(cwd, command)
@@ -727,7 +798,13 @@ def run(
     except CliError as e:
         typer.secho(f"Could not log the step: {e}", fg=typer.colors.RED, err=True)
         typer.echo(json.dumps({**body, "exit_code": code, "status": status}), err=True)
-    if run_id:
+    if run_id and step_id is None and not made_run:
+        typer.secho(
+            f"Ran in {duration:.1f}s (exit code {code}), but the step was not saved in Cairn.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+    elif run_id:
         metrics = _read_metrics([metrics_tmp, metrics_file])
         # a run made here gets done/failed; an existing run (--run) keeps its status, because
         # it may have more steps

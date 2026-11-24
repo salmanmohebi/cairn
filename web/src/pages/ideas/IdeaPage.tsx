@@ -97,8 +97,8 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
       targetId={idea.id}
       breadcrumbs={[
         { label: "Ideas", to: `/p/${slug}/ideas` },
-        ...(idea.parent ? [{ label: `#${idea.parent.number}`, to: `/p/${slug}/ideas/${idea.parent.number}` }] : []),
-        { label: `#${idea.number}` },
+        ...(idea.parent ? [{ label: `Idea #${idea.parent.number}`, to: `/p/${slug}/ideas/${idea.parent.number}` }] : []),
+        { label: `Idea #${idea.number}` },
       ]}
       title={
         <span className={clsx(idea.status === "rejected" && "text-muted")}>
@@ -127,7 +127,7 @@ function IdeaView({ slug, idea }: { slug: string; idea: IdeaDetail }) {
         canWrite
           ? [
               { label: "Test this idea", icon: <FlaskConical size={14} />, onClick: () => setTesting(true) },
-              { label: "Link evidence", icon: <Link2 size={14} />, onClick: () => setLinking(true) },
+              { label: "Add evidence", icon: <Link2 size={14} />, onClick: () => setLinking(true) },
               ...next.map((st) => ({ label: `Move to “${IDEA_STATUS_LABELS[st]}”`, icon: <ArrowRight size={14} />, onClick: () => save({ status: st }) })),
               { label: "Add a sub-idea", icon: <GitBranch size={14} />, onClick: () => setSubIdea(true) },
               { label: "Delete idea", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
@@ -289,7 +289,7 @@ function EvidenceSection({ slug, idea, canWrite, adding, setAdding }: { slug: st
     groups.set(t, [...(groups.get(t) ?? []), e]);
   }
   const modal = <LinkEvidenceModal slug={slug} idea={idea} open={adding} onClose={() => setAdding(false)} />;
-  // the section only when something is linked ("Test this idea" and "Link evidence" are in the "…" menu)
+  // the section only when something is linked ("Test this idea" and "Add evidence" are in the "…" menu)
   if (idea.evidence.length === 0) return modal;
   return (
     <section className="pt-2">
@@ -387,7 +387,7 @@ function LinkEvidenceModal({ slug, idea, open, onClose }: { slug: string; idea: 
   const linked = new Set(idea.evidence.map((e) => `${e.entity.type}:${e.entity.id}`));
 
   return (
-    <Modal open={open} onClose={close} size="lg" title="Link evidence">
+    <Modal open={open} onClose={close} size="lg" title="Add evidence">
       <div className="space-y-3">
         <p className="text-sm text-muted">Find a run, result, paper or anything else that supports, contradicts or tests this idea.</p>
         <div className="flex flex-wrap gap-2">

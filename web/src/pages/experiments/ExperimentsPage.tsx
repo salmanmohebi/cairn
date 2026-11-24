@@ -37,7 +37,7 @@ export default function ExperimentsPage() {
     <div className="mx-auto max-w-4xl">
       <PageHeader
         title="Experiments"
-        description="What the team found, and the runs behind it."
+        description="Results are what we learned. Runs are training or evaluation jobs. Steps are single actions (a command, a download) by people or agents."
         actions={
           canWrite && (
             <>
@@ -52,7 +52,7 @@ export default function ExperimentsPage() {
                   </span>
                 }
                 items={[
-                  { label: "Register a run", icon: <Play size={15} />, onClick: () => setRegistering(true) },
+                  { label: "Add a run", icon: <Play size={15} />, onClick: () => setRegistering(true) },
                   { label: "Log a step", icon: <Footprints size={15} />, onClick: () => openLogStep() },
                 ]}
               />

@@ -52,7 +52,7 @@ export default function NewProjectPage() {
   };
   return (
     <div className="max-w-2xl">
-      <PageHeader title="New project" description="A project holds your team's ideas, discussions, results, tasks and the trail of what was done." />
+      <PageHeader title="New project" description="A project holds your team's ideas, questions, results, tasks and the trail of what was done." />
       <Card>
         <form onSubmit={submit} className="space-y-4">
           <Input label="Name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Glacier melt forecasting" />

@@ -419,3 +419,44 @@ def test_run_attached_to_an_existing_run_keeps_its_status(runner, setup, db, tmp
     assert run.status == "running" and run.metrics == {"acc": 0.9}
     assert db.scalar(select(Step).where(Step.run_id == row.id)) is not None
     assert db.scalar(select(func.count()).select_from(Run)) == 1  # no second run
+
+
+def test_run_with_a_wrong_run_id_fails_before_the_command(runner, setup, db, tmp_path, monkeypatch):
+    """A wrong --run id used to lose the step and still print a green success line."""
+    monkeypatch.chdir(tmp_path)
+    marker = tmp_path / "ran"
+    res = invoke(runner, "run", "--run", "NOPE", "--", "touch", str(marker), code=1)
+    assert "Run NOPE was not found" in res.output
+    assert not marker.exists()  # the command did not run
+    db.rollback()
+    assert db.scalar(select(func.count()).select_from(Step)) == 0
+
+
+def test_experiment_python_looks_inside_wrapper_commands(tmp_path, monkeypatch):
+    """`bash -c "python3 train.py"`, `srun python train.py` and console scripts like torchrun
+    record the Python they run, not the project's .venv."""
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("#!/bin/sh\necho 'Python 3.12.15'\n")
+    (venv / "python").chmod(0o755)
+    other = tmp_path / "sys" / "bin"
+    other.mkdir(parents=True)
+    (other / "python3").write_text("#!/bin/sh\necho 'Python 3.9.6'\n")
+    (other / "python3").chmod(0o755)
+    (other / "torchrun").write_text(f"#!{other / 'python3'}\nprint('hi')\n")
+    (other / "torchrun").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other}:/usr/bin:/bin")
+    assert cli.experiment_python(tmp_path, ["bash", "-c", "python3 ../train.py"]) == "3.9.6"
+    assert cli.experiment_python(tmp_path, ["srun", "-n", "4", "python3", "train.py"]) == "3.9.6"
+    assert cli.experiment_python(tmp_path, ["torchrun", "train.py"]) == "3.9.6"
+    # `uv run` runs in the project's environment
+    assert cli.experiment_python(tmp_path, ["uv", "run", "python3", "train.py"]) == "3.12.15"
+    # an active conda env comes before the project's .venv
+    conda = tmp_path / "conda"
+    (conda / "bin").mkdir(parents=True)
+    (conda / "bin" / "python").write_text("#!/bin/sh\necho 'Python 3.10.4'\n")
+    (conda / "bin" / "python").chmod(0o755)
+    monkeypatch.setenv("CONDA_PREFIX", str(conda))
+    assert cli.experiment_python(tmp_path, ["bash", "train.sh"]) == "3.10.4"

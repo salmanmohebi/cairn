@@ -260,7 +260,7 @@ export function AgentRulesCard({ slug }: { slug: string }) {
         ) : undefined
       }
     >
-      <p className="mb-3 text-sm text-muted">Every agent gets these rules first, when it starts a session (the briefing tool). Keep them short: what agents may do, what they must ask first, how to name things.</p>
+      <p className="mb-3 text-sm text-muted">Every agent reads these rules first, when it starts a session. Keep them short: what agents may do, what they must ask first, how to name things.</p>
       {editing ? (
         <form
           className="space-y-3"
@@ -275,7 +275,7 @@ export function AgentRulesCard({ slug }: { slug: string }) {
             onChange={(e) => setDraft(e.target.value)}
             rows={8}
             maxLength={20000}
-            placeholder={"- Log every training run with register_run.\n- Never change the data in /store/raw.\n- Ask in a discussion before you close an issue."}
+            placeholder={"- Log every training run with register_run.\n- Never change the data in /store/raw.\n- Ask a question before you close an issue."}
           />
           <ErrorBox error={save.error} />
           <div className="flex gap-2">

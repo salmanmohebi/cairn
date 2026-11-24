@@ -76,10 +76,10 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
     tab === "history"
       ? { label: "Back to the document", icon: <ArrowLeft size={14} />, onClick: () => setTab("read") }
       : { label: "History", icon: <History size={14} />, onClick: () => setTab("history") },
-    { label: "Copy wikilink", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
+    { label: "Copy a link to paste in other docs", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
     ...(canWrite
       ? [
-          { label: "Edit title, kind and text (source mode)", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
+          { label: "Rename or change the kind", icon: <FilePen size={14} />, onClick: () => setTab("edit") },
           { label: "Delete doc", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
         ]
       : []),
@@ -182,7 +182,7 @@ function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: bo
       </section>
 
       <section>
-        <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
+        <h3 className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-muted">
           <ArrowUpRight size={13} className="rotate-180" aria-hidden /> Backlinks
         </h3>
         {isLoading ? (
@@ -207,7 +207,7 @@ function DocSide({ doc, slug, canWrite }: { doc: Doc; slug: string; canWrite: bo
           do not exist yet stay here, so you can create them. */}
       {missing.length > 0 && (
         <section>
-          <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
+          <h3 className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-muted">
             <Link2 size={13} aria-hidden /> Missing pages
           </h3>
           <ul className="space-y-1">

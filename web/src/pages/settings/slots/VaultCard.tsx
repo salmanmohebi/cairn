@@ -212,7 +212,7 @@ function RemoteForm({ slug, s }: { slug: string; s: VaultStatus }) {
         }
       >
         <p className="text-sm text-fg">
-          Everyone can read a public repo. The push sends every file of this project folder: discussions, comments and notes too. Push only if this project is meant to be public.
+          Everyone can read a public repo. The push sends every file of this project folder: questions, comments and notes too. Push only if this project is meant to be public.
         </p>
       </Modal>
     </div>

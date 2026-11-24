@@ -54,8 +54,10 @@ Everything after `--` is the command. By default `cairn run` makes a **run** tha
 - The run gets the code (git repository without any user name or password, commit, branch,
   uncommitted changes), the environment (host, lock file, container, uenv, CUDA, GPU, Slurm job
   id) and the wall time.
-- The Python version is the one of **your experiment**, not of the `cairn` tool: the Python in the
-  command (`python3 train.py`), else the project's `.venv`, the active virtualenv, a
+- The Python version is the one of **your experiment**, not of the `cairn` tool: a Python in the
+  command (`python3 train.py`, `srun python train.py`, `bash -c "python3 train.py"`), the
+  project's `.venv` for `uv run …` (and `poetry run`, `pixi run`, …), the Python of a console
+  script (`torchrun train.py`), else the active virtualenv or conda env, the project's `.venv`, a
   `.python-version` file, or the first `python3` on `PATH`.
 - **Metrics**: the command can write a JSON object to the file named in `$CAIRN_METRICS_FILE`
   (for example `{"rmse": 0.81}`), or you pass `--metrics metrics.json` for a file it writes. The
@@ -76,7 +78,8 @@ cairn run --no-run -m "Masks had NaN borders, so we clip them" --stage data \
 ```
 
 With `--run <run-id>`, the step is added to that run and the run gets the code, environment and
-metrics, but keeps its status (it may have more steps). With `--no-run`, only a step is logged
+metrics, but keeps its status (it may have more steps). A run id that does not exist stops
+`cairn run` before the command starts. With `--no-run`, only a step is logged
 (Experiments › Recent steps). Use it for data or code jobs that are not an experiment.
 
 The step records the command, the folder you ran it in, the exit code, the duration and a small,

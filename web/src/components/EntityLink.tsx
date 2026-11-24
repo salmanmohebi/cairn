@@ -5,13 +5,13 @@ import { ENTITY_LABELS, useEntity } from "@/api/core";
 /**
  * The name people see for an entity type (B4: one vocabulary). Use it wherever a type is shown:
  * search, inbox, following, the command palette, chips. finding -> "Result", thread ->
- * "Discussion", post -> "Reply", note -> "Sticky note", pointer -> "Data file",
+ * "Question", post -> "Reply", note -> "Sticky note", pointer -> "Data file",
  * location -> "Data location". Unknown types come back with "_" as spaces.
  */
 const TYPE_LABELS: Record<string, string> = {
   ...ENTITY_LABELS,
   finding: "Result",
-  thread: "Discussion",
+  thread: "Question",
   post: "Reply",
   note: "Sticky note",
   pointer: "Data file",

@@ -14,7 +14,7 @@ import { fetchTimeline, useTimeline, type TimelineDay, type TimelineItem } from 
 import { Avatar, Button, ErrorBox, PageHeader, PageSpinner, Select, StatusBadge, actorName } from "@/components";
 import { LiteEmpty, LiteSearch, Segmented } from "@/layout/LiteParts";
 import { FullNote } from "@/pages/guide/FullNote";
-import { LogStepModal, formatDuration } from "./shared";
+import { LogStepModal, formatDuration, sourceNote } from "./shared";
 
 type Range = "today" | "7d" | "30d" | "all";
 const RANGES: { value: Range; label: string; days: number | null }[] = [
@@ -104,7 +104,7 @@ function DayList({ slug, query, filtered }: { slug: string; query: Record<string
   const days = useMemo(
     () =>
       mergeDays([data?.days ?? [], ...older])
-        .map((d) => ({ ...d, items: d.items.filter((it) => !isReaction(it.kind)) }))
+        .map((d) => ({ ...d, items: foldRepeats(d.items.filter((it) => !isReaction(it.kind))) }))
         .filter((d) => d.items.length > 0),
     [data, older],
   );
@@ -143,7 +143,7 @@ function DayList({ slug, query, filtered }: { slug: string; query: Record<string
                   {format(new Date(item.ts), "HH:mm")}
                 </time>
                 <ActorIcon actor={item.actor} />
-                {item.step ? <StepLine slug={slug} item={item} /> : <EventLine item={item} />}
+                {item.step ? <StepLine slug={slug} item={item} /> : <EventLine item={item} times={item.times} />}
               </li>
             ))}
           </ul>
@@ -191,7 +191,7 @@ function StepLine({ slug, item }: { slug: string; item: TimelineItem }) {
       )}
       {(s.duration_s !== null || (s.exit_code !== null && s.exit_code !== 0) || s.source !== "web") && (
         <p className="mt-0.5 flex flex-wrap gap-x-2 text-meta text-muted">
-          {s.source !== "web" && <span>via {s.source}</span>}
+          {sourceNote(s.source) && <span>{sourceNote(s.source)}</span>}
           {s.duration_s !== null && <span>took {formatDuration(s.duration_s)}</span>}
           {s.exit_code !== null && s.exit_code !== 0 && <span className="text-danger">exit {s.exit_code}</span>}
         </p>
@@ -200,24 +200,45 @@ function StepLine({ slug, item }: { slug: string; item: TimelineItem }) {
   );
 }
 
-function EventLine({ item }: { item: TimelineItem }) {
+/** One event: who, then what (the text is the link to the item, when there is one). */
+function EventLine({ item, times }: { item: TimelineItem; times?: number }) {
+  const text = lowerFirst(item.summary);
   return (
     <p className="min-w-0 flex-1 text-sm">
-      <span className="font-medium text-fg">{actorName(item.actor)}</span> <span className="text-muted">{lowerFirst(item.summary)}</span>
-      {item.entity && (
-        <>
-          {" "}
-          <Link
-            to={item.entity.url}
-            className="text-accent underline decoration-1 underline-offset-2"
-            title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}
-          >
-            open
-          </Link>
-        </>
+      <span className="font-medium text-fg">{actorName(item.actor)}</span>{" "}
+      {item.entity ? (
+        <Link to={item.entity.url} className="text-muted hover:text-accent hover:underline" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
+          {text}
+        </Link>
+      ) : (
+        <span className="text-muted">{text}</span>
       )}
+      {times && times > 1 && <span className="text-muted"> ({times} times)</span>}
     </p>
   );
+}
+
+/** Fold the same change by the same person on the same item within 15 minutes into one row
+ * ("edited the file status.md (3 times)"). Items are newest first. */
+function foldRepeats(items: TimelineItem[]): (TimelineItem & { times?: number })[] {
+  const out: (TimelineItem & { times?: number })[] = [];
+  for (const it of items) {
+    const last = out[out.length - 1];
+    if (
+      last &&
+      !it.step &&
+      !last.step &&
+      it.kind === last.kind &&
+      it.summary === last.summary &&
+      actorName(it.actor) === actorName(last.actor) &&
+      Math.abs(new Date(last.ts).getTime() - new Date(it.ts).getTime()) <= 15 * 60_000
+    ) {
+      last.times = (last.times ?? 1) + 1;
+      continue;
+    }
+    out.push({ ...it });
+  }
+  return out;
 }
 
 function lowerFirst(s: string): string {

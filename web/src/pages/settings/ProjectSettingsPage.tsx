@@ -32,6 +32,8 @@ export default function ProjectSettingsPage() {
         {isOwner ? "Add members, set roles, invite people, and share parts of the project with a link." : "See who is in this project and their roles."}
       </ShortcutCard>
       <GitHubCard slug={slug} canWrite={project.can_write} />
+      {/* storage and the project folder are for people who can change the project */}
+      {project.can_write && (
       <details className="group rounded-lg border border-line bg-surface shadow-xs">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-semibold text-fg [&::-webkit-details-marker]:hidden">
           Advanced
@@ -43,6 +45,7 @@ export default function ProjectSettingsPage() {
           <VaultCard projectSlug={slug} />
         </div>
       </details>
+      )}
       {isOwner && <DangerZone project={project} />}
     </div>
   );
@@ -271,7 +274,7 @@ function DangerZone({ project }: { project: Project }) {
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-sm font-medium text-fg">Delete this project</p>
-          <p className="text-sm text-muted">Deletes everything in it: ideas, discussions, results, tasks, docs, the log and attachments. This cannot be undone.</p>
+          <p className="text-sm text-muted">Deletes everything in it: ideas, questions, results, tasks, docs, the log and attachments. This cannot be undone.</p>
         </div>
         <Button variant="danger" icon={<Trash2 size={15} />} onClick={() => setOpen(true)} className="shrink-0">
           Delete project

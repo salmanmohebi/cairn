@@ -225,7 +225,7 @@ function DecisionSide({ slug, d }: { slug: string; d: DecisionDetail }) {
     <>
       {d.chain.length > 1 && (
         <section aria-label="Decision history chain">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Supersede chain</h3>
+          <h3 className="mb-2 text-sm font-semibold text-muted">Replaces and replaced by</h3>
           <ol className="space-y-0.5">
             {d.chain.map((c, i) => {
               const current = c.id === d.id;

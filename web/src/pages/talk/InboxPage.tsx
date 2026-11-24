@@ -2,7 +2,7 @@
 import clsx from "clsx";
 import { CheckCheck, Inbox } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { useMe, useProjects } from "@/api/core";
 import type { Notification } from "@/api/core";
 import { REASON_LABELS, useMarkRead, useNotifications, useUnreadCount } from "@/api/talk";
@@ -154,13 +154,13 @@ export default function InboxPage() {
         >
           {tab === "unread"
             ? "Nothing new. Read notifications are under All."
-            : "Follow a project, a result or a discussion, or wait for someone to @mention you."}
+            : "Follow a project, a result or a question, or wait for someone to @mention you."}
         </EmptyState>
       ) : (
         <div className="space-y-5">
           {groups.map((g) => (
             <section key={g.day}>
-              <h2 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted">{g.day}</h2>
+              <h2 className="mb-1.5 text-sm font-semibold text-muted">{g.day}</h2>
               <Card flush>
                 <div className="divide-y divide-line p-1">
                   {g.items.map((n) => (
@@ -178,11 +178,7 @@ export default function InboxPage() {
             </div>
           )}
           <p className="text-center text-xs text-muted">
-            Manage what you follow in{" "}
-            <Link to="/settings" className="text-accent hover:underline">
-              settings
-            </Link>
-            .
+            To follow or stop following an item, use the … menu on its page.
           </p>
         </div>
       )}

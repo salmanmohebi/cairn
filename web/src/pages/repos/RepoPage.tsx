@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { Archive, BookOpen, ChevronDown, CircleDot, ExternalLink, FolderGit2, GitCommitHorizontal, GitPullRequest, Lock, MessageSquare, Search, Settings2, Tag } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useCanWrite, useMe, useProjectSlug } from "@/api/core";
 import {
@@ -18,7 +18,7 @@ import {
   type Repo,
 } from "@/api/github";
 import { ApiError } from "@/api/client";
-import { Badge, Button, Card, EmptyState, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Spinner, Tabs, Textarea, TimeAgo, formatDate, useTabParam, type TabItem, typeLabel } from "@/components";
+import { Badge, Button, DocumentView, EmptyState, EntityPageShell, ErrorBox, Input, Markdown, Menu, Modal, PageHeader, PageSpinner, Select, Spinner, Textarea, TimeAgo, formatDate, type MenuItem, typeLabel } from "@/components";
 import { GhStateBadge, ghStateInfo } from "@/components/slots/GitHubChips";
 import { SyncButton, SyncError, SyncedAt } from "./shared";
 
@@ -31,7 +31,7 @@ export default function RepoPage() {
   const key = `${owner}/${name}`;
   const canWrite = useCanWrite(slug);
   const { data: repo, isLoading, error } = useRepo(slug, key);
-  const [tab, setTab] = useTabParam("issues");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [params, setParams] = useSearchParams();
   const itemNumber = Number(params.get("item")) || null;
   const openItem = (n: number | null) => {
@@ -58,68 +58,97 @@ export default function RepoPage() {
     );
   }
 
-  const tabs: TabItem[] = [
-    { id: "issues", label: "Issues", count: repo.hidden ? undefined : repo.counts.open_issues, icon: <CircleDot size={14} aria-hidden /> },
-    { id: "prs", label: "Pull requests", count: repo.hidden ? undefined : repo.counts.open_prs, icon: <GitPullRequest size={14} aria-hidden /> },
-    { id: "commits", label: "Commits", count: repo.hidden ? undefined : repo.counts.commits, icon: <GitCommitHorizontal size={14} aria-hidden /> },
-    { id: "readme", label: "README", icon: <BookOpen size={14} aria-hidden /> },
-    ...(canWrite ? [{ id: "settings", label: "Settings", icon: <Settings2 size={14} aria-hidden /> }] : []),
+  const menu: MenuItem[] = [
+    { label: "Open on GitHub", icon: <ExternalLink size={14} />, onClick: () => window.open(repo.url, "_blank", "noopener,noreferrer") },
+    ...(canWrite ? [{ label: "Repo settings", icon: <Settings2 size={14} />, onClick: () => setSettingsOpen(true) }] : []),
   ];
-  const active = tabs.some((t) => t.id === tab) ? tab : "issues";
 
   return (
-    <div>
-      <PageHeader
-        breadcrumbs={[{ label: "Code", to: `/p/${slug}/repos` }, { label: key }]}
-        title={
-          <span className="break-all">
-            <span className="font-normal text-muted">{repo.owner}/</span>
-            {repo.name}
-          </span>
-        }
-        badges={
-          <>
-            {repo.private && <Badge icon={<Lock size={11} aria-hidden />}>private</Badge>}
-            {repo.archived && <Badge tone="warn" icon={<Archive size={11} aria-hidden />}>archived</Badge>}
-            <Badge>branch {repo.default_branch}</Badge>
-            <SyncedAt repo={repo} />
-          </>
-        }
-        description={repo.description || undefined}
-        actions={
-          <>
-            <a href={repo.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-muted hover:bg-subtle hover:text-fg">
-              GitHub <ExternalLink size={14} aria-hidden />
-            </a>
-            {canWrite && <SyncButton slug={slug} repo={repo} />}
-          </>
-        }
-      />
-      <SyncError repo={repo} className="mb-4" />
-      {repo.why.trim() && (
-        <div className="mb-6 rounded-lg border border-line bg-surface px-4 py-3">
-          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Why it matters</p>
-          <Markdown projectSlug={slug} compact>
-            {repo.why}
-          </Markdown>
-        </div>
-      )}
-      <Tabs tabs={tabs} value={active} onChange={setTab} className="mb-4" />
-      {repo.hidden && active !== "settings" ? (
+    <EntityPageShell
+      projectSlug={slug}
+      targetType="repo"
+      targetId={repo.id}
+      breadcrumbs={[{ label: "Code", to: `/p/${slug}/repos` }, { label: key }]}
+      title={
+        <span className="break-all">
+          <span className="font-normal text-muted">{repo.owner}/</span>
+          {repo.name}
+        </span>
+      }
+      badges={
+        <>
+          {repo.private && <Badge icon={<Lock size={11} aria-hidden />}>private</Badge>}
+          {repo.archived && <Badge tone="warn" icon={<Archive size={11} aria-hidden />}>archived</Badge>}
+        </>
+      }
+      subtitle={
+        <span>
+          Branch <span className="font-mono">{repo.default_branch}</span> · <SyncedAt repo={repo} className="" />
+        </span>
+      }
+      actions={canWrite && <SyncButton slug={slug} repo={repo} />}
+      moreItems={menu}
+      showAttachments={false}
+    >
+      <SyncError repo={repo} />
+      <WhyItMatters slug={slug} repo={repo} canWrite={canWrite} />
+      {repo.hidden ? (
         <EmptyState icon={<Lock />} title="Private on GitHub">
           This repo is private on GitHub. Only project members can see its issues, commits and README.
         </EmptyState>
-      ) : active === "issues" || active === "prs" ? (
-        <ItemsTab key={active} slug={slug} repo={repo} kind={active === "prs" ? "pr" : "issue"} canWrite={canWrite} onOpen={openItem} />
-      ) : active === "commits" ? (
-        <CommitsTab slug={slug} repo={repo} />
-      ) : active === "readme" ? (
-        <ReadmeTab repo={repo} />
       ) : (
-        <SettingsTab slug={slug} repo={repo} />
+        <div className="space-y-10">
+          <ItemsSection slug={slug} repo={repo} kind="issue" canWrite={canWrite} onOpen={openItem} />
+          <ItemsSection slug={slug} repo={repo} kind="pr" canWrite={canWrite} onOpen={openItem} />
+          <CommitsSection slug={slug} repo={repo} />
+          <ReadmeSection repo={repo} />
+        </div>
       )}
       {itemNumber && !repo.hidden && <ItemModal slug={slug} repo={repo} number={itemNumber} canWrite={canWrite} onClose={() => openItem(null)} />}
-    </div>
+      <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Repo settings" size="lg">
+        <SettingsForm slug={slug} repo={repo} onDone={() => setSettingsOpen(false)} />
+      </Modal>
+    </EntityPageShell>
+  );
+}
+
+/** "Why it matters" as the page's text, with comments in the margin (like every item page). */
+function WhyItMatters({ slug, repo, canWrite }: { slug: string; repo: Repo; canWrite: boolean }) {
+  const update = useUpdateRepo(slug, repo.key);
+  return (
+    <DocumentView
+      projectSlug={slug}
+      markdown=""
+      target={{ type: "repo", id: repo.id }}
+      variant="plain"
+      editable={canWrite}
+      showEdit={false}
+      sections={[
+        {
+          field: "why",
+          title: <h2 className="mb-2 text-sm font-semibold text-muted">Why it matters</h2>,
+          markdown: repo.why,
+          onEdit: (why: string) => update.mutateAsync({ why }),
+          empty: (
+            <p className="text-sm text-muted">
+              {repo.description || "Nobody wrote yet why this repo matters."}
+              {canWrite && " Say why in Repo settings (… menu)."}
+            </p>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+/** A section title with an optional count, in the one style of the item pages. */
+function SectionTitle({ icon, children, count }: { icon: ReactNode; children: ReactNode; count?: number }) {
+  return (
+    <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-muted">
+      {icon}
+      {children}
+      {count !== undefined && <span className="font-normal">({count})</span>}
+    </h2>
   );
 }
 
@@ -131,7 +160,7 @@ function TrackedChips({ items }: { items: LinkedEntity[] }) {
     <span className="inline-flex flex-wrap gap-1">
       {items.map((e) => (
         <Link key={`${e.type}:${e.id}`} to={e.url} onClick={(ev) => ev.stopPropagation()} className="inline-flex max-w-56 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent hover:underline" title={`Tracked in Cairn: ${e.title}`}>
-          <span className="shrink-0">{typeLabel(e.type)}</span>
+          <span className="shrink-0">Cairn {typeLabel(e.type).toLowerCase()}</span>
           <span className="truncate">{e.title}</span>
         </Link>
       ))}
@@ -164,18 +193,26 @@ function ImportMenu({ slug, repo, item, size = "sm" }: { slug: string; repo: Rep
   );
 }
 
-function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: Repo; kind: GhItemKind; canWrite: boolean; onOpen: (n: number) => void }) {
+const SHOW = 8;
+
+/** Issues or pull requests of the repo: open ones first, a search and a state filter. */
+function ItemsSection({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: Repo; kind: GhItemKind; canWrite: boolean; onOpen: (n: number) => void }) {
+  const [all, setAll] = useState(false);
   const [state, setState] = useState("open");
   const [q, setQ] = useState("");
   const [label, setLabel] = useState("");
   const { data, isLoading, error, isFetching } = useGhItems(slug, repo.key, { kind, state, q: q.trim() || undefined, label: label || undefined });
-  const items = data?.items ?? [];
+  const loaded = data?.items ?? [];
+  const items = all ? loaded : loaded.slice(0, SHOW);
   const what = kind === "pr" ? "pull requests" : "issues";
   const states = kind === "pr" ? ["open", "merged", "closed", "all"] : ["open", "closed", "all"];
   const filtered = state !== "open" || !!q.trim() || !!label;
 
   return (
-    <div>
+    <section aria-label={kind === "pr" ? "Pull requests" : "Issues"}>
+      <SectionTitle icon={kind === "pr" ? <GitPullRequest size={15} aria-hidden /> : <CircleDot size={15} aria-hidden />} count={kind === "pr" ? repo.counts.open_prs : repo.counts.open_issues}>
+        {kind === "pr" ? "Open pull requests" : "Open issues"}
+      </SectionTitle>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-64">
           <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden />
@@ -262,7 +299,12 @@ function ItemsTab({ slug, repo, kind, canWrite, onOpen }: { slug: string; repo: 
           })}
         </ul>
       )}
-    </div>
+      {!all && loaded.length > SHOW && (
+        <button type="button" onClick={() => setAll(true)} className="mt-2 text-sm text-accent hover:underline">
+          Show all {loaded.length}
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -297,7 +339,7 @@ function ItemModal({ slug, repo, number, canWrite, onClose }: { slug: string; re
           <div className="rounded-md border border-line px-4 py-3">{item.body?.trim() ? <Markdown>{item.body}</Markdown> : <p className="text-sm text-muted">No description.</p>}</div>
           {item.tracked_by.length > 0 && (
             <div className="text-sm">
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Tracked in Cairn by</p>
+              <p className="mb-1 text-sm font-semibold text-muted">Tracked in Cairn by</p>
               <TrackedChips items={item.tracked_by} />
             </div>
           )}
@@ -316,22 +358,33 @@ function ItemModal({ slug, repo, number, canWrite, onClose }: { slug: string; re
 
 // ---------------------------------------------------------------- commits
 
-function CommitsTab({ slug, repo }: { slug: string; repo: Repo }) {
+function CommitsSection({ slug, repo }: { slug: string; repo: Repo }) {
   const { data, isLoading, error } = useGhCommits(slug, repo.key);
-  if (error) return <ErrorBox error={error} />;
-  if (isLoading) return <PageSpinner />;
-  const commits = data ?? [];
-  if (commits.length === 0)
+  const [all, setAll] = useState(false);
+  const title = <SectionTitle icon={<GitCommitHorizontal size={15} aria-hidden />}>Recent commits</SectionTitle>;
+  if (error)
     return (
-      <EmptyState icon={<GitCommitHorizontal />} title="No commits yet">
-        {repo.last_synced_at ? `No commits on ${repo.default_branch}.` : "This repo was not synced yet. Press Sync now."}
-      </EmptyState>
+      <section>
+        {title}
+        <ErrorBox error={error} />
+      </section>
     );
-  const logged = commits.filter((c) => c.steps.length > 0).length;
+  if (isLoading) return <PageSpinner />;
+  const loaded = data ?? [];
+  const commits = all ? loaded : loaded.slice(0, SHOW);
+  if (loaded.length === 0)
+    return (
+      <section>
+        {title}
+        <p className="text-sm text-muted">{repo.last_synced_at ? `No commits on ${repo.default_branch}.` : "This repo was not synced yet. Press Sync now."}</p>
+      </section>
+    );
+  const logged = loaded.filter((c) => c.steps.length > 0).length;
   return (
-    <div>
+    <section aria-label="Recent commits">
+      {title}
       <p className="mb-3 text-sm text-muted">
-        Last {commits.length} commits on <span className="font-mono">{repo.default_branch}</span>. {logged > 0 ? `${logged} of them are logged as steps in Cairn.` : "Steps with a matching git commit show a “logged as step” chip."}
+        On <span className="font-mono">{repo.default_branch}</span>. {logged > 0 ? `${logged} of the last ${loaded.length} are logged as steps in Cairn.` : "Steps with a matching git commit show a “logged as step” chip."}
       </p>
       <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
         {commits.map((c) => (
@@ -357,15 +410,27 @@ function CommitsTab({ slug, repo }: { slug: string; repo: Repo }) {
           </li>
         ))}
       </ul>
-    </div>
+      {!all && loaded.length > SHOW && (
+        <button type="button" onClick={() => setAll(true)} className="mt-2 text-sm text-accent hover:underline">
+          Show the last {loaded.length}
+        </button>
+      )}
+    </section>
   );
 }
 
 // ---------------------------------------------------------------- README
 
-function ReadmeTab({ repo }: { repo: Repo }) {
+/** The README and the releases, closed until you open them. */
+function ReadmeSection({ repo }: { repo: Repo }) {
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+    <details className="group">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+        <BookOpen size={15} aria-hidden /> README and releases
+        <span className="font-normal text-accent group-open:hidden">Show</span>
+        <span className="hidden font-normal text-accent group-open:inline">Hide</span>
+      </summary>
+      <div className="mt-3 grid gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
       <div className="min-w-0 rounded-lg border border-line bg-surface px-4 py-4 sm:px-6">
         {repo.readme?.trim() ? (
           <Markdown>{repo.readme}</Markdown>
@@ -374,7 +439,7 @@ function ReadmeTab({ repo }: { repo: Repo }) {
         )}
       </div>
       <aside className="min-w-0">
-        <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
+        <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-muted">
           <Tag size={13} aria-hidden /> Releases
         </h3>
         {repo.releases.length === 0 ? (
@@ -397,12 +462,14 @@ function ReadmeTab({ repo }: { repo: Repo }) {
         )}
       </aside>
     </div>
+    </details>
   );
 }
 
 // ---------------------------------------------------------------- settings
 
-function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
+/** Repo settings (the "…" menu): why it matters, branch, auto import, token, disconnect. */
+function SettingsForm({ slug, repo, onDone }: { slug: string; repo: Repo; onDone: () => void }) {
   const update = useUpdateRepo(slug, repo.key);
   const disconnect = useDisconnectRepo(slug, repo.key);
   const { data: me } = useMe();
@@ -412,7 +479,6 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
   const [branch, setBranch] = useState(repo.default_branch);
   const [autoImport, setAutoImport] = useState(!!repo.auto_import_label);
   const [label, setLabel] = useState(repo.auto_import_label || "cairn");
-  const [saved, setSaved] = useState(false);
   const [confirm, setConfirm] = useState(false);
   useEffect(() => {
     setWhy(repo.why);
@@ -426,10 +492,7 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
     update.mutate(
       { why, default_branch: branch.trim() || repo.default_branch, auto_import_label: autoImport ? label.trim() : "" },
       {
-        onSuccess: () => {
-          setSaved(true);
-          setTimeout(() => setSaved(false), 2500);
-        },
+        onSuccess: onDone,
       },
     );
   };
@@ -437,8 +500,8 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
   const hasToken = !!token.data?.connected;
 
   return (
-    <div className="max-w-2xl space-y-6">
-      <Card title="Repo settings">
+    <div className="space-y-6">
+      <section>
         <form onSubmit={submit} className="space-y-4">
           <Textarea label="Why it matters" rows={5} value={why} onChange={(e) => setWhy(e.target.value)} hint="Markdown. Saved in the project folder (repos/)." />
           <Input label="Branch for commits" value={branch} maxLength={200} onChange={(e) => setBranch(e.target.value)} hint="Cairn shows the last 100 commits of this branch." />
@@ -454,14 +517,14 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
           </div>
           <ErrorBox error={update.error} />
           <div className="flex items-center justify-end gap-3">
-            {saved && <span className="text-sm text-ok">Saved.</span>}
             <Button type="submit" variant="primary" loading={update.isPending}>
               Save
             </Button>
           </div>
         </form>
-      </Card>
-      <Card title="Token for reads">
+      </section>
+      <section className="border-t border-line pt-4">
+        <h3 className="mb-2 text-sm font-semibold text-fg">Token for reads</h3>
         <p className="text-sm text-fg">
           {repo.connected_by ? (
             repo.reads_with_token ? (
@@ -493,8 +556,9 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
             to use it here.
           </p>
         )}
-      </Card>
-      <Card title="Disconnect">
+      </section>
+      <section className="border-t border-line pt-4">
+        <h3 className="mb-2 text-sm font-semibold text-fg">Disconnect</h3>
         <p className="mb-3 text-sm text-muted">Removes the repo and its cached issues and commits from this project. Nothing changes on GitHub. Cairn issues and tasks that track GitHub issues keep their links.</p>
         <ErrorBox error={disconnect.error} className="mb-3" />
         {confirm ? (
@@ -512,7 +576,7 @@ function SettingsTab({ slug, repo }: { slug: string; repo: Repo }) {
             </Button>
           </div>
         )}
-      </Card>
+      </section>
     </div>
   );
 }

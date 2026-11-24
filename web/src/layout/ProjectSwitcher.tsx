@@ -23,7 +23,7 @@ export function ProjectSwitcher() {
     <Menu
       align="left"
       className="min-w-0"
-      label="Switch project"
+      label={`${current?.name ?? "Projects"}: switch project`}
       items={items}
       trigger={
         <span className="flex max-w-[40vw] min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-fg hover:bg-subtle sm:max-w-xs">

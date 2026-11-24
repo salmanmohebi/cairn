@@ -168,7 +168,10 @@ def search(
             text(
                 "SELECT project_id, entity_type, entity_id, title, "
                 "snippet(search_index, 4, '', '', '…', 16) AS snip, bm25(search_index, 0, 0, 0, 5.0, 1.0) AS score "
-                f"FROM search_index WHERE {where} ORDER BY score LIMIT :limit OFFSET :offset"
+                # comments and replies rank after items with the same words (their text is
+                # their title, so bm25 alone puts them first); bm25 is negative: closer to 0 is worse
+                f"FROM search_index WHERE {where} ORDER BY CASE WHEN entity_type IN ('comment', 'post') "
+                "THEN score * 0.5 ELSE score END LIMIT :limit OFFSET :offset"
             ),
             params,
         ).all()

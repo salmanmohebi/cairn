@@ -71,5 +71,5 @@ export function Tag({ className, children, title, icon }: { className?: string; 
 
 /** "What kind of thing": neutral 12 px small caps, e.g. RESULT, DATASET. */
 export function TypeLabel({ className, children }: { className?: string; children: ReactNode }) {
-  return <span className={clsx("text-meta font-medium tracking-wide text-muted uppercase", className)}>{children}</span>;
+  return <span className={clsx("text-meta font-medium text-muted", className)}>{children}</span>;
 }

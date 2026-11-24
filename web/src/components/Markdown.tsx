@@ -388,16 +388,21 @@ function EntityChip({ projectSlug, type, id, label }: { projectSlug: string; typ
       </span>
     );
   }
-  if (type === "doc") {
+  // an untyped [[file name]] can point to any item: use the type the API found
+  const realType = data.type || type;
+  const realName = typeLabel(realType);
+  // "#12" alone is ambiguous (ideas, tasks, issues and questions all have numbers): "issue #12"
+  const shown = label && /^#\d+$/.test(label.trim()) ? `${realName.toLowerCase()} ${label.trim()}` : label;
+  if (realType === "doc") {
     return (
       <Link to={data.url} className="font-medium text-accent hover:underline" title={`${typeName}: ${data.title}`}>
-        {label ?? data.title}
+        {shown ?? data.title}
       </Link>
     );
   }
   return (
-    <ChipShell to={data.url} title={`${typeName}: ${data.title}${data.status ? ` (${data.status})` : ""}`}>
-      {label ?? data.title}
+    <ChipShell to={data.url} title={`${realName}: ${data.title}${data.status ? ` (${data.status})` : ""}`}>
+      {shown ?? data.title}
     </ChipShell>
   );
 }

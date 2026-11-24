@@ -157,15 +157,15 @@ export default function RunsPage() {
   ];
 
   return (
-    <div>
+    <div className="mx-auto max-w-4xl">
       <PageHeader
         title="All runs"
         breadcrumbs={[{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: "All runs" }]}
-        description="Training and evaluation runs, with why each one exists. Pick 2 or 3 runs to compare them. “cairn run” makes a run for each command."
+        description="Training and evaluation runs, with why each one exists. Pick 2 or 3 runs to compare them."
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>
-              Register a run
+              Add a run
             </Button>
           )
         }
@@ -224,12 +224,12 @@ export default function RunsPage() {
             action={
               canWrite && (
                 <Button variant="primary" icon={<Plus size={15} />} onClick={() => setCreating(true)}>
-                  Register a run
+                  Add a run
                 </Button>
               )
             }
           >
-            Register a run with its intent and config, or import runs with <code>cairn import hydra</code>. Agents can call <code>register_run</code>.
+            Add a run with why it exists and its config. Runs started from the command line or by agents show up here too.
           </EmptyState>
         )
       ) : (

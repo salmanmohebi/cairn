@@ -1,11 +1,11 @@
 import clsx from "clsx";
-import { ArrowLeft, Check, Copy, Download, FilePlus, FileText, FolderTree } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, FilePlus, FileText, Folder, FolderTree } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useCanWrite, useProject, useProjectSlug } from "@/api/core";
-import { exportZipUrl, fileUrl, useFileTree, useSaveFile } from "@/api/files";
+import { exportZipUrl, fileUrl, useFileTree, useSaveFile, type TreeItem } from "@/api/files";
 import { Button, buttonClass, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner } from "@/components";
-import { FileTree } from "./FileTree";
+import { FileTree, fileIcon } from "./FileTree";
 import { FileView } from "./FileView";
 
 /** All files (Docs › All files): the project folder. Every item is a Markdown file; open one to
@@ -21,6 +21,14 @@ export default function FilesPage() {
   const canWrite = useCanWrite(slug);
   const isOwner = useProject(slug).data?.my_role === "owner";
   const [creating, setCreating] = useState(false);
+  // /files/<folder> (also the old /presentations, /story and /boards links): open the folder,
+  // not a file. A path is a folder when the tree has it as one, or when it has no extension.
+  const items = tree.data?.items ?? [];
+  const folder =
+    path && (items.some((it) => it.kind === "dir" && it.path === path) || (!items.some((it) => it.path === path) && !/\.[A-Za-z0-9]+$/.test(path)))
+      ? path.replace(/\/+$/, "")
+      : null;
+  const folderFiles = folder ? items.filter((it) => it.kind === "file" && it.path.startsWith(`${folder}/`)) : [];
   // old form /files?path=<path>&tab=history (links from the document view): go to /files/<path>
   const queryPath = search.get("path");
   if (!path && queryPath) {
@@ -61,12 +69,14 @@ export default function FilesPage() {
         <div className="grid gap-6 md:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[19rem_minmax(0,1fr)]">
           <aside className={clsx("min-w-0 md:block", path ? "hidden" : "block")} aria-label="Folder">
             <div className="md:sticky md:top-4 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-1">
-              <FileTree key={slug} slug={slug} items={tree.data.items} selected={path} />
+              <FileTree key={`${slug}:${folder ?? ""}`} slug={slug} items={tree.data.items} selected={path} />
               {isOwner && tree.data.folder && <FolderPath folder={tree.data.folder} />}
             </div>
           </aside>
           <section className={clsx("min-w-0", path ? "block" : "hidden md:block")} aria-label="File">
-            {path ? (
+            {folder ? (
+              <FolderView slug={slug} folder={folder} files={folderFiles} />
+            ) : path ? (
               <>
                 <Link to={`/p/${slug}/files`} className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-fg md:hidden">
                   <ArrowLeft size={14} aria-hidden />
@@ -81,6 +91,39 @@ export default function FilesPage() {
             )}
           </section>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** A folder: its files as a list (the tree on the left opens it too). */
+function FolderView({ slug, folder, files }: { slug: string; folder: string; files: TreeItem[] }) {
+  return (
+    <div>
+      <Link to={`/p/${slug}/files`} className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-fg md:hidden">
+        <ArrowLeft size={14} aria-hidden />
+        All files
+      </Link>
+      <h2 className="mb-1 flex items-center gap-2 text-base font-semibold text-fg">
+        <Folder size={16} className="text-muted" aria-hidden />
+        {folder}
+      </h2>
+      {files.length === 0 ? (
+        <p className="text-sm text-muted">This folder is empty, or it does not exist in this project.</p>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-muted">{files.length === 1 ? "1 file" : `${files.length} files`}</p>
+          <ul className="divide-y divide-line border-y border-line">
+            {files.map((f) => (
+              <li key={f.path}>
+                <Link to={fileUrl(slug, f.path)} className="flex items-center gap-2 py-2 text-sm text-fg hover:text-accent">
+                  {fileIcon(f.path)}
+                  <span className="min-w-0 truncate">{f.entity?.title || f.path.slice(folder.length + 1)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );

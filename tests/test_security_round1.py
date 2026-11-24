@@ -244,7 +244,10 @@ def test_files_share_shows_free_notes_only(lab, anon_client) -> None:  # noqa: A
 
 def test_shared_result_shows_its_figure(lab, anon_client) -> None:  # noqa: ANN001
     o = lab["owner"]
-    f = o.post("/api/projects/lab/findings", json={"title": "Masks help", "body": "text"}).json()
+    f = o.post(
+        "/api/projects/lab/findings",
+        json={"title": "Masks help", "body": "text", "status": "published"},
+    ).json()
     a = o.post(
         "/api/projects/lab/attachments",
         data={"target_type": "finding", "target_id": f["id"], "caption": "RMSE by month"},

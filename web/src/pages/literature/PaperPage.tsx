@@ -5,7 +5,7 @@ import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { duplicateOf, PAPER_STATUS_LABELS, PAPER_STATUSES, parseTags, useDeletePaper, usePaper, useUpdatePaper, type Backlink, type PaperDetail, type PaperStatus } from "@/api/lit";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
-import { ActorBadge, Button, ButtonLink, EntityPageShell, ErrorBox, Input, Markdown, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { ActorBadge, Button, ButtonLink, ConfirmDialog, DocumentView, EntityPageShell, ErrorBox, Input, Modal, PageSpinner, StatusBadge, TimeAgo, typeLabel } from "@/components";
 import { formFromFields, fieldsFromForm, litPath, OutsideLink, PaperFormFields, TagChip, type PaperFormValues } from "./shared";
 
 /** One paper (Literature): abstract, why it matters, notes, status, tags, comments and where it is used. */
@@ -32,11 +32,8 @@ function PaperView({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWri
   const navigate = useNavigate();
   const del = useDeletePaper(slug);
   const [editOpen, setEditOpen] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const properties = usePaperProperties(slug, p, canWrite);
-  const remove = () => {
-    if (!window.confirm(`Remove “${p.title}” from the library? Comments and links to it will stop working.`)) return;
-    del.mutate(p.id, { onSuccess: () => navigate(litPath(slug)) });
-  };
 
   return (
     <EntityPageShell
@@ -58,28 +55,24 @@ function PaperView({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWri
           </Button>
         )
       }
-      moreItems={canWrite ? [{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: remove, danger: true }] : undefined}
+      moreItems={canWrite ? [{ label: "Remove paper", icon: <Trash2 size={14} />, onClick: () => setConfirmRemove(true), danger: true }] : undefined}
       properties={properties}
       side={<PaperTags slug={slug} p={p} canWrite={canWrite} />}
     >
-      <ErrorBox error={del.error} />
-      {p.abstract ? (
-        <Section title="Abstract">
-          <p className="text-sm leading-relaxed whitespace-pre-line text-fg/90">{p.abstract}</p>
-        </Section>
-      ) : null}
-      <MarkdownField
-        slug={slug}
-        p={p}
-        field="why"
-        title="Why it matters"
-        canWrite={canWrite}
-        empty="Nobody wrote yet why this paper matters for the project."
-        placeholder="Why should the team read this? What do we use from it?"
-      />
-      <MarkdownField slug={slug} p={p} field="notes" title="Notes" canWrite={canWrite} empty="No notes yet." placeholder="Reading notes. Markdown works." rows={10} />
+      <PaperText slug={slug} p={p} canWrite={canWrite} />
       <MentionedIn p={p} />
       <EditModal slug={slug} p={p} open={editOpen} onClose={() => setEditOpen(false)} />
+      <ConfirmDialog
+        open={confirmRemove}
+        title="Remove this paper?"
+        confirmLabel="Remove"
+        loading={del.isPending}
+        error={del.error}
+        onConfirm={() => del.mutate(p.id, { onSuccess: () => navigate(litPath(slug)) })}
+        onClose={() => setConfirmRemove(false)}
+      >
+        “{p.title}” leaves the library. Comments and links to it stop working.
+      </ConfirmDialog>
     </EntityPageShell>
   );
 }
@@ -96,77 +89,36 @@ function Section({ title, actions, children }: { title: string; actions?: ReactN
   );
 }
 
-function MarkdownField({
-  slug,
-  p,
-  field,
-  title,
-  canWrite,
-  empty,
-  placeholder,
-  rows = 5,
-}: {
-  slug: string;
-  p: PaperDetail;
-  field: "why" | "notes";
-  title: string;
-  canWrite: boolean;
-  empty: string;
-  placeholder: string;
-  rows?: number;
-}) {
+/** The abstract, why it matters and the reading notes in one document view: comments in the
+ * margin, like every item page. The header "Edit" changes them. */
+function PaperText({ slug, p, canWrite }: { slug: string; p: PaperDetail; canWrite: boolean }) {
   const m = useUpdatePaper(slug, p.id);
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(p[field]);
-  useEffect(() => {
-    if (!editing) setText(p[field]);
-  }, [p, field, editing]);
-  const save = () => m.mutate({ [field]: text }, { onSuccess: () => setEditing(false) });
+  const heading = (t: string) => <h2 className="mb-2 text-sm font-semibold text-muted">{t}</h2>;
   return (
-    <Section
-      title={title}
-      actions={
-        canWrite &&
-        !editing && (
-          <Button size="sm" variant="ghost" icon={<Pencil size={13} />} onClick={() => setEditing(true)}>
-            {p[field] ? "Edit" : "Write"}
-          </Button>
-        )
-      }
-    >
-      {editing ? (
-        <div className="space-y-2">
-          <Textarea
-            aria-label={title}
-            rows={rows}
-            value={text}
-            autoFocus
-            placeholder={placeholder}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
-              if (e.key === "Escape") setEditing(false);
-            }}
-          />
-          <ErrorBox error={m.error} />
-          <div className="flex items-center justify-end gap-2">
-            <span className="mr-auto text-xs text-muted">Markdown. Ctrl/⌘ + Enter saves.</span>
-            <Button size="sm" variant="ghost" icon={<X size={13} />} onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-            <Button size="sm" variant="primary" icon={<Check size={13} />} loading={m.isPending} onClick={save}>
-              Save
-            </Button>
-          </div>
-        </div>
-      ) : p[field] ? (
-        <div className="rounded-lg border border-line bg-surface px-4 py-3">
-          <Markdown projectSlug={slug}>{p[field]}</Markdown>
-        </div>
-      ) : (
-        <p className="text-sm text-muted">{empty}</p>
-      )}
-    </Section>
+    <>
+      <ErrorBox error={m.error} />
+      <DocumentView
+        projectSlug={slug}
+        markdown=""
+        target={{ type: "paper", id: p.id }}
+        variant="plain"
+        editable={canWrite}
+        showEdit={false}
+        sections={[
+          ...(p.abstract ? [{ field: "abstract", title: heading("Abstract"), markdown: p.abstract }] : []),
+          {
+            field: "why",
+            title: heading("Why it matters"),
+            markdown: p.why,
+            onEdit: (why: string) => m.mutateAsync({ why }),
+            empty: <p className="text-sm text-muted">Nobody wrote yet why this paper matters for the project.</p>,
+          },
+          ...(p.notes.trim()
+            ? [{ field: "notes", title: heading("Notes"), markdown: p.notes, onEdit: (notes: string) => m.mutateAsync({ notes }) }]
+            : []),
+        ]}
+      />
+    </>
   );
 }
 
@@ -328,7 +280,7 @@ function MentionedIn({ p }: { p: PaperDetail }) {
     <Section title="Where it is used">
       {p.backlinks.length === 0 ? (
         <p className="text-sm text-muted">
-          Not linked yet. Runs, docs, meetings and results that mention this paper show up here. Write <code className="rounded bg-subtle px-1">[[paper:{p.id}]]</code> in a doc.
+          Not linked yet. Docs, runs, meetings and results that mention this paper show up here. To mention it, copy its link in Details.
         </p>
       ) : (
         <div className="space-y-3">
@@ -370,7 +322,7 @@ function EditModal({ slug, p, open, onClose }: { slug: string; p: PaperDetail; o
   const save = () => {
     const fields = fieldsFromForm(form);
     if (!fields.title) return;
-    m.mutate({ ...fields, tags: parseTags(form.tags), status: form.status }, { onSuccess: onClose });
+    m.mutate({ ...fields, tags: parseTags(form.tags), status: form.status, why: form.why, notes: form.notes }, { onSuccess: onClose });
   };
   const dup = duplicateOf(m.error);
   return (

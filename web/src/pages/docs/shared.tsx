@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { useMemo, useState, type ReactNode } from "react";
 import type { DocKind } from "@/api/docs";
-import { Badge, Button, ErrorBox, Modal, type BadgeTone } from "@/components";
+import { Badge, type BadgeTone } from "@/components";
 import { diffLines, diffStats, type DiffOp } from "./diff";
 
 export const KIND_LABELS: Record<DocKind, string> = {
@@ -93,49 +93,7 @@ function fold(ops: DiffOp[], context: number): Block[] {
   return out;
 }
 
-export function ConfirmDialog({
-  open,
-  title,
-  children,
-  confirmLabel = "Delete",
-  danger = true,
-  loading,
-  error,
-  onConfirm,
-  onClose,
-}: {
-  open: boolean;
-  title: ReactNode;
-  children?: ReactNode;
-  confirmLabel?: string;
-  danger?: boolean;
-  loading?: boolean;
-  error?: unknown;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={title}
-      size="sm"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant={danger ? "danger" : "primary"} loading={loading} onClick={onConfirm}>
-            {confirmLabel}
-          </Button>
-        </>
-      }
-    >
-      <div className="text-sm text-muted">{children}</div>
-      {error ? <ErrorBox error={error} className="mt-3" /> : null}
-    </Modal>
-  );
-}
+export { ConfirmDialog } from "@/components/ConfirmDialog";
 
 /** A small segmented control. */
 export function Segmented<T extends string>({ value, onChange, options, className, label }: { value: T; onChange: (v: T) => void; options: { id: T; label: ReactNode; className?: string }[]; className?: string; label?: string }) {

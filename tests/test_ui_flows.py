@@ -180,6 +180,7 @@ def test_lite_has_8_rows_full_12_and_the_switch_is_only_in_the_sidebar(server, b
 NEW_ITEMS = [
     # (menu item, field label, value, submit button, api list, title key)
     ("Idea", "Idea in one line", "Try a smaller grid", "Add idea", "ideas", "title"),
+    ("Question", "Title", "Why is April worse?", "Ask", "threads", "title"),
     ("Task", "Title", "Check the cloud mask", "Create task", "tasks", "title"),
     ("Meeting notes", "Title", "Kick-off", "Create and write notes", "meetings", "title"),
     ("Decision", "Title", "Use daily data", "Record decision", "decisions", "title"),
@@ -206,7 +207,9 @@ def test_new_menu_creates_every_type(server, browser):
         page.locator('[role="menuitem"]', has_text=item).first.click()
         dialog = page.locator('[role="dialog"]')
         dialog.get_by_label(field, exact=True).fill(value)
-        dialog.get_by_role("button", name=submit).click()
+        if item == "Question":
+            dialog.get_by_label("Message").fill("Clouds?")
+        dialog.get_by_role("button", name=submit, exact=True).click()
         items = _wait_items(server, path, lambda xs, k=key, v=value: any(x.get(k) == v for x in xs))
         made = [x for x in items if x.get(key) == value]
         assert len(made) == 1, f"{item}: not created"
@@ -231,8 +234,10 @@ def test_meeting_extract_makes_items_once(server, browser):
     assert len(_wait_items(server, "tasks", lambda xs: len(xs) > tasks0)) == tasks0 + 1
     assert len(_wait_items(server, "decisions", lambda xs: len(xs) > decisions0)) == decisions0 + 1
     page.keyboard.press("Escape")
-    # a second run finds nothing new
-    page.get_by_role("button", name="Extract tasks and decisions").click()
+    # after an extraction "Edit" is the main button; "Extract again" (in "…") finds nothing new
+    page.get_by_role("button", name="Edit", exact=True).wait_for()
+    page.get_by_role("button", name="More actions").click()
+    page.get_by_role("menuitem", name="Extract again").click()
     again = page.get_by_role("dialog").get_by_role(
         "button", name=re.compile("^(Create|Nothing new)")
     )

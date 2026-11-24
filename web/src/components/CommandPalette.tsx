@@ -13,9 +13,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { useCanWrite, useMe, useProjects, useSearch, type SearchHit } from "@/api/core";
-import { useLite } from "@/layout/lite";
 import { navPages } from "@/layout/nav";
-import { NEW_ITEMS, QUESTION_ITEM, openNewItem } from "@/layout/newItem";
+import { NEW_ITEMS, openNewItem } from "@/layout/newItem";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
 import { typeLabel } from "./EntityLink";
 import { useFocusTrap } from "./focusTrap";
@@ -102,7 +101,6 @@ function Palette({ onClose }: { onClose: () => void }) {
   const { data: me } = useMe();
   const loggedIn = !!me?.user;
   const canWrite = useCanWrite(slug);
-  const [lite] = useLite();
   const { data: projects } = useProjects(loggedIn ? "all" : "public");
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -141,7 +139,7 @@ function Palette({ onClose }: { onClose: () => void }) {
 
   const createActions: Action[] =
     slug && canWrite
-      ? [...NEW_ITEMS.slice(0, 1), QUESTION_ITEM, ...NEW_ITEMS.slice(1)].map((it) => ({
+      ? NEW_ITEMS.map((it) => ({
           id: `c:new:${it.kind}`,
           label: `New ${it.label.toLowerCase()}`,
           icon: it.icon,
@@ -153,14 +151,14 @@ function Palette({ onClose }: { onClose: () => void }) {
 
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
-    return navPages(lite).map((i) => ({
+    return navPages().map((i) => ({
       id: i.id,
       label: i.label,
       icon: i.icon,
       to: `/p/${slug}${i.path ? `/${i.path}` : ""}`,
       keywords: i.keywords,
     }));
-  }, [slug, lite]);
+  }, [slug]);
 
   const globalActions: Action[] = [
     ...(loggedIn

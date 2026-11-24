@@ -54,6 +54,8 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
   const target = useMemo(() => ({ type: "meeting", id: m.id }), [m.id]);
   const saveNotes = useCallback((notes: string) => update.mutateAsync({ notes }), [update]);
   const hasNotes = !!m.notes.trim();
+  // after an extraction, "Edit" is the main action and "Extract again" is in "…"
+  const extracted = m.tasks.length + m.decisions.length > 0;
 
   return (
     <EntityPageShell
@@ -77,20 +79,21 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
       actions={
         canWrite &&
         !editing &&
-        (hasNotes ? (
+        (hasNotes && !extracted ? (
           <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => setExtractOpen(true)}>
             Extract tasks and decisions
           </Button>
         ) : (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-            Write notes
+            {hasNotes ? "Edit" : "Write notes"}
           </Button>
         ))
       }
       moreItems={
         canWrite
           ? [
-              ...(editing ? [] : [{ label: "Edit title, date and attendees", icon: <Pencil size={14} />, onClick: () => setEditing(true) }]),
+              ...(hasNotes && !extracted && !editing ? [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }] : []),
+              ...(hasNotes && extracted ? [{ label: "Extract again", icon: <Sparkles size={14} />, onClick: () => setExtractOpen(true) }] : []),
               { label: "Delete meeting", icon: <Trash2 size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
@@ -120,7 +123,7 @@ function MeetingView({ m, slug, canWrite, editing, setEditing }: { m: Meeting; s
             editable={canWrite}
             onEdit={saveNotes}
             title={meetingTitle(m)}
-            onSourceMode={() => setEditing(true)}
+            showEdit={false}
             empty={
               <EmptyState
                 icon={<FileText />}
@@ -194,7 +197,7 @@ function FromMeeting({ m, canWrite, hasNotes }: { m: Meeting; canWrite: boolean;
 function ExtractedList({ title, icon, items, empty }: { title: string; icon: ReactNode; items: ExtractedItem[]; empty: string }) {
   return (
     <div className="min-w-0">
-      <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted uppercase">
+      <h4 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-muted">
         {icon} {title} <span className="font-normal">({items.length})</span>
       </h4>
       {items.length === 0 ? (

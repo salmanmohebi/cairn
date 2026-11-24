@@ -1245,7 +1245,7 @@ def tracked(
                     repo=repo.full_name,
                     title=(c.message or "").split("\n", 1)[0][:200],
                     url=c.url,
-                    repo_url=entities.entity_url(db, project.slug, "repo", repo) + "?tab=commits",
+                    repo_url=entities.entity_url(db, project.slug, "repo", repo),
                 )
             )
     return TrackedOut(items=items, commits=commits)

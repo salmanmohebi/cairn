@@ -126,7 +126,7 @@ export function NewThreadForm({
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
-        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What do you want to talk about?" maxLength={500} required autoFocus={autoFocus} />
+        <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What do you want to ask?" maxLength={500} required autoFocus={autoFocus} />
         <Select
           label="Kind"
           value={category}
@@ -157,7 +157,7 @@ export function NewThreadForm({
           </Button>
         )}
         <Button type="submit" variant="primary" loading={create.isPending} disabled={!title.trim() || !body.trim()}>
-          Start discussion
+          Ask
         </Button>
       </div>
     </form>
@@ -177,7 +177,7 @@ export function NewThreadModal({
 }) {
   const navigate = useNavigate();
   return (
-    <Modal open={open} onClose={onClose} title="Start a discussion" size="lg">
+    <Modal open={open} onClose={onClose} title="Ask a question" size="lg">
       <NewThreadForm
         slug={slug}
         target={target}

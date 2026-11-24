@@ -201,6 +201,10 @@ def share_items(
             if hasattr(model, "number"):
                 order = model.number.desc()
             stmt = select(model).where(model.project_id == project.id)
+            if t == "finding":
+                # a section link is for outside readers: draft results (also agent drafts)
+                # are not listed; share one by itself to show it
+                stmt = stmt.where(model.status != "draft")
             if t == "file":
                 stmt = stmt.where(model.path.like("%.md"))
             for row in db.scalars(stmt.order_by(order).limit(limit)):

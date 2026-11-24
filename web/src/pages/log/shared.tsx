@@ -14,6 +14,14 @@ import { Button, ErrorBox, Field, Input, Modal, Select, Textarea, typeLabel } fr
 
 // ---------------------------------------------------------------- formatting
 
+/** Where a step came from, in words, or null when the actor already says it (an agent's steps
+ * show "agent (for person)"; steps made in the web need no note). */
+export function sourceNote(source: string | null | undefined): string | null {
+  if (source === "cli") return "from the command line";
+  if (source && !["web", "mcp"].includes(source)) return `from ${source}`;
+  return null;
+}
+
 export function formatDuration(s: number | null | undefined): string {
   if (s === null || s === undefined) return "";
   if (s < 1) return "<1s";
@@ -42,7 +50,7 @@ export function Section({ title, children, actions, className }: { title: ReactN
   return (
     <section className={className}>
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">{title}</h2>
+        <h2 className="text-sm font-semibold text-muted">{title}</h2>
         {actions}
       </div>
       {children}

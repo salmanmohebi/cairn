@@ -58,7 +58,7 @@ export const COMMENT_SCOPE = "comment";
 export const ROLE_INFO: Record<Role, { label: string; help: string }> = {
   owner: { label: "Owner", help: "Everything, also members, settings and deletion" },
   editor: { label: "Editor", help: "Can add and change things" },
-  commenter: { label: "Commenter", help: "Can read, comment, react, vote and add brainstorm notes" },
+  commenter: { label: "Commenter", help: "Can read, comment, ask questions and vote on ideas" },
   viewer: { label: "Viewer", help: "Can read" },
   guest: { label: "Guest", help: "Can read only the parts or items you choose" },
 };

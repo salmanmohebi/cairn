@@ -31,3 +31,4 @@ export { Menu, type MenuItem } from "./Menu";
 export { FixedIssueBadge, FixedIssuesAlert, IssueBadge, IssuesAlert, uniqueIssues, WarningChip, warningList } from "./IssueWarning";
 export { FilterBar } from "./FilterBar";
 export { PropertiesPanel, PropertyValue } from "./PropertiesPanel";
+export { ConfirmDialog } from "./ConfirmDialog";

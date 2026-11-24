@@ -71,7 +71,7 @@ export function GitHubChips({ projectSlug, targetType, targetId }: EntitySlotPro
   if (!data || (data.items.length === 0 && data.commits.length === 0)) return null;
   return (
     <section>
-      <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
+      <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-muted">
         <FolderGit2 size={13} aria-hidden /> GitHub
       </h3>
       <ul className="space-y-2">

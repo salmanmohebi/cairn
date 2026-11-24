@@ -1,8 +1,8 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useCanWrite, useProjectSlug } from "@/api/core";
-import { useDatasets, useIssues } from "@/api/data";
-import { Button, ErrorBox, PageHeader, PageSpinner, TimeAgo } from "@/components";
+import { useDatasets, useIssues, type Dataset } from "@/api/data";
+import { Button, ErrorBox, PageHeader, PageSpinner, TimeAgo, uniqueIssues } from "@/components";
 import { LiteEmpty, LiteLink, LiteList, LiteRow, LiteSearch, LiteSection, QuietStatus, notShared, plainText } from "@/layout/LiteParts";
 import { openReportIssue } from "@/layout/reportIssue";
 import { DatasetFormModal } from "./DatasetForm";
@@ -57,14 +57,7 @@ export default function DatasetsPage() {
                       <span>
                         updated <TimeAgo date={ds.updated_at} />
                       </span>
-                      {ds.open_issue_count > 0 && (
-                        <>
-                          <span aria-hidden>·</span>
-                          <span className="text-danger">
-                            {ds.open_issue_count} open issue{ds.open_issue_count === 1 ? "" : "s"}
-                          </span>
-                        </>
-                      )}
+                      <IssueCount hits={ds.open_issues} />
                     </>
                   }
                   right={ds.status !== "active" ? <QuietStatus status={ds.status} /> : undefined}
@@ -111,3 +104,26 @@ export default function DatasetsPage() {
   );
 }
 
+
+/** "1 open issue" for issues on the dataset itself; "issue upstream" (quiet) for issues it gets
+ * from the data it is made from. */
+function IssueCount({ hits }: { hits: Dataset["open_issues"] }) {
+  const all = uniqueIssues(hits ?? []);
+  const own = all.filter((h) => h.depth === 0).length;
+  const upstream = all.length - own;
+  if (!own && !upstream) return null;
+  return (
+    <>
+      <span aria-hidden>·</span>
+      {own > 0 ? (
+        <span className="text-danger">
+          {own} open issue{own === 1 ? "" : "s"}
+        </span>
+      ) : (
+        <span className="text-warn" title="An issue in the data this dataset is made from">
+          {upstream === 1 ? "issue upstream" : `${upstream} issues upstream`}
+        </span>
+      )}
+    </>
+  );
+}

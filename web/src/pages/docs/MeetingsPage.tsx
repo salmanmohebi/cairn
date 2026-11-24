@@ -53,7 +53,7 @@ export default function MeetingsPage() {
           <Spinner label="Loading meetings" />
         </div>
       ) : items.length === 0 ? (
-        <LiteEmpty>{q ? "No meetings match." : "No meetings yet. Start notes from the template, or paste minutes you already have into a new meeting."}</LiteEmpty>
+        <LiteEmpty>{q ? "No meetings match." : "No meetings yet. Start notes from the template."}</LiteEmpty>
       ) : (
         <LiteList>
           {items.map((m) => {
@@ -139,7 +139,7 @@ export function NewMeetingModal({ open, onClose, slug }: { open: boolean; onClos
           <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Weekly sync" />
         </div>
-        <p className="text-xs text-muted">The notes start from a short template (attendees, notes, action items, decisions). You can also paste minutes you already have.</p>
+        <p className="text-xs text-muted">The notes start from a short template (notes, action items, decisions).</p>
         {create.error ? <ErrorBox error={create.error} /> : null}
       </form>
     </Modal>

@@ -24,8 +24,8 @@ function SwitchTrack({ on, decorative = false, className }: { on: boolean; decor
 }
 
 /**
- * A labelled switch button (role="switch"). `compact`: the track only, for the icon rail (the
- * label stays as aria-label and as a tooltip).
+ * A labelled switch button (role="switch"). `compact`: the icon rail shows the word "Lite" or
+ * "Full" (the name stays "Cairn Lite", and the tooltip explains it).
  */
 export function LiteSwitch({ compact = false, className, onChanged }: { compact?: boolean; className?: string; onChanged?: (lite: boolean) => void }) {
   const [lite, setLite] = useLite();
@@ -34,7 +34,6 @@ export function LiteSwitch({ compact = false, className, onChanged }: { compact?
       type="button"
       role="switch"
       aria-checked={lite}
-      aria-label={compact ? "Cairn Lite" : undefined}
       title={LITE_HINT}
       onClick={() => {
         setLite(!lite);
@@ -46,8 +45,20 @@ export function LiteSwitch({ compact = false, className, onChanged }: { compact?
         className,
       )}
     >
-      {!compact && <span className="whitespace-nowrap">Cairn Lite</span>}
-      <SwitchTrack on={lite} decorative />
+      {compact ? (
+        <>
+          {/* the rail: a short visible word for the mode (the name stays "Cairn Lite") */}
+          <span className="sr-only">Cairn Lite</span>
+          <span aria-hidden className="text-meta font-medium">
+            {lite ? "Lite" : "Full"}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="whitespace-nowrap">Cairn Lite</span>
+          <SwitchTrack on={lite} decorative />
+        </>
+      )}
     </button>
   );
 }

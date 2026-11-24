@@ -9,9 +9,10 @@ export const NEW_ITEM_EVENT = "cairn:new-item";
 
 export type NewItemKind = "idea" | "question" | "task" | "meeting" | "decision" | "dataset" | "issue" | "result" | "doc";
 
-/** The "+ New" menu, in this order (Question is offered on the Ideas page and in the palette). */
+/** The "+ New" menu and the palette's create actions, in this order. */
 export const NEW_ITEMS: { kind: NewItemKind; label: string; icon: LucideIcon; keywords: string[] }[] = [
   { kind: "idea", label: "Idea", icon: Lightbulb, keywords: ["brainstorm", "propose"] },
+  { kind: "question", label: "Question", icon: MessagesSquare, keywords: ["discussion", "ask", "thread"] },
   { kind: "task", label: "Task", icon: SquareKanban, keywords: ["todo", "work"] },
   { kind: "meeting", label: "Meeting notes", icon: CalendarDays, keywords: ["minutes", "meeting"] },
   { kind: "decision", label: "Decision", icon: Scale, keywords: ["record", "choice"] },
@@ -20,8 +21,6 @@ export const NEW_ITEMS: { kind: NewItemKind; label: string; icon: LucideIcon; ke
   { kind: "result", label: "Result", icon: Sparkles, keywords: ["finding", "share", "experiment"] },
   { kind: "doc", label: "Doc", icon: FileText, keywords: ["note", "report", "write"] },
 ];
-
-export const QUESTION_ITEM = { kind: "question" as NewItemKind, label: "Question", icon: MessagesSquare, keywords: ["discussion", "ask", "thread"] };
 
 export function openNewItem(kind: NewItemKind): void {
   window.dispatchEvent(new CustomEvent<NewItemKind>(NEW_ITEM_EVENT, { detail: kind }));

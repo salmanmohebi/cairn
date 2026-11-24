@@ -62,7 +62,7 @@ function TaskView({ slug, task }: { slug: string; task: Task }) {
       projectSlug={slug}
       targetType="task"
       targetId={task.id}
-      breadcrumbs={[{ label: "Tasks", to: `/p/${slug}/tasks` }, { label: `#${task.number}` }]}
+      breadcrumbs={[{ label: "Tasks", to: `/p/${slug}/tasks` }, { label: `Task #${task.number}` }]}
       title={
         <span className={task.status === "done" ? "text-muted line-through decoration-muted/50" : undefined}>
           <span className="mr-2 font-normal text-muted">#{task.number}</span>

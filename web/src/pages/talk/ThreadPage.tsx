@@ -9,6 +9,7 @@ import { CATEGORY_LABELS, useThread, useThreadActions, type Post, type ThreadCat
 import { ActorBadge } from "@/components/ActorBadge";
 import { Badge } from "@/components/Badge";
 import { Button, ButtonLink } from "@/components/Button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { EntityLink } from "@/components/EntityLink";
 import { EntityPageShell } from "@/components/EntityPageShell";
@@ -35,7 +36,7 @@ export default function ThreadPage() {
     return (
       <EmptyState
         icon={<MessagesSquare />}
-        title={notFound ? "Discussion not found" : "Could not load this discussion"}
+        title={notFound ? "Question not found" : "Could not load this question"}
         action={<ButtonLink to={`/p/${slug}/ideas?show=questions`}>Open questions</ButtonLink>}
       >
         {notFound ? "It may have been deleted." : errorMessage(error)}
@@ -52,6 +53,7 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
   const location = useLocation();
   const [replyTo, setReplyTo] = useState<Post | null>(null);
   const [modal, setModal] = useState<null | "resolve" | "decision" | "edit">(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const isAuthor = !!perms.me && thread.created_by.user?.id === perms.me.id;
   const canManage = perms.canTalk && (isAuthor || perms.isEditor);
 
@@ -83,13 +85,10 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
   if (perms.canTalk && (isAuthor || perms.isOwner)) {
     menu.push({ divider: true });
     menu.push({
-      label: "Delete discussion",
+      label: "Delete question",
       icon: <Trash size={14} />,
       danger: true,
-      onClick: () => {
-        if (window.confirm("Delete this discussion and all its posts? This cannot be undone."))
-          actions.remove.mutate(undefined, { onSuccess: () => navigate(`/p/${slug}/ideas?show=questions`) });
-      },
+      onClick: () => setConfirmDelete(true),
     });
   }
 
@@ -117,11 +116,14 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       targetType="thread"
       targetId={thread.id}
       // questions and discussions are under Ideas › Open questions (the sidebar row)
-      breadcrumbs={[{ label: "Ideas", to: `/p/${slug}/ideas?show=questions` }, { label: `#${thread.number}` }]}
+      breadcrumbs={[{ label: "Ideas", to: `/p/${slug}/ideas?show=questions` }, { label: `Question #${thread.number}` }]}
       title={
         <span className="inline-flex items-start gap-2">
           {thread.pinned && <Pin size={18} className="mt-1.5 shrink-0 text-accent" aria-label="Pinned" />}
-          <span>{thread.title}</span>
+          <span>
+            <span className="mr-2 font-normal text-muted">#{thread.number}</span>
+            {thread.title}
+          </span>
         </span>
       }
       badges={<ThreadStatusBadge status={thread.status} />}
@@ -189,7 +191,7 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       {perms.canTalk ? (
         thread.status === "closed" ? (
           <p className="flex items-center gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-muted">
-            <Lock size={14} /> This discussion is closed. {canManage ? "Reopen it to reply." : ""}
+            <Lock size={14} /> This question is closed. {canManage ? "Reopen it to reply." : ""}
           </p>
         ) : (
           <ReplyBox slug={slug} thread={thread} replyTo={replyTo} onClearReply={() => setReplyTo(null)} />
@@ -208,6 +210,15 @@ function ThreadView({ slug, thread }: { slug: string; thread: ThreadDetail }) {
       <ResolveModal open={modal === "resolve"} onClose={() => setModal(null)} slug={slug} thread={thread} />
       <DecisionModal open={modal === "decision"} onClose={() => setModal(null)} slug={slug} thread={thread} />
       <EditModal open={modal === "edit"} onClose={() => setModal(null)} slug={slug} thread={thread} />
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete this question?"
+        loading={actions.remove.isPending}
+        onConfirm={() => actions.remove.mutate(undefined, { onSuccess: () => navigate(`/p/${slug}/ideas?show=questions`) })}
+        onClose={() => setConfirmDelete(false)}
+      >
+        The question and all its replies are deleted. This cannot be undone.
+      </ConfirmDialog>
     </EntityPageShell>
   );
 }
@@ -433,7 +444,7 @@ function ResolveModal({ open, onClose, slug, thread }: { open: boolean; onClose:
     <Modal
       open={open}
       onClose={onClose}
-      title="Resolve the discussion"
+      title="Resolve the question"
       size="lg"
       footer={
         <>
@@ -450,7 +461,7 @@ function ResolveModal({ open, onClose, slug, thread }: { open: boolean; onClose:
         <MentionTextarea
           projectSlug={slug}
           label="Summary"
-          hint="What did the team agree on? People who follow this discussion will see it."
+          hint="What did the team agree on? People who follow this question will see it."
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows={5}
@@ -523,7 +534,7 @@ function DecisionModal({ open, onClose, slug, thread }: { open: boolean; onClose
       }
     >
       <div className="space-y-3">
-        <p className="text-sm text-muted">This records a decision in the decision log, links it to this discussion, and marks the discussion as resolved.</p>
+        <p className="text-sm text-muted">This records a decision in the decision log, links it to this question, and marks the question as resolved.</p>
         <Input label="Decision title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
         <MentionTextarea projectSlug={slug} label="What was decided" value={decision} onChange={(e) => setDecision(e.target.value)} rows={5} hint="Markdown. The first post becomes the context." />
         <Select
@@ -555,7 +566,7 @@ function EditModal({ open, onClose, slug, thread }: { open: boolean; onClose: ()
     <Modal
       open={open}
       onClose={onClose}
-      title="Edit discussion"
+      title="Edit question"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

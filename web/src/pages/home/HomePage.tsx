@@ -266,7 +266,7 @@ function WhereWeStand({ slug }: { slug: string }) {
       <div className="mt-6 grid gap-6 sm:grid-cols-3">
         {blocks.map((b) => (
           <div key={b.title} className="min-w-0">
-            <h3 className="mb-1.5 text-meta font-semibold tracking-wide text-muted uppercase">{b.title}</h3>
+            <h3 className="mb-1.5 text-sm font-semibold text-muted">{b.title}</h3>
             {b.items.length === 0 ? (
               <p className="text-sm text-muted">{b.empty}</p>
             ) : (
@@ -274,7 +274,7 @@ function WhereWeStand({ slug }: { slug: string }) {
                 {b.items.slice(0, 3).map((it) => (
                   <li key={`${it.type}:${it.id}`} className="min-w-0">
                     <Link to={it.url} className="line-clamp-2 text-sm font-medium text-fg hover:text-accent">
-                      {it.title}
+                      {noNumber(it.title)}
                     </Link>
                     {it.line && <p className="truncate text-meta text-muted">{plainText(it.line)}</p>}
                   </li>
@@ -323,7 +323,7 @@ function ForYou({ slug, needs }: { slug: string; needs: { tasks: HomeItem[]; men
 const CHANGED: Partial<Record<FeedType, { icon: LucideIcon; verb: string }>> = {
   idea: { icon: Lightbulb, verb: "proposed an idea" },
   finding: { icon: Sparkles, verb: "shared a result" },
-  thread: { icon: MessagesSquare, verb: "started a discussion" },
+  thread: { icon: MessagesSquare, verb: "asked a question" },
   decision: { icon: Scale, verb: "recorded a decision" },
   issue: { icon: Bug, verb: "reported an issue" },
 };
@@ -371,7 +371,7 @@ function ChangeRow({ item }: { item: FeedItem }) {
       <meta.icon size={15} className="mt-0.5 shrink-0 text-muted" aria-hidden />
       <div className="min-w-0 flex-1">
         <Link to={item.url} className="line-clamp-2 text-sm font-medium text-fg after:absolute after:inset-0 after:content-[''] group-hover:text-accent">
-          {item.title}
+          {noNumber(item.title)}
         </Link>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
           <ActorBadge actor={item.actor} size="sm" showAvatar={false} />
@@ -382,4 +382,10 @@ function ChangeRow({ item }: { item: FeedItem }) {
       </div>
     </li>
   );
+}
+
+/** "#3 Why does…" -> "Why does…": ideas, tasks, issues and questions all have numbers, so a bare
+ * "#3" in a mixed list says little (the icon or the section says what it is). */
+function noNumber(title: string): string {
+  return title.replace(/^#\d+\s+/, "");
 }

@@ -66,7 +66,9 @@ def test_create_get_list_and_events(client, login, setup, db):
     for key in (doc["id"], "data-plan", "Data plan"):
         assert client.get(f"/api/projects/priv/docs/{key}").json()["id"] == doc["id"]
     lst = client.get("/api/projects/priv/docs").json()
-    assert lst["total"] == 1 and lst["items"][0]["excerpt"].startswith("Data plan")
+    assert (
+        lst["total"] == 1 and lst["items"][0]["excerpt"] == "We use ERA5."
+    )  # the H1 = title is left out
     assert client.get("/api/projects/priv/docs?q=era5").json()["total"] == 1
     assert client.get("/api/projects/priv/docs?q=nothing").json()["total"] == 0
     assert client.get("/api/projects/priv/docs?kind=report").json()["total"] == 0

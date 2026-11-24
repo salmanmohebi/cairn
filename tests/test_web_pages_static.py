@@ -269,7 +269,7 @@ def test_wikilink_syntax_moved_to_formatting_help():
         "tasks/TaskPage.tsx",
         "ideas/shared.tsx",
         "ideas/IdeaPage.tsx",
-        "submissions/SubmissionPage.tsx",
+        "submissions/shared.tsx",
     ):
         text = src(rel)
         assert not pattern.search(text), rel

@@ -79,7 +79,7 @@ const TYPED_PREFIXES: { type: string; info: string }[] = [
   { type: "idea", info: "Idea" },
   { type: "step", info: "Step" },
   { type: "meeting", info: "Meeting" },
-  { type: "discussion", info: "Discussion" },
+  { type: "discussion", info: "Question" },
 ];
 const SEARCH_TYPE: Record<string, string> = { result: "finding", discussion: "thread" };
 const NUMBERED = new Set(["issue", "task", "decision", "idea", "thread"]);

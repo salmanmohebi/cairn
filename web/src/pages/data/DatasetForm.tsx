@@ -14,7 +14,9 @@ export const ROLE_HINT: Record<DatasetRole, string> = {
 };
 
 /** Create a dataset, or edit its name, role, status, license, version and description. */
-export function DatasetFormModal({ open, onClose, projectSlug, dataset }: { open: boolean; onClose: () => void; projectSlug: string; dataset?: Dataset }) {
+/** Add or edit a dataset. `onEditCard` (edit only): a link to the card editor (coverage,
+ * resolution, variables, limits), so the page has one "Edit" entry. */
+export function DatasetFormModal({ open, onClose, projectSlug, dataset, onEditCard }: { open: boolean; onClose: () => void; projectSlug: string; dataset?: Dataset; onEditCard?: () => void }) {
   const navigate = useNavigate();
   const create = useCreateDataset(projectSlug);
   const update = useUpdateDataset(projectSlug, dataset?.id ?? "");
@@ -95,6 +97,21 @@ export function DatasetFormModal({ open, onClose, projectSlug, dataset }: { open
             <Input label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="e.g. v2.1 or 2024-03" />
           </div>
         </MoreDetails>
+        {dataset && onEditCard && (
+          <p className="text-sm text-muted">
+            Coverage, resolution, variables and known limits are in the data card.{" "}
+            <button
+              type="button"
+              className="font-medium text-accent hover:underline"
+              onClick={() => {
+                onClose();
+                onEditCard();
+              }}
+            >
+              Edit the data card
+            </button>
+          </p>
+        )}
         {error && <ErrorBox error={error} />}
         <button type="submit" className="hidden" />
       </form>

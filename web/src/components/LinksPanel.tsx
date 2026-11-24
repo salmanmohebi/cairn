@@ -54,7 +54,7 @@ export function LinksPanel({ projectSlug, targetType, targetId }: { projectSlug:
   return (
     <section>
       <div className="mb-2 flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
           <Link2 size={13} aria-hidden /> Links
         </h3>
         {canWrite && (

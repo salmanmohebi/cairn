@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, Inbox, LogOut, Settings } from "lucide-react";
+import { BookOpen, Bot, LogOut, Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 import { api } from "@/api/client";
 import { useMe } from "@/api/core";
@@ -10,7 +10,7 @@ import { useInstance } from "./instance";
 import { useTheme } from "./theme";
 import { NEXT_THEME, THEME_ICON, THEME_LABEL } from "./ThemeToggle";
 
-/** The account menu: Inbox, agents, account settings, help ("How Cairn works") and the theme. */
+/** The account menu: agents, account settings, help ("How Cairn works") and the theme. */
 export function UserMenu() {
   const { data } = useMe();
   // "Sign up" only when the server says sign-up is open (hidden while loading; PLAN A5)
@@ -40,19 +40,23 @@ export function UserMenu() {
     qc.clear();
     navigate("/");
   };
-  const ThemeIcon = THEME_ICON[theme];
+  const NextIcon = THEME_ICON[NEXT_THEME[theme]];
   return (
     <Menu
       label="Account menu"
       className="shrink-0"
-      trigger={<Avatar name={user.name} size={28} className="ring-2 ring-transparent hover:ring-line" />}
+      // the initials are decoration: the button's name is "Account menu" (WCAG 2.5.3)
+      trigger={
+        <span aria-hidden>
+          <Avatar name={user.name} size={28} className="ring-2 ring-transparent hover:ring-line" />
+        </span>
+      }
       items={[
         { heading: user.email },
-        { label: "Inbox", icon: <Inbox size={15} />, to: "/inbox" },
         { label: "My agents", icon: <Bot size={15} />, to: "/agents" },
         { label: "Account settings", icon: <Settings size={15} />, to: "/settings" },
         { label: "How Cairn works", icon: <BookOpen size={15} />, to: "/guide" },
-        { label: `${THEME_LABEL[theme]} (change)`, icon: <ThemeIcon size={15} />, onClick: () => setTheme(NEXT_THEME[theme]) },
+        { label: `Use the ${THEME_LABEL[NEXT_THEME[theme]].toLowerCase()}`, icon: <NextIcon size={15} />, onClick: () => setTheme(NEXT_THEME[theme]) },
         { divider: true },
         { label: "Log out", icon: <LogOut size={15} />, onClick: logout },
       ]}

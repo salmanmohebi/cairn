@@ -6,7 +6,7 @@ import { ApiError } from "@/api/client";
 import { useCanWrite, useMembers, useProject, useProjectSlug, type ImpactItem } from "@/api/core";
 import type { RefInput } from "@/api/data";
 import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
-import { ActorBadge, Badge, Button, ButtonLink, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { ActorBadge, Badge, Button, ButtonLink, ConfirmDialog, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { IssueFormModal, issueKindOptions } from "./IssueForm";
 import { SeverityBadge } from "./IssuesPage";
@@ -269,7 +269,7 @@ function ImpactList({ slug, issue }: { slug: string; issue: Issue }) {
       </div>
       {byDepth.map(([depth, group]) => (
         <section key={depth}>
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">{depth === 1 ? "Directly affected" : `${depth} steps away`}</h3>
+          <h3 className="mb-2 text-sm font-semibold text-muted">{depth === 1 ? "Directly affected" : `${depth} steps away`}</h3>
           <ul className="space-y-2">
             {group.map((i) => (
               <li key={`${i.type}:${i.id}`} className="rounded-lg border border-line bg-surface p-3">
@@ -306,6 +306,7 @@ export default function IssuePage() {
   const impact = useImpact(slug, "issue", issue?.id);
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<"" | "fix" | "add">("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { data: members } = useMembers(slug);
 
   if (isLoading) return <PageSpinner />;
@@ -327,15 +328,15 @@ export default function IssuePage() {
   const main = steps.find((t) => t.variant === "primary") ?? steps[0];
   const moreItems = [
     ...[main, ...steps.filter((t) => t !== main)].map((t) => ({ label: t.label, icon: t.icon, onClick: () => (t.to === "fixed" ? setFixing("fix") : update.mutate({ status: t.to })) })),
-    ...(issue.status !== "wontfix" ? [{ label: "Won't fix", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "wontfix" }) }] : []),
-    ...(issue.status !== "closed" ? [{ label: "Close", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "closed" }) }] : []),
+    ...(!closed ? [{ label: "Close: we won't fix it", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "wontfix" }) }] : []),
+    ...(!closed ? [{ label: "Close: not a problem or a duplicate", icon: <CircleDot size={14} />, onClick: () => update.mutate({ status: "closed" }) }] : []),
     ...(isOwner
       ? [
           {
             label: "Delete issue",
             icon: <Trash size={14} />,
             danger: true,
-            onClick: () => window.confirm(`Delete issue #${issue.number}? Closing it is usually better. The log keeps a record.`) && del.mutate(issue.number, { onSuccess: () => navigate(`/p/${slug}/datasets`) }),
+            onClick: () => setConfirmDelete(true),
           },
         ]
       : []),
@@ -455,6 +456,16 @@ export default function IssuePage() {
       </div>
       <MarkFixedModal slug={slug} issue={issue} open={fixing !== ""} onClose={() => setFixing("")} addOnly={fixing === "add"} />
       <IssueFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} issue={issue} goToCreated={false} />
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete issue #${issue.number}?`}
+        loading={del.isPending}
+        error={del.error}
+        onConfirm={() => del.mutate(issue.number, { onSuccess: () => navigate(`/p/${slug}/datasets`) })}
+        onClose={() => setConfirmDelete(false)}
+      >
+        Closing it is usually better. The log keeps a record.
+      </ConfirmDialog>
     </EntityPageShell>
   );
 }

@@ -132,14 +132,15 @@ function Details({ run }: { run: RunDetail }) {
   );
 }
 
-/** One quiet line ("Reproducible: 4 of 6 checks."); the commands and the checklist open on demand. */
+/** One quiet line ("Can it be run again? 4 of 5 things recorded (…)"); the commands and the
+ * checklist open on demand. */
 export function ReproduceCard({ run }: { run: RunDetail }) {
   const items = reproduceChecklist(run);
   const done = items.filter((i) => i.state === "ok").length;
   return (
     <details className="group text-sm">
       <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-        Reproducible: {done} of {items.length} checks.
+        Can it be run again? {done} of {items.length} things recorded (code version, clean tree, environment, seed, command).
         <span className="text-accent group-open:hidden">Show</span>
         <span className="hidden text-accent group-open:inline">Hide</span>
       </summary>

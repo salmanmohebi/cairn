@@ -103,12 +103,25 @@ def excerpt(
     db: Session | None = None,
     project_id: str | None = None,
     cache: dict | None = None,
+    title: str | None = None,
 ) -> str:
     """Plain-text start of a doc for lists and cards (PLAN B4): wikilinks become their label or
-    the title of the item they point to (when `db` is given), Markdown marks are removed."""
+    the title of the item they point to (when `db` is given), Markdown marks are removed. With
+    `title`, a first "# heading" that only repeats the title is left out."""
     from cairn.wikilinks import to_plain_text
 
+    if title and text:
+        first = _FIRST_HEADING.match(text)
+        if first and _norm_title(first.group(1)) == _norm_title(title):
+            text = text[first.end() :]
     return to_plain_text(text, db, project_id, limit=n, cache=cache)
+
+
+_FIRST_HEADING = re.compile(r"\s*#\s+(.+?)[ \t]*(?:\n|$)")
+
+
+def _norm_title(t: str) -> str:
+    return " ".join(re.sub(r"[*_`#]", "", t).split()).lower()
 
 
 def actors_by_ids(
@@ -168,7 +181,7 @@ def doc_items(db: Session, project: Project, docs: list[Doc], full: bool = False
             "slug": d.slug,
             "kind": d.kind,
             "version": d.version,
-            "excerpt": excerpt(d.body, db=db, project_id=project.id, cache=titles),
+            "excerpt": excerpt(d.body, db=db, project_id=project.id, cache=titles, title=d.title),
             "words": words(d.body),
             "open_comments": counts.get(d.id, 0),
             "last_edited_by": editors.get(d.id),

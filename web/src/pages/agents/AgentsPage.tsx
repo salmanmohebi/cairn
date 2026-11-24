@@ -87,15 +87,19 @@ function MyAgentsView() {
       <PageHeader
         title="My agents"
         description="Agents act for you in your projects. Each agent has its own token, and everything it does shows as “agent (for you)” in the project log."
+        // one way in when there is no agent yet (the empty state); then Connect + a manual "New agent"
         actions={
-          <>
-            <ButtonLink to="/agents/connect" icon={<Plug size={16} />}>
-              Connect an agent
-            </ButtonLink>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)} disabled={actingAsAgent}>
-              New agent
-            </Button>
-          </>
+          agents.data &&
+          agents.data.length > 0 && (
+            <>
+              <Button icon={<Plus size={16} />} onClick={() => setCreating(true)} disabled={actingAsAgent}>
+                New agent
+              </Button>
+              <ButtonLink to="/agents/connect" variant="primary" icon={<Plug size={16} />}>
+                Connect an agent
+              </ButtonLink>
+            </>
+          )
         }
       />
 
@@ -108,12 +112,12 @@ function MyAgentsView() {
               icon={<Bot />}
               title="No agents yet"
               action={
-                <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>
-                  Add your first agent
-                </Button>
+                <ButtonLink to="/agents/connect" variant="primary" icon={<Plug size={16} />}>
+                  Connect an agent
+                </ButtonLink>
               }
             >
-              Add an agent, copy its token, and connect it with one command. It can then log steps, report issues and share results for you.
+              Connect Claude Code, Codex or any MCP client with one command. It can then log steps, report issues and share results for you.
             </EmptyState>
           )}
           {agents.data && agents.data.length > 0 && (
@@ -307,7 +311,7 @@ function TokensSection({ onNewToken }: { onNewToken: () => void }) {
         }
       >
         <p className="border-b border-line px-4 py-2.5 text-xs text-muted">
-          Tokens let agents, the <code className="font-mono">cairn</code> CLI and scripts use Cairn as you. “Log work” adds steps, runs, draft results and comments but never closes or overwrites; “Read only” can look but never change anything. Agents on the MCP server need an agent token.
+          Tokens let agents, the <code className="font-mono">cairn</code> CLI and scripts use Cairn as you. “Log work” adds steps, runs, draft results and comments but never closes or overwrites; “Read only” can look but never change anything. An AI agent needs an agent token.
         </p>
         {tokens.isLoading && <PageSpinner />}
         <ErrorBox error={tokens.error} className="m-4" />
@@ -566,9 +570,11 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           loggedIn ? (
             <>
               <ButtonLink to="/agents">My agents</ButtonLink>
-              <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
-                Connect your agent
-              </ButtonLink>
+              {active.length > 0 && (
+                <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
+                  Connect your agent
+                </ButtonLink>
+              )}
             </>
           ) : undefined
         }

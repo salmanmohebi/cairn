@@ -113,7 +113,7 @@ export function NotificationsBell() {
             {list.data && list.data.items.length === 0 && (
               <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-sm text-muted">
                 <Inbox size={22} aria-hidden />
-                <p>Nothing new. Follow projects, discussions or results to hear about them here.</p>
+                <p>Nothing new. Follow projects, questions or results to hear about them here.</p>
               </div>
             )}
             {list.data?.items.map((n) => (

@@ -12,7 +12,7 @@ import {
   type RunDetail,
   type RunStatus,
 } from "@/api/log";
-import { Button, DocumentView, EntityPageShell, ErrorBox, FixedIssueBadge, FixedIssuesAlert, formatDate, IssueBadge, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, formatDate, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -168,12 +168,13 @@ export default function RunPage() {
       targetId={run.id}
       breadcrumbs={[{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: run.name }]}
       title={<span className="break-all">{run.name}</span>}
+      // the "Started" row says when; a run that never started says when it was added
       subtitle={
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          Registered <TimeAgo date={run.created_at} />
-          <IssueBadge hits={run.open_issues} />
-          <FixedIssueBadge hits={run.fixed_issues} />
-        </span>
+        !run.started_at && (
+          <span>
+            Added <TimeAgo date={run.created_at} />
+          </span>
+        )
       }
       actions={
         canWrite && (

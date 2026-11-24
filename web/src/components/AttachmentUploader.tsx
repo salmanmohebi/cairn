@@ -236,7 +236,7 @@ export function AttachmentUploader({ projectSlug, targetType, targetId, classNam
 
   return (
     <section className={clsx("space-y-2", className)} aria-label={title}>
-      <h3 className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted">
+      <h3 className="flex items-center justify-between text-sm font-semibold text-muted">
         <span>{title}</span>
         {items.length > 0 && <span className="font-normal normal-case">{items.length}</span>}
       </h3>

@@ -71,7 +71,7 @@ export function RunFormModal({ projectSlug, open, onClose, run, groups = [] }: {
     <Modal
       open={open}
       onClose={onClose}
-      title={run ? "Edit run" : "Register a run"}
+      title={run ? "Edit run" : "Add a run"}
       size="lg"
       footer={
         <>

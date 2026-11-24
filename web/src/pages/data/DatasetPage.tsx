@@ -1,10 +1,10 @@
-import { Bug, Database, ExternalLink, Footprints, Pencil, ScrollText, Trash, TriangleAlert } from "lucide-react";
+import { Bug, Database, ExternalLink, Footprints, Pencil, Trash, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { DATASET_ROLES, DATASET_STATUSES, useDataset, useDeleteDataset, useUpdateDataset, type Dataset, type DatasetRole, type DatasetStatus } from "@/api/data";
-import { ActorBadge, Button, ButtonLink, DocumentView, EntityPageShell, ErrorBox, IssuesAlert, PageSpinner, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
+import { ActorBadge, Button, ButtonLink, ConfirmDialog, DocumentView, EntityPageShell, ErrorBox, IssuesAlert, PageSpinner, StatusBadge, TimeAgo, uniqueIssues } from "@/components";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { DatasetCardEditor, DatasetCardView } from "./DatasetCard";
@@ -79,6 +79,7 @@ export default function DatasetPage() {
   const update = useUpdateDataset(slug, ds?.id ?? datasetId ?? "");
   const [editing, setEditing] = useState(false);
   const [editingCard, setEditingCard] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (isLoading) return <PageSpinner />;
   if (error || !ds)
@@ -116,17 +117,9 @@ export default function DatasetPage() {
       moreItems={
         canWrite
           ? [
-              { label: "Edit the card", icon: <ScrollText size={14} />, onClick: () => setEditingCard(true) },
               { label: "Report an issue", icon: <Bug size={14} />, onClick: () => openReportIssue({ affects: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
               { label: "Log a step that used it", icon: <Footprints size={14} />, onClick: () => openLogStep({ stage: "data", inputs: [{ type: "dataset", id: ds.id, title: ds.name }] }) },
-              {
-                label: "Delete dataset",
-                icon: <Trash size={14} />,
-                danger: true,
-                onClick: () =>
-                  window.confirm(`Delete "${ds.name}" with its ${ds.pointer_count} paths? The data itself is not touched. The log keeps a record.`) &&
-                  del.mutate(ds.id, { onSuccess: () => navigate(`/p/${slug}/datasets`) }),
-              },
+              { label: "Delete dataset", icon: <Trash size={14} />, danger: true, onClick: () => setConfirmDelete(true) },
             ]
           : undefined
       }
@@ -137,8 +130,8 @@ export default function DatasetPage() {
           { label: "Short name", value: <code className="font-mono text-meta">{ds.slug}</code> },
           { label: "Role", inline: true, value: ds.role, edit: { type: "select", value: ds.role, options: DATASET_ROLES.map((r) => ({ value: r, label: r })), onChange: (v) => update.mutate({ role: v as DatasetRole }) } },
           { label: "Status", value: <StatusBadge status={ds.status} />, edit: { type: "select", value: ds.status, options: DATASET_STATUSES.map((st) => ({ value: st, label: st })), onChange: (v) => update.mutate({ status: v as DatasetStatus }) } },
-          { label: "License", hidden: !ds.license && !canWrite, edit: { type: "text", value: ds.license, placeholder: "e.g. CC-BY-4.0", onChange: (v) => update.mutate({ license: v.trim() }) } },
-          { label: "Version", inline: true, hidden: !ds.version && !canWrite, edit: { type: "text", value: ds.version, placeholder: "e.g. v2.1", onChange: (v) => update.mutate({ version: v.trim() }) } },
+          { label: "License", hidden: !ds.license && !canWrite, value: ds.license || undefined, edit: { type: "text", value: ds.license, placeholder: "e.g. CC-BY-4.0", onChange: (v) => update.mutate({ license: v.trim() }) } },
+          { label: "Version", inline: true, hidden: !ds.version && !canWrite, value: ds.version || undefined, edit: { type: "text", value: ds.version, placeholder: "e.g. v2.1", onChange: (v) => update.mutate({ version: v.trim() }) } },
           {
             label: "Source",
             inline: true,
@@ -157,7 +150,7 @@ export default function DatasetPage() {
         ],
       }}
     >
-      {(del.error || update.error) && <ErrorBox error={del.error ?? update.error} />}
+      {update.error && <ErrorBox error={update.error} />}
       {ds.status === "deprecated" && (
         <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
           <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />
@@ -166,7 +159,17 @@ export default function DatasetPage() {
       )}
       <IssuesAlert hits={uniqueIssues(ds.open_issues).filter((h) => h.depth > 0)} noun="dataset" />
       <DatasetBody slug={slug} ds={ds} canWrite={canWrite} editingCard={editingCard} setEditingCard={setEditingCard} onSave={(description) => update.mutateAsync({ description })} />
-      <DatasetFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} dataset={ds} />
+      <DatasetFormModal open={editing} onClose={() => setEditing(false)} projectSlug={slug} dataset={ds} onEditCard={() => setEditingCard(true)} />
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete this dataset?"
+        loading={del.isPending}
+        error={del.error}
+        onConfirm={() => del.mutate(ds.id, { onSuccess: () => navigate(`/p/${slug}/datasets`) })}
+        onClose={() => setConfirmDelete(false)}
+      >
+        “{ds.name}” and its {ds.pointer_count} paths are removed from Cairn. The data itself is not touched, and the log keeps a record.
+      </ConfirmDialog>
     </EntityPageShell>
   );
 }

@@ -41,7 +41,7 @@ export const ENTITY_LABELS: Record<EntityType, string> = {
   project: "Project", location: "Location", dataset: "Dataset", pointer: "Pointer", issue: "Issue",
   annotation: "Annotation", step: "Step", run: "Run", finding: "Result", decision: "Decision",
   task: "Task", meeting: "Meeting", doc: "Doc", comment: "Comment", paper: "Paper",
-  suggestion: "Suggestion", idea: "Idea", board: "Board", note: "Note", thread: "Discussion",
+  suggestion: "Suggestion", idea: "Idea", board: "Board", note: "Note", thread: "Question",
   post: "Post", attachment: "Attachment",
   chapter: "Chapter", repo: "Repo", github_issue: "GitHub issue", submission: "Submission",
   review_point: "Review point", file: "File",

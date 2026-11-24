@@ -110,9 +110,9 @@ def _target_url(
 
 
 def _comment_url(db: Session | None, slug: str, row: Any) -> str:
-    """The target's page with ?tab=comments&comment=<root comment id>: tabbed pages open their
-    Comments tab, and the document view (module N) opens and highlights the thread."""
-    url = _target_url(db, slug, row.target_type, row.target_id, "comments")
+    """The target's page with ?comment=<root comment id>: the document view (module N) opens
+    and highlights the thread in the margin. Item pages have no tabs."""
+    url = _target_url(db, slug, row.target_type, row.target_id)
     if "#" in url or url == _base(slug):
         return url
     root = row
@@ -165,7 +165,7 @@ register_entity(
     "pointer",
     Pointer,
     lambda r: r.path,
-    lambda db, slug, r: _target_url(db, slug, r.owner_type, r.owner_id, "pointers"),
+    lambda db, slug, r: _target_url(db, slug, r.owner_type, r.owner_id),
 )
 register_entity("issue", Issue, lambda r: f"#{r.number} {r.title}", _simple("issues", "number"))
 register_entity(
@@ -324,10 +324,10 @@ class EntityInfo:
 
 
 # The word people see for a type, when it differs from the internal name ("finding" is a
-# "result" in the UI, a "thread" is a "discussion").
+# "result" in the UI, a "thread" is a "question").
 TYPE_WORDS: dict[str, str] = {
     "finding": "result",
-    "thread": "discussion",
+    "thread": "question",
     "github_issue": "GitHub issue",
     "review_point": "review point",
 }

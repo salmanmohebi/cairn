@@ -94,8 +94,8 @@ def require_participant(db: Session, slug: str, actor: Actor) -> tuple[Project, 
         slug,
         actor,
         section="discussions",
-        login_message="Please log in to take part in discussions",
-        member_message="Only project members can take part in discussions",
+        login_message="Please log in to take part in questions",
+        member_message="Only project members can take part in questions",
     )
 
 
@@ -109,7 +109,7 @@ def _is_editor(role: str | None) -> bool:
 
 def _may_manage(role: str, actor: Actor, thread: Thread) -> None:
     if not (_is_author(actor, thread) or _is_editor(role)):
-        raise HTTPException(403, "Only the author of the discussion or an editor can do this")
+        raise HTTPException(403, "Only the author of the question or an editor can do this")
 
 
 def thread_or_404(db: Session, project: Project, key: str) -> Thread:
@@ -275,7 +275,7 @@ def _target_row(db: Session, project: Project, ttype: str | None, tid: str | Non
         raise HTTPException(422, f"Unknown entity type {ttype!r}")
     row = entities.get_entity(db, project.id, ttype, tid)
     if row is None:
-        raise HTTPException(404, "The thing this discussion is about was not found")
+        raise HTTPException(404, "The thing this question is about was not found")
     return row
 
 
@@ -286,7 +286,7 @@ def _target_row(db: Session, project: Project, ttype: str | None, tid: str | Non
 def start_thread(db: Session, project: Project, actor: Actor, data: ThreadIn) -> Thread:
     target = _target_row(db, project, data.target_type, data.target_id)
     if data.target_type == "thread":
-        raise HTTPException(422, "A discussion cannot be about another discussion")
+        raise HTTPException(422, "A question cannot be about another question")
     t = Thread(
         project_id=project.id,
         number=next_number(db, Thread, project.id),
@@ -325,7 +325,7 @@ def start_thread(db: Session, project: Project, actor: Actor, data: ThreadIn) ->
         "thread.created",
         "thread",
         t.id,
-        f"Started discussion {_label(t)}",
+        f"Asked question {_label(t)}",
         {
             "number": t.number,
             "title": t.title,
@@ -344,7 +344,7 @@ def start_thread(db: Session, project: Project, actor: Actor, data: ThreadIn) ->
 
 def add_post(db: Session, project: Project, actor: Actor, t: Thread, data: PostIn) -> Post:
     if t.status == "closed":
-        raise HTTPException(409, "This discussion is closed. Reopen it to reply.")
+        raise HTTPException(409, "This question is closed. Reopen it to reply.")
     parent = _post_or_404(db, t, data.parent_post_id) if data.parent_post_id else None
     post = Post(
         project_id=project.id,
@@ -368,7 +368,7 @@ def add_post(db: Session, project: Project, actor: Actor, t: Thread, data: PostI
         "post.added",
         "post",
         post.id,
-        f"Replied in discussion {_label(t)}",
+        f"Replied to question {_label(t)}",
         {
             "thread_id": t.id,
             "thread_number": t.number,
@@ -397,7 +397,7 @@ def resolve_thread(
         f"thread.{status}",
         "thread",
         t.id,
-        f"{'Resolved' if status == 'resolved' else 'Closed'} discussion {_label(t)}",
+        f"{'Resolved' if status == 'resolved' else 'Closed'} question {_label(t)}",
         {"number": t.number, "status": status, "resolution": t.resolution[:4000]},
     )
     _index_thread(db, t)
@@ -408,7 +408,7 @@ def thread_to_decision(
     db: Session, project: Project, actor: Actor, t: Thread, data: ToDecisionIn
 ) -> Decision:
     if t.resolved_decision_id and db.get(Decision, t.resolved_decision_id) is not None:
-        raise HTTPException(409, "This discussion already has a decision")
+        raise HTTPException(409, "This question already has a decision")
     first = _first_post(db, t)
     answer = db.scalar(select(Post).where(Post.thread_id == t.id, Post.is_answer.is_(True)))
     context = data.context
@@ -416,7 +416,7 @@ def thread_to_decision(
         from cairn.vault import engine as vault_engine
 
         link = vault_engine.body_link(db, project, "thread", t)
-        context = f"From discussion {link}.\n\n{first.body if first else ''}".strip()
+        context = f"From question {link}.\n\n{first.body if first else ''}".strip()
     decision_text = data.decision
     if decision_text is None:
         decision_text = t.resolution or (answer.body if answer else "")
@@ -464,7 +464,7 @@ def thread_to_decision(
         "thread.resolved",
         "thread",
         t.id,
-        f"Turned discussion {_label(t)} into decision D{d.number}",
+        f"Turned question {_label(t)} into decision D{d.number}",
         {"number": t.number, "status": "resolved", "decision_id": d.id},
     )
     _index_thread(db, t)
@@ -592,7 +592,7 @@ def create_thread(
 ) -> ThreadDetailOut:
     project, role = require_participant(db, slug, actor)
     if body.pinned and not _is_editor(role):
-        raise HTTPException(403, "Only editors can pin discussions")
+        raise HTTPException(403, "Only editors can pin questions")
     old = existing_by_client_key(db, Thread, project, actor, body.client_key)
     if old is not None:  # a retry with the same client_key: no second discussion
         return thread_detail(db, project, old)
@@ -614,7 +614,7 @@ def update_thread(
     sent = body.model_dump(exclude_unset=True)
     if "pinned" in sent and sent["pinned"] is not None and sent["pinned"] != t.pinned:
         if not _is_editor(role):
-            raise HTTPException(403, "Only editors can pin discussions")
+            raise HTTPException(403, "Only editors can pin questions")
     if {"title", "category", "status"} & {k for k, v in sent.items() if v is not None}:
         _may_manage(role, actor, t)
     changes: dict[str, list[Any]] = {}
@@ -631,14 +631,14 @@ def update_thread(
         return thread_detail(db, project, t)
     if set(changes) == {"pinned"}:
         kind = "thread.pinned" if t.pinned else "thread.unpinned"
-        summary = f"{'Pinned' if t.pinned else 'Unpinned'} discussion {_label(t)}"
+        summary = f"{'Pinned' if t.pinned else 'Unpinned'} question {_label(t)}"
     elif set(changes) == {"status"}:
         kind = {"open": "thread.reopened", "closed": "thread.closed"}.get(
             t.status, f"thread.{t.status}"
         )
-        summary = f"Marked discussion {_label(t)} as {t.status}"
+        summary = f"Marked question {_label(t)} as {t.status}"
     else:
-        kind, summary = "thread.updated", f"Updated discussion {_label(t)}"
+        kind, summary = "thread.updated", f"Updated question {_label(t)}"
     record_event(
         db,
         project.id,
@@ -661,7 +661,7 @@ def delete_thread(
     project, role = require_participant(db, slug, actor)
     t = thread_or_404(db, project, key)
     if not (_is_author(actor, t) or role == "owner"):
-        raise HTTPException(403, "Only the author or a project owner can delete a discussion")
+        raise HTTPException(403, "Only the author or a project owner can delete a question")
     post_ids = list(db.scalars(select(Post.id).where(Post.thread_id == t.id)))
     record_event(
         db,
@@ -670,7 +670,7 @@ def delete_thread(
         "thread.deleted",
         "thread",
         t.id,
-        f"Deleted discussion {_label(t)}",
+        f"Deleted question {_label(t)}",
         {"number": t.number, "title": t.title, "posts": len(post_ids)},
     )
     for pid in post_ids:
@@ -724,7 +724,7 @@ def edit_post(
             "post.edited",
             "post",
             p.id,
-            f"Edited a post in discussion {_label(t)}",
+            f"Edited a reply in question {_label(t)}",
             {
                 "thread_id": t.id,
                 "thread_number": t.number,
@@ -757,7 +757,7 @@ def delete_post(
         raise HTTPException(403, "Only the author or an editor can delete this post")
     first = _first_post(db, t)
     if first is not None and first.id == p.id:
-        raise HTTPException(409, "This is the first post. Delete the whole discussion instead.")
+        raise HTTPException(409, "This is the first post. Delete the whole question instead.")
     # replies to this post go too (FK cascade); clean their index entries and links
     doomed, frontier = {p.id}, [p.id]
     while frontier:
@@ -774,7 +774,7 @@ def delete_post(
         "post.deleted",
         "post",
         p.id,
-        f"Deleted a post in discussion {_label(t)}",
+        f"Deleted a reply in question {_label(t)}",
         {"thread_id": t.id, "thread_number": t.number, "deleted": len(doomed)},
     )
     for pid in doomed:
@@ -814,7 +814,7 @@ def mark_answer(
         "thread.answered",
         "thread",
         t.id,
-        f"Marked an answer in discussion {_label(t)}",
+        f"Marked an answer in question {_label(t)}",
         {
             "number": t.number,
             "post_id": p.id,
@@ -846,7 +846,7 @@ def unmark_answer(
             "thread.unanswered",
             "thread",
             t.id,
-            f"Removed the answer mark in discussion {_label(t)}",
+            f"Removed the answer mark in question {_label(t)}",
             {"number": t.number},
         )
         db.commit()
@@ -889,7 +889,7 @@ def reopen(
             "thread.reopened",
             "thread",
             t.id,
-            f"Reopened discussion {_label(t)}",
+            f"Reopened question {_label(t)}",
             {"number": t.number},
         )
         db.commit()

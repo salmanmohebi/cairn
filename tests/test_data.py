@@ -250,7 +250,7 @@ def test_pointers_crud_and_filters(client, login, setup, db):
     r = client.post(base, json={"owner_type": "run", "owner_id": run.id, "path": "/out/ckpt.pt"})
     assert r.status_code == 201 and r.json()["full_path"] == "/out/ckpt.pt"
     info = client.get(f"/api/projects/priv/entities/pointer/{r.json()['id']}").json()
-    assert info["url"] == f"/p/priv/runs/{run.id}?tab=pointers"
+    assert info["url"] == f"/p/priv/runs/{run.id}"
     # delete
     assert client.delete(f"{base}/{p['id']}").status_code == 204
     assert client.get(f"{base}/{p['id']}").status_code == 404

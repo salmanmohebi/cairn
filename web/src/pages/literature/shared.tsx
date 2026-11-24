@@ -61,6 +61,7 @@ export type PaperFormValues = {
   tags: string;
   status: PaperStatus;
   why: string;
+  notes: string;
 };
 
 export const emptyForm: PaperFormValues = {
@@ -75,9 +76,10 @@ export const emptyForm: PaperFormValues = {
   tags: "",
   status: "to_read",
   why: "",
+  notes: "",
 };
 
-export function formFromFields(f: Partial<PaperFields> & { tags?: string[]; status?: PaperStatus; why?: string }): PaperFormValues {
+export function formFromFields(f: Partial<PaperFields> & { tags?: string[]; status?: PaperStatus; why?: string; notes?: string }): PaperFormValues {
   return {
     ...emptyForm,
     title: f.title ?? "",
@@ -91,6 +93,7 @@ export function formFromFields(f: Partial<PaperFields> & { tags?: string[]; stat
     tags: (f.tags ?? []).join(", "),
     status: f.status ?? "to_read",
     why: f.why ?? "",
+    notes: f.notes ?? "",
   };
 }
 
@@ -111,7 +114,7 @@ export function fieldsFromForm(v: PaperFormValues) {
   };
 }
 
-/** The fields of a paper. mode "paper" (add) also asks why it matters. */
+/** The fields of a paper. mode "edit" also has the reading notes. */
 export function PaperFormFields({ value, onChange, mode }: { value: PaperFormValues; onChange: (v: PaperFormValues) => void; mode: "paper" | "edit" }) {
   const set = (k: keyof PaperFormValues) => (e: { target: { value: string } }) => onChange({ ...value, [k]: e.target.value });
   return (
@@ -132,7 +135,8 @@ export function PaperFormFields({ value, onChange, mode }: { value: PaperFormVal
         onChange={set("status")}
         options={PAPER_STATUSES.map((s) => ({ value: s, label: PAPER_STATUS_LABELS[s] }))}
       />
-      {mode === "paper" && <Textarea wrapperClassName="sm:col-span-6" label="Why it matters" rows={3} value={value.why} onChange={set("why")} placeholder="Why should the team read this? Markdown works." />}
+      <Textarea wrapperClassName="sm:col-span-6" label="Why it matters" rows={3} value={value.why} onChange={set("why")} placeholder="Why should the team read this? Markdown works." />
+      {mode === "edit" && <Textarea wrapperClassName="sm:col-span-6" label="Notes" rows={6} value={value.notes} onChange={set("notes")} placeholder="Reading notes. Markdown works." />}
     </div>
   );
 }

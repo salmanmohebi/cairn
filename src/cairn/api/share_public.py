@@ -203,7 +203,16 @@ class ShareAccess:
         remember_visibility(db, self.vis)
 
     def allows(self, entity_type: str, entity_id: str) -> bool:
-        return self.vis.allows(entity_type, entity_id)
+        if not self.vis.allows(entity_type, entity_id):
+            return False
+        if entity_type == "finding" and ("finding", entity_id) not in share_scope(self.share).refs:
+            # a section link does not show draft results (see shares.share_items)
+            from cairn.models.log import Finding
+
+            row = self.db.get(Finding, entity_id)
+            if row is not None and row.status == "draft":
+                return False
+        return True
 
 
 def share_access(token: str, request: Request, db: Session = Depends(get_db)) -> ShareAccess:

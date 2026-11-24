@@ -40,9 +40,11 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
         type="button"
         onClick={openCommandPalette}
         className="flex h-8 shrink-0 items-center gap-2 rounded-md border border-line bg-bg px-2.5 text-sm text-muted hover:text-fg sm:w-56"
-        aria-label="Search"
+        title="Search"
       >
         <Search size={15} aria-hidden />
+        {/* the name is the visible text (WCAG 2.5.3); on phones only the icon shows */}
+        <span className="sr-only sm:hidden">Search</span>
         <span className="hidden flex-1 text-left sm:inline">Search…</span>
         <kbd className="hidden rounded border border-line px-1 text-xs sm:inline">{isMac ? "⌘K" : "Ctrl K"}</kbd>
       </button>

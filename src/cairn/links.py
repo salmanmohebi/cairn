@@ -104,19 +104,20 @@ _REL_WORDS = {
 
 
 def _label(db: Session, project_id: str, ref: Ref) -> str:
-    """'run "baseline-v2"' for event summaries; falls back to 'type:id' when not found."""
-    from cairn.entities import entity_title, get_entity
+    """'run "baseline-v2"' for event summaries, with the type in words ("review point",
+    "GitHub issue"); falls back to 'GitHub issue owner/repo#1' when not found."""
+    from cairn.entities import entity_title, get_entity, type_word
 
     try:
         row = get_entity(db, project_id, ref.type, ref.id)
     except Exception:  # noqa: BLE001 - a summary must never break a write
         row = None
     if row is None:
-        return str(ref)
+        return f"{type_word(ref.type)} {ref.id}"
     title = entity_title(ref.type, row)
     if len(title) > 60:
         title = title[:57] + "..."
-    return f'{ref.type} "{title}"'
+    return f'{type_word(ref.type)} "{title}"'
 
 
 def remove_link(
@@ -130,7 +131,8 @@ def remove_link(
             "link.removed",
             "link",
             link.id,
-            f"Removed link {link.src_type}:{link.src_id} {link.rel} {link.dst_type}:{link.dst_id}",
+            f"Removed link: {_label(db, project_id, Ref(link.src_type, link.src_id))} "
+            f"{_REL_WORDS.get(link.rel, link.rel)} {_label(db, project_id, Ref(link.dst_type, link.dst_id))}",
             {
                 "src": f"{link.src_type}:{link.src_id}",
                 "rel": link.rel,

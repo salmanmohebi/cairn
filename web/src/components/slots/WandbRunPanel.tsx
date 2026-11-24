@@ -18,7 +18,7 @@ export function WandbRunPanel({ projectSlug, runId }: { projectSlug: string; run
   const result = fetchRun.data;
   return (
     <section aria-labelledby="wandb-panel" className="space-y-2">
-      <h3 id="wandb-panel" className="flex items-center justify-between text-xs font-semibold tracking-wide text-muted uppercase">
+      <h3 id="wandb-panel" className="flex items-center justify-between text-sm font-semibold text-muted">
         Weights &amp; Biases
         <a href={data.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-xs font-normal tracking-normal text-accent normal-case hover:underline">
           open <ExternalLink size={11} aria-hidden />

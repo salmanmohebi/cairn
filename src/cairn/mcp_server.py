@@ -406,15 +406,15 @@ REMOVED_TOOLS: dict[str, str] = {
     "add_board_note": "use propose_idea",
     "list_board": "use list_ideas",
     "get_story": 'use briefing(detail="full")',
-    "create_chapter": "story chapters were removed",
-    "update_chapter": "story chapters were removed",
-    "assign_to_chapter": "story chapters were removed",
-    "suggest_chapters": "story chapters were removed",
-    "pin_to_status": "pins were removed; edit status.md with write_file if you must",
-    "list_presentations": "presentations were removed; their files stay (list_files)",
-    "make_presentation": "presentations were removed",
-    "add_slide": "presentations were removed",
-    "refresh_presentation": "presentations were removed",
+    "create_chapter": "the chapter files stay (list_files)",
+    "update_chapter": "the chapter files stay (list_files)",
+    "assign_to_chapter": "the chapter files stay (list_files)",
+    "suggest_chapters": "the chapter files stay (list_files)",
+    "pin_to_status": "edit status.md with write_file if you must",
+    "list_presentations": "the presentation files stay (list_files)",
+    "make_presentation": "the presentation files stay (list_files)",
+    "add_slide": "the presentation files stay (list_files)",
+    "refresh_presentation": "the presentation files stay (list_files)",
     "list_share_links": "people share links in the web app",
     "list_invites": "people invite in the web app; use list_members",
     "create_invite": "people invite in the web app; use list_members",
@@ -2861,6 +2861,19 @@ def register_run(
     ins = _resolve_many(db, p, inputs)
     cmp_ids = [_get(db, p, "run", r).id for r in compare_to or []]
     run = _existing(db, Run, p, actor, key) if key else None
+    if run is not None:
+        # a retry with the same client_key: the same run, no change and no second event (like
+        # the REST create endpoints). Call again without the key to update the run.
+        return _info(
+            db,
+            p,
+            "run",
+            run,
+            created=False,
+            group=run.group,
+            metrics=run.metrics,
+            **_affected_by(db, p, "run", run.id),
+        )
     if run is None:
         run = db.scalar(
             select(Run).where(Run.project_id == p.id, Run.name == name, Run.group == (group or ""))
@@ -4222,7 +4235,7 @@ def list_ideas(
 # --------------------------------------------------------------------------- discussions
 
 
-@tool(write=True, title="Start a discussion")
+@tool(write=True, title="Ask a question (start a thread)")
 def start_thread(
     db: Session,
     actor: Actor,
@@ -4266,7 +4279,7 @@ def start_thread(
     return _info(db, p, "thread", th, post_id=post.id if post else None, category=category)
 
 
-@tool(write=True, title="Reply in a discussion")
+@tool(write=True, title="Reply to a question")
 def reply_thread(
     db: Session,
     actor: Actor,
@@ -4289,7 +4302,7 @@ def reply_thread(
     p = _project(db, actor, project, "editor")
     th: Thread = _get(db, p, "thread", thread)
     if th.status == "closed":
-        raise CairnToolError(f"Discussion #{th.number} is closed.")
+        raise CairnToolError(f"Question #{th.number} is closed.")
     if parent_post_id:
         parent = db.get(Post, parent_post_id)
         if parent is None or parent.thread_id != th.id:

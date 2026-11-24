@@ -1,3 +1,4 @@
+import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 /** Shared parts of the Submissions pages (module O1). */
 import clsx from "clsx";
 import { CalendarClock } from "lucide-react";
@@ -126,7 +127,6 @@ export function SubmissionFormModal({
       title: f.title.trim(),
       deadline: f.deadline || null,
       decision_date: f.decision_date || null,
-      ...(isNew ? {} : { notes: undefined }),
     });
   };
   return (
@@ -155,7 +155,7 @@ export function SubmissionFormModal({
           <Input label="OpenReview link" type="url" value={f.openreview_url} onChange={(e) => setF({ ...f, openreview_url: e.target.value })} placeholder="https://openreview.net/forum?id=…" />
           {!isNew && <Input label="Decision date" type="date" value={f.decision_date} onChange={(e) => setF({ ...f, decision_date: e.target.value })} />}
         </div>
-        {isNew && <Textarea label="Notes (optional)" rows={3} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} hint="Anything the team should know: page limit, format, who submits." />}
+        <Textarea label="About this submission (optional)" rows={isNew ? 3 : 8} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} hint={<>Anything the team should know: page limit, format, who submits. Markdown works. <FormattingHelp /></>} />
         <ErrorBox error={error} />
       </form>
     </Modal>

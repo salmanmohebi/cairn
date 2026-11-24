@@ -22,7 +22,7 @@ function isEmptyCard(card: DatasetCard): boolean {
 /**
  * Read view of the dataset card (Croissant-like fields) as plain rows under a quiet heading.
  * The description is the page's text body (DatasetPage), so it is not repeated here. An empty
- * card shows nothing: "Edit the card" is in the page's "…" menu.
+ * card shows nothing: the card editor opens from the page's Edit form.
  */
 export function DatasetCardView({ dataset, projectSlug }: { dataset: Dataset; projectSlug: string }) {
   const card = dataset.card ?? {};
@@ -31,9 +31,9 @@ export function DatasetCardView({ dataset, projectSlug }: { dataset: Dataset; pr
   const sc = card.spatial_coverage ?? {};
   const res = card.resolution ?? {};
   const extra = Object.entries(card).filter(([k]) => !KNOWN.has(k));
-  // the summary is the text body when there is no description; do not show it twice
-  const summary = card.summary?.trim() && dataset.description.trim() && card.summary.trim() !== dataset.description.trim() ? card.summary : "";
-  const shown: DatasetCard = { ...card, summary };
+  // the summary is the page's text body when there is no description, and the description is
+  // the text body otherwise: never show a second description here
+  const shown: DatasetCard = { ...card, summary: "" };
   if (isEmptyCard(shown)) return null;
   const aboutEmpty = isEmptyCard({ ...shown, known_limitations: "", variables: [] });
 
@@ -53,13 +53,6 @@ export function DatasetCardView({ dataset, projectSlug }: { dataset: Dataset; pr
         <section>
           <h2 className="mb-1 text-sm font-semibold text-muted">About the data</h2>
           <dl>
-            {summary && (
-              <Row label="Summary">
-                <Markdown projectSlug={projectSlug} compact>
-                  {summary}
-                </Markdown>
-              </Row>
-            )}
             {(tc.start || tc.end || tc.description) && (
               <Row label="Time coverage">
                 {(tc.start || tc.end) && (

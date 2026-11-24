@@ -152,9 +152,10 @@ export function guestBlocked(project: ProjectLike, rel: string): boolean {
 
 export type NavPage = { id: string; label: string; path: string; icon: LucideIcon; keywords: string[] };
 
-/** The pages of the command palette: the rows of the mode, the footer and a few "All …" pages. */
-export function navPages(lite: boolean): NavPage[] {
-  const rows = [...(lite ? NAV.filter((it) => !it.full) : NAV), ...FOOTER_NAV];
+/** The pages of the command palette: all 12 rows (in Lite too: the Full pages open by URL), the
+ * footer and a few "All …" pages. */
+export function navPages(): NavPage[] {
+  const rows = [...NAV, ...FOOTER_NAV];
   const icon = (label: string) => [...NAV, ...FOOTER_NAV].find((it) => it.label === label)?.icon ?? FileText;
   return [
     ...rows.map((it) => ({ id: `nav:${it.path}`, label: it.label, path: it.path, icon: it.icon, keywords: [it.path, ...(it.keywords ?? [])] })),

@@ -15,7 +15,7 @@ export function Highlight({ text, q }: { text: string; q: string }) {
     <>
       {parts.map((part, i) =>
         i % 2 === 1 ? (
-          <mark key={i} className="rounded-sm bg-warn-soft px-0.5 text-fg">
+          <mark key={i} className="rounded-sm bg-warn-soft text-fg">
             {part}
           </mark>
         ) : (

@@ -968,11 +968,7 @@ class _Story:
     def meeting(self) -> None:
         day = date.today() - timedelta(days=6)
         due = date.today() + timedelta(days=5)
-        raw = f"""# Weekly sync
-Date: {day.isoformat()}
-Attendees: Demo User, Lena Novak, Tom Berger
-
-## Discussion
+        notes = f"""## Notes
 - Cloud gaps explain most of the spring error (see [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-satelli|#1]]).
 - The cloud-mask run is clearly better than the baseline.
 - Our agent suggested two new papers to look at.
@@ -985,7 +981,15 @@ Attendees: Demo User, Lena Novak, Tom Berger
 ## Decisions
 Decision: Treat cloudy pixels as missing, never as no-snow.
 """
-        m = self.lena.post("/meetings", {"raw": raw})
+        m = self.lena.post(
+            "/meetings",
+            {
+                "title": "Weekly sync",
+                "date": day.isoformat(),
+                "attendees": ["Demo User", "Lena Novak", "Tom Berger"],
+                "notes": notes,
+            },
+        )
         self.lena.post(f"/meetings/{m['id']}/extract")
         self.ids["meeting"] = m
 
