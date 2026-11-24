@@ -15,7 +15,7 @@ import {
   type ResultStatus,
 } from "@/api/log";
 import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
-import { TrustChip } from "@/components/TrustChip";
+import { HowDoWeKnow, TrustChip } from "@/components/TrustChip";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { TrustLine, useCheckActions } from "./ResultCheck";
@@ -209,6 +209,7 @@ export default function ResultPage() {
       title={<span className={clsx(result.status === "retracted" && "line-through decoration-danger/60")}>{result.title}</span>}
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-1.5">
+          <HowDoWeKnow projectSlug={slug} type="finding" id={result.id} />
           Shared by <ActorBadge actor={result.created_by} size="sm" /> · <TimeAgo date={result.created_at} />
         </span>
       }

@@ -162,6 +162,18 @@ header. A `cairn` call joins the newest session of the same agent and person tha
 (MCP or CLI, at most 30 minutes since its last write), so an agent that runs `cairn run` six
 times has one session card to review on the Agents page, not six.
 
+### `cairn trace`, `cairn gaps`
+
+```sh
+cairn trace result:<id>              # how we got here: one line per path, the cause named once
+cairn trace dataset:<slug> --down    # what depends on it (what to re-check)
+cairn trace issue:3 --down --depth 6 # what an issue breaks; --json for the full answer
+cairn gaps                           # loose ends: a result on one run, an untested idea, ...
+```
+
+The same as the Connections panel of an item page and the Home "Loose ends" block. Agents use
+`trace`, `set_stance` and `gaps` (MCP).
+
 ### `cairn step log`: log something that already happened
 
 ```sh

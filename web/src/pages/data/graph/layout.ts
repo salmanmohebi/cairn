@@ -275,3 +275,130 @@ export const TYPE_STYLE: Record<string, string> = {
   paper: "border-line-strong bg-subtle",
   suggestion: "border-line-strong bg-subtle",
 };
+
+// ---------------------------------------------------------------- compass layout (Connections)
+
+/**
+ * The fixed "compass" of the Connections graph (docs/DESIGN.md "Connections"). It never moves
+ * between loads: the same data always gives the same picture.
+ *
+ *                    [part of]                      <- top
+ *   [dataset]-->[step]-->[run]-->( FOCUS )-->[decision]-->[doc]
+ *        upstream (left, by distance)      downstream (right, by distance)
+ *                 [mentioned in 7]  [related 2]     <- bottom
+ *
+ * In "For and against" the left column holds what supports the focus, the right column what
+ * contradicts it, and "informs" goes to the bottom row.
+ */
+export type CompassNode = { ref: string; type: string; title: string; side: "up" | "down" | "top" | "bottom" | "center"; distance: number; updated_at?: string | null };
+export type CompassEdge = { src: string; dst: string; style?: string; stance?: string | null };
+export type CompassZone = "left" | "right" | "top" | "bottom" | "center";
+export type Compass = {
+  positions: Map<string, Point>;
+  zone: Map<string, CompassZone>;
+  /** small column headings ("For", "Against") at their place */
+  headings: { id: string; label: string; x: number; y: number }[];
+};
+
+/** Boxes per column before it wraps outwards into one more column. */
+const COMPASS_ROWS = 6;
+/** The Connections boxes are a little narrower than the pipeline boxes (w-46 = 184 px), so three
+ * columns fit the item page's "Details" column at a readable zoom. */
+export const CONN_W = 184;
+export const CONN_COL_W = CONN_W + 80;
+const ROW_GAP_X = CONN_W + 28;
+
+export function layoutCompass(nodes: CompassNode[], edges: CompassEdge[], focusRef: string, mode: string): Compass {
+  const COL_W = CONN_COL_W;
+  const positions = new Map<string, Point>();
+  const zone = new Map<string, CompassZone>();
+  const headings: Compass["headings"] = [];
+  positions.set(focusRef, { x: 0, y: 0 });
+  zone.set(focusRef, "center");
+
+  const nbrs = new Map<string, string[]>();
+  for (const e of edges) {
+    nbrs.set(e.src, [...(nbrs.get(e.src) ?? []), e.dst]);
+    nbrs.set(e.dst, [...(nbrs.get(e.dst) ?? []), e.src]);
+  }
+  const stanceTo = new Map<string, string>();
+  for (const e of edges) {
+    if (e.style !== "evidence" || !e.stance) continue;
+    if (e.src === focusRef) stanceTo.set(e.dst, e.stance);
+    if (e.dst === focusRef) stanceTo.set(e.src, e.stance);
+  }
+
+  const left = new Map<number, CompassNode[]>();
+  const right = new Map<number, CompassNode[]>();
+  const top: CompassNode[] = [];
+  const bottom: CompassNode[] = [];
+  for (const n of nodes) {
+    if (n.ref === focusRef) continue;
+    const d = Math.max(1, n.distance || 1);
+    let z: CompassZone;
+    if (mode === "for_against" && stanceTo.has(n.ref)) {
+      const s = stanceTo.get(n.ref);
+      z = s === "supports" ? "left" : s === "opposes" ? "right" : "bottom";
+    } else if (n.side === "up") z = "left";
+    else if (n.side === "down") z = "right";
+    else if (n.side === "top") z = "top";
+    else z = "bottom";
+    zone.set(n.ref, z);
+    if (z === "left") left.set(d, [...(left.get(d) ?? []), n]);
+    else if (z === "right") right.set(d, [...(right.get(d) ?? []), n]);
+    else if (z === "top") top.push(n);
+    else bottom.push(n);
+  }
+
+  const stable = (a: CompassNode, b: CompassNode) =>
+    a.type.localeCompare(b.type) || (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || a.title.localeCompare(b.title) || a.ref.localeCompare(b.ref);
+
+  // one side: columns by distance, ordered by the rows of their neighbours one step closer
+  let tallest = 0;
+  const placeSide = (cols: Map<number, CompassNode[]>, dir: -1 | 1) => {
+    let x = 0;
+    for (const d of [...cols.keys()].sort((a, b) => a - b)) {
+      const col = cols.get(d)!;
+      const bary = new Map<string, number>();
+      for (const n of col) {
+        const ys = (nbrs.get(n.ref) ?? []).map((r) => positions.get(r)?.y).filter((y): y is number => y !== undefined);
+        bary.set(n.ref, ys.length ? ys.reduce((s, y) => s + y, 0) / ys.length : 0);
+      }
+      col.sort((a, b) => bary.get(a.ref)! - bary.get(b.ref)! || stable(a, b));
+      const subs = Math.ceil(col.length / COMPASS_ROWS);
+      const per = Math.ceil(col.length / subs);
+      for (let s = 0; s < subs; s++) {
+        x += dir * COL_W;
+        const chunk = col.slice(s * per, (s + 1) * per);
+        chunk.forEach((n, i) => positions.set(n.ref, { x, y: (i - (chunk.length - 1) / 2) * ROW_H }));
+        tallest = Math.max(tallest, ((chunk.length - 1) / 2) * ROW_H);
+      }
+    }
+    return x;
+  };
+  const leftX = placeSide(left, -1);
+  const rightX = placeSide(right, 1);
+
+  // the rows above and below: centred under the focus, wrapping outwards
+  const perRow = Math.max(3, Math.min(6, Math.round((rightX - leftX) / ROW_GAP_X) + 1));
+  const placeRow = (list: CompassNode[], dir: -1 | 1) => {
+    list.sort(stable);
+    // in "For and against" the column headings need room above the columns
+    const extra = dir === -1 && mode === "for_against" ? 32 : 0;
+    const start = dir * (tallest + ROW_H * 1.4 + extra);
+    for (let r = 0; r * perRow < list.length; r++) {
+      const chunk = list.slice(r * perRow, (r + 1) * perRow);
+      const y = start + dir * r * ROW_H;
+      chunk.forEach((n, i) => positions.set(n.ref, { x: (i - (chunk.length - 1) / 2) * ROW_GAP_X, y }));
+    }
+  };
+  placeRow(top, -1);
+  placeRow(bottom, 1);
+
+  if (mode === "for_against") {
+    const head = -(tallest + ROW_H * 0.75);
+    if (left.size) headings.push({ id: "h:for", label: "For", x: -COL_W, y: head });
+    if (right.size) headings.push({ id: "h:against", label: "Against", x: COL_W, y: head });
+  }
+  return { positions, zone, headings };
+}

@@ -13,6 +13,7 @@ import { Button, ErrorBox, PageHeader, PageSpinner } from "@/components";
 import { typeLabel } from "@/components/EntityLink";
 import { LiteEmpty, LiteList, LiteSearch, Segmented } from "@/layout/LiteParts";
 import { ResultRow } from "../experiments/rows";
+import { useForAgainst } from "../home/looseEndsApi";
 import { ResultFormModal } from "./ResultForm";
 
 const PAGE = 30;
@@ -42,6 +43,8 @@ export default function ResultsPage() {
 
   const { data, isLoading, error, isFetching } = useResults(slug, { status, outcome, evidence, sort: "new", q, limit });
   const items = data?.items ?? [];
+  // "1 supports · 1 contradicts": other results that rest on each one (one request)
+  const fa = useForAgainst(slug, items.map((r) => `finding:${r.id}`));
   const filtered = !!(show || evidence || q);
   const [evType, evId] = evidence.split(":");
 
@@ -100,7 +103,7 @@ export default function ResultsPage() {
         <>
           <LiteList>
             {items.map((r) => (
-              <ResultRow key={r.id} slug={slug} r={r} />
+              <ResultRow key={r.id} slug={slug} r={r} fa={fa[`finding:${r.id}`]} />
             ))}
           </LiteList>
           <div className="mt-3 flex items-center justify-between gap-3 text-xs text-muted">

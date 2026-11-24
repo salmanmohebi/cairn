@@ -15,6 +15,7 @@ One quiet line under the item title ("Missing: license, location"), the same lis
 | dataset   | no location (no data file pointer and no source URL)     | location       |
 | decision  | proposed or accepted, no alternatives                    | alternatives   |
 | meeting   | action items that are not tasks yet (and not ticked)     | action_items   |
+| result, run, decision | rests on something with a problem (cairn.suspect: a retracted result, a superseded decision, deprecated or changed data; for decisions also an open issue upstream) | suspect |
 
 Each gap has a `fix` URL: the item page with `?fix=<key>` (the page opens its Details, where
 the field is), or the page that fixes it (the issue). Nothing here writes.
@@ -57,6 +58,7 @@ LABELS: dict[str, str] = {
     "location": "location",
     "alternatives": "alternatives",
     "action_items": "action items as tasks",
+    "suspect": "may need a re-check",
 }
 HINTS: dict[str, str] = {
     "run": "Link the run (or runs) behind this result as evidence.",
@@ -69,7 +71,19 @@ HINTS: dict[str, str] = {
     "location": "Add where the files are (a data location and a path), or a source URL.",
     "alternatives": "Write the options you did not choose, and why.",
     "action_items": "Turn the action items into tasks (Extract tasks), so they are not lost.",
+    "suspect": "Something this item rests on has a problem. Check it again.",
 }
+# the words of a suspect gap, by cause (graph Phase 2, cairn.suspect)
+SUSPECT_LABELS: dict[str, str] = {
+    "issue": "open issue upstream",
+    "retracted": "rests on a retracted result",
+    "superseded": "rests on a superseded decision",
+    "deprecated": "rests on deprecated data",
+    "changed": "data changed since it was used",
+}
+SUSPECT_TYPES = ("finding", "run", "decision")
+# causes a page already says in its own words (open issues on results and runs)
+SUSPECT_SKIP: dict[str, tuple[str, ...]] = {"finding": ("issue",), "run": ("issue",)}
 
 # runs in these statuses are expected to have a trail
 RUN_TRAIL_STATUSES = ("running", "done", "failed", "lost")
@@ -127,6 +141,7 @@ class _Ctx:
     located: set[str] = field(default_factory=set)
     issues: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)  # id -> issues
     action_items: dict[str, int] = field(default_factory=dict)
+    suspect: dict[str, Any] = field(default_factory=dict)  # "type:id" -> suspect.Suspect
 
 
 # --------------------------------------------------------------------------- rules
@@ -193,7 +208,26 @@ def gaps_of(db: Session, project: Project, etype: str, row: Any, ctx: _Ctx) -> l
             g = _gap(db, project, etype, row, "action_items", count=n)
             words = "action item is not a task yet" if n == 1 else "action items are not tasks yet"
             out.append(g.model_copy(update={"label": f"{n} {words}"}))
+    hit = ctx.suspect.get(f"{etype}:{row.id}") if etype in SUSPECT_TYPES else None
+    if hit is not None and hit.kind not in SUSPECT_SKIP.get(etype, ()):
+        out.append(_suspect_gap(db, project, etype, row, hit))
     return out
+
+
+def _suspect_gap(db: Session, project: Project, etype: str, row: Any, hit: Any) -> Gap:
+    """The gap "rests on a retracted result" (hint: the full reason), linking to the cause."""
+    from cairn.entities import get_entity
+
+    ctype, _, cid = hit.cause.partition(":")
+    cause = get_entity(db, project.id, ctype, cid) if cid else None
+    fix = entity_url(db, project.slug, ctype, cause) if cause is not None else None
+    g = _gap(db, project, etype, row, "suspect", kind="warn", fix=fix)
+    return g.model_copy(
+        update={
+            "label": SUSPECT_LABELS.get(hit.kind, LABELS["suspect"]),
+            "hint": f"Re-check: {hit.reason}.",
+        }
+    )
 
 
 def _load(db: Session, project: Project, rows: dict[str, list[Any]]) -> _Ctx:
@@ -240,6 +274,15 @@ def _load(db: Session, project: Project, rows: dict[str, list[Any]]) -> _Ctx:
     meetings = rows.get("meeting", [])
     if meetings:
         ctx.action_items = _open_action_items(db, project, meetings)
+    if any(rows.get(t) for t in SUSPECT_TYPES):
+        from cairn.entities import visible
+        from cairn.suspect import suspect_map
+
+        try:
+            # a guest or share link: no reason names an item it cannot see
+            ctx.suspect = suspect_map(db, project, lambda t, i: visible(db, project.id, t, i))
+        except Exception:  # noqa: BLE001 - health is advisory; never fail a page for it
+            ctx.suspect = {}
     return ctx
 
 

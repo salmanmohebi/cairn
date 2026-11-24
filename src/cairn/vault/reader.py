@@ -246,16 +246,18 @@ def set_values(
 
 def _desired_links(
     db: Session, project: Any, raw: Any, problems: list
-) -> set[tuple[str, str, str, str]]:
-    """{(rel, dst_type, dst_id, note)} from {rel: [wikilinks]}."""
+) -> set[tuple[str, str, str, str, str | None]]:
+    """{(rel, dst_type, dst_id, note, stance)} from {rel: [wikilinks]}. `supports:` /
+    `opposes:` / `informs:` are evidence links with that stance."""
     from cairn.enums import RELS
-    from cairn.vault.serializers_v1 import FILE_RELS
+    from cairn.vault.serializers_v1 import FILE_RELS, STANCE_KEYS
 
-    out: set[tuple[str, str, str, str]] = set()
+    out: set[tuple[str, str, str, str, str | None]] = set()
     if not isinstance(raw, dict):
         return out
-    for rel, items in raw.items():
-        rel = FILE_RELS.get(rel, rel)  # `related:` in files is the rel "relates"
+    for key, items in raw.items():
+        rel = FILE_RELS.get(key, key)  # `related:` in files is the rel "relates"
+        stance = key if key in STANCE_KEYS else None
         if rel not in RELS:
             continue
         if not isinstance(items, list):
@@ -269,23 +271,36 @@ def _desired_links(
             note = rest[1:] if rest.startswith(" ") else rest
             if rel == "mentions" and rest == "":
                 note = "wikilink"
-            out.add((rel, hit[0], hit[1], note))
+            out.add((rel, hit[0], hit[1], note, stance))
     return out
 
 
 def sync_links(
-    db: Session, project: Any, src: tuple[str, str], desired: set[tuple[str, str, str, str]]
+    db: Session, project: Any, src: tuple[str, str], desired: set[tuple[Any, ...]]
 ) -> None:
+    """Make the links from `src` equal to `desired`: (rel, dst_type, dst_id, note) or
+    (rel, dst_type, dst_id, note, stance) tuples. When the same evidence link is listed with
+    and without a stance, the stance wins."""
     from cairn.models import Link
 
     existing = list(db.scalars(select(Link).where(Link.src_type == src[0], Link.src_id == src[1])))
     have = {(link.rel, link.dst_type, link.dst_id): link for link in existing}
-    want = {(r, t, i): note for r, t, i, note in desired if (t, i) != src}
+    want: dict[tuple[str, str, str], str] = {}
+    stances: dict[tuple[str, str, str], str | None] = {}
+    for item in sorted(desired, key=lambda d: (len(d) > 4 and d[4] is not None, d)):
+        r, t, i, note = item[:4]
+        if (t, i) == src:
+            continue
+        want[(r, t, i)] = note
+        stances[(r, t, i)] = item[4] if len(item) > 4 and r == "evidence" else None
     for key, link in have.items():
         if key not in want:
             db.delete(link)
-        elif link.note != want[key]:
+            continue
+        if link.note != want[key]:
             link.note = want[key]
+        if (link.stance or None) != stances[key]:
+            link.stance = stances[key]
     for key, note in want.items():
         if key not in have:
             db.add(
@@ -297,6 +312,7 @@ def sync_links(
                     dst_type=key[1],
                     dst_id=key[2],
                     note=note,
+                    stance=stances[key],
                 )
             )
 
@@ -1829,7 +1845,10 @@ def export_project(db: Session, project: Any) -> dict[str, Any]:
     gone) are removed. Does not commit."""
     from cairn.models import VaultFile
 
-    engine.ensure_folder(project)
+    pdir = engine.ensure_folder(project)
+    from cairn.vault.obsidian_graph import ensure_graph_json
+
+    ensure_graph_json(pdir)  # only when missing (never overwritten)
     st = engine._State()
     units = export_units(db, project)
     db.info[engine.FORCE_KEY] = True  # an export writes the database's version of every file
@@ -2191,6 +2210,9 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
     elif project.id != pid:
         raise ValueError("project.md has the id of another project.")
     report: dict[str, Any] = {"project": project.slug, "entities": 0, "files": 0, "problems": []}
+    from cairn.vault.obsidian_graph import ensure_graph_json
+
+    ensure_graph_json(pdir)  # Obsidian graph colours, only when the folder has none
     with engine.mode(db, "off"):
         if fresh:
             report["placeholders"] = restore_people(db, pdir, fm)

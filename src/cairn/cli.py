@@ -8,6 +8,7 @@
     cairn rerun <run-id> [--patch]    # how to run a run again (or its saved uncommitted changes)
     cairn step log --title "..." --stage train -m "why"
     cairn log                         # print the project timeline
+    cairn trace result:<id> [--down]  # what an item rests on (or what depends on it)
     cairn issue report "Title" --affects dataset:era5
     cairn import minutes|papers|manifest <file>    cairn import git <repo>    cairn import hydra <dir>
     cairn pointers export -o pointers.json
@@ -1419,6 +1420,20 @@ def missing(
         typer.echo(f"{out['total']} items have gaps; showing {shown}.")
 
 
+@app.command()
+def gaps(project: ProjectOpt = None) -> None:
+    """Loose ends in the record that you could take (the Home list)."""
+    api, slug = connection(project)
+    out = call(lambda: api.get(proj(slug, "/loose-ends")))
+    items = out.get("items") or []
+    if not items:
+        typer.echo("No loose ends.")
+        return
+    for i in items:
+        typer.echo(f"{i.get('ref', '')}  {i.get('title', '')}")
+        typer.echo(f"  {i.get('why', '')} (next: {(i.get('action') or {}).get('label', '')})")
+
+
 result_app = typer.Typer(help="Results: review a result before a check.", no_args_is_help=True)
 app.add_typer(result_app, name="result")
 
@@ -1538,6 +1553,39 @@ def _actor_name(actor: dict[str, Any]) -> str:
     user = (actor.get("user") or {}).get("name") or "someone"
     agent = (actor.get("agent") or {}).get("name")
     return f"{agent} (for {user})" if agent else user
+
+
+@app.command("trace")
+def trace_cmd(
+    ref: Annotated[str, typer.Argument(help='The item, e.g. "result:<id>", "dataset:era5"')],
+    down: Annotated[
+        bool, typer.Option("--down", help="What depends on it (default: what it rests on)")
+    ] = False,
+    depth: Annotated[int, typer.Option(help="How many links to follow (1-20)")] = 4,
+    as_json: Annotated[bool, typer.Option("--json", help="Print raw JSON")] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """How did we get here? Print what an item rests on (runs, steps, data), one line per path
+    with the status of each item. With --down: what depends on it (what to re-check)."""
+    from urllib.parse import quote
+
+    etype, sep, key = ref.partition(":")
+    if not sep or not etype or not key:
+        fail('Give the item as type:key, for example "result:<id>" or "dataset:era5".')
+    api, slug = connection(project)
+    data = call(
+        lambda: api.get(
+            proj(slug, f"/trace/{quote(etype, safe='')}/{quote(key, safe='')}"),
+            params={"direction": "down" if down else "up", "depth": depth},
+        )
+    )
+    if as_json:
+        typer.echo(json.dumps(data, indent=2, default=str))
+        return
+    for line in data.get("lines") or []:
+        typer.echo(line)
+    if data.get("health"):
+        typer.secho(data["health"], fg=typer.colors.YELLOW)
 
 
 # --------------------------------------------------------------------------- issues

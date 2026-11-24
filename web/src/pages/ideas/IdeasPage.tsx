@@ -11,6 +11,8 @@ import { ActorBadge, Button, ErrorBox, PageHeader, PageSpinner, TimeAgo } from "
 import { LiteEmpty, LiteList, LiteRow, LiteSearch, LiteSection, Segmented, QuietStatus, notShared, plainText } from "@/layout/LiteParts";
 import { openNewItem } from "@/layout/newItem";
 import { useTalkPerms } from "@/pages/talk/shared";
+import { ForAgainstLine } from "../home/ForAgainstLine";
+import { useForAgainst } from "../home/looseEndsApi";
 
 type Show = "all" | "ideas" | "questions";
 
@@ -78,6 +80,8 @@ export default function IdeasPage() {
 function IdeaList({ slug, q }: { slug: string; q: string }) {
   const { data, isLoading, error } = useIdeas(slug, { sort: "score", q: q || undefined, status: "", tag: "", owner: "", parent: undefined });
   const items = data?.items ?? [];
+  // "2 support (1 checked) · 1 contradicts": results linked as evidence (one request)
+  const fa = useForAgainst(slug, items.map((i) => `idea:${i.id}`));
   if (notShared(error)) return null;
   return (
     <LiteSection id="ideas" title="Ideas" count={data?.total}>
@@ -115,6 +119,12 @@ function IdeaList({ slug, q }: { slug: string; q: string }) {
                       <span>
                         {i.comment_count} {i.comment_count === 1 ? "comment" : "comments"}
                       </span>
+                    </>
+                  )}
+                  {fa[`idea:${i.id}`]?.line && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <ForAgainstLine fa={fa[`idea:${i.id}`]} className="text-fg" />
                     </>
                   )}
                 </>

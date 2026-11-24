@@ -1,100 +1,66 @@
-import { Link2, Plus, Trash } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { Maximize2, Network, Plus } from "lucide-react";
+import { useCallback, useState } from "react";
 import { errorMessage } from "@/api/client";
-import { ENTITY_LABELS, ENTITY_TYPES, RELS, useAddLink, useCanWrite, useLinks, useRemoveLink, type EntityType, type LinkItem, type Rel } from "@/api/core";
+import type { ConnMode } from "@/api/connections";
+import { ENTITY_LABELS, ENTITY_TYPES, RELS, useAddLink, useCanWrite, type Rel } from "@/api/core";
 import { Button } from "./Button";
+import { Connections } from "./connections/Connections";
+import { OUT_LABEL } from "./connections/ConnectionsList";
+import { LazyConnectionsModal } from "./connections";
 import { ErrorBox } from "./ErrorBox";
 import { Input } from "./Input";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 
-/** How a link reads from this entity's side. */
-const OUT_LABEL: Record<Rel, string> = {
-  derived_from: "Made from",
-  produced_by: "Produced by",
-  affects: "Affects",
-  fixes: "Fixes",
-  mentions: "Mentions",
-  evidence: "Evidence",
-  relates: "Related",
-  part_of: "Part of",
-  tracks: "Tracks",
-};
-const IN_LABEL: Record<Rel, string> = {
-  derived_from: "Used by",
-  produced_by: "Produced",
-  affects: "Affected by",
-  fixes: "Fixed by",
-  mentions: "Mentioned in",
-  evidence: "Evidence for",
-  relates: "Related",
-  part_of: "Contains",
-  tracks: "Tracked by",
-};
+const iconBtn = "rounded p-1 text-muted hover:bg-subtle hover:text-fg focus-visible:outline-2 focus-visible:outline-accent";
 
-type Row = { key: string; label: string; link: LinkItem; other: LinkItem["src"] };
-
-/** Links and backlinks of one entity, grouped by meaning. Editors can add and remove links. */
+/**
+ * Connections of one entity (in "Details" of every item page): a List | Graph switch. List is the
+ * links grouped by meaning (or, for a result or a dataset, the trace as a table); Graph is the
+ * fixed compass view. Editors can add and remove links and change the stance of evidence.
+ * The Expand button shows the same view full screen.
+ */
 export function LinksPanel({ projectSlug, targetType, targetId }: { projectSlug: string; targetType: string; targetId: string }) {
-  const { data } = useLinks(projectSlug, targetType, targetId);
   const canWrite = useCanWrite(projectSlug);
-  const remove = useRemoveLink(projectSlug);
   const [adding, setAdding] = useState(false);
-  const all: Row[] = [
-    ...(data?.outgoing ?? []).map((l) => ({ key: l.id, label: OUT_LABEL[l.rel] ?? l.rel, link: l, other: l.dst })),
-    ...(data?.incoming ?? []).map((l) => ({ key: l.id + "-in", label: IN_LABEL[l.rel] ?? l.rel, link: l, other: l.src })),
-  ];
-  // an entity that is linked with a real relation and also mentioned is shown once (not under "Mentions")
-  const strong = new Set(all.filter((r) => r.link.rel !== "mentions").map((r) => `${r.other.type}:${r.other.id}`));
-  const rows = all.filter((r) => r.link.rel !== "mentions" || !strong.has(`${r.other.type}:${r.other.id}`));
-  const groups = new Map<string, Row[]>();
-  for (const r of rows) groups.set(r.label, [...(groups.get(r.label) ?? []), r]);
+  const [expanded, setExpanded] = useState<{ type: string; key: string; mode: ConnMode | undefined } | null>(null);
+  const [state, setState] = useState<{ type: string; key: string; mode: ConnMode | undefined }>({ type: targetType, key: targetId, mode: undefined });
+  const onState = useCallback((s: { type: string; key: string; mode: ConnMode | undefined }) => setState(s), []);
 
   return (
-    <section>
-      <div className="mb-2 flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
-          <Link2 size={13} aria-hidden /> Links
-        </h3>
-        {canWrite && (
-          <button type="button" onClick={() => setAdding(true)} className="rounded p-0.5 text-muted hover:bg-subtle hover:text-fg" aria-label="Add link" title="Add link">
-            <Plus size={15} />
-          </button>
-        )}
-      </div>
-      {rows.length === 0 ? (
-        <p className="text-sm text-muted">No links yet.</p>
-      ) : (
-        <div className="space-y-3">
-          {[...groups.entries()].map(([label, items]) => (
-            <div key={label}>
-              <p className="mb-1 text-xs text-muted">{label}</p>
-              <ul className="space-y-1">
-                {items.map((r) => (
-                  <li key={r.key} className="group flex items-start gap-1.5 text-sm">
-                    <span className="mt-0.5 shrink-0 rounded bg-subtle px-1 text-meta uppercase text-muted">{ENTITY_LABELS[r.other.type as EntityType] ?? r.other.type}</span>
-                    <Link to={r.other.url} className="min-w-0 flex-1 truncate text-fg hover:text-accent hover:underline" title={r.link.note || r.other.title}>
-                      {r.other.title}
-                    </Link>
-                    {canWrite && (
-                      <button
-                        type="button"
-                        onClick={() => remove.mutate(r.link.id)}
-                        className="invisible shrink-0 rounded p-0.5 text-muted group-hover:visible hover:text-danger"
-                        aria-label="Remove link"
-                      >
-                        <Trash size={13} />
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      )}
+    <section aria-label="Connections">
+      <Connections
+        projectSlug={projectSlug}
+        type={targetType}
+        id={targetId}
+        onState={onState}
+        heading={
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
+            <Network size={13} aria-hidden /> Connections
+          </h3>
+        }
+        actions={
+          <>
+            {canWrite && (
+              <button type="button" onClick={() => setAdding(true)} className={iconBtn} aria-label="Add link" title="Add link">
+                <Plus size={15} />
+              </button>
+            )}
+            <button type="button" onClick={() => setExpanded(state)} className={iconBtn} aria-label="Open full screen" title="Open full screen" aria-haspopup="dialog">
+              <Maximize2 size={14} />
+            </button>
+          </>
+        }
+      />
       <AddLinkModal open={adding} onClose={() => setAdding(false)} projectSlug={projectSlug} srcType={targetType} srcId={targetId} />
+      <LazyConnectionsModal
+        open={!!expanded}
+        onClose={() => setExpanded(null)}
+        projectSlug={projectSlug}
+        type={expanded?.type ?? targetType}
+        id={expanded?.key ?? targetId}
+        mode={expanded?.mode}
+      />
     </section>
   );
 }

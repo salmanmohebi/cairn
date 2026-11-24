@@ -65,6 +65,12 @@ MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.docs_v2",  # N
     "cairn.mcp_tools.extras",  # O
 )
+# Newer modules with plain names: loaded like the pro_* modules (their LOG_TOOLS, GUIDE,
+# BRIEFING ... count). A module that is not there yet is skipped quietly.
+OPTIONAL_MODULES: tuple[str, ...] = (
+    "cairn.mcp_tools.connections",  # Connections: trace, set_stance
+    "cairn.mcp_tools.loose_ends",  # Loose ends: gaps
+)
 
 
 log = logging.getLogger(__name__)
@@ -86,9 +92,15 @@ def load_all() -> list[Any]:
     from cairn import mcp_server
 
     modules = []
-    for name in (*MODULES, *pro_modules()):
+    for name in (*MODULES, *OPTIONAL_MODULES, *pro_modules()):
         try:
             module = importlib.import_module(name)
+        except ModuleNotFoundError as e:
+            if name in MODULES:
+                raise
+            if e.name != name:
+                log.exception("MCP tool module %s failed to load", name)
+            continue
         except Exception:  # a broken new module must not take the whole MCP server down
             if name in MODULES:
                 raise

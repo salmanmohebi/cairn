@@ -65,6 +65,8 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.auth", "/api"),
     ("cairn.api.projects", "/api/projects"),
     ("cairn.api.core", "/api"),
+    # connections: GET /connections, PATCH /links/{id} (stance, confirmed), GET /trace
+    ("cairn.api.connections", "/api/projects/{slug}"),
     ("cairn.api.social", "/api"),
     # A data
     ("cairn.api.data", "/api/projects/{slug}"),
@@ -148,6 +150,7 @@ LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("meetings", "follow_up_of_id", "pro_lane3"),  # pro_lane4: meeting follow-ups
     ("comments", "is_answer", "pro_lane3"),  # pro_lane4: the answer of a comment thread
     ("agent_sessions", "", "pro_lane4"),  # pro_lane5: a whole new table ("" = table check)
+    ("links", "stance", "pro_lane5"),  # conn_A_stance: stance on evidence links
 )
 
 
@@ -459,6 +462,23 @@ def purge_sessions() -> int:
         return 0
 
 
+_GC_FROZEN = False
+
+
+def _freeze_startup_objects() -> None:
+    """Once per process, after startup: move the long-lived objects (modules, models, routes)
+    out of the garbage collector's view, so its full passes stay short (they caused most of the
+    slow tail of big answers such as Connections). Objects made later are collected as usual."""
+    global _GC_FROZEN
+    if _GC_FROZEN:
+        return
+    import gc
+
+    gc.collect()
+    gc.freeze()
+    _GC_FROZEN = True
+
+
 @asynccontextmanager
 async def session_purger(settings: Settings):  # noqa: ANN201
     """Delete expired sessions at startup, then once a day (when background jobs run)."""
@@ -556,6 +576,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             github.scheduler(settings),
             mail.scheduler(settings),
         ):
+            _freeze_startup_objects()
             yield
 
     production = settings.is_production

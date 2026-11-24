@@ -74,6 +74,14 @@ GitHub issue drafts. Only a person who is not the author can mark a result check
   git commit, with a side-by-side diff and Restore in **History**. New data of this round (data
   versions, check hashes, outcomes, follow-ups, answers, agent sessions) is in the files too.
   See [docs/VAULT.md](docs/VAULT.md).
+- **Connections.** Every item page has a Connections panel (List | Graph): "How we got here"
+  for a result or decision (what it rests on, down to the raw data), "What depends on this" for
+  data and issues ("What does this break?"), "For and against" for an idea or question
+  (results that support, contradict or inform it). A fixed layout, never a moving hairball.
+  Evidence links can carry a stance; items that rest on a problem (open issue, retracted result,
+  changed data) are marked suspect; agent links stay dashed until a person confirms them. Home
+  lists the **loose ends** (a result with one run, an idea nobody tested, ...), each with one
+  action and Ignore. Agents get the same: `trace`, `set_stance`, `gaps` and `cairn trace`.
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a
   guest sees only the parts or items you choose). **Share links** show one item, one part or a
   hand-picked set to people with no account, with optional comments, password and end date.
@@ -163,6 +171,8 @@ cairn run --no-run -m "Fetch the raw files" -- ./fetch.sh   # only a step, no ru
 cairn doing                                  # who works on what now (people and agents)
 cairn rerun <run-id>                         # the exact lines to run a run again
 cairn missing                                # what the record lacks, and how to fix it
+cairn trace result:<id>                      # how we got here (--down: what depends on it)
+cairn gaps                                   # loose ends you could take
 cairn result review <result-id>              # trust chip and number check before a check
 cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily

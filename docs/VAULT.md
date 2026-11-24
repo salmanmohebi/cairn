@@ -68,6 +68,7 @@ attachments/2026-11-18-loss-curve.png figures, named by date and file name
 .cairn/cache/                     Cairn's local notes (not in git)
 .gitattributes  .gitignore        git settings for this folder (written once)
 .obsidian/app.json, types.json    Obsidian settings (only when the folder had none)
+.obsidian/graph.json              graph colours (only when missing, never overwritten)
 ```
 
 (*) **Files of removed parts.** Since 2026-11 the app has no pages for annotations, the radar,
@@ -297,6 +298,20 @@ A check also pins the version it approved: `checked_sha` (claim, text and outcom
 the file either. A later edit, in the app or in this file, shows "Needs a new check: edited
 after check". `outcome: negative` (it did not work) or `outcome: inconclusive` is written when
 the result is not `positive` (the default, not written).
+
+An evidence link can have a **stance**: does the other item support, contradict (oppose) or
+only inform this one? Without one, a link from a result to an idea or question takes the
+result's outcome (positive supports, negative opposes, inconclusive informs). A stance set by a
+person (or `set_stance`) is written by listing the link under `supports:`, `opposes:` or
+`informs:` instead of `evidence:`; moving a line between these keys by hand changes the stance,
+and moving it back under `evidence:` clears it. Old files with only `evidence:` keep working.
+
+```yaml
+evidence:
+  - "[[unet-cloudmask]]"
+opposes:
+  - "[[0007-mask-cloudy-pixels-everywhere]]"
+```
 
 ```markdown
 ---
@@ -909,6 +924,10 @@ The Agents page rebuilds its session cards from these lines, so they survive a r
 - `.obsidian/app.json` and `.obsidian/types.json`: only when the folder has no `.obsidian/`
   yet. They hide `.cairn/` in Obsidian and set the property types (`created` is a date,
   `upvotes` a list, ...).
+- `.obsidian/graph.json`: only when the folder has none (a new folder, a rebuild or an export
+  writes it when it is missing; Cairn never overwrites it). Six colour groups by folder (data,
+  work, results, thinking, problems, sources) and `hideUnresolved: true`, so Obsidian's graph
+  view matches the Connections colours.
 
 ## Edit files safely
 

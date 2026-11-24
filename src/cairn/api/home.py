@@ -13,6 +13,8 @@ GET  /waiting                   Waiting for you (D1) in this project.
 POST /waiting/act               {ref, action}: accept / decline / share / discard (people only).
 GET  /missing?ref=type:key      record health (P3) of one item, or of the project (no ref).
 POST /task-agent-state/{key}    {state, note}: an agent says how its work on a task goes.
+GET  /loose-ends, POST /loose-ends/ignore, GET /suspect, GET /for-against
+                                graph Phase 2, in cairn.api.loose_ends (included at the end).
 
 Pro round (lane 3): "Doing now" is live work only (open steps, running runs, agent activity in
 the last 30 minutes, tasks in Doing with someone on them); an empty list hides the section.
@@ -1461,3 +1463,11 @@ def get_missing(
     return project_health(
         db, project, limit=max(0, min(limit, 200)), visible=None if vis.full else vis.allows
     )
+
+
+# --------------------------------------------------------------------------- loose ends (graph P2)
+# GET /loose-ends, POST /loose-ends/ignore, GET /suspect, GET /for-against live in their own
+# module and ride on this router (same prefix), so app.ROUTERS needs no new line.
+from cairn.api.loose_ends import router as _loose_ends_router  # noqa: E402
+
+router.include_router(_loose_ends_router)

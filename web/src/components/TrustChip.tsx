@@ -8,11 +8,18 @@
  *   <TrustChip trust={result.trust} />                 // results carry `trust`
  *   const chips = useTrust(slug, runs.map((r) => `run:${r.id}`));
  *   <TrustChip trust={chips[`run:${run.id}`]} />       // anything else: ask the server once
+ *
+ * On an item page, add the quiet "How do we know this?" button. It opens the item's Connections
+ * full screen on "How we got here". Either next to the chip (`trace`), or on its own where the
+ * chip sits inside something clickable (an editable status row: never nest buttons):
+ *   <TrustChip trust={run.trust} trace={{ projectSlug: slug, type: "run", id: run.id }} />
+ *   <HowDoWeKnow projectSlug={slug} type="finding" id={result.id} />
  */
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AlertTriangle, BadgeCheck, Bot, CircleDashed, XCircle } from "lucide-react";
 import { api } from "@/api/client";
+import { ConnectionsButton } from "./connections";
 
 export type TrustState = "checked" | "needs_check" | "agent" | "unchecked" | "retracted";
 
@@ -57,8 +64,26 @@ export function trustDetails(t: Trust): string {
   return parts.join(". ");
 }
 
-export function TrustChip({ trust, className, short = false }: { trust: Trust | null | undefined; className?: string; short?: boolean }) {
+export function TrustChip({
+  trust,
+  className,
+  short = false,
+  trace,
+}: {
+  trust: Trust | null | undefined;
+  className?: string;
+  short?: boolean;
+  /** the item whose trace "How do we know this?" opens (item pages only, not lists) */
+  trace?: { projectSlug: string; type: string; id: string };
+}) {
   if (!trust) return null;
+  if (trace)
+    return (
+      <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <TrustChip trust={trust} className={className} short={short} />
+        <HowDoWeKnow projectSlug={trace.projectSlug} type={trace.type} id={trace.id} />
+      </span>
+    );
   const { icon: Icon, color } = LOOK[trust.state] ?? LOOK.unchecked;
   // short: "Needs a new check" without the reason (for narrow rows; the reason is on hover)
   const text = short && trust.state === "needs_check" ? "Needs a new check" : trust.label;
@@ -69,6 +94,20 @@ export function TrustChip({ trust, className, short = false }: { trust: Trust | 
       <span className="truncate">{text}</span>
       {details !== text && <span className="sr-only">. {details}</span>}
     </span>
+  );
+}
+
+/** "How do we know this?": the item's Connections, full screen, on "How we got here". */
+export function HowDoWeKnow({ projectSlug, type, id, className }: { projectSlug: string; type: string; id: string; className?: string }) {
+  return (
+    <ConnectionsButton
+      projectSlug={projectSlug}
+      type={type}
+      id={id}
+      mode="up"
+      label="How do we know this?"
+      className={clsx("rounded-control px-1 text-meta text-accent hover:underline", className)}
+    />
   );
 }
 

@@ -9,12 +9,16 @@
  * 6. "Where we stand": the summary and the chain data -> runs -> results (data now, the best
  *    run of each group, results with where they come from), and the open questions as one link,
  *    from GET /status (the same data the agents get).
- * 7. "What changed": "Since Tue: 2 results, 1 decision, …" with the items that touch your work
+ * 7. "Loose ends": small gaps in the record from fixed rules (a result without evidence, an
+ *    untested idea, ...), max 5 rows, one action each and Ignore; one closed line when empty.
+ *    "Where we stand" also says, in one line, when an item may be wrong because something it
+ *    rests on has a problem (GET /suspect).
+ * 8. "What changed": "Since Tue: 2 results, 1 decision, …" with the items that touch your work
  *    first and "Mark all seen"; otherwise the latest ideas, results, questions, decisions and
  *    issues, with a link to the full log ("All activity").
  */
 import clsx from "clsx";
-import { ArrowUp, Bug, Check, ChevronDown, Circle, Lightbulb, MessagesSquare, Scale, Sparkles, type LucideIcon } from "lucide-react";
+import { AlertTriangle, ArrowUp, Bug, Check, ChevronDown, Circle, Lightbulb, MessagesSquare, Scale, Sparkles, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useProject, useProjectSlug, useUpdateProject, type Project } from "@/api/core";
@@ -27,6 +31,8 @@ import { LiteEmpty, LiteLink, LiteSection, plainText } from "@/layout/LiteParts"
 import { openNewItem } from "@/layout/newItem";
 import { TrustChip, useTrust } from "@/components/TrustChip";
 import { DoingNowSection } from "./DoingNow";
+import { LooseEndsSection } from "./LooseEnds";
+import { useSuspect } from "./looseEndsApi";
 import { markHomeSeen, useFirstWeekTick, useHomeSummary, useMarkAllSeen, useSetChecklist, useTickFirstWeek, type Checklist, type ChecklistItem, type FirstWeek, type HomeSummary, type SinceVisit, type TidyItem } from "./homeSummary";
 import { WaitingRows } from "./WaitingList";
 
@@ -56,6 +62,7 @@ export default function HomePage() {
       {summary.data && <ForYou slug={slug} summary={summary.data} />}
       <DoingNowSection data={summary.data?.doing_now} />
       {member && <WhereWeStand slug={slug} />}
+      {member && <LooseEndsSection slug={slug} canWrite={!!project?.can_write} />}
       <WhatChanged slug={slug} since={summary.data?.since ?? null} />
     </div>
   );
@@ -216,6 +223,9 @@ function WhereWeStand({ slug }: { slug: string }) {
   const [text, setText] = useState("");
   // the one trust chip of each result shown (one request)
   const chips = useTrust(slug, (st?.results.items ?? []).slice(0, 3).filter((it) => it.type === "finding").map((it) => `${it.type}:${it.id}`));
+  // why a shown item may be wrong: a problem upstream (open issue, retracted result, changed data)
+  // (data and results only: the runs between them share the cause, so it is said once)
+  const suspect = useSuspect(slug, st ? [...st.data.items, ...st.results.items].slice(0, 40).map((it) => `${it.type}:${it.id}`) : []);
   if (isLoading) return <PageSpinner />;
   // a member page; if it fails, Home still shows what changed
   if (error || !st) return null;
@@ -312,6 +322,15 @@ function WhereWeStand({ slug }: { slug: string }) {
                         {outcome && outcome !== "positive" && <span>{outcome === "negative" ? "Did not work" : "Inconclusive"} ·</span>}
                         {chips[`${it.type}:${it.id}`] && <TrustChip trust={chips[`${it.type}:${it.id}`]} short className="mt-0.5" />}
                       </p>
+                      {suspect[`${it.type}:${it.id}`] && chips[`${it.type}:${it.id}`]?.state !== "needs_check" && (
+                        <p className="mt-0.5 flex items-start gap-1 text-meta text-muted" title={suspect[`${it.type}:${it.id}`]}>
+                          <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+                          <span className="line-clamp-2">
+                            <span className="sr-only">May need a re-check: </span>
+                            {suspect[`${it.type}:${it.id}`]}
+                          </span>
+                        </p>
+                      )}
                     </li>
                   );
                 })}

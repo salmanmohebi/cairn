@@ -482,13 +482,18 @@ def child_social(db: Session, project_id: str, etype: str, eid: str) -> dict[str
 
 # The key of a link rel in files (SPEC-V2 S.5.3 names the rel "relates" `related:`), and back.
 REL_KEYS = {"relates": "related"}
-FILE_RELS = {v: k for k, v in REL_KEYS.items()}
+# Connections: an evidence link with a stance set by a person or agent is written under the
+# stance (`supports:` / `opposes:` / `informs:`, the keys of the Obsidian Discourse Graphs
+# plugin) instead of `evidence:`, and read back as an evidence link with that stance.
+STANCE_KEYS = ("supports", "opposes", "informs")
+FILE_RELS = {**{v: k for k, v in REL_KEYS.items()}, **{k: "evidence" for k in STANCE_KEYS}}
 REL_ORDER = (
     "derived_from",
     "produced_by",
     "affects",
     "fixes",
     "evidence",
+    *STANCE_KEYS,
     "related",
     "part_of",
     "tracks",
@@ -498,7 +503,7 @@ REL_ORDER = (
 
 def links_fm(db: Session, project_id: str, etype: str, eid: str) -> dict[str, list[str]]:
     """{file key: ["[[target]]" or "[[target]] note"]} of the links from one ref (the key is
-    the rel, except `related` for "relates")."""
+    the rel, except `related` for "relates" and the stance for an evidence link that has one)."""
     by_rel: dict[str, list[str]] = {}
     pre = vctx.prefetched(db, project_id, "links")
     rows = (
@@ -512,7 +517,12 @@ def links_fm(db: Session, project_id: str, etype: str, eid: str) -> dict[str, li
             pass  # the usual case: a [[wikilink]] in the text (no note written)
         elif link.note or link.rel == "mentions":
             text = f"{text} {link.note}"
-        by_rel.setdefault(REL_KEYS.get(link.rel, link.rel), []).append(text)
+        stance = getattr(link, "stance", None)
+        if link.rel == "evidence" and stance in STANCE_KEYS:
+            key = stance
+        else:
+            key = REL_KEYS.get(link.rel, link.rel)
+        by_rel.setdefault(key, []).append(text)
     out: dict[str, list[str]] = {}
     for rel in sorted(by_rel, key=lambda r: (REL_ORDER.index(r) if r in REL_ORDER else 99, r)):
         out[rel] = sorted(by_rel[rel])

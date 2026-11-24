@@ -8,9 +8,11 @@ import { TrustChip } from "@/components/TrustChip";
 import { LiteRow, QuietStatus } from "@/layout/LiteParts";
 import { OUTCOME_WORD, type TrustResult } from "../log/resultTrust";
 import { formatDuration, sourceNote } from "../log/shared";
+import { ForAgainstLine } from "../home/ForAgainstLine";
+import type { ForAgainst } from "../home/looseEndsApi";
 
 /** One result: a small figure, the claim, who and when; status and open issues on the right. */
-export function ResultRow({ slug, r }: { slug: string; r: Result }) {
+export function ResultRow({ slug, r, fa }: { slug: string; r: Result; fa?: ForAgainst }) {
   const img = r.figures.find((f) => f.content_type.startsWith("image/"));
   const retracted = r.status === "retracted";
   const outcome = (r as TrustResult).outcome;
@@ -43,6 +45,12 @@ export function ResultRow({ slug, r }: { slug: string; r: Result }) {
             <>
               <span aria-hidden>·</span>
               <span className="text-fg">{OUTCOME_WORD[outcome]}</span>
+            </>
+          )}
+          {fa?.line && (
+            <>
+              <span aria-hidden>·</span>
+              <ForAgainstLine fa={fa} className="text-fg" />
             </>
           )}
           {(r.open_issues?.length ?? 0) > 0 && (

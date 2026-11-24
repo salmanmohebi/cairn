@@ -233,6 +233,8 @@ class LinkOut(BaseModel):
     dst: EntityInfoOut
     created_at: datetime
     created_by: ActorOut
+    # an explicit stance on an evidence link (supports | opposes | informs); null = from outcome
+    stance: str | None = None
 
 
 class LinksOfOut(BaseModel):

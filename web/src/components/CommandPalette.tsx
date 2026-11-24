@@ -6,17 +6,20 @@
  * all your projects. In a project you can write to, "Create" offers the "+ New" items and a
  * question (layout/newItem.ts). Pages show their keyboard key ("G H") as a hint; "Keyboard
  * shortcuts" opens the cheat sheet (components/Shortcuts.tsx).
+ * On an item page, "Connections of …" opens the item's connections full screen; typing
+ * "connections <words>" offers the connections of any search hit.
  */
 import clsx from "clsx";
 import { Command } from "cmdk";
-import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, Keyboard, LogIn, Plus, Search, Settings, type LucideIcon } from "lucide-react";
+import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, Keyboard, LogIn, Network, Plus, Search, Settings, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
-import { useCanWrite, useMe, useProjects, useSearch, type SearchHit } from "@/api/core";
+import { useCanWrite, useEntity, useMe, useProjects, useSearch, type SearchHit } from "@/api/core";
 import { navPages } from "@/layout/nav";
 import { NEW_ITEMS, openNewItem } from "@/layout/newItem";
 import { OPEN_PALETTE_EVENT } from "@/layout/palette";
+import { LazyConnectionsModal } from "./connections";
 import { typeLabel } from "./EntityLink";
 import { useFocusTrap } from "./focusTrap";
 import { openShortcuts } from "./Shortcuts";
@@ -66,6 +69,22 @@ function remember(r: Recent) {
   }
 }
 
+/** The item page the person is on ("/p/x/results/<id>" -> finding <id>), for "Connections of …". */
+const ITEM_PAGES: Record<string, string> = {
+  ideas: "idea", discussions: "thread", tasks: "task", meetings: "meeting", decisions: "decision", docs: "doc",
+  datasets: "dataset", issues: "issue", results: "finding", runs: "run", steps: "step", literature: "paper", submissions: "submission",
+};
+export function itemOfPath(pathname: string): { slug: string; type: string; key: string } | null {
+  const m = /^\/p\/([^/]+)\/([a-z]+)\/([^/?#]+)\/?$/.exec(pathname);
+  if (!m || !ITEM_PAGES[m[2]]) return null;
+  if (m[2] === "experiments" || m[3] === "compare" || m[3] === "suggestions" || m[3] === "radar") return null;
+  return { slug: m[1], type: ITEM_PAGES[m[2]], key: decodeURIComponent(m[3]) };
+}
+/** "connections tabpfn" / "connections of tabpfn" -> "tabpfn" */
+const CONN_QUERY = /^conn(?:ections)?(?:\s+of)?\s+(.+)$/i;
+
+type ConnTarget = { slug: string; type: string; key: string; title: string };
+
 function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
@@ -92,11 +111,18 @@ export function CommandPalette() {
       window.removeEventListener(OPEN_PALETTE_EVENT, onOpen);
     };
   }, []);
-  if (!open) return null;
-  return createPortal(<Palette onClose={() => setOpen(false)} />, document.body);
+  const [conn, setConn] = useState<ConnTarget | null>(null);
+  return (
+    <>
+      {open && createPortal(<Palette onClose={() => setOpen(false)} onConnections={setConn} />, document.body)}
+      {conn && (
+        <LazyConnectionsModal open onClose={() => setConn(null)} projectSlug={conn.slug} type={conn.type} id={conn.key} title={`Connections of ${conn.title}`} />
+      )}
+    </>
+  );
 }
 
-function Palette({ onClose }: { onClose: () => void }) {
+function Palette({ onClose, onConnections }: { onClose: () => void; onConnections: (t: ConnTarget) => void }) {
   const navigate = useNavigate();
   const location = useLocation();
   const slug = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
@@ -110,8 +136,18 @@ function Palette({ onClose }: { onClose: () => void }) {
     const t = setTimeout(() => setDebounced(query), 150);
     return () => clearTimeout(t);
   }, [query]);
-  const searching = debounced.trim().length >= 2;
-  const search = useSearch(slug, { q: searching ? debounced : "", limit: 8, includePublic: !loggedIn });
+  // "connections <words>": search, and open the connections of the hit
+  const connWords = slug ? CONN_QUERY.exec(debounced.trim())?.[1] : undefined;
+  const searchText = connWords ?? debounced;
+  const searching = searchText.trim().length >= 2;
+  const search = useSearch(slug, { q: searching ? searchText : "", limit: 8, includePublic: !loggedIn });
+  // the item page we are on: "Connections of <its title>"
+  const here = useMemo(() => itemOfPath(location.pathname), [location.pathname]);
+  const { data: hereInfo } = useEntity(here?.slug ?? "", here?.type ?? "", here?.key ?? "");
+  const openConn = (t: ConnTarget) => {
+    onClose();
+    onConnections(t);
+  };
   const hits = useMemo(() => (searching ? rankHits(search.data?.items ?? []) : []), [searching, search.data]);
   const dialog = useRef<HTMLDivElement>(null);
   // Tab stays in the palette, Escape closes it from anywhere, focus goes back on close (A13)
@@ -151,6 +187,20 @@ function Palette({ onClose }: { onClose: () => void }) {
         }))
       : [];
 
+  const connActions: Action[] =
+    here && slug === here.slug
+      ? [
+          {
+            id: "c:connections",
+            label: `Connections of ${hereInfo?.title ?? "this item"}`,
+            icon: Network,
+            to: "",
+            run: () => onConnections({ ...here, title: hereInfo?.title ?? "this item" }),
+            keywords: ["connections", "graph", "links", "trace", "depends", "lineage", "map"],
+          },
+        ]
+      : [];
+
   const pageActions: Action[] = useMemo(() => {
     if (!slug) return [];
     return navPages().map((i) => ({
@@ -186,13 +236,14 @@ function Palette({ onClose }: { onClose: () => void }) {
     .filter((p) => p.slug !== slug)
     .slice(0, 50)
     .map((p) => ({ id: `p:${p.slug}`, label: p.name, icon: FolderOpen, to: `/p/${p.slug}`, keywords: [p.slug, "project", "switch"], hint: p.my_role ?? p.visibility }));
+  const conns = connWords ? connActions : matching(connActions, query);
   const creates = matching(createActions, query);
   const pages = matching(pageActions, query);
   const projectsShown = matching(projectActions, query);
   const globals = matching(globalActions, query);
   const seeAll = searching ? `__search` : "";
   // same order as the groups below: matching pages, create actions, then search results
-  const order = [...recent.map((r) => `recent:${r.to}`), ...pages.map((a) => a.id), ...creates.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
+  const order = [...recent.map((r) => `recent:${r.to}`), ...conns.map((a) => a.id), ...pages.map((a) => a.id), ...creates.map((a) => a.id), ...hits.map(hitValue), ...(seeAll ? [seeAll] : []), ...[...projectsShown, ...globals].map((a) => a.id)];
   const [selected, setSelected] = useState("");
   const first = order[0] ?? "";
   // keep a valid item selected while results change (search results arrive later than typing)
@@ -247,12 +298,18 @@ function Palette({ onClose }: { onClose: () => void }) {
               ))}
             </Command.Group>
           )}
+          <ActionGroup heading="This item" actions={conns} act={act} />
           <ActionGroup heading="Go to" actions={pages} act={act} />
           <ActionGroup heading="Create" actions={creates} act={act} />
           {hits.length > 0 && (
-            <Command.Group heading={slug ? "In this project" : "In your projects"} className={groupClass}>
+            <Command.Group heading={connWords ? "Connections of…" : slug ? "In this project" : "In your projects"} className={groupClass}>
               {hits.map((h) => (
-                <HitItem key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} showProject={!slug} onSelect={() => go(h.url, h.title, h.type)} />
+                <HitItem
+                  key={`${h.project_slug}:${h.type}:${h.id}`}
+                  hit={h}
+                  showProject={!slug}
+                  onSelect={() => (connWords && slug ? openConn({ slug, type: h.type, key: h.id, title: h.title }) : go(h.url, h.title, h.type))}
+                />
               ))}
             </Command.Group>
           )}

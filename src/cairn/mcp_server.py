@@ -72,9 +72,8 @@ from cairn.enums import (
     status_word,
 )
 from cairn.events import record_event
-from cairn.links import LinkError, Ref, links_of
+from cairn.links import MAX_TRACE_DEPTH, LinkError, Ref, links_of
 from cairn.links import add_link as _add_link
-from cairn.links import impact as _impact
 from cairn.models import (
     Comment,
     Dataset,
@@ -230,7 +229,10 @@ linked to a run; `freeze_doc_numbers` turns them into plain text.
 ## 4. Other things you can do
 
 - Data: `add_dataset`, `add_pointer` (where the files are).
-- Problems: `report_issue` (say what it affects), `update_issue`, `impact`.
+- Problems: `report_issue` (say what it affects), `update_issue`, `impact` (= `trace` down).
+- How things rest on each other: `trace(ref, direction="up")` (what a result or decision rests
+  on, with the status of each item) and `trace(ref, direction="down")` (what must be
+  re-checked); `set_stance` (a result supports, opposes or informs an idea). See section 8.
 - Runs and results: `register_run` (say why it exists), `share_result` (a claim with its
   evidence), `request_check` (ask a teammate to check a result: only people can mark it
   checked).
@@ -1686,6 +1688,15 @@ def get_entity(
         from cairn import trust
 
         out["trust"] = trust.trust_state(db, p, entity_type, row)
+    # Connections: one line about what the item rests on ("rests on 1 unchecked run, 1 dataset
+    # with an open issue"), or the evidence tally of an idea. Null when there is nothing to say.
+    try:
+        from cairn.connections import health_line
+
+        out["health"] = health_line(db, p, entity_type, row)
+    except Exception:  # noqa: BLE001 - a hint; never break get_entity
+        log.exception("health line failed")
+        out["health"] = None
     if safety.looks_injected(*[t["text"] for t in texts.values()]):
         out["warning"] = safety.INJECTION_WARNING
     out["comment_count"] = (
@@ -3484,48 +3495,86 @@ def add_link(
     rel: Rel,
     dst: str,
     note: str = "",
+    stance: Literal["supports", "opposes", "informs"] | None = None,
 ) -> dict[str, Any]:
     """Link two things. rel meanings:
     derived_from (src was made using dst), produced_by (src was produced by step dst),
     affects (issue src affects dst), fixes (step/run src fixes issue dst),
-    evidence (finding src is supported by dst), mentions, relates (generic).
+    evidence (finding src rests on run/step/dataset/paper dst; finding src -> idea or question
+    dst means the result tests the idea), mentions, relates (generic).
 
     Args:
         project: the project slug.
         src: the source ref, e.g. "run:<id>". dst: the target ref, e.g. "dataset:<slug>".
         rel: derived_from, produced_by, affects, fixes, mentions, evidence or relates.
         note: optional short note.
+        stance: evidence links only: supports, opposes or informs. Leave it out to use the
+            result's outcome (positive supports, negative opposes, inconclusive informs).
     """
+    from cairn.links import set_stance as _set_stance
+
     p = _project(db, actor, project, "editor")
     st, srow = _resolve(db, p, src)
     dt, drow = _resolve(db, p, dst)
-    link = _add_link(db, p.id, actor, (st, srow.id), rel, (dt, drow.id), note)
-    return {
+    if stance is not None and rel != "evidence":
+        raise CairnToolError("Only evidence links have a stance (rel=evidence).")
+    link = _add_link(db, p.id, actor, (st, srow.id), rel, (dt, drow.id), note, stance=stance)
+    if stance is not None and link.stance != stance:
+        scopes = set(getattr(actor.token, "scopes", None) or actor.scopes)
+        if "write" not in scopes and link.created_by_agent_id != actor.agent_id:
+            raise CairnToolError(
+                "This link exists already and was not made by you: with this token you cannot "
+                "change its stance."
+            )
+        _set_stance(db, p.id, actor, link, stance)
+    out = {
         "id": link.id,
         "src": _info(db, p, st, srow),
         "rel": rel,
         "dst": _info(db, p, dt, drow),
     }
+    if link.stance:
+        out["stance"] = link.stance
+    return out
 
 
 @tool(write=False, title="Impact")
 def impact(db: Session, actor: Actor, project: str, ref: str) -> dict[str, Any]:
-    """What does this thing affect? For an issue: what it affects and everything derived from
-    those (datasets, steps, runs), results that use them as evidence, and docs/decisions that
-    mention them. For anything else: everything derived from it.
+    """What does this thing affect? The same as trace(ref, direction="down"): for an issue,
+    what it affects and everything made from those (datasets, steps, runs), results that use
+    them as evidence, and decisions and docs that rest on or mention them. For anything else:
+    everything that rests on it.
 
     Args:
         project: the project slug.
         ref: e.g. "issue:<number>" or "dataset:<slug>".
     """
+    from cairn.connections import trace_report
+
     p = _project(db, actor, project)
     t, row = _resolve(db, p, ref)
+    out = trace_report(db, p, t, row, "down", MAX_TRACE_DEPTH)
     items = []
-    for i in _impact(db, Ref(t, row.id), p):
-        d = i.as_dict()
-        d["url"] = _abs(d["url"])
-        items.append(d)
-    return {"source": _info(db, p, t, row), "items": items, "total": len(items)}
+    for i in out["items"]:
+        items.append(
+            {
+                "type": i["type"],
+                "id": i["id"],
+                "title": i["title"],
+                "depth": i["depth"],
+                "via": i["via"],
+                "url": _abs(i["url"]),
+                "path": i["path"],
+                "status": i["status"],
+                "ring": i["ring"],
+            }
+        )
+    return {
+        "source": _info(db, p, t, row),
+        "items": items,
+        "total": len(items),
+        "lines": out["lines"],
+    }
 
 
 # --------------------------------------------------------------------------- literature
@@ -5400,14 +5449,14 @@ def _resource_json(tool_name: str, ctx: Context | None, **params: Any) -> str:
 
 
 def full_guide() -> str:
-    """GUIDE plus the newer tool modules (mcp_tools/pro_*.py): their `GUIDE` text, or one line
-    per tool from its description, so the guide never misses a tool."""
+    """GUIDE plus the newer tool modules (mcp_tools/pro_*.py and OPTIONAL_MODULES): their
+    `GUIDE` text, or one line per tool from its description, so the guide never misses a tool."""
     from cairn import mcp_tools
 
     lines: list[str] = []
     for module in mcp_tools.load_all():
-        if ".pro_" not in module.__name__:
-            continue
+        if module.__name__ in mcp_tools.MODULES:
+            continue  # the v2 modules are in GUIDE already
         text = str(getattr(module, "GUIDE", "")).strip()
         named = {
             n

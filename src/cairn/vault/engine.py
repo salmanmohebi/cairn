@@ -802,6 +802,9 @@ def _init_folder_files(pdir: Path) -> None:
     if not obs.exists():
         atomic_write(obs / "app.json", (json.dumps(OBSIDIAN_APP, indent=2) + "\n").encode())
         atomic_write(obs / "types.json", (json.dumps(OBSIDIAN_TYPES, indent=2) + "\n").encode())
+    from cairn.vault.obsidian_graph import ensure_graph_json
+
+    ensure_graph_json(pdir)  # graph colours by folder, only when the folder has none
 
 
 init_folder_files = _init_folder_files
@@ -1070,9 +1073,16 @@ _SEEN_KEYS: dict[str, set[str]] = {}
 
 def managed_keys(ser: registry.Serializer, fm: dict[str, Any]) -> set[str]:
     from cairn.enums import RELS
-    from cairn.vault.serializers_v1 import REL_KEYS
+    from cairn.vault.serializers_v1 import FILE_RELS, REL_KEYS
 
-    keys = set(fm) | STANDARD_KEYS | set(RELS) | set(REL_KEYS.values()) | reaction_keys()
+    keys = (
+        set(fm)
+        | STANDARD_KEYS
+        | set(RELS)
+        | set(REL_KEYS.values())
+        | set(FILE_RELS)  # `supports:` / `opposes:` / `informs:` (stance of evidence links)
+        | reaction_keys()
+    )
     declared = ser.options.get("keys")
     if declared:
         keys |= set(declared)

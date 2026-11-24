@@ -144,9 +144,13 @@ def test_all_spec_tools_resource_and_prompt_are_listed(env):
     assert tools["briefing"]["annotations"]["readOnlyHint"] is True
     assert not [t for t in REMOVED if t in tools]
     # 58 core tools; the pro_* modules (cairn/mcp_tools/pro_*.py) add theirs
-    from cairn import mcp_server
+    from cairn import mcp_server, mcp_tools
 
-    pro = {n for n, spec in mcp_server.TOOLS.items() if ".pro_" in spec.fn.__module__}
+    pro = {
+        n
+        for n, spec in mcp_server.TOOLS.items()
+        if ".pro_" in spec.fn.__module__ or spec.fn.__module__ in mcp_tools.OPTIONAL_MODULES
+    }
     assert len(tools) - len(pro & set(tools)) == 58
     assert {"wrap_up_session", "list_sessions", "get_session", "draft_ai_statement"} <= set(tools)
     assert tools["log_step"]["annotations"]["readOnlyHint"] is False

@@ -210,11 +210,11 @@ function EventLine({ slug, item, times }: { slug: string; item: TimelineItem; ti
     <p className="min-w-0 flex-1 text-sm">
       <span className="font-medium text-fg">{actorName(item.actor)}</span>{" "}
       {session ? (
-        <Link to={`/p/${slug}/agents?session=${session}`} className="text-muted hover:text-accent hover:underline">
+        <Link to={`/p/${slug}/agents?session=${session}`} className="text-muted underline decoration-line-strong underline-offset-2 hover:text-accent hover:decoration-accent">
           {text}
         </Link>
       ) : item.entity ? (
-        <Link to={item.entity.url} className="text-muted hover:text-accent hover:underline" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
+        <Link to={item.entity.url} className="text-muted underline decoration-line-strong underline-offset-2 hover:text-accent hover:decoration-accent" title={`${ENTITY_LABELS[item.entity.type as EntityType] ?? item.entity.type}: ${item.entity.title}`}>
           {text}
         </Link>
       ) : (

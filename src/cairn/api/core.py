@@ -10,7 +10,7 @@ Routes:
   GET    /api/projects/{slug}/search?q=&types=
   GET    /api/projects/{slug}/entities/{type}/{key}     resolve one ref -> title + url
   GET    /api/projects/{slug}/entities?refs=type:id,type:id
-  GET    /api/projects/{slug}/graph?types=&rels=&focus=type:id&depth=
+  GET    /api/projects/{slug}/graph?types=&rels=&focus=type:id&depth=&direction=up|down|both
   GET    /api/search?q=                                  search all projects you can see
   GET    /api/projects/{slug}/similar?title=&kind=&exclude=type:id&limit=3
                                      D3 "Has this been tried?": past items close to a title
@@ -21,7 +21,6 @@ Routes:
 
 from __future__ import annotations
 
-from collections import deque
 from datetime import datetime
 from typing import Any
 
@@ -88,6 +87,7 @@ def links_out(db: Session, project: Project, rows: list[Link]) -> list[LinkOut]:
             dst=_info_or_ref(infos, project.slug, r.dst_type, r.dst_id),
             created_at=r.created_at,
             created_by=r.created_by,
+            stance=getattr(r, "stance", None),
         )
         for r in rows
     ]
@@ -605,47 +605,40 @@ def get_graph(
     rels: str | None = Query(None, description="only these rels (comma-separated)"),
     focus: str | None = Query(None, description="type:id; only the neighbourhood of this entity"),
     depth: int = Query(2, ge=1, le=6),
+    direction: str = Query(
+        "both",
+        pattern="^(up|down|both)$",
+        description="with focus: up = follow links from the item (src -> dst), down = links to "
+        "it, both = either way",
+    ),
     limit: int = Query(2000, ge=1, le=10000),
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> GraphOut:
-    """Nodes and edges built from links (lineage, evidence, mentions, ...)."""
+    """Nodes and edges built from links (lineage, evidence, mentions, ...).
+
+    With `focus` the graph is walked from that item, level by level with indexed queries, and
+    `limit` caps the links of the result (the nearest are kept). Without it, the first `limit`
+    links of the project."""
     project = require_project_role(db, slug, actor, "viewer", section="project")
     rel_list = [r for r in _split(rels) if r in RELS]
     type_list = _split(types)
-    stmt = select(Link).where(Link.project_id == project.id)
-    if rel_list:
-        stmt = stmt.where(Link.rel.in_(rel_list))
-    if type_list:
-        stmt = stmt.where(and_(Link.src_type.in_(type_list), Link.dst_type.in_(type_list)))
-    rows = list(db.scalars(stmt.order_by(Link.created_at).limit(limit)))
 
     if focus and ":" in focus:
         ftype, fkey = focus.split(":", 1)
         frow = entities.get_entity(db, project.id, ftype, fkey)
         if frow is None:
             raise HTTPException(404, "Focus entity not found")
-        adj: dict[tuple[str, str], list[Link]] = {}
-        for r in rows:
-            adj.setdefault((r.src_type, r.src_id), []).append(r)
-            adj.setdefault((r.dst_type, r.dst_id), []).append(r)
-        start = (ftype, frow.id)
-        seen = {start}
-        keep: dict[str, Link] = {}
-        queue = deque([(start, 0)])
-        while queue:
-            node, d = queue.popleft()
-            if d >= depth:
-                continue
-            for r in adj.get(node, []):
-                keep[r.id] = r
-                for other in ((r.src_type, r.src_id), (r.dst_type, r.dst_id)):
-                    if other not in seen:
-                        seen.add(other)
-                        queue.append((other, d + 1))
-        rows = list(keep.values())
-        node_refs = seen
+        rows, node_refs = _walk_graph(
+            db, project.id, (ftype, frow.id), depth, direction, rel_list, type_list, limit
+        )
     else:
+        stmt = select(Link).where(Link.project_id == project.id)
+        if rel_list:
+            stmt = stmt.where(Link.rel.in_(rel_list))
+        if type_list:
+            stmt = stmt.where(and_(Link.src_type.in_(type_list), Link.dst_type.in_(type_list)))
+        rows = list(db.scalars(stmt.order_by(Link.created_at).limit(limit)))
         node_refs = {(r.src_type, r.src_id) for r in rows} | {(r.dst_type, r.dst_id) for r in rows}
 
     vis = visibility_for(db, project, actor)
@@ -673,3 +666,47 @@ def get_graph(
         if f"{r.src_type}:{r.src_id}" in present and f"{r.dst_type}:{r.dst_id}" in present
     ]
     return GraphOut(nodes=nodes, edges=edges)
+
+
+def _walk_graph(
+    db: Session,
+    project_id: str,
+    start: tuple[str, str],
+    depth: int,
+    direction: str,
+    rel_list: list[str],
+    type_list: list[str],
+    limit: int,
+) -> tuple[list[Link], set[tuple[str, str]]]:
+    """BFS from `start` over links (filtered by rels and types), one indexed query per end,
+    type and level (links_at). Stops at `limit` links: the nearest levels are kept."""
+    from cairn.links import _links_at
+
+    rels_t = tuple(rel_list) if rel_list else tuple(RELS)
+    seen: set[tuple[str, str]] = {start}
+    keep: dict[str, Link] = {}
+    frontier = [Ref(*start)]
+    level = 0
+    while frontier and level < depth and len(keep) < limit:
+        level += 1
+        found: list[Link] = []
+        if direction in ("up", "both"):
+            found += _links_at(db, project_id, frontier, "src", rels_t)
+        if direction in ("down", "both"):
+            found += _links_at(db, project_id, frontier, "dst", rels_t)
+        here = {(r.type, r.id) for r in frontier}
+        nxt: list[Ref] = []
+        for r in found:
+            if type_list and not (r.src_type in type_list and r.dst_type in type_list):
+                continue
+            if r.id in keep:
+                continue
+            if len(keep) >= limit:
+                break
+            keep[r.id] = r
+            for other in ((r.src_type, r.src_id), (r.dst_type, r.dst_id)):
+                if other not in seen and other not in here:
+                    seen.add(other)
+                    nxt.append(Ref(*other))
+        frontier = nxt
+    return list(keep.values()), seen

@@ -239,10 +239,17 @@ def _runs_with_changed_data(db: Session, project: Project, run_ids: set[str]) ->
     """The runs (of `run_ids`) whose input data changed since they used it (Lane 1 pins)."""
     if not run_ids:
         return set()
-    from cairn.experiments import data_use_out
+    from types import SimpleNamespace
 
-    runs = list(db.scalars(select(Run).where(Run.id.in_(run_ids))))
-    uses = data_use_out(db, project, [r for r in runs if r.data_used])
+    from cairn.experiments import data_use_out, maybe_changed
+
+    # plain columns (no Run rows with their creators), then a cheap first pass
+    runs = [
+        SimpleNamespace(id=rid, data_used=used)
+        for rid, used in db.execute(select(Run.id, Run.data_used).where(Run.id.in_(run_ids)))
+        if used
+    ]
+    uses = data_use_out(db, project, maybe_changed(db, project.id, runs))
     return {rid for rid, items in uses.items() if any(u.changed for u in items)}
 
 

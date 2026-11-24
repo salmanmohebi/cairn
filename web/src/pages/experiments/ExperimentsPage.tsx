@@ -19,6 +19,7 @@ import { RunFormModal } from "../log/RunForm";
 import { fmtFor } from "./format";
 import { CompareBar, RunTable, sharedMetricKeys, togglePicked } from "./RunTable";
 import { ResultRow, StepRow } from "./rows";
+import { useForAgainst } from "../home/looseEndsApi";
 
 const RESULTS = 8;
 const RUNS = 10;
@@ -79,6 +80,7 @@ function ResultsSection({ slug }: { slug: string }) {
   const negative = useResults(slug, { outcome: "negative", limit: 1 });
   const nNegative = negative.data?.total ?? 0;
   const items = data?.items ?? [];
+  const fa = useForAgainst(slug, items.map((r) => `finding:${r.id}`));
   if (notShared(error)) return null;
   return (
     <LiteSection id="results" title="Results" count={data?.total} link={{ to: `/p/${slug}/results`, label: "All results" }}>
@@ -91,7 +93,7 @@ function ResultsSection({ slug }: { slug: string }) {
       ) : (
         <LiteList>
           {items.map((r) => (
-            <ResultRow key={r.id} slug={slug} r={r} />
+            <ResultRow key={r.id} slug={slug} r={r} fa={fa[`finding:${r.id}`]} />
           ))}
         </LiteList>
       )}

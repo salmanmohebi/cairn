@@ -37,6 +37,20 @@
   --c-info-soft: #e8effc;
   --c-violet: #6b3fb8;
   --c-violet-soft: #f1ebfb;
+  /* Connections (docs/DESIGN.md): 6 node families, 3 stances, lines, suspect */
+  --g-data: #0b7285;
+  --g-work: #2559b8;
+  --g-claim: #6b3fb8;
+  --g-think: #a15c07;
+  --g-problem: #b42318;
+  --g-source: #52606d;
+  --g-other: #6f6b66;
+  --g-supports: #1f7a3d;
+  --g-opposes: #b42318;
+  --g-informs: #6f6b66;
+  --g-lineage: #7a756e;
+  --g-loose: #bcb8b1;
+  --g-suspect: #c27803;
 }
 
 .dark {
@@ -62,6 +76,19 @@
   --c-info-soft: #172640;
   --c-violet: #c0a3f0;
   --c-violet-soft: #281d3d;
+  --g-data: #5cc8d6;
+  --g-work: #8db3f5;
+  --g-claim: #c0a3f0;
+  --g-think: #e8b25c;
+  --g-problem: #f2877e;
+  --g-source: #a7b4c2;
+  --g-other: #aaa59e;
+  --g-supports: #6fcf8f;
+  --g-opposes: #f2877e;
+  --g-informs: #aaa59e;
+  --g-lineage: #8f8a82;
+  --g-loose: #55524c;
+  --g-suspect: #e8b25c;
   color-scheme: dark;
 }
 

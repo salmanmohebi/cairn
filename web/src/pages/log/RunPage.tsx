@@ -267,7 +267,7 @@ export default function RunPage() {
           </span>
           {run.status === "running" && run.started_at && !run.lost && <span>Running for {fmtFor((Date.now() - new Date(run.started_at).getTime()) / 1000)}</span>}
           {/* nothing to review while it runs; a failed run is not a claim */}
-          {run.status === "done" && <TrustChip trust={trust[`run:${run.id}`]} />}
+          {run.status === "done" && <TrustChip trust={trust[`run:${run.id}`]} trace={{ projectSlug: slug, type: "run", id: run.id }} />}
         </span>
       }
       actions={

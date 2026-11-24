@@ -315,6 +315,26 @@ def _diff(kind: str, pinned: dict[str, Any], now: dict[str, Any] | None) -> list
     return notes
 
 
+def maybe_changed(db: Session, project_id: str, owners: list[Any]) -> list[Any]:
+    """The owners (runs or steps, or anything with .id and .data_used) with at least one pinned
+    data item that differs from the data now. A cheap first pass before data_use_out (no titles,
+    no visibility): data_use_out on the result gives the same `changed` answers."""
+    pins = [
+        (o, pin)
+        for o in owners
+        for pin in (o.data_used or [])
+        if isinstance(pin, dict) and pin.get("type") in DATA_TYPES
+    ]
+    if not pins:
+        return []
+    idx = _DataIndex(db, project_id, [(pin["type"], pin.get("id")) for _o, pin in pins])
+    hit: dict[str, Any] = {}
+    for o, pin in pins:
+        if o.id not in hit and _diff(pin["type"], pin, idx.current(pin["type"], pin.get("id"))):
+            hit[o.id] = o
+    return list(hit.values())
+
+
 def data_use_out(
     db: Session, project: Project, owners: list[Run | Step]
 ) -> dict[str, list[DataUseOut]]:

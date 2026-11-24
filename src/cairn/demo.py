@@ -20,7 +20,12 @@ How it works:
   decision, a draft result, a suggested edit); a follow-up meeting; a negative result; three
   runs that differ only by seed (Compare); a running run and an agent working right now
   (Doing now); and a doc with live numbers from runs and results.
-- At the end the history is spread over the last two weeks, so Home and the log look
+- Graph round (Connections): results that support or contradict ideas (one with a stance a
+  person set by hand), evidence links an agent made (dashed until a person confirms them), a
+  learning-rate sweep of five runs behind one result (a cluster), a decision that rests on a
+  result (so the data issue makes it suspect), and loose ends on Home (ideas nobody tested, a
+  run linked to nothing, a dataset no run used, a decision without evidence).
+- At the end the history is spread over the last three weeks, so Home and the log look
   like real work. This rewrites the timestamps of this new demo project only, and rebuilds its
   hash chain (`verify_chain` stays ok). It never runs on a project that already has content.
 
@@ -590,6 +595,21 @@ class _Story:
                 status = "missing"
             results.append({"id": p["id"], "status": status, "meta": meta})
         self.bot.post("/pointers/check", {"results": results})
+        # graph round: a dataset that no run uses yet (Home › Loose ends after two weeks)
+        landcover = tom.post(
+            "/datasets",
+            {
+                "name": "Land cover (100 m)",
+                "slug": "land-cover",
+                "role": "auxiliary",
+                "description": "Forest and open land at 100 m (fictional). Forests hide snow "
+                "from the satellite, so this could explain part of the error.",
+                "license": "CC-BY-4.0 (fictional)",
+                "version": "2020",
+                "source_url": "https://example.org/land-cover-100m",
+            },
+        )
+        self.ids["landcover"] = landcover
         self.tom.comment(
             "dataset",
             sat["id"],
@@ -821,6 +841,21 @@ class _Story:
                 "tags": ["model", "pretraining"],
             },
         )
+        # graph round: an idea the negative snow depth result contradicts later
+        depth_idea = tom.post(
+            "/ideas",
+            {
+                "title": "Feed the coarse snow depth as an extra channel",
+                "body": "The coarse snow depth is already in the reanalysis. Give it to the model "
+                "as a 5th input channel.",
+                "hypothesis": "With snow depth as input, test RMSE drops below 0.175.",
+                "effort": "s",
+                "risk": "low",
+                "status": "planned",
+                "tags": ["model"],
+            },
+        )
+        self.ids["depth_idea"] = depth_idea
         lena.post(
             "/ideas",
             {
@@ -1006,6 +1041,44 @@ class _Story:
             },
         )
         self.ids.update(baseline=baseline, cloudmask=cloudmask)
+        # graph round: a learning-rate sweep, five runs behind one result (a cluster)
+        sweep = []
+        for lr, rmse in (
+            ("1e-4", 0.201),
+            ("3e-4", 0.183),
+            ("1e-3", 0.174),
+            ("3e-3", 0.179),
+            ("1e-2", 0.231),
+        ):
+            sweep.append(
+                self.bot.post(
+                    "/runs",
+                    {
+                        "name": f"unet-lr-{lr}",
+                        "group": "lr-sweep",
+                        "intent": "Which learning rate works best for the cloud-mask model?",
+                        "config": {
+                            "model": {"name": "unet", "depth": 4, "width": 32},
+                            "data": {"tile": 256, "cloud_mask": True},
+                            "optim": {"lr": float(lr), "epochs": 20, "batch": 16},
+                        },
+                        "status": "done",
+                        "metrics": {"val_rmse": rmse},
+                        "inputs": [_ref("dataset", self.ids["tiles"]["id"])],
+                    },
+                )
+            )
+        self.bot.post(
+            "/findings",
+            {
+                "title": "A learning rate of 1e-3 is the best of five",
+                "body": "Val RMSE after 20 epochs: 1e-4: 0.201, 3e-4: 0.183, **1e-3: 0.174**, "
+                "3e-3: 0.179, 1e-2: 0.231 (did not converge). We keep 1e-3.",
+                "stage": "train",
+                "status": "draft",
+                "evidence": [_ref("run", r["id"]) for r in sweep],
+            },
+        )
 
     # ---------------------------------------------------------------- 7. the data issue
 
@@ -1689,6 +1762,9 @@ def _pro_round(self: _Story) -> None:
             "you.",
             own,
         )
+    # graph round: stance, agent-made links, a sweep (cluster), a decision on a result. Before
+    # "now", so the agent working right now stays the last thing that happened.
+    self.connections()
     # an agent working right now (Doing now): it asks the Demo User to check its draft result,
     # then starts a run and its step
     now = self.session("now")
@@ -1707,6 +1783,18 @@ def _pro_round(self: _Story) -> None:
             "seed": 1,
             "started_at": datetime.now(UTC).isoformat(),
             "inputs": [_ref("dataset", tiles["id"])],
+        },
+    )
+    # the run tests the elevation idea (so that idea is not a loose end)
+    now.post(
+        "/links",
+        {
+            "src_type": "run",
+            "src_id": run["id"],
+            "rel": "relates",
+            "dst_type": "idea",
+            "dst_id": self.ids["elevation"]["id"],
+            "note": "tests this idea",
         },
     )
     now.post(
@@ -1802,6 +1890,129 @@ def _pro_round_more(self: _Story) -> None:
 
 
 _Story.pro_round = _pro_round  # type: ignore[attr-defined]
+
+
+def _connections_round(self: _Story) -> None:
+    """Graph round (Connections panel, Loose ends, suspect badges): every mode of the panel has
+    something real to show.
+
+    - For and against (idea "Mask cloudy pixels everywhere"): the main result supports it, the
+      three-seed result of the Demo User's agent supports it (an agent-made link: dashed), and a
+      new negative result ("In June the cloud mask does not help") contradicts it. That June
+      result also rests on the main result, and Lena sets its stance by hand to "informs" (it
+      limits the claim, it does not contradict it).
+    - A negative result that opposes an idea: the snow depth result vs. the idea "Feed the
+      coarse snow depth as an extra channel" (written in the ideas part).
+    - An agent-made evidence edge: Lena's agent links its error-map result to the elevation idea.
+    - A cluster: the learning-rate sweep of five runs behind one agent result (How we got here;
+      made in the training part, so it is old enough to be an unchecked agent result).
+    - A decision that rests on a result: "Treat cloudy pixels as missing" -> the main result, so
+      the open data issue #1 makes the decision suspect too (What depends on this).
+    """
+    main = self.ids["main_result"]
+    cloudmask = self.ids["cloudmask"]
+    bot = self.session("graph")
+
+    def link(who: _As, src: tuple[str, str], rel: str, dst: tuple[str, str], note: str = "") -> Any:
+        return who.post(
+            "/links",
+            {
+                "src_type": src[0],
+                "src_id": src[1],
+                "rel": rel,
+                "dst_type": dst[0],
+                "dst_id": dst[1],
+                "note": note,
+            },
+        )
+
+    def stance(who: _As, link_row: Any, value: str) -> None:
+        """Set a stance by hand (PATCH /links/{id}); an older server without stance skips it."""
+        try:
+            who.patch(f"/links/{link_row['id']}", {"stance": value})
+        except DemoSeedError:
+            pass
+
+    ideas = {i["title"]: i for i in self.demo.get("/ideas", limit=50).get("items", [])}
+    mask_idea = ideas.get("Mask cloudy pixels everywhere")
+    elevation = self.ids["elevation"]
+
+    # 1. For and against on "Mask cloudy pixels everywhere"
+    if mask_idea is not None:
+        link(self.lena, ("finding", main["id"]), "evidence", ("idea", mask_idea["id"]))
+        seeds_result = next(
+            (
+                f
+                for f in self.demo.get("/findings", limit=50).get("items", [])
+                if f["title"].startswith("Three seeds agree")
+            ),
+            None,
+        )
+        if seeds_result is not None and self.own_agent is not None:
+            codex = self.session("codex", self.own_agent)
+            link(codex, ("finding", seeds_result["id"]), "evidence", ("idea", mask_idea["id"]))
+    june = self.tom.post(
+        "/findings",
+        {
+            "title": "In June the cloud mask does not help",
+            "body": "In June 2021 the test RMSE with the cloud mask is 0.093, the baseline has "
+            "0.091. June has few clouds, so there is little to mask.",
+            "stage": "eval",
+            "status": "draft",
+            "outcome": "negative",
+            "evidence": [_ref("run", cloudmask["id"]), _ref("run", self.ids["baseline"]["id"])],
+        },
+    )
+    self.lena.patch(
+        f"/findings/{june['id']}",
+        {"status": "checked", "check_note": "Same months, same tiles; the numbers match."},
+    )
+    if mask_idea is not None:
+        link(self.tom, ("finding", june["id"]), "evidence", ("idea", mask_idea["id"]))
+    # the June result rests on the main result and limits it: a person sets "informs"
+    on_main = link(self.tom, ("finding", june["id"]), "evidence", ("finding", main["id"]))
+    stance(self.lena, on_main, "informs")
+
+    # 2. a negative result that opposes an idea
+    depth_idea = self.ids["depth_idea"]
+    negative = next(
+        (
+            f
+            for f in self.demo.get("/findings", limit=50, outcome="negative").get("items", [])
+            if f["title"].startswith("The coarse snow depth")
+        ),
+        None,
+    )
+    if negative is not None:
+        link(self.tom, ("finding", negative["id"]), "evidence", ("idea", depth_idea["id"]))
+
+    # 3. an agent-made evidence edge (dashed until a person confirms it)
+    link(bot, ("finding", self.ids["elev_result"]["id"]), "evidence", ("idea", elevation["id"]))
+
+    self.wrap_up(
+        "graph",
+        "Linked my April error map to the elevation idea as evidence. Please confirm the link.",
+    )
+
+    # 5. a decision that rests on a result, and a decision that rests on a design step
+    decisions = {d["title"]: d for d in self.demo.get("/decisions", limit=50).get("items", [])}
+    cloudy = next((d for t, d in decisions.items() if t.startswith("Treat cloudy pixels")), None)
+    if cloudy is not None:
+        link(self.lena, ("decision", cloudy["id"]), "evidence", ("finding", main["id"]))
+    grid = decisions.get("Use a 1 km grid in EPSG:3035 as the target")
+    grid_step = next(
+        (
+            st
+            for st in self.demo.get("/steps", limit=100).get("items", [])
+            if st["title"] == "Choose the 1 km target grid"
+        ),
+        None,
+    )
+    if grid is not None and grid_step is not None:
+        link(self.demo, ("decision", grid["id"]), "evidence", ("step", grid_step["id"]))
+
+
+_Story.connections = _connections_round  # type: ignore[attr-defined]
 
 
 class _FakeGitHub:
@@ -1952,7 +2163,7 @@ def _demo_status(db: Session, project: Any) -> None:
         set_config(db, project, actor, ConfigIn(metric=st.models.metric))
 
 
-def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
+def _spread_history(db: Session, project_id: str, days: int = 21) -> None:
     """Spread the demo's events over the last `days` days (work hours), keep their order, then set
     the rows' created/updated times from their events and rebuild the hash chain."""
     from cairn import entities

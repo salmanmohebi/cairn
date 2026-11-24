@@ -250,6 +250,11 @@ class Link(ProjectScopedMixin, Base):
     dst_type: Mapped[str] = mapped_column(String(32))
     dst_id: Mapped[str] = mapped_column(String(200), index=True)
     note: Mapped[str] = mapped_column(Text, default="")
+    # Connections (conn_A_stance): how an `evidence` link bears on its target, set by a person
+    # or an agent: supports | opposes | informs. Null = computed from the result's outcome
+    # (cairn.connections.effective_stance). Written to files as `supports:` / `opposes:` /
+    # `informs:` instead of `evidence:`.
+    stance: Mapped[str | None] = mapped_column(String(16))
 
 
 # --------------------------------------------------------------------------- social (core)

@@ -407,13 +407,14 @@ def test_pro_migrations_are_one_chain() -> None:
     cfg = Config(str(root / "alembic.ini"))
     cfg.set_main_option("script_location", str(root / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["pro_lane5"]
+    assert script.get_heads() == ["conn_A_stance"]
     chain = []
-    rev = script.get_revision("pro_lane5")
+    rev = script.get_revision("conn_A_stance")
     while rev is not None and rev.revision != "0012":
         chain.append(rev.revision)
         rev = script.get_revision(rev.down_revision)
     assert chain == [
+        "conn_A_stance",
         "pro_lane5",
         "pro_lane4",
         "pro_lane3",

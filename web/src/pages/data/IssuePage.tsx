@@ -6,7 +6,8 @@ import { ApiError } from "@/api/client";
 import { useCanWrite, useMembers, useProject, useProjectSlug, type ImpactItem } from "@/api/core";
 import type { RefInput } from "@/api/data";
 import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
-import { ActorBadge, Badge, Button, ButtonLink, ConfirmDialog, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { ActorBadge, Badge, Button, ButtonLink, buttonClass, ConfirmDialog, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
+import { ConnectionsButton } from "@/components/connections";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { IssueFormModal, issueKindOptions } from "./IssueForm";
 import { countWords, SeverityBadge } from "./IssuesPage";
@@ -363,11 +364,23 @@ export default function IssuePage() {
         </span>
       }
       actions={
-        canWrite && (
-          <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
-            Edit
-          </Button>
-        )
+        <>
+          {/* Connections on "What depends on this": everything downstream of the issue */}
+          <ConnectionsButton
+            projectSlug={slug}
+            type="issue"
+            id={issue.id}
+            mode="down"
+            label="What does this break?"
+            icon={<Network size={15} aria-hidden />}
+            className={buttonClass("ghost", "md")}
+          />
+          {canWrite && (
+            <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
+              Edit
+            </Button>
+          )}
+        </>
       }
       moreItems={canWrite ? moreItems : undefined}
       properties={{

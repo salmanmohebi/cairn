@@ -202,6 +202,27 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   write (task moves, resolve comment, inbox Done and Snooze, mark reviewed, archive, mark as the
   answer). Keep `ConfirmDialog` for real deletes and permission changes.
 
+### Connections and loose ends
+
+- **Connections** (`components/connections/`): in Details of every item page, Lite and Full.
+  Header: List | Graph (remembered per browser; List under 640 px), Add link, Expand (full
+  screen). Below: only the modes the item type has ("How we got here", "What depends on this",
+  "For and against", "Nearby"), a Back trail after a re-centre, and the one health line.
+- **Graph**: a fixed compass layout (left = what it rests on, right = what rests on it, top =
+  part of, bottom = loose links; For on the left, Against on the right). Never force-directed.
+  Six family tokens `--g-data`, `--g-work`, `--g-claim`, `--g-think`, `--g-problem`,
+  `--g-source` (+ `--g-other`), stance tokens `--g-supports`, `--g-opposes`, `--g-informs`.
+  Rings: solid = checked, thin = not checked, struck through = no longer valid, amber with "!"
+  = suspect. Edge words: "+ supports", "- contradicts", "~ informs", "rests on", "made from".
+  Dashed = an agent link no person confirmed ("claude-code (for Lena)" on hover). Click
+  re-centres, Cmd/Ctrl-click opens, Enter and arrow keys work, hover fades the rest.
+- **Entry points**: "How do we know this?" (result and run pages, opens How we got here), the
+  issue page "What does this break?", the palette "Connections of ...". No global map.
+- **Loose ends** (Home, below "Where we stand"): fixed rules, at most 5 rows + "Show all", one
+  action per row + Ignore (team-wide, with Undo), one closed line when empty.
+- **For and against line**: one quiet line on idea and result rows, the same words as the
+  graph ("2 support (1 checked) · 1 contradicts").
+
 ### Words (one per action)
 
 - Create: "New result", "New decision", … (the "+ New" menu says the type). Proposals: "Accept"
