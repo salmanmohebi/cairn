@@ -173,7 +173,8 @@ then one empty slot per v2 module, in a fixed chain: `0003_v2_s_vault`, `0004_v2
 node id of a note made by hand; `app.LATE_COLUMNS` lets a create_all database get it too),
 `0011_hardening` (the final round: account, token, agent, trail, result-check, citekey and
 `client_key` columns, link indexes, and the `calendar_feeds` and `presentations` tables; the
-docstring lists them all). A module that changes its own tables writes those ops by hand in
+docstring lists them all), `0012_client_keys` (a nullable `client_key` column and a unique index
+on datasets, meetings, pointers and threads; nothing is dropped). A module that changes its own tables writes those ops by hand in
 its own slot. `tests/test_migrations.py` also upgrades a database made by the v1 migration (with
 content) to head and starts the app on it. Otherwise, when models change, add
 a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`
@@ -205,14 +206,13 @@ section: `require_project_role(db, slug, actor, role, section="ideas")` or
 `permissions.can(actor, project, action, ref_or_section)` (actions `read`, `comment`, `write`,
 `manage`) is the one helper module L extends for guests and share links.
 
-Comment-like writes: idea votes and brainstorm notes need `commenter` (commenters may change only
-their own notes). Comments and discussion posts use `require_comment_access`, which
+Comment-like writes: idea votes need `commenter`. Comments and discussion posts use `require_comment_access`, which
 needs `permissions.COMMENT_ROLE` (still `viewer`, because v1 lets every member comment).
 
 ### Frontend slots
 
-`EntityPageShell` puts "Share with a link…" (L), "Create a GitHub issue" (K) and "Open file" (S)
-in its one "…" menu, and `GitHubChips` (K) in the closed "Details" section, all with
+`EntityPageShell` puts "Share with a link…" (L) and "Create a GitHub issue" (K) in its one "…"
+menu, and "Open file" (S) and `GitHubChips` (K) in the closed "Details" section, all with
 `{projectSlug, targetType, targetId}` (`components/slots/types.ts`). `RunPage` renders
 `WandbRunPanel {projectSlug, runId}` (O), `DocsPage` renders `TemplatePicker {projectSlug, onPick}`
 (O), account settings render `GitHubTokenCard` (K) and `WandbKeyCard` (O), project settings render
@@ -305,7 +305,7 @@ people is in [VAULT.md](VAULT.md).
   through the folder too (`wikilinks.file_fallback`).
 - **Only in the database** (instance state, back it up): users, sessions, tokens, agents,
   notifications, follows, the search index, encrypted secrets, share and invite secrets, share
-  view counts, the GitHub cache (`gh_items`, `gh_commits`) and presence. Permissions never come
+  view counts and the GitHub cache (`gh_items`, `gh_commits`). Permissions never come
   from an edited file: members, roles, visibility and sharing settings in `project.md` are a
   mirror that only a rebuild reads back.
 - On startup, every project without a folder is exported.
@@ -324,8 +324,8 @@ Cairn project and in the entity resolver.
 
 - A guest sees only `Membership.scopes`: sections (`ideas`, `results`, ...), single refs
   (`doc:<id>`, `file:<path>`) and the flag `comment`. `permissions.visibility_for(...)` gives a
-  `Visibility` that filters mixed views (search, graph, events, feed, overview, timeline,
-  resolver, notifications). `RequestContextMiddleware` (installed by `create_app`) lets a guest
+  `Visibility` that filters mixed views (search, events, feed, Home, the Log, the resolver,
+  notifications). `RequestContextMiddleware` (installed by `create_app`) lets a guest
   open a single item by URL; comments check the target from the body
   (`require_comment_access(..., ref=...)`).
 - The limited `Visibility` of a request (a guest in a private project, a share link) is kept on
@@ -334,7 +334,7 @@ Cairn project and in the entity resolver.
   list answers (evidence, inputs, open issues, links, steps of a run) never name hidden items.
   `entities.visible(...)` is the same check for rows that are not resolved. MCP `search` and
   `get_notifications` without a project filter guest projects the same way.
-- `status.md` and decks in `presentations/` are generated from items of many sections
+- `status.md` and decks in `presentations/` (old files) were generated from items of many sections
   (`permissions.generated_file`): the `files` section does not show them; only a file ref to
   that exact file does. Guests get the commit message "Update" in file history and no last
   commit message or changed paths in the vault status (a commit may name hidden items). In a
@@ -342,7 +342,7 @@ Cairn project and in the entity resolver.
   sharing settings and the invite page say `project_public`, and a guest invite answers with a
   `warning`; the Members and sharing page and the invite page show these notes.
 - `GET /api/projects/{slug}` has `can_contribute` (commenter or higher, write session, not
-  archived): the web uses it for idea votes and brainstorm notes (`useCanContribute`).
+  archived): the web uses it for idea votes (`useCanContribute`).
   `can_comment` alone is not enough, because `COMMENT_ROLE` is still "viewer".
 - Share links (`/s/<token>`, API `/api/share/<token>/...`) are a guest scope built from
   `Share.target`. Markdown in a share is rewritten on the server: links to items that are not
@@ -463,12 +463,16 @@ The mode
 - `web/src/layout/lite.ts`: `useLite()` returns `[lite, setLite]`. It is `useCollapsed(LITE_KEY,
   true)` (`components/collapse.ts`): stored in `localStorage` under `cairn-lite`, default `true`,
   and every component that calls it stays in sync.
-- The mode is a browser choice only. It is not sent to the server, not stored on the account and
-  not in the project files. The switch is shown in one place: the sidebar footer (and the
-  collapsed rail).
-- Only the sidebar (`layout/nav.ts` `NAV`, rows with `full: true`) and the command palette read
-  it. Pages do not branch on it; the 4 Full pages show a one-line note in Lite
-  (`pages/guide/FullNote.tsx`) and still open by URL, with their nearest row (`liteRow`) active.
+- The mode is a per-person browser choice only. It is not sent to the server, not stored on the
+  account or the project, and not in the project files (there is no backend `mode` field). The
+  switch (`layout/LiteSwitch.tsx`) is shown in one place: the sidebar footer (and the collapsed
+  rail, as the word "Lite" or "Full").
+- Readers: the sidebar (`layout/Sidebar.tsx`, `visibleNav` keeps the rows without `full: true`),
+  `layout/ProjectLayout.tsx` (the active row on a Full page), the Search type chips and the
+  one-line note on the 4 Full pages (`pages/guide/FullNote.tsx`). The command palette lists all
+  12 rows in both modes. Pages do not branch on it; the 4 Full pages still open by URL in Lite,
+  with their nearest row (`liteRow`) active: Log → Home, Literature and Submissions → Docs,
+  Code → Settings.
 
 What is the same in both modes
 - The REST API, the MCP tools, the CLI, the Markdown files, the database and the events. No
@@ -491,5 +495,29 @@ Shell and pages (all in `web/src`)
   shell shows when no view does, so no comment is lost.
 
 Tests: `tests/test_margin_notes.py` (comments: anchors, page comments, sidecar files),
-`tests/test_web_pages_static.py` (source checks) and the opt-in browser tests
-`tests/test_ui_*.py`.
+`tests/test_simplify_backend.py` and `tests/test_vault_removed_features.py` (removed routes,
+removed-tool hints, a rebuild with story, board and deck files), `tests/test_api_retries.py`
+(REST `client_key`), `tests/test_web_pages_static.py` (source checks) and the opt-in browser
+tests `tests/test_ui_*.py` (`test_ui_shell.py`: old URLs; `test_ui_flows.py`: the 8/12 rows,
+create through + New, meeting extract, margin comments, `cairn run` in Experiments, share links).
+
+## Retries, runs from the CLI and decision links (2026-11)
+
+- **`client_key` in REST.** The create routes of decisions, ideas, tasks, datasets, meetings,
+  issues, results, runs, steps, comments, pointers and threads take an optional `client_key`
+  (`schemas.core.ClientKey`). `db.existing_by_client_key(db, Model, project, actor, key)` finds
+  the row the same actor made with that key (per agent, or per person without an agent token);
+  the route returns it and makes no second row. Datasets, meetings, pointers and threads got the
+  column in `0012_client_keys`; the others had it since `0011`. List and item answers include
+  `client_key`.
+- **Evidence.** `POST /findings/{id}/evidence` with a ref the result already has changes nothing
+  and records no event.
+- **Decision links.** `DecisionIn.links` (and MCP `record_decision(links=...)`) is a list of
+  `"type:key"` refs; `create_decision` links each one (`relates`) in the same transaction.
+- **`cairn run`** (`cli.py` `run`): by default it creates a run (status `running`), runs the
+  command, logs the step with `run_id`, then sets the run `done` or `failed` from the exit code
+  and attaches the metrics from `$CAIRN_METRICS_FILE` or `--metrics`. `--run <id>` attaches to an
+  existing run (its status is kept); `--no-run` logs only a step. `cli.experiment_python(cwd,
+  command)` finds the Python of the experiment (the interpreter in the command, the project's
+  `.venv`, the active env, `.python-version`, or the first `python3` on `PATH` of the child
+  environment), not the CLI's own interpreter.

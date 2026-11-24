@@ -37,7 +37,7 @@ writable. Share a project with a git remote instead (see [Git](#git-sharing-and-
 
 One Cairn process owns the folders: the server takes `<vault>/.cairn-owner.lock` when it starts.
 A command such as `cairn vault rebuild` waits a few seconds and then stops with a clear message
-while the server runs; use the same action in the app (Settings → Project folder) instead.
+while the server runs; use the same action in the app (Settings › Advanced › Project folder) instead.
 
 ## What is in a folder
 
@@ -120,7 +120,8 @@ Clouds hide up to 40% of the pixels in spring.
 ```
 
 1. **Order:** human keys first (`title`, `status`, `stage`, people, `tags`, dates, the type's
-   own keys), then `created`, `by` / `via`, the relations, reactions, attachments, and `id` last.
+   own keys), then `created`, `by` / `via`, the relations, reactions (from older versions),
+   attachments, and `id` last.
 2. **People** are written by **handle**, as listed in `project.md` under `members`: `by: lena`.
    When an agent did the work, `via:` names it: `by: lena` + `via: claude-code`. Keys that hold
    one person (`owner`, `assignee`) write an agent as `claude-code (for lena)`. Never user ids.
@@ -130,7 +131,8 @@ Clouds hide up to 40% of the pixels in spring.
    the database keep UTC. A time with `Z` or an offset (`2026-11-18T10:32:05+01:00`) works too.
    There is no `updated_at`: "last updated" comes from git.
 4. **Relations** are lists of wikilinks, one key per kind: `derived_from`, `produced_by`,
-   `affects`, `fixes`, `evidence`, `related`, `part_of` (story chapter), `tracks` (a GitHub issue)
+   `affects`, `fixes`, `evidence`, `related`, `part_of` (a story chapter; a removed part, kept),
+   `tracks` (a GitHub issue)
    and `mentions`. Cairn writes `mentions` itself from the links in the text.
 5. **Links** name a file without its folder and `.md`: `"[[era5-global-surface]]"`. Links that
    Cairn writes to numbered items carry a short label: `"[[0012-ps-bias-in-era5|#12]]"`. You may
@@ -140,7 +142,8 @@ Clouds hide up to 40% of the pixels in spring.
    second file with a name that is already used (say `docs/satellite-snow.md` next to
    `datasets/satellite-snow.md`), Vault health warns you; rename one of them.
 6. **Votes and reactions** are flat lists of handles: `upvotes: [lena]`, `downvotes: [tom]`,
-   `reactions_like: [lena]`, `reactions_agree: [...]`, ... (Obsidian's Properties panel can edit
+   `reactions_like: [lena]`, `reactions_agree: [...]`, ... Reactions are a removed part: the app
+   no longer shows them, but Cairn keeps the keys in the file. (Obsidian's Properties panel can edit
    lists, not nested maps). Nested maps are used only for machine data people rarely edit
    (pointers, board dot votes, review point links).
 7. **Text sections:** the text before the first known `## Field` heading is the main text; other
@@ -166,9 +169,9 @@ Clouds hide up to 40% of the pixels in spring.
 | dataset | active, legacy, deprecated | role: input, target, auxiliary, derived, output, other |
 | paper | to_read, reading, read, relevant, used, not_relevant | |
 | discussion | open, answered, resolved, closed | category: question, proposal, result, announcement, general, review |
-| chapter | planned, active, done | stage as for steps |
+| chapter (removed part) | planned, active, done | stage as for steps |
 | submission | drafting, submitted, under_review, rebuttal, accepted, rejected, withdrawn, camera_ready, published | |
-| board | open, voting, closed | |
+| board (removed part) | open, voting, closed | |
 
 ## Each file type, with an example
 
@@ -178,7 +181,7 @@ Only `title` (or a `# Heading`) is required in a new file; Cairn fills in the re
 ### project.md
 
 The name, description, time zone and "Start here" (the body). `members` is a **read-only copy**:
-who may do what is set in the app (Settings → Members), never in a file.
+who may do what is set in the app (Settings › Members and sharing), never in a file.
 
 ```markdown
 ---
@@ -258,7 +261,7 @@ Clouds were stored as 0 in the satellite maps.
 
 ### Issue (`issues/0001-<slug>.md`)
 
-`affects` lists what the problem breaks (the Impact view follows it); `## Workaround` is optional.
+`affects` lists what the problem breaks (**Downstream impact** on the issue page follows it); `## Workaround` is optional.
 
 ```markdown
 ---
@@ -880,7 +883,7 @@ time and id). A line of a write that rolled back moves to `.cairn/events-dropped
 
 1. Keep the two `---` lines and the `id:` line. Everything else in the header may change.
 2. Use the allowed values (table above). A wrong value is not lost: the app keeps the last good
-   value and **Settings → Project folder** shows the line to fix.
+   value and **Settings › Advanced › Project folder** shows the line to fix.
 3. Write people as handles (`lena`), as listed in `project.md`.
 4. To link, type `[[file-name]]` (Obsidian completes it) or `[[issue:12]]`.
 5. Save. Cairn reads the file within a few seconds and commits it in git. Undo any change from
@@ -926,12 +929,12 @@ change are merged; neither is lost.
   rebases or force-pushes. Writes of different people never share a commit; the author is the
   person (`<handle>@users.cairn.local`, no real e-mails), the committer is "Cairn", and the
   message ends with `Cairn-Events: <first>..<last>`.
-- **Remote:** set a git remote in Settings → Project folder (an https GitHub URL). Cairn uses
+- **Remote:** set a git remote in Settings › Advanced › Project folder (an https GitHub URL). Cairn uses
   your GitHub token for each call only; it is never written into the URL or `.git/config`.
   **Push now** checks first that the GitHub repo is private and asks before it pushes to a public
   one. Auto-push is off.
-- **Pull:** `POST /api/projects/<slug>/vault/pull` (owners; a "Pull now" button in Settings →
-  Project folder uses it) gets the remote's commits and merges them with `git merge-tree`, so a file never gets conflict markers. The header is merged
+- **Pull:** `POST /api/projects/<slug>/vault/pull` (owners; a "Pull now" button in Settings ›
+  Advanced › Project folder uses it) gets the remote's commits and merges them with `git merge-tree`, so a file never gets conflict markers. The header is merged
   per key (both sides' changes stay); the event log keeps the lines of both sides; new and
   deleted files come in. When both sides changed the text of the same file, this server's text
   stays, the other text is saved in `.cairn/conflicts/`, and Vault health names the file.
@@ -939,8 +942,8 @@ change are merged; neither is lost.
 ## Safety
 
 - A file that looks like it holds a secret (a GitHub, GitLab, Hugging Face, OpenAI/Anthropic,
-  AWS, Slack or Google token, or a private key) is never committed; **Settings → Project
-  folder** lists it, and Push is refused until the secret is gone. Tokens pasted into a text are
+  AWS, Slack or Google token, or a private key) is never committed; **Settings › Advanced ›
+  Project folder** lists it, and Push is refused until the secret is gone. Tokens pasted into a text are
   removed from the event log (`[removed: looks like a secret]`).
 - git never runs hooks or `core.fsmonitor` of a folder (also of a folder you import), uses no
   global git settings of the server user, and only talks to https remotes (`ext::` and `fd::`
@@ -954,8 +957,8 @@ change are merged; neither is lost.
 ## When a file has a problem
 
 A file Cairn cannot read (broken YAML, unknown status, a link to nothing) never blocks other
-files. Cairn keeps the last good state of the item and lists the file under **Settings → Project
-folder** with the line number, for example:
+files. Cairn keeps the last good state of the item and lists the file under **Settings › Advanced ›
+Project folder** with the line number, for example:
 
 > This file has a problem: status 'doing-it' is unknown — use one of: backlog, todo, doing, review, done (line 3)
 
@@ -973,7 +976,7 @@ that is not a file stays in the file too. `cairn vault lint` prints the same lis
 
 ## Commands
 
-On the server (the same actions are in **Settings → Project folder**):
+On the server (the same actions are in **Settings › Advanced › Project folder**):
 
 ```bash
 cairn vault export   [--project SLUG]   # write every file from the database (safe to repeat)
@@ -1012,7 +1015,7 @@ step file name are not changed.
 
 Users, passwords and sessions, API tokens, agents (their names are copied into events),
 notifications, follows, the search index, encrypted secrets (GitHub and W&B tokens), share
-links, invites, the GitHub cache, presence, literature suggestions, and check results of
+links, invites, the GitHub cache, literature suggestions, and check results of
 pointers. They live only in the database: back up the database too.
 
 **Permissions never come from files.** The `members` list in `project.md` is a copy for reading;

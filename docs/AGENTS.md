@@ -71,9 +71,10 @@ train, evaluate, write a section. Not every command; not one step for a whole da
 **Why** is the most important field. Commands can be found again later; reasons cannot.
 
 **Inputs and outputs** build the lineage graph. They let Cairn answer "what does this data bug
-break?" (the Impact view of an issue). A ref is `type:key`, for example `dataset:era5`,
-`run:baseline-01`, `issue:12`, `task:3`. If the dataset or run does not exist yet, create it first
-(`add_dataset`, `register_run`, `add_pointer` for where the files are).
+break?" (**Downstream impact** on an issue page, or the `impact` tool). A ref is `type:key`,
+for example `dataset:era5`, `run:baseline-01`, `issue:12`, `task:3`. If the dataset or run does
+not exist yet, create it first (`add_dataset`, `register_run`, `add_pointer` for where the files
+are).
 
 ## Which tool when
 
@@ -103,19 +104,32 @@ break?" (the Impact view of an issue). A ref is `type:key`, for example `dataset
 - `request_check(people=[...])`: name a member by handle (`tom` or
   `@tom`), full name or e-mail.
 
-## Tools added in v2
+## All tools (58)
 
-Every tool takes `project` (the project's short name). Read tools never change anything. A
-guest's agent sees only the parts that are shared with that guest.
+Every project tool takes `project` (the project's short name). Read tools never change
+anything. A guest's agent sees only the parts that are shared with that guest. Tools marked *log*
+are allowed for a **Log work** token (some only in a limited way, for example a decision stays
+`proposed`); the others need **Full** access, or only read.
 
 | Area | Tools | Use them to |
 |---|---|---|
-| Comments | `add_comment(target, body, quote?, field?)`, `list_comments(target)`, `suggest_edit(target, quote, replacement)`, `resolve_comment` | comment on one passage of a doc, meeting note, result or file, or propose new text for it. A person accepts or rejects a suggestion |
-| Project files | `list_files(folder?)`, `read_file(path)`, `file_history(path)`, `write_file(path, content, base_sha?)`, `vault_status` | read and write the Markdown files of the project folder. `write_file` refuses a broken item file; pass `base_sha` from `read_file` so you do not overwrite someone's change |
-| GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (it uses the token of the person you act for), or bring a GitHub issue into Cairn |
-| Submissions | `list_submissions`, `get_submission`, `add_review_point`, `draft_response`, `update_review_point` | track a paper and its reviews; draft answers to review points for a person to check |
-| Members | `list_members` | see who is in the project. People invite and share links in the web app |
-| Sessions | `briefing`, `request_check`; resources `cairn://<project>/briefing`, `cairn://<project>/doc/<slug>`, `cairn://<project>/<type>/<key>` | start well, ask a person to check a result, read items as resources |
+| Start and find | `list_projects`, `whoami`, `ping`, `briefing`, `search`, `get_entity`, `read_log`, `get_notifications` (*log*) | start a session, find items, read what happened |
+| Steps and runs | `log_step`, `start_step`, `finish_step`, `register_run` (all *log*) | record work: what, why, how, inputs and outputs |
+| Results | `share_result`, `request_check` (both *log*) | share a claim with evidence and ask a person to check it |
+| Data and issues | `add_dataset`, `add_pointer`, `report_issue`, `update_issue`, `add_link` (all *log*), `impact` | datasets, where the files are, problems and what they affect |
+| Decisions | `record_decision(..., links?)` (*log*) | record a choice; `links` relates it to issues, runs, results |
+| Tasks and meetings | `create_task`, `update_task`, `claim_task`, `create_meeting_notes` (all *log*) | work items and meeting notes (with action items and decisions) |
+| Ideas and questions | `propose_idea`, `update_idea`, `vote_idea`, `start_thread`, `reply_thread` (all *log*), `list_ideas` | ideas with votes; an open question is a thread of category `question` |
+| Comments | `add_comment(target, body, quote?, field?)`, `suggest_edit(target, quote, replacement)` (both *log*), `list_comments(target)`, `resolve_comment` | comment on an item or on one passage of it, or propose new text. A person accepts or rejects a suggestion |
+| Docs and files | `read_doc`, `append_to_doc` (*log*), `list_files(folder?)`, `read_file(path)`, `file_history(path)`, `write_file(path, content, base_sha?)`, `vault_status` | read and write the Markdown files of the project folder. `write_file` refuses a broken item file; pass `base_sha` from `read_file` so you do not overwrite someone's change |
+| Literature | `add_paper(..., suggest?)`, `add_paper_note` (both *log*), `search_papers` | add papers; `suggest=true` only suggests one (a person accepts it) |
+| Submissions | `list_submissions`, `get_submission`, `add_review_point`, `draft_response` (both *log*), `update_review_point` | track a paper and its reviews; draft answers for a person to check |
+| GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (with the token of the person you act for), or bring a GitHub issue into Cairn |
+| Members | `list_members` | see who is in the project. People invite and make share links in the web app |
+
+Resources: `cairn://guide`, `cairn://<project>/briefing`, `cairn://<project>/doc/<slug>`,
+`cairn://<project>/<type>/<key>`. Prompts: `start-session`, `wrap-up`, `log-my-work`,
+`review-result`, `explain-project`.
 
 Tips:
 - Do not invent dates or results. Link items with `[[issue:12]]` or `[[run:<id>]]`.
@@ -134,18 +148,33 @@ file.json`). `--run <run-id>` attaches to an existing run; `--no-run` only logs 
 
 ## Tools that were removed
 
-Calling an old name gives a short hint. `get_project_state` and `get_status` -> `briefing(detail="full")`;
-`log_finding` -> `share_result`; `add_anchored_comment` and `critique_idea` -> `add_comment`
-(with `quote`); `suggest_paper` -> `add_paper(suggest=true)`; `annotate` -> `add_comment` or
-`report_issue`; `get_feed` and `get_digest` -> `read_log`; `add_board_note`, `list_board` ->
-`propose_idea`, `list_ideas`. Story chapters, presentations, reactions, follows, invites and share
-links have no tools any more.
+Calling an old name gives a short hint ("`log_finding` was removed; use share_result …"):
+
+| Old tool | Use instead |
+|---|---|
+| `get_project_state`, `get_status`, `get_story` | `briefing(detail="full")` (it has "Where we stand") |
+| `get_feed`, `get_digest` | `read_log(since=...)` |
+| `save_digest_as_doc` | `read_log(since=...)` and `append_to_doc` |
+| `log_finding` | `share_result` (the body is optional) |
+| `add_anchored_comment` | `add_comment` with `quote=...` |
+| `critique_idea` | `add_comment` on the idea (the critique template is in `cairn://guide`) |
+| `annotate` | `add_comment`, or `report_issue` for a problem in the data |
+| `suggest_paper` | `add_paper` with `suggest=true` |
+| `react` | `vote_idea` or `add_comment` |
+| `follow` | nothing: people are notified about what they made, are assigned to or commented on |
+| `add_board_note`, `list_board` | `propose_idea`, `list_ideas` |
+| `create_chapter`, `update_chapter`, `assign_to_chapter`, `suggest_chapters` | none; the chapter files stay (`list_files`) |
+| `list_presentations`, `make_presentation`, `add_slide`, `refresh_presentation` | none; the presentation files stay (`list_files`) |
+| `pin_to_status` | edit `status.md` with `write_file` if you must |
+| `list_share_links`, `list_invites`, `create_invite` | people share and invite in the web app; `list_members` |
 
 ## Retries
 
 Send a `client_key` (any unique string) with create calls, in MCP and in the REST API (decisions,
-ideas, tasks, datasets, meetings, issues, results, runs, comments, pointers, discussions). The
-same key from the same agent returns the first item instead of a second one.
+ideas, tasks, datasets, meetings, issues, results, runs, steps, comments, pointers, discussions).
+The same key from the same agent (or the same person, without an agent token) returns the first
+item instead of a second one, and list and item answers show the stored `client_key`. Adding
+evidence that a result already has changes nothing and logs no second event.
 
 ## Good manners
 

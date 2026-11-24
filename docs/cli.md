@@ -125,8 +125,8 @@ cairn issue report "Snow cover is 0 over glaciers in 2003" \
 ```
 
 Options: `--kind data_bug|code_bug|question|erratum|other`, `--severity low|medium|high|critical`,
-`--stage`. Use the issue's **Impact** tab in Cairn to see which runs and results depend on the
-affected data.
+`--stage`. The issue page in Cairn lists what it affects, and under **Downstream impact** the runs
+and results that depend on the affected data. Open issues of all kinds show on **Data**.
 
 ## Import
 
@@ -145,6 +145,7 @@ the project log with source `import`.
 | `manifest` | `cairn.yaml` ([format](manifest.md)) | locations, datasets, pointers, runs, issues |
 | `git` | a local git repository | steps |
 | `hydra` | a folder with Hydra runs | runs and folder pointers |
+| `wandb` | `<entity>/<project>` on Weights & Biases | runs (with config and metrics) |
 
 ### Meeting minutes
 
@@ -227,12 +228,44 @@ if there is one. A `dir` pointer to the folder is added; with `--location`, fold
 location's root are stored relative to it. Names and intents you edit in Cairn are kept on
 re-import.
 
+### Weights & Biases runs
+
+```sh
+cairn import wandb my-team/snow-model --group sweep-3
+```
+
+Needs a W&B API key in Account settings › Connections. Each W&B run becomes a Cairn run with its
+config, summary metrics and a link back to W&B; `--group` sets the run group.
+
 ### Import through the API
 
 The same importers are at `POST /api/projects/{slug}/import/{kind}` (editor role). Send
 `{"text": "...", "options": {...}}` as JSON, upload a text file as `file` (multipart), or send the
 text as the body. `?dry_run=true` works here too. `git` and `hydra` expect the JSON bundle that
 the CLI makes, because the server cannot read your disk.
+
+## Safe retries: `client_key`
+
+Every create call of the REST API and of the MCP tools takes an optional `client_key` (any
+unique string, up to 100 characters). When the same person or agent sends the same key again in
+the same project, Cairn returns the item it made the first time and makes no second one. Use it
+in scripts that may retry after a timeout:
+
+```sh
+curl -X POST https://cairn.example.org/api/projects/snow-demo/decisions \
+  -H "Authorization: Bearer $CAIRN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"title": "Use the 2020 split", "decision": "...", "client_key": "split-2026-11-24",
+       "links": ["issue:12", "dataset:snow-daily"]}'
+```
+
+The create routes that take it: decisions, ideas, tasks, datasets, meetings, issues, results,
+runs, steps, comments, pointers and discussion threads. List and item answers show the
+`client_key` that was stored. Keys are per project and per agent (or per person, without an
+agent token), so two agents can use the same key. `POST /decisions` also takes `links`, a list
+of `"type:key"` refs (`issue:12`, `run:<id>`) that are linked to the new decision.
+
+Adding evidence that a result already has (`POST /findings/{id}/evidence`) changes nothing and
+logs no second event.
 
 ## Check data pointers
 

@@ -41,8 +41,9 @@ comments are listed below the text. They are normal Cairn comments (the same API
   commit, with a side-by-side diff and Restore in **History**. See [docs/VAULT.md](docs/VAULT.md).
 - **Home** shows where the project stands (summary, data in use, best results, open questions),
   what needs you, and what changed.
-- **Experiments.** `cairn run` makes a run, logs the step (command, git commit, exit code) and
-  marks the run done or failed. Results link to the runs behind them.
+- **Experiments.** `cairn run` makes a run, logs the step (command, git commit, exit code, the
+  experiment's Python), saves the metrics the command writes and marks the run done or failed.
+  Experiments shows results, runs and the recent steps. Results link to the runs behind them.
 - **Checked results.** Ask a teammate to check a result. Only a person who is not the author can
   mark it checked, and a result built on data with a new issue shows "Needs a new check".
 - **Data and issues.** Datasets with their lineage and data locations; an issue lists every run,
@@ -55,7 +56,8 @@ comments are listed below the text. They are normal Cairn comments (the same API
   Markdown"), **Log** (everything that happened, day by day) and **Code** (GitHub repos; connect
   one in Project settings › GitHub).
 - **Agent tokens with limits.** Log work (add only), Full access or Read only, for all projects
-  or only some; pause or revoke an agent at any time.
+  or only some; pause or revoke an agent at any time. Create calls (MCP and REST) take a
+  `client_key`, so a retry never makes a second item.
 - Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
 
 **Removed in the simplification (data kept).** Story (path, map, numbers), the Status page,
@@ -128,6 +130,7 @@ cairn whoami
 cairn run -m "Masks had NaN borders, so we clip them" --stage data \
   --title "Clip snow masks" --in dataset:snow-daily -- python scripts/clip_masks.py
 
+cairn run --no-run -m "Fetch the raw files" -- ./fetch.sh   # only a step, no run
 cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily
 cairn import minutes notes/meetings.md       # also: papers, git, hydra, manifest

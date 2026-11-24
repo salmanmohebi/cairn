@@ -59,7 +59,7 @@ A 4 px grid.
 
 `statusTone(status)` gives the meaning color of a status if you need it elsewhere (for a dot in a
 list, for example). `typeLabel(type)` gives the name people see for an entity type (finding ->
-"Result", thread -> "Discussion", pointer -> "Data file", …). Use it wherever a type is shown.
+"Result", thread -> "Question", pointer -> "Data file", …). Use it wherever a type is shown.
 
 ## Buttons
 
@@ -75,14 +75,7 @@ list, for example). `typeLabel(type)` gives the name people see for an entity ty
 - One design for every page. There is no second layout for "Full" pages, and pages do not branch
   on the mode.
 
-## Cairn Lite and Full Cairn (only the menu changes)
-
-Every page has one design (the rules below). "Cairn Lite" and "Full Cairn" only change the
-sidebar: Lite shows 8 rows, Full shows the same 8 rows and 4 more. API, agent (MCP) tools,
-Markdown files and data are the same. The switch is `useLite()` from `layout/lite.ts`
-(`[lite, setLite]`, remembered per browser, on by default). It is shown in ONE place: the sidebar
-footer (also in the collapsed rail). Pages do not read it; the only exception is the one-line
-note on the 4 Full pages (`pages/guide/FullNote.tsx`).
+## Page rules
 
 Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
 - **Few choices.** Every extra row or button makes each choice slower (Hick's law). Keep only
@@ -105,6 +98,12 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   the line "Part of Full Cairn. Turn off Cairn Lite in the sidebar to see it in the menu."
   Footer: Settings, Agents and the "Cairn Lite" switch. Do not add a row; put a new part under
   an existing row (`also`).
+- The mode: `useLite()` from `layout/lite.ts` (`[lite, setLite]`, per person, remembered in this
+  browser, on by default). It only filters the rows (`visibleNav`). The switch
+  (`layout/LiteSwitch.tsx`) is shown in ONE place: the sidebar footer, and in the collapsed rail
+  as the word "Lite" or "Full". Pages do not read it, with two small exceptions: the one-line
+  note on the 4 Full pages (`pages/guide/FullNote.tsx`) and the type chips of Search (only the
+  types of visible rows). There is no project setting and no backend field for the mode.
 - Removed pages redirect (`routes.tsx`): Story, Map, Numbers, Status and This week open Home;
   Boards and Discussions open Ideas; Presentations open the presentations folder in All files;
   Live opens the Log; Literature Suggestions and Radar open Literature.
@@ -121,7 +120,7 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   `LiteSearch`). No filter bar: a search box and at most one or two small choices (a
   `Segmented` or one small select).
 - Status is a colored dot plus a word, not a filled badge, with the same human word everywhere
-  (`liteStatusLabel`: "To do", "New", "Accepted").
+  (`QuietStatus` and `statusWord`: "To do", "New", "Accepted").
 - Tasks: three lanes (To do / Doing / Done; backlog shows in To do, review in Doing), one "Add a
   task" per lane, drag handle and "…" only on hover (always on touch screens), one list on phones.
 - Empty states: one short sentence (`LiteEmpty`) and the one action that fills the page.
@@ -134,11 +133,12 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   (author, date).
 - **One main action** on the right, from `actions` (usually Edit).
 - **One "…" menu** next to it: the page's own items first (`moreItems`), then Follow, Share with
-  a link, Create a GitHub issue (task, issue, decision), Attachments, Links and backlinks, Open
-  file, and last the destructive items.
+  a link…, Create a GitHub issue (task, issue and decision only), and last the destructive items
+  (Delete).
 - **Properties**: give the shell `properties`; mark the 3-5 most useful rows `inline` (they show
   under the title). The "Status" row is the header status. The rest, and every empty property, go
-  into a closed **Details** disclosure, together with `side`. Dates show as text ("18 Nov 2026")
+  into a closed **Details** disclosure, together with `side`, Attachments, Links and backlinks,
+  the item's file ("Open file") and the GitHub chips. Dates show as text ("18 Nov 2026")
   and become a field on click.
 - **No** side column, reactions, "Discussions about this" box, comment thread at the bottom, or
   in-page tabs. Secondary parts (a reproduce checklist, a run's metrics table) open on demand

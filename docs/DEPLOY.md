@@ -115,7 +115,7 @@ Open https://cairn.example.org and log in as the admin.
 ### 1.7 Invite people
 
 Sign-up is closed in production: nobody can create an account without an invite. In a project,
-open **Settings → Members** and create an invite. Send the link to the person; they create their
+open **Settings › Members and sharing** and create an invite. Send the link to the person; they create their
 account with it. Without SMTP, copy the link by hand.
 
 ## 2. How it runs
@@ -265,7 +265,7 @@ The restore checks the SHA-256 of every file and the database integrity, and ref
 archive entries. Git lock files left from the moment of the backup are removed.
 
 On start, Cairn compares every project folder with the database. If many files are missing at
-once, Cairn does not delete their items; Settings → Vault shows a problem instead. To make the
+once, Cairn does not delete their items; Settings › Advanced › Project folder shows a problem instead. To make the
 database match a folder completely, run `cairn vault rebuild --project <slug>` with the server
 stopped.
 
@@ -374,16 +374,16 @@ rotate-secrets` (it encrypts the saved tokens with the new key). Then remove
 
 Each project is a folder of Markdown files in `/data/vault/<project-slug>/`, and each folder is a
 git repository. Cairn commits every change with the person (or agent) as the author. An owner can
-add a **git remote** (a private GitHub repo) in **Settings → Project folder** and press **Push
+add a **git remote** (a private GitHub repo) in **Settings › Advanced › Project folder** and press **Push
 now**. Auto-push is off.
 
 To edit the files by hand, use a remote: clone it on your laptop (or open the clone in
 Obsidian), edit, commit and push. The server gets the pushed changes by itself every 5 minutes
 (`CAIRN_VAULT_PULL_MINUTES`, 0 = off; it needs `CAIRN_BACKGROUND_JOBS=true`). Owners and editors
-can also press **Pull now** in Settings → Project folder. Cairn merges per key and never writes
+can also press **Pull now** in Settings › Advanced › Project folder. Cairn merges per key and never writes
 conflict markers; when the same text changed on both sides, Vault health names the file. For a
-private GitHub remote, the background pull uses the GitHub token of a project owner (Settings →
-GitHub). Push the server's own commits with **Push now**, so your clone gets them too. **Never put `/data/vault` (or any copy that Cairn writes) in iCloud Drive, Dropbox,
+private GitHub remote, the background pull uses the GitHub token of a project owner (Account settings ›
+Connections). Push the server's own commits with **Push now**, so your clone gets them too. **Never put `/data/vault` (or any copy that Cairn writes) in iCloud Drive, Dropbox,
 OneDrive or Google Drive**: sync tools and git in one folder break files, and Cairn refuses to
 start there.
 

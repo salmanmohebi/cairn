@@ -109,10 +109,11 @@ This folder is a Cairn project. Every item is a plain Markdown file with a small
 - You may add your own header keys; Cairn keeps them.
 - Every change is saved in git, so nothing is lost.
 
-Folders: `ideas/`, `boards/`, `discussions/`, `literature/`, `results/`, `tasks/`, `meetings/`,
-`decisions/`, `docs/`, `datasets/`, `locations/`, `issues/`, `annotations/`, `runs/`, `steps/`,
-`story/`, `repos/`, `submissions/`, `comments/` (comments on each file), `attachments/` (figures),
-`presentations/` (slide decks). `status.md` is the Status page.
+Folders: `ideas/`, `discussions/`, `tasks/`, `meetings/`, `decisions/`, `datasets/`,
+`locations/`, `issues/`, `results/`, `runs/`, `steps/`, `docs/`, `literature/`, `submissions/`,
+`repos/`, `comments/` (comments on each file), `attachments/` (figures). `status.md` holds the
+summary of Home "Where we stand". Folders of removed parts (`boards/`, `story/`,
+`presentations/`, `annotations/`) are kept and still read.
 The `.cairn/` folder holds the event log (`events/YYYY-MM.jsonl`); do not edit it.
 """
 # sha256 of README texts that earlier Cairn versions generated: such a file is updated; a file
@@ -121,6 +122,7 @@ OLD_README_SHAS = frozenset(
     {
         "3218d742c074f190f0a5c1cad2c978aa60dddca31c4010272f41d67e82a6cc9a",
         "bf75947afb063d41b306f670d46bc6b861a9eec0d84496e527bca3cb16956a92",
+        "616bcb241706b6fb43339033a27c3a7a19391722da88219595bcaa4a4c7d4fa0",
     }
 )
 

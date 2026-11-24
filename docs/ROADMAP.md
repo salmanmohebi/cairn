@@ -14,7 +14,7 @@ project folders of plain Markdown files) is built so that none of these needs a 
 - **OAuth / single sign-on** login (GitHub, ORCID, SWITCH edu-ID, institutional SSO). Today:
   e-mail and password, invite links, and API tokens for agents and the CLI. GitHub login can reuse
   the GitHub client later.
-- **Slack / Mattermost notifications.** Today: in-app notifications and an optional weekly e-mail.
+- **Slack / Mattermost notifications.** Today: in-app notifications (the bell and the Inbox).
 - **Zotero sync** of the literature list.
 - **End-to-end encryption** of project content.
 - **DOI / Zenodo snapshot** of a project or a result, and **RO-Crate export** (datasets, runs,
@@ -25,8 +25,7 @@ project folders of plain Markdown files) is built so that none of these needs a 
 ## File format (SPEC-V2 S.5): done in the final round
 
 The frozen file format is in place (docs/VAULT.md), with `cairn vault migrate-format` for older
-folders. Left over: board moves are not debounced yet (a position-only change rewrites the
-`.canvas` file at once), there is no `vault_conflicts` table (conflicts are files in
+folders. Left over: there is no `vault_conflicts` table (conflicts are files in
 `.cairn/conflicts/`; the background pull runs every `CAIRN_VAULT_PULL_MINUTES`), and front matter
 with small YAML anchors is still read (alias bombs and front matter over 64 KB are refused).
 
@@ -40,14 +39,13 @@ Project folders
 - The demo writes its step files before it moves the dates back, so demo step files are named
   after the day the demo was made, not the `created:` date.
 
-Story and imports
+Imports and demo
 - Imported v1 items (meetings, issues) carry the import date when the source had none, so the
-  story can place an old issue in the month of the import. Meetings without a title show as
+  Log can place an old issue in the month of the import. Meetings without a title show as
   "Meeting <date>".
-- "Suggest chapters" groups by stage and time gaps only. After a git import, where most steps
-  are `code`, the suggestions are big and need hand curation.
-- The fictional demo shows every v2 feature; a project seeded by an older Cairn has no chapters,
-  submission, share link or repo record until someone adds them (or the demo is seeded again).
+- A project seeded by an older Cairn demo has no submission, share link or repo record until
+  someone adds them (or the demo is seeded again). Its story, board and deck files stay under
+  All files.
 
 Sharing
 - Share links have one option for people outside the team: allow comments. They do not yet have
@@ -69,14 +67,11 @@ Agents and MCP
 - Results have "Request a check" (REST and MCP `request_check`). Docs and tasks in "review" still
   have no reviewer field.
 
-Feed, search and activity
-- Feed snippets show `#12` or a short key for `[[type:key]]` links (no title lookup in the
-  feed, to keep it to a few queries). Docs, discussions and search show titles.
-- The Home feed is ordered by when something was logged. A step logged today for work done last
-  month appears as new; ordering steps by `started_at`, or a "logged later" marker, would read
-  better.
-- Votes are still one row each on the Activity page (reactions are grouped and hidden by
-  default since the final round).
+Search and activity
+- Home "What changed" and the Log are ordered by when something was logged. A step logged today
+  for work done last month appears as new; ordering steps by `started_at`, or a "logged later"
+  marker, would read better.
+- Votes are still one row each in the Log.
 
 Data and lineage
 - Impact treats every step input as lineage, so a step that only read a run (a check) shows up in
@@ -107,7 +102,7 @@ and a few research features. These come next, highest value first:
   checks in `cairn.yaml`, and a "Gotchas" tab on datasets.
 - **Review requests** for any item (a generic table, "Request review", "My reviews"), and a
   cross-project **My work** page.
-- **Agent extras**: fewer tools (45 → about 25) with toolsets (`/mcp?tools=log`), undo of an
+- **Agent extras**: smaller toolsets per scope (`/mcp?tools=log`; there are 58 tools now), undo of an
   agent session (compensating events), an upload URL for figures instead of base64,
   `end_session` handoff notes, `check_inputs` and `get_rerun` tools, an agent audit view, a
   `cairn agent setup` command and a Claude Code plugin, and agent attribution for edits made in
@@ -123,7 +118,7 @@ Research features:
   commits); contributors with ORCID, CRediT, an AI-use statement and CITATION.cff.
 - RO-Crate / PROV-O in export.zip; a "Publish an open version" flow (leak check → clean repo →
   Zenodo DOI); dataset cards with Croissant / Datasheets fields; ADR fields on decisions
-  (consequences, deciders, evidence, revisit_when); Story lessons and dead ends; model cards; a
+  (consequences, deciders, evidence, revisit_when); lessons and dead ends; model cards; a
   prediction log for runs.
 - A paper watcher that links new papers to open ideas, citation alerts, reading state per person.
 - Research templates (DMP, datasheet, model card, experiment report, postmortem); W&B import of
@@ -136,8 +131,8 @@ Integrations and platform:
   switches and per-user sidebar hiding (D21); a curated public project page; routines (scheduled
   agent jobs picked up over MCP); propose-mode tokens with an Inbox; MCP OAuth 2.1 (D9).
 - Postgres with a psycopg extra and CI on Postgres (D3); a shared SSE fan-out; an actor cache per
-  request (fewer queries); virtual lists for Graph and Ideas; a one-column Kanban on phones and a
-  floating "+ New"; Yjs co-editing later, with the file as the snapshot (D7); a GitHub push
+  request (fewer queries); virtual lists for long lists (Ideas, All steps); a floating "+ New" on
+  phones; Yjs co-editing later, with the file as the snapshot (D7); a GitHub push
   webhook for vault pulls; guest change proposals as branches; a `publish: true` property for
   public pages.
 
@@ -183,25 +178,21 @@ Interface
 
 ## Ideas and open findings from the last review (2026-11-19)
 
-Fixed in the last round: wrapped first sentences on slides and status lines, ragged lines on the
-Goal slide (it now shows the project goal, then "Where we stand"), a difference instead of a %
-change for signed metrics such as a bias, group tables that keep the chosen variable first and
-skip `*_baseline` reference values, `a/b` time ranges on dataset cards, present mode following
-the URL `#slide`, the overflow check on slides with a split background, `migrate-format` adding
-`.gitattributes` and `.obsidian/`, MCP `get_status` `can_edit`, dry-run refresh for log and read
-tokens, handles in `request_check`, "compared to" for a baseline picked automatically, backup
-tables without empty rows, the auto-push text in Settings, fullscreen only after a click, the
-drawer focus trap, axe fixes (roles, keyboard-scrollable code blocks, contrast), draft and
-"won't address" labels in the rebuttal export, figure captions in share views, "someone (in a
-file)" for items made by hand, the Reproduce card using steps linked by `produced_by`, the Mark
-fixed dialog showing the fix already linked, "Report an issue" in the dataset header, title and
-date from a plain first line of pasted minutes, duplicate YAML keys refused with both lines,
-and a hint for values with `: ` that need quotes.
+Fixed in the last round: a difference instead of a % change for signed metrics such as a bias,
+group tables that keep the chosen variable first and skip `*_baseline` reference values, `a/b`
+time ranges on dataset cards, `migrate-format` adding `.gitattributes` and `.obsidian/`, handles
+in `request_check`, "compared to" for a baseline picked automatically, backup tables without empty
+rows, the auto-push text in Settings, the drawer focus trap, axe fixes (roles, keyboard-scrollable
+code blocks, contrast), draft and "won't address" labels in the rebuttal export, figure captions
+in share views, "someone (in a file)" for items made by hand, the Reproduce card using steps
+linked by `produced_by`, the Mark fixed dialog showing the fix already linked, "Report an issue"
+in the dataset header, duplicate YAML keys refused with both lines, and a hint for values with
+`: ` that need quotes.
 
 Still open (small):
-- Links Cairn writes in v1 form (`[[pointer:<id>]]`, `[[board:<id>]]`, `[[issue:5]]` in
-  generated text) do not resolve in Obsidian. Write `[[<board-slug>|board]]` and a readable
-  pointer form, and offer "convert v1 links" in `migrate-format`.
+- Links Cairn writes in v1 form (`[[pointer:<id>]]`, `[[issue:5]]` in generated text) do not
+  resolve in Obsidian. Write a readable pointer form, and offer "convert v1 links" in
+  `migrate-format`.
 - Discussion files keep `last_activity:` (a churn field, S.5.11) and a `posts:` list that
   repeats the body; tasks keep `position:`. Drop or move machine-only keys to the end.
 - Link notes are written inside the wikilink value (`"[[x]] discussion about"`); keep notes in
@@ -216,14 +207,12 @@ Still open (small):
 - Git messages: a hand rename reads as "Edited", a change in the 30 s quiet window becomes two
   commits with the same message, "Refresh from data" reads as "Edited the file", hand edits do
   not say what changed.
-- `status.md`: an unresolved pin or a misspelled key is ignored without a problem, and an app
-  pin can replace a hand-typed pin line.
+- `status.md`: an unresolved pin or a misspelled key is ignored without a problem.
 - After a rename, the comment file's `target:` keeps the old name until the next full write.
-- Deleting `boards/<x>.md` leaves the `.canvas`; the "copy of a file" health note stays after it
-  is resolved; numbers of deleted items are given again.
-- Readability of some files: `## Raw minutes` repeats the note, annotation files are named by
-  id, board files list notes by id only, empty keys on submissions, file names cut mid-word,
-  overlapping demo canvas groups, hand-made files get `id:` before `number:`.
+- The "copy of a file" health note stays after it is resolved; numbers of deleted items are
+  given again.
+- Readability of some files: `## Raw minutes` repeats the note, empty keys on submissions, file
+  names cut mid-word, hand-made files get `id:` before `number:`.
 - MCP: unknown arguments are dropped without a hint (`what=` for `title=`), "did you mean"
   suggests ids instead of slugs, a step that fixes issue #1 is warned about issue #1, `impact`
   answers are large, and a first-session `briefing` lists everything since the start.
@@ -231,7 +220,7 @@ Still open (small):
 - The sidebar project name can run under the header icon at 1280 px, and the sidebar
   background stops at the window height on long pages. Header buttons squeeze long titles on
   result and issue pages.
-- Status rounds 0.9996 to "1" in some places.
+- "Where we stand" rounds 0.9996 to "1" in some places.
 
 Ideas:
 - One trust chip per result and run (checked / not checked / affected by an open issue / made
@@ -275,3 +264,20 @@ Left open:
 - Literature has no "Suggest a paper" form for people any more: people add papers, and agents
   suggest them (`add_paper(suggest=true)`). Rejected suggestions have no list in the app; the
   rows stay in the DB.
+
+Minor findings left open after the one-design build (2026-11-24):
+- Dataset page at 1280 px: an empty gap stays under a short description. The text block keeps
+  room for the margin comment card next to it, so the next section starts lower. Fixing this
+  needs a layout change in `DocumentView`.
+- The mode switch is called "Cairn Lite", and the note on Full pages says "Turn off Cairn Lite
+  in the sidebar…", so getting Full means turning something off (a double negative). The
+  collapsed rail shows the word "Lite" or "Full". A "Lite | Full" control would be clearer; this
+  is the owner's decision.
+- In Lite, the Code pages mark Settings as the active row while the breadcrumb says "Code"
+  (the `liteRow` mapping of the plan).
+- All runs still uses a table with checkboxes for compare, a Filter button and a sort. Only its
+  width matches the other list pages.
+- The question page keeps "Close without summary" in the "…" menu next to Resolve, because it
+  is a different action (no summary).
+- Search: a task snippet can still show a raw link target (`0001-cloudy-pixels-…`). This was
+  there before.
