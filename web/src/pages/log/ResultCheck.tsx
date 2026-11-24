@@ -13,7 +13,7 @@ import { api } from "@/api/client";
 import { useMe, useMembers } from "@/api/core";
 import type { Result } from "@/api/log";
 import { Button, ErrorBox, Modal, Textarea, TimeAgo, type MenuItem } from "@/components";
-import { CHECK_ITEM_LABELS, TrustChip } from "@/components/TrustChip";
+import { CHECK_ITEM_LABELS } from "@/components/TrustChip";
 import { useCheckCard, useConfirmPaper, usePatchResult, type CheckCard, type FieldChange, type NumberCheck, type TrustResult } from "./resultTrust";
 
 function useInvalidate(slug: string) {
@@ -148,6 +148,13 @@ function NumberList({ numbers }: { numbers: NumberCheck[] }) {
   );
 }
 
+/** "Edited", "Evidence changed", "A data issue", "Data changed" (capitalised for a sentence start). */
+function reasonText(reason: string | null | undefined): string {
+  const r = (reason ?? "changed").replace(/ after check$/, "");
+  if (r === "data issue") return "A data issue was found";
+  return r.charAt(0).toUpperCase() + r.slice(1);
+}
+
 /**
  * The trust line under the title: the one chip, the check note, and the reasons to look again
  * (numbers that do not match the runs, what changed since the check, papers a person must
@@ -165,22 +172,43 @@ export function TrustLine({ slug, result }: { slug: string; result: TrustResult 
   const unconfirmed = (data?.papers ?? []).filter((p) => p.state === "not_found");
   return (
     <div className="space-y-1.5">
-      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-muted">
-        <TrustChip trust={t} className="text-sm" />
-        {t.at && (t.state === "checked" || t.state === "needs_check") && (
-          <span>
-            · {t.state === "needs_check" && t.by ? `checked by ${t.by.name} ` : ""}
-            <TimeAgo date={t.at} />
-          </span>
-        )}
-        {t.note && <span className="min-w-0 break-words text-fg">· “{t.note}”</span>}
-        {t.items && t.items.length > 0 && <span className="text-meta">({t.items.map((k) => CHECK_ITEM_LABELS[k] ?? k).join(", ")})</span>}
-        {t.state === "needs_check" && since?.pinned && (
-          <button type="button" onClick={() => setShowChanges(true)} className="text-accent underline">
-            What changed
-          </button>
-        )}
-      </p>
+      {(t.state === "checked" || t.state === "needs_check") && (
+        <div className="text-sm text-muted">
+          {/* the chip itself is the header status: here only when, why and what changed */}
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            {t.state === "needs_check" ? (
+              <span>
+                <span className="text-fg">{reasonText(t.reason)}</span>
+                {t.by ? ` after ${t.by.name}’s check` : " after the check"}
+                {t.at && (
+                  <>
+                    {" "}
+                    (<TimeAgo date={t.at} />)
+                  </>
+                )}
+                .
+              </span>
+            ) : (
+              t.at && (
+                <span>
+                  Checked <TimeAgo date={t.at} />.
+                </span>
+              )
+            )}
+            {t.state === "needs_check" && since?.pinned && (
+              <button type="button" onClick={() => setShowChanges(true)} className="text-accent underline">
+                What changed
+              </button>
+            )}
+          </p>
+          {(t.note || (t.items && t.items.length > 0)) && (
+            <p className="mt-0.5 min-w-0 break-words text-meta">
+              {t.note && <span>“{t.note}”</span>}
+              {t.items && t.items.length > 0 && <span>{t.note ? " · " : ""}{t.items.map((k) => CHECK_ITEM_LABELS[k] ?? k).join(", ")}</span>}
+            </p>
+          )}
+        </div>
+      )}
       {mismatches.length > 0 && (
         <div role="note" className="text-sm text-muted">
           <span className="font-medium text-fg">{mismatches.length === 1 ? "A number in the claim does not match the runs:" : `${mismatches.length} numbers in the claim do not match the runs:`}</span>

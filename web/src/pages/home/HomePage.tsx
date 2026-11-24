@@ -6,7 +6,8 @@
  * 4. "For you": what waits for you (agent proposals with Accept / Decline), your checks,
  *    mentions, failed runs, tasks and issues, and at most 3 tidy-up items. Only when there are some.
  * 5. "Doing now": people and agents and what they work on right now. Hidden when empty.
- * 6. "Where we stand": the summary and the key items (data now, best results, open questions),
+ * 6. "Where we stand": the summary and the chain data -> runs -> results (data now, the best
+ *    run of each group, results with where they come from), and the open questions as one link,
  *    from GET /status (the same data the agents get).
  * 7. "What changed": "Since Tue: 2 results, 1 decision, …" with the items that touch your work
  *    first and "Mark all seen"; otherwise the latest ideas, results, questions, decisions and
@@ -48,8 +49,8 @@ export default function HomePage() {
     <div className="mx-auto max-w-4xl">
       <PageHeader title={project?.name ?? "Home"} description={project?.description || undefined} />
       {summary.data?.checklist.show && <GetStarted slug={slug} checklist={summary.data.checklist} onStartHere={() => setEditStart(true)} />}
-      {project && (project.start_here || (editStart && project.can_write)) && (
-        <StartHere project={project} editing={editStart && project.can_write} setEditing={setEditStart} />
+      {project && summaryLoaded && (project.start_here || (editStart && project.can_write)) && (
+        <StartHere project={project} editing={editStart && project.can_write} setEditing={setEditStart} firstVisit={!summary.data?.last_seen_at} />
       )}
       {summary.data?.first_week?.show && <FirstWeekList slug={slug} week={summary.data.first_week} />}
       {summary.data && <ForYou slug={slug} summary={summary.data} />}
@@ -130,9 +131,10 @@ function GetStarted({ slug, checklist, onStartHere }: { slug: string; checklist:
 
 // ---------------------------------------------------------------- start here
 
-/** Open until the person closes it once (remembered per browser). Editors can edit the text. */
-function StartHere({ project, editing, setEditing }: { project: Project; editing: boolean; setEditing: (v: boolean) => void }) {
-  const [closed, setClosed] = useCollapsed("cairn-start-here-closed", false);
+/** Open on the person's first visit of the project, closed after that (the text stays one
+ * click away; opening or closing it is remembered per browser). Editors can edit the text. */
+function StartHere({ project, editing, setEditing, firstVisit }: { project: Project; editing: boolean; setEditing: (v: boolean) => void; firstVisit: boolean }) {
+  const [closed, setClosed] = useCollapsed(`cairn-start-here-closed:${project.slug}`, !firstVisit);
   const update = useUpdateProject(project.slug);
   // a new member who sees the text open has read "Start here" (first-week list)
   useFirstWeekTick(project.slug, !closed && !editing ? "start_here" : null);
@@ -213,16 +215,27 @@ function WhereWeStand({ slug }: { slug: string }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   // the one trust chip of each result shown (one request)
-  const chips = useTrust(slug, (st?.results.items ?? []).slice(0, 3).filter((it) => it.type === "finding" || it.type === "run").map((it) => `${it.type}:${it.id}`));
+  const chips = useTrust(slug, (st?.results.items ?? []).slice(0, 3).filter((it) => it.type === "finding").map((it) => `${it.type}:${it.id}`));
   if (isLoading) return <PageSpinner />;
   // a member page; if it fails, Home still shows what changed
   if (error || !st) return null;
   const summary = st.summary?.trim() ?? "";
+  // the chain data -> runs -> results: what we use, the best run of each group, what it showed
+  const runs: StatusItem[] = st.models.groups
+    .filter((g) => g.best)
+    .map((g) => {
+      const best = g.best!;
+      const m = g.metrics.find((x) => x.name === g.metric) ?? g.metrics[0];
+      const value = m && m.best !== null ? `${m.name} ${fmtNum(m.best)}` : "";
+      const line = [value, g.runs > 1 ? `${g.runs} runs in ${g.group}` : ""].filter(Boolean).join(" · ");
+      return { ...best, line };
+    });
   const blocks: { title: string; items: StatusItem[]; empty: string; to: string; label: string }[] = [
     { title: "Data now", items: st.data.items, empty: "No datasets in use yet.", to: `/p/${slug}/datasets`, label: "All data" },
-    { title: "Best results", items: st.results.items, empty: "No results yet.", to: `/p/${slug}/experiments`, label: "Experiments" },
-    { title: "Open questions", items: st.questions.items, empty: "No open questions.", to: `/p/${slug}/ideas?show=questions`, label: "All questions" },
+    { title: "Key runs", items: runs.length ? runs : st.models.pinned, empty: "No runs yet.", to: `/p/${slug}/runs`, label: "All runs" },
+    { title: "Results", items: st.results.items, empty: "No checked results yet.", to: `/p/${slug}/experiments`, label: "Experiments" },
   ];
+  const questions = st.questions.items.length + (st.questions.more ?? 0);
   return (
     <LiteSection
       id="where-we-stand"
@@ -285,15 +298,23 @@ function WhereWeStand({ slug }: { slug: string }) {
               <p className="text-sm text-muted">{b.empty}</p>
             ) : (
               <ul className="space-y-2">
-                {b.items.slice(0, 3).map((it) => (
-                  <li key={`${it.type}:${it.id}`} className="min-w-0">
-                    <Link to={it.url} className="line-clamp-2 text-sm font-medium text-fg hover:text-accent">
-                      {noNumber(it.title)}
-                    </Link>
-                    {it.line && <p className="truncate text-meta text-muted">{plainText(it.line)}</p>}
-                    {chips[`${it.type}:${it.id}`] && <TrustChip trust={chips[`${it.type}:${it.id}`]} short className="mt-0.5" />}
-                  </li>
-                ))}
+                {b.items.slice(0, 3).map((it) => {
+                  const from = it.type === "finding" ? evidenceLine(it) : "";
+                  const outcome = it.extra?.outcome as string | undefined;
+                  return (
+                    <li key={`${it.type}:${it.id}`} className="min-w-0">
+                      <Link to={it.url} className="line-clamp-2 text-sm font-medium text-fg hover:text-accent">
+                        {noNumber(it.title)}
+                      </Link>
+                      {/* results: where it comes from (the chain), not the body text */}
+                      {it.type === "finding" ? from && <p className="truncate text-meta text-muted">{from}</p> : it.line && <p className="truncate text-meta text-muted">{plainText(it.line)}</p>}
+                      <p className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
+                        {outcome && outcome !== "positive" && <span>{outcome === "negative" ? "Did not work" : "Inconclusive"} ·</span>}
+                        {chips[`${it.type}:${it.id}`] && <TrustChip trust={chips[`${it.type}:${it.id}`]} short className="mt-0.5" />}
+                      </p>
+                    </li>
+                  );
+                })}
               </ul>
             )}
             <LiteLink to={b.to} className="mt-2 text-meta">
@@ -302,8 +323,31 @@ function WhereWeStand({ slug }: { slug: string }) {
           </div>
         ))}
       </div>
+      {questions > 0 && (
+        <p className="mt-4 text-sm text-muted">
+          <LiteLink to={`/p/${slug}/ideas?show=questions`}>{questions === 1 ? "1 open question" : `${questions} open questions`}</LiteLink>
+        </p>
+      )}
     </LiteSection>
   );
+}
+
+/** "from unet-cloudmask on Training tiles": the evidence of a result, in one quiet line. */
+function evidenceLine(it: StatusItem): string {
+  const ev = (it.extra?.evidence as { type: string; title: string }[] | undefined) ?? [];
+  const runs = ev.filter((e) => e.type === "run").map((e) => e.title);
+  const data = ev.filter((e) => e.type === "dataset" || e.type === "pointer").map((e) => e.title);
+  const parts: string[] = [];
+  if (runs.length) parts.push(`from ${runs.slice(0, 2).join(", ")}${runs.length > 2 ? ` +${runs.length - 2}` : ""}`);
+  if (data.length) parts.push(`on ${data.slice(0, 2).join(", ")}`);
+  return parts.join(" ");
+}
+
+/** A metric value with 3 significant digits (0.1763 -> 0.176, 12.34 -> 12.3). */
+function fmtNum(v: number): string {
+  if (!Number.isFinite(v)) return String(v);
+  if (Number.isInteger(v)) return String(v);
+  return String(Number(v.toPrecision(3)));
 }
 
 // ---------------------------------------------------------------- your first week
@@ -342,6 +386,10 @@ function FirstWeekList({ slug, week }: { slug: string; week: FirstWeek }) {
 
 // ---------------------------------------------------------------- for you
 
+/** At most 3 proposals on Home, so Doing now and Where we stand stay near the top (the rest:
+ * "All N", the Inbox "To approve"). */
+const WAITING_ON_HOME = 3;
+
 /** What needs me: proposals waiting for me (max 5), my checks, mentions, failed runs, tasks and
  * issues (max 5), and at most 3 tidy-up items. Hidden when all are empty. */
 function ForYou({ slug, summary }: { slug: string; summary: HomeSummary }) {
@@ -361,27 +409,31 @@ function ForYou({ slug, summary }: { slug: string; summary: HomeSummary }) {
       {waiting.total > 0 && (
         <div className="mb-5">
           <h3 className="mb-1 flex items-baseline justify-between gap-2 text-sm font-semibold text-muted">
-            <span>Waiting for you</span>
-            {waiting.total > waiting.items.length && (
+            <span>To approve</span>
+            {waiting.total > Math.min(waiting.items.length, WAITING_ON_HOME) && (
               <Link to={`/inbox?tab=approve&project=${slug}`} className="text-sm font-normal text-muted hover:text-accent">
                 All {waiting.total}
               </Link>
             )}
           </h3>
-          <WaitingRows items={waiting.items} />
+          <WaitingRows items={waiting.items.slice(0, WAITING_ON_HOME)} />
         </div>
       )}
       {items.length > 0 && (
-        <ul className="space-y-1.5">
-          {items.map((i) => (
-            <li key={`${i.kind}:${i.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
-              <span className="w-20 shrink-0 text-meta text-muted">{i.kind}</span>
-              <Link to={i.url.startsWith("/") ? i.url : `/p/${slug}/${i.url}`} className="min-w-0 truncate text-fg hover:text-accent">
-                {i.title}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <div>
+          {waiting.total > 0 && <h3 className="mb-1 text-sm font-semibold text-muted">Your items</h3>}
+          <ul className="divide-y divide-line border-y border-line">
+            {items.map((i) => (
+              <li key={`${i.kind}:${i.id}`} className="group relative flex min-w-0 items-baseline gap-2 py-2 text-sm hover:bg-subtle/50 sm:px-2">
+                <span className="w-20 shrink-0 text-meta text-muted">{i.kind}</span>
+                <Link to={i.url.startsWith("/") ? i.url : `/p/${slug}/${i.url}`} className="min-w-0 flex-1 truncate text-fg after:absolute after:inset-0 after:content-[''] group-hover:text-accent">
+                  {i.title}
+                </Link>
+                <span className="shrink-0 text-meta text-muted">{i.ts ? <TimeAgo date={i.ts} /> : i.meta && i.meta !== "todo" && i.meta !== "doing" ? i.meta : null}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {tidy.length > 0 && <TidyUp items={tidy} />}
     </LiteSection>

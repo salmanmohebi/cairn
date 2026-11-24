@@ -14,7 +14,11 @@ The events are the truth, the table is an index:
 
 Which session an event joins (`attach`):
 - Only agents (any agent token, MCP or REST) and the CLI (header `X-Cairn-Session: cli-<id>`,
-  one per call) get sessions. People in the web app do not.
+  one per process) get sessions. People in the web app do not. A CLI process joins the newest
+  session of the same agent and person that is still going (MCP or CLI, 30 minutes), so an
+  agent that runs `cairn run` six times has one session to review.
+- `wrap_up_session` ends a session: the next write starts a new one (a second wrap-up note
+  replaces the note of the wrapped session).
 - A client may send its own key in the header `X-Cairn-Session` (MCP and REST): all events with
   that key are one session (for 24 h).
 - Without a key, the agent's newest session in the project goes on while it is active
@@ -34,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ForeignKey, Integer, String, Text, select
+from sqlalchemy import ForeignKey, Integer, String, Text, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from cairn.db import Base, IdTimestampMixin, UTCDateTime, utcnow
@@ -164,9 +168,17 @@ def _aware(ts: datetime | None) -> datetime | None:
     return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
-def attach(db: Session, project_id: str, actor: Any) -> tuple[AgentSession, bool] | None:
+def _wrapped(row: AgentSession) -> bool:
+    """Wrapped up and nothing after it: the next write starts a new session."""
+    return row.note_at is not None and _aware(row.note_at) >= _aware(row.last_at)
+
+
+def attach(
+    db: Session, project_id: str, actor: Any, kind: str | None = None
+) -> tuple[AgentSession, bool] | None:
     """The session the next event of `actor` belongs to, and whether it is new (None: the
-    actor gets no session, e.g. a person in the web app)."""
+    actor gets no session, e.g. a person in the web app). `kind` is the event kind: a second
+    wrap-up note still goes to the wrapped session."""
     if actor is None or getattr(actor, "user_id", None) is None:
         return None
     hint = _HINT.get()
@@ -185,24 +197,50 @@ def attach(db: Session, project_id: str, actor: Any) -> tuple[AgentSession, bool
         if agent_id
         else q.where(AgentSession.agent_id.is_(None))
     )
+    with _FRESH_LOCK:
+        fresh = _FRESH.get((project_id, agent_id, actor.user_id))
+    rewrap = kind == "session.wrapped_up"
+    auto_cli = bool(hint and hint.key and hint.key.startswith("cli-"))
     if hint and hint.key:
         row = db.scalar(
             q.where(AgentSession.client_key == hint.key).order_by(AgentSession.last_at.desc())
         )
-        if row is not None and now - _aware(row.started_at) < KEYED_SESSION_MAX:
+        if (
+            row is not None
+            and now - _aware(row.started_at) < KEYED_SESSION_MAX
+            and not (auto_cli and _wrapped(row) and not rewrap)
+        ):
             return row, False
-    else:
+    if auto_cli:
+        # one `cairn` process has its own key, but an agent (or a person) runs many: join the
+        # newest session of the same agent and person that is still going (MCP or CLI), so 6
+        # `cairn run` calls are one session to review, not 6
+        row = db.scalar(
+            q.where(
+                or_(
+                    AgentSession.client_key.is_(None),
+                    AgentSession.client_key.like("cli-%"),
+                )
+            ).order_by(AgentSession.last_at.desc())
+        )
+        if (
+            row is not None
+            and now - _aware(row.last_at) < SESSION_GAP
+            and (rewrap or not _wrapped(row))
+            and not (fresh and fresh > _aware(row.last_at))
+        ):
+            return row, False
+    elif not (hint and hint.key):
         row = db.scalar(
             q.where(AgentSession.client_key.is_(None), AgentSession.source == source).order_by(
                 AgentSession.last_at.desc()
             )
         )
-        with _FRESH_LOCK:
-            fresh = _FRESH.get((project_id, agent_id, actor.user_id))
         if (
             row is not None
             and now - _aware(row.last_at) < SESSION_GAP
             and source != "cli"  # the CLI without a key: one session per call is unknown
+            and (rewrap or not _wrapped(row))  # a wrap-up ends the session
             and not (fresh and fresh > _aware(row.last_at))
         ):
             return row, False
@@ -803,7 +841,11 @@ def ai_use_statement(
     events = list(db.scalars(q.order_by(Event.seq)))
     by_agent: dict[str, dict[str, Any]] = {}
     roles: dict[str, Counter[str]] = {}
+    seen: set[tuple[str, str]] = set()  # items already made (the first event of an item)
     for ev in events:
+        key = (ev.entity_type, ev.entity_id)
+        first = key not in seen and ev.entity_type != "project"
+        seen.add(key)
         if ev.actor_agent_id:
             a = by_agent.setdefault(
                 ev.actor_agent_id,
@@ -811,7 +853,10 @@ def ai_use_statement(
             )
             if ev.stage:
                 a["stages"][ev.stage] += 1
-            a["kinds"][ev.entity_type] += 1
+            # count items the agent made (its first event on them), not every event: a CLI run
+            # has 3 or more events (created, metrics, finished) but is one run
+            if first:
+                a["kinds"][ev.entity_type] += 1
             if ev.actor_user_id:
                 a["for"].add(ev.actor_user_id)
             if sid := session_of(ev):

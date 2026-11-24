@@ -2,6 +2,7 @@
  * API calls of module L (SPEC-V2): members and roles, invites, share links, the shared view,
  * pinned projects. Backend: cairn/api/{projects,invites,shares,share_public}.py.
  */
+import type { Trust } from "@/components/TrustChip";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./client";
 import { qk, type ActorRef, type Me, type Page, type Project, type Role, type UserRef } from "./core";
@@ -155,7 +156,7 @@ export type ShareIn = { title?: string; target: ShareTarget; allow_comments?: bo
 export type SharePatch = { title?: string; allow_comments?: boolean; expires_in_days?: number; password?: string };
 
 // shared view (/s/:token)
-export type ShareItemRef = { type: string; id: string; title: string; status?: string | null; stage?: string | null; number?: number | null };
+export type ShareItemRef = { type: string; id: string; title: string; status?: string | null; stage?: string | null; number?: number | null; trust?: Trust | null };
 export type ShareView = {
   title: string;
   project_name: string;

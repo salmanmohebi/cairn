@@ -139,7 +139,7 @@ function QuestionList({ slug, q, closed, onClosed }: { slug: string; q: string; 
       count={data?.total}
       action={
         <button type="button" onClick={() => onClosed(!closed)} className="text-sm text-muted hover:text-accent">
-          {closed ? "Only open" : "Also closed"}
+          {closed ? "Hide closed" : "Show closed"}
         </button>
       }
     >

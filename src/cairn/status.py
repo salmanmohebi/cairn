@@ -491,10 +491,12 @@ def pick_metric(runs: list[Run]) -> str | None:
     if not counts:
         return None
 
-    def rank(k: str) -> tuple[int, int, int, str]:
+    def rank(k: str) -> tuple[int, int, int, int, str]:
         low = k.lower()
         main = 0 if any(h in low for h in _MAIN_HINTS) else 1
-        return (1 if is_zero_metric(low) else 0, -counts[k], main, k)
+        # the test split is the headline, then validation ("test_rmse" before "mae")
+        split = 0 if "test" in low else 1 if "val" in low else 2
+        return (1 if is_zero_metric(low) else 0, -counts[k], main, split, k)
 
     return sorted(counts, key=rank)[0]
 
@@ -835,8 +837,11 @@ def build_status(
         for f in f_rows
         if f.status in ("checked", "published") or (drafts and f.status == "draft")
     ]
+    # what worked first (a negative or inconclusive result is kept, after them), then
+    # published before checked, then the newest
     shown.sort(
         key=lambda f: (
+            0 if (f.outcome or "positive") == "positive" else 1,
             {"published": 0, "checked": 1}.get(f.status, 2),
             -(_aware(f.created_at) or datetime.min.replace(tzinfo=UTC)).timestamp(),
         )
@@ -850,6 +855,7 @@ def build_status(
             who = db.get(User, f.checked_by_user_id)
             extra["checked_by"] = who.name if who is not None else None
         extra["checked"] = f.status == "checked" or f.checked_at is not None
+        extra["outcome"] = f.outcome or "positive"
         return _item(db, project, "finding", f, pinned=pinned, line=lead_text(f.body), extra=extra)
 
     curate("results", [("finding", f) for f in shown], make_f, ("finding",), results)

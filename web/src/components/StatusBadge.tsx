@@ -3,7 +3,7 @@ import { Dot, type BadgeTone } from "./Badge";
 /** Colors for every status value used in the SPEC. Unknown values are neutral. */
 const statusTones: Record<string, BadgeTone> = {
   // generic progress
-  open: "info", todo: "neutral", backlog: "neutral", doing: "warn", running: "warn", review: "violet",
+  open: "info", todo: "neutral", backlog: "neutral", doing: "info", running: "info", review: "violet",
   done: "ok", closed: "neutral", planned: "neutral", failed: "danger", abandoned: "neutral", discarded: "neutral",
   // issues
   confirmed: "warn", fixed: "ok", wontfix: "neutral",
@@ -16,7 +16,7 @@ const statusTones: Record<string, BadgeTone> = {
   // papers, suggestions
   to_read: "neutral", reading: "warn", read: "info", relevant: "accent", used: "ok", not_relevant: "neutral", pending: "info",
   // ideas
-  raw: "neutral", discussing: "info", testing: "warn", validated: "ok", parked: "neutral",
+  raw: "neutral", discussing: "info", testing: "info", validated: "ok", parked: "neutral",
   // boards, threads
   voting: "violet", answered: "ok", resolved: "ok",
   // v2: submissions and review points (O), GitHub items (K)

@@ -9,7 +9,7 @@ import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, use
 import { ActorBadge, Badge, Button, ButtonLink, ConfirmDialog, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { IssueFormModal, issueKindOptions } from "./IssueForm";
-import { SeverityBadge } from "./IssuesPage";
+import { countWords, SeverityBadge } from "./IssuesPage";
 
 const VIA_LABEL: Record<string, string> = {
   affects: "directly affected",
@@ -92,8 +92,11 @@ function AffectsSection({ slug, issue, canWrite, impactTotal }: { slug: string; 
       {(add.error || remove.error) && <ErrorBox error={add.error ?? remove.error} className="mt-2" />}
       {impactTotal > 0 && (
         <details className="group mt-3">
-          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
-            Downstream impact ({impactTotal})
+          <summary className="inline-flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
+            {/* the headline: how far it reaches, by type, without opening the list */}
+            <span>
+              Downstream: <span className="font-medium text-fg">{Object.keys(issue.downstream ?? {}).length ? countWords(issue.downstream ?? {}) : impactTotal}</span>
+            </span>
             <span className="text-accent group-open:hidden">Show</span>
             <span className="hidden text-accent group-open:inline">Hide</span>
           </summary>

@@ -15,6 +15,7 @@ import {
   type ResultStatus,
 } from "@/api/log";
 import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { TrustChip } from "@/components/TrustChip";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
 import { TrustLine, useCheckActions } from "./ResultCheck";
@@ -82,6 +83,14 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
     setPicked([]);
     setAdding(false);
   };
+  const hidden = Object.entries(result.hidden_evidence ?? {});
+  const hiddenLine = hidden.length > 0 && (
+    <p className="text-sm text-muted">
+      {hidden.map(([t, n]) => `${n} ${(ENTITY_LABELS[t as keyof typeof ENTITY_LABELS] ?? t).toLowerCase()}${n === 1 ? "" : "s"}`).join(", ")} (not shared with you)
+    </p>
+  );
+  if (result.evidence.length === 0 && !adding && hiddenLine)
+    return <Section title="Evidence">{hiddenLine}</Section>;
   if (result.evidence.length === 0 && !adding)
     return (
       <Section title="Evidence">
@@ -119,6 +128,7 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
           </li>
         ))}
       </ul>
+      {hiddenLine && <div className="mt-1">{hiddenLine}</div>}
       {adding && (
         <div className="mt-3 space-y-2 rounded-lg border border-line p-3">
           <RefPicker projectSlug={slug} value={picked} onChange={setPicked} placeholder="Search runs, datasets, ideas…" />
@@ -134,6 +144,18 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
       )}
       <ErrorBox error={add.error ?? remove.error} className="mt-2" />
     </Section>
+  );
+}
+
+/** The header status of a result: the trust chip, plus "Draft" / "Published" (quiet). */
+function ResultHeaderStatus({ result }: { result: TrustResult }) {
+  if (!result.trust) return <StatusBadge status={result.status} />;
+  const extra = result.status === "draft" ? "Draft" : result.status === "published" ? "Published" : null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5">
+      <TrustChip trust={result.trust} short className="text-sm" />
+      {extra && <span className="text-meta text-muted">· {extra}</span>}
+    </span>
   );
 }
 
@@ -198,13 +220,17 @@ export default function ResultPage() {
         )
       }
       moreItems={canWrite ? menu : undefined}
+      // the issue banner below says it ("A known issue may affect this result")
+      missingSkip={["open_issue"]}
       properties={{
         canEdit: canWrite,
         saving: update.isPending,
         rows: [
           {
             label: "Status",
-            value: <StatusBadge status={result.status} />,
+            // the one trust signal (no raw status word next to it); "Draft" or "Published" only
+            // when that adds something
+            value: <ResultHeaderStatus result={result} />,
             // published or retracted: the status changes through "Amend…" or "Retract…" (with a reason)
             edit: locked
               ? undefined

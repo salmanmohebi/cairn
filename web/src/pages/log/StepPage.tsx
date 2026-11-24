@@ -358,7 +358,7 @@ function StepDataVersions({ step }: { step: ProStep }) {
       {items.map((u, i) => (
         <span key={`${u.type}:${u.id}`}>
           {u.title} <span className="font-mono text-xs text-fg">{u.version ?? "?"}</span>
-          {u.changed && <span className="text-warn"> (changed since: {u.note})</span>}
+          {u.changed && <span className="text-warn"> · {u.note || "changed since"}</span>}
           {i < items.length - 1 && ", "}
         </span>
       ))}

@@ -17,7 +17,9 @@ import {
   type ShareView,
 } from "@/api/sharing";
 import { Badge, Button, DocumentView, EmptyState, ErrorBox, Input, PageSpinner, Textarea, TimeAgo } from "@/components";
+import { statusWord } from "@/components/StatusBadge";
 import { formatDate } from "@/components/TimeAgo";
+import { TrustChip } from "@/components/TrustChip";
 import { CairnMark } from "@/layout/Logo";
 
 /**
@@ -137,7 +139,8 @@ function ItemList({ token, items, current, large }: { token: string; items: Shar
               >
                 <span className="min-w-0 flex-1 truncate">{it.type === "project" ? "Start here" : it.title}</span>
                 <span className="shrink-0 text-xs text-muted">{typeLabel(it.type)}</span>
-                {large && it.status && <Badge>{it.status}</Badge>}
+                {/* results and runs: the one trust chip; other items: the status word */}
+                {large && (it.trust ? <TrustChip trust={it.trust} short /> : it.status && <span className="shrink-0 text-meta text-muted">{statusWord(it.status)}</span>)}
               </Link>
             </li>
           );
@@ -172,11 +175,17 @@ function SharedItem({ token, shareKey, type, id, allowComments }: { token: strin
         <h2 className="text-lg font-semibold text-fg sm:text-xl">{item.title}</h2>
         {(item.fields.length > 0 || item.updated_at) && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            {item.fields.map((f) => (
-              <Badge key={f.label}>
-                {f.label}: {f.value}
-              </Badge>
-            ))}
+            {item.fields.map((f) =>
+              f.label === "Trust" ? (
+                <span key={f.label} className="font-medium text-fg">
+                  {f.value}
+                </span>
+              ) : (
+                <Badge key={f.label}>
+                  {f.label}: {f.label === "Status" ? statusWord(f.value) : f.value}
+                </Badge>
+              ),
+            )}
             {item.updated_at && (
               <span>
                 updated <TimeAgo date={item.updated_at} />

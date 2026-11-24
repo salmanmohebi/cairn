@@ -143,6 +143,8 @@ export type Issue = EntityBase & {
   workaround: string;
   affects: AffectsItem[];
   fixed_by: EntityInfo[];
+  /** open issues: what it reaches beyond what it affects directly, by type */
+  downstream?: Record<string, number>;
 };
 /** An open issue that may be the same problem as a new one (GET /issues/similar). */
 export type SimilarIssue = {

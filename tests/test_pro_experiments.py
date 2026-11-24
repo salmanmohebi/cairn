@@ -177,7 +177,7 @@ def test_data_version_is_pinned_and_a_change_shows(client, login, setup, db):
     detail = client.get(f"/api/projects/exp/runs/{run['id']}").json()
     assert detail["data_changed"] is True
     used = {u["type"]: u for u in detail["data_used"]}
-    assert used["dataset"]["note"] == "version v2 -> v3; the data files changed"
+    assert used["dataset"]["note"] == "now v3; the data files changed"
     assert used["dataset"]["now"] == "v3"
     assert used["pointer"]["changed"] and "checksum changed" in used["pointer"]["note"]
     assert client.get(f"/api/projects/exp/steps/{step['id']}").json()["data_changed"] is True

@@ -1192,6 +1192,15 @@ def _can(db: Session, project: Project, actor: Actor, role: str) -> bool:
     return actual is not None and ROLE_RANK.get(actual, 0) >= ROLE_RANK[role]
 
 
+def _may_comment(db: Session, project: Project, actor: Actor, etype: str, eid: str) -> bool:
+    from cairn.permissions import can
+
+    try:
+        return can(actor, project, "comment", (etype, eid), db=db)
+    except (ValueError, KeyError):  # a type the rule does not know: the role rule decides
+        return True
+
+
 @router.get("/context", response_model=DocContextOut)
 def doc_context(
     slug: str,
@@ -1219,7 +1228,10 @@ def doc_context(
         sha256=sha256_text(text) if text is not None else None,
         path=vault_path(db, project, target_type, row),
         role=project_role(db, project, actor),
-        can_comment=_can(db, project, actor, COMMENT_ROLE),
+        # the same rule as posting (a guest needs the "comment" scope), so the page does not
+        # offer a comment box that then fails
+        can_comment=_can(db, project, actor, COMMENT_ROLE)
+        and _may_comment(db, project, actor, target_type, row.id),
         can_edit=can_edit,
         can_accept=can_edit and (target_type in ACCEPT_TYPES or target_type == "file"),
     )

@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 from cairn.auth import Actor
 from cairn.db import next_number
 from cairn.entities import entity_title
+from cairn.enums import status_word
 from cairn.importers.common import ImportFormatError, ImportResult, index, record, short
 from cairn.models.core import Membership, Project, User
 from cairn.models.docs import Meeting
@@ -639,7 +640,7 @@ def _import_action(
                 "task.moved",
                 "task",
                 existing.id,
-                f'Moved task #{existing.number} "{existing.title}" from {old} to done',
+                f'Moved task #{existing.number} "{existing.title}" from {status_word(old)} to Done',
                 {"from": old, "to": "done", "number": existing.number},
             )
             index(db, "task", existing, f"#{existing.number} {existing.title}", existing.body)

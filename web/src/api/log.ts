@@ -160,6 +160,8 @@ export type Result = EntityBase & {
   status: ResultStatus;
   stage: Stage | null;
   evidence: Evidence[];
+  /** evidence this reader may not see (a guest without the runs part): {type: count} */
+  hidden_evidence?: Record<string, number>;
   figures: Figure[];
   /** final round (PLAN C3): who checked it (not the author), when, and the check note */
   checked_by_user_id?: string | null;

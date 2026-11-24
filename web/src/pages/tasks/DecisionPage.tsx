@@ -23,6 +23,7 @@ import {
   formatDate,
   type MenuItem,
 } from "@/components";
+import { useUndoToast } from "@/components/UndoToast";
 import { DECISION_STATUS_HELP, decisionStatusOptions, NewDecisionModal } from "./decisionShared";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { EntityHistory } from "./shared";
@@ -62,14 +63,24 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
   const [replace, setReplace] = useState<"" | "ask" | "new">("");
   const [deleting, setDeleting] = useState(false);
   const save = (patch: DecisionPatch) => update.mutate(patch);
+  const undoToast = useUndoToast();
+  // a proposed decision: Accept (the main action) or Decline, the same words as Home and the
+  // Inbox; Undo puts it back to proposed
+  const decide = (status: "accepted" | "rejected") =>
+    update.mutate(
+      { status },
+      {
+        onSuccess: () =>
+          undoToast({
+            message: status === "accepted" ? `D${d.number} accepted` : `D${d.number} declined`,
+            undo: () => update.mutateAsync({ status: "proposed" }),
+          }),
+      },
+    );
+  const proposed = d.status === "proposed";
 
   const menu: MenuItem[] = [
-    ...(d.status === "proposed"
-      ? [
-          { label: "Accept", icon: <Check size={14} />, onClick: () => save({ status: "accepted" }) },
-          { label: "Reject", icon: <X size={14} />, onClick: () => save({ status: "rejected" }) },
-        ]
-      : []),
+    ...(proposed ? [{ label: "Edit", icon: <Pencil size={14} />, onClick: () => setEditing(true) }] : []),
     ...(d.status === "rejected" || d.status === "superseded" ? [{ label: "Re-open", icon: <Undo2 size={14} />, onClick: () => save({ status: "proposed" }) }] : []),
     ...(d.status !== "superseded" ? [{ label: "Replace…", icon: <Replace size={14} />, onClick: () => setReplace("ask") }] : []),
     ...(isOwner ? [{ label: "Delete decision", icon: <Trash size={14} />, danger: true, onClick: () => setDeleting(true) }] : []),
@@ -94,13 +105,25 @@ function DecisionView({ slug, d }: { slug: string; d: DecisionDetail }) {
       }
       actions={
         canWrite &&
-        !editing && (
+        !editing &&
+        (proposed ? (
+          <>
+            <Button variant="primary" icon={<Check size={15} />} loading={update.isPending && update.variables?.status === "accepted"} onClick={() => decide("accepted")}>
+              Accept
+            </Button>
+            <Button icon={<X size={15} />} loading={update.isPending && update.variables?.status === "rejected"} onClick={() => decide("rejected")}>
+              Decline
+            </Button>
+          </>
+        ) : (
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
             Edit
           </Button>
-        )
+        ))
       }
       moreItems={canWrite ? menu : undefined}
+      // the empty "Alternatives considered" section already says it is missing
+      missingSkip={editing ? undefined : ["alternatives"]}
       properties={decisionProperties(slug, d, canWrite, save)}
       side={
         <>

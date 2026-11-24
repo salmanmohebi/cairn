@@ -168,10 +168,17 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   "Checked by Tom" / "Needs a new check: <reason>" / "Made by agent, not reviewed" / "Not
   checked" / "Retracted". Same words everywhere (result and run pages, lists, Home, docs, share
   views). Run lists show it only when a check covers the run (quiet otherwise). No settings.
+  On a result page the chip IS the header status (no "Checked" status word next to it); the
+  line under it only says when, why and "What changed". A run page shows it only for a done
+  run. An edit of a result's text does not make its evidence runs "need a new check".
 - **Doing now** (Home) and **Running now** (Experiments): one row per thing going on: who
   ("claude-code (for Lena)") · what · since when. Hidden when empty. "Lost?" is computed.
-- **Waiting for you**: agent proposals with inline Accept / Decline (Home "For you", Inbox
-  "To approve"). Only record-changing proposals wait; logging never waits.
+- **To approve**: agent proposals with inline Accept / Decline (Home "For you", Inbox
+  "To approve"). Only record-changing proposals wait; logging never waits. A draft result
+  without evidence offers only Discard (the evidence rule).
+- **Agent states of a task** name the person: "Waiting for Lena" (only Lena reads "Waiting
+  for you"), "Agent working", "No update for 7 days" (computed after 48 h without a sign of
+  life; a wrap-up or a finished step ends "working"). The Log never says "you".
 - **Missing: ...** (`MissingLine`): one quiet line under the title; each word links to
   `?fix=<key>`, which opens Details (or the Extract preview of a meeting).
 - **Similar items** (`SimilarItems`): one quiet strip under a title field ("Has this been
@@ -184,6 +191,14 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
 - **Undo over "Are you sure?" (P6)**: act at once, then `useUndoToast()` with the compensating
   write (task moves, resolve comment, inbox Done and Snooze, mark reviewed, archive, mark as the
   answer). Keep `ConfirmDialog` for real deletes and permission changes.
+
+### Words (one per action)
+
+- Create: "New result", "New decision", … (the "+ New" menu says the type). Proposals: "Accept"
+  / "Decline" everywhere (Home, Inbox, the item page). Draft results: "Share" / "Discard".
+- Statuses in text use `statusWord` ("To do", "Done"); the server writes the same words in
+  event summaries (`cairn.enums.status_word`).
+- Show or hide extra rows: "Show closed" / "Hide closed".
 
 ### Look
 

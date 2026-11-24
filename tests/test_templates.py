@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy import select
 
 from cairn.api import templates as tmpl
-from cairn.enums import STAGES
 from cairn.models import Chapter, Doc, Event, Project
 
 DOC_IDS = {
@@ -30,7 +29,7 @@ def test_template_files_are_valid():
     projects = tmpl.project_templates()
     assert list(projects) == ["empty", "ml-research"]
     ml = projects["ml-research"]
-    assert [c.stage for c in ml.chapters] == [s for s in STAGES if s != "other"]
+    assert ml.chapters == ()  # story chapters were removed (no template brings them back)
     assert set(ml.docs) <= DOC_IDS
     assert "{project}" in ml.start_here
     assert projects["empty"].chapters == () and projects["empty"].start_here == ""
@@ -54,7 +53,7 @@ def test_project_template_api(anon_client):
     items = anon_client.get("/api/templates/projects").json()
     assert [t["id"] for t in items] == ["empty", "ml-research"]
     ml = items[1]
-    assert len(ml["chapters"]) == 9 and ml["chapters"][0]["stage"] == "data"
+    assert ml["chapters"] == [] and "chapter" not in ml["description"].lower()
     assert [d["id"] for d in ml["docs"]] == ["onboarding-guide", "experiment-report", "paper-draft"]
     assert ml["start_here"] is None
     full = anon_client.get("/api/templates/projects/ml-research").json()

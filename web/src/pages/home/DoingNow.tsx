@@ -6,6 +6,7 @@
  */
 import { Activity, CircleDot, FlaskConical, ListChecks, type LucideIcon } from "lucide-react";
 import { Link } from "react-router";
+import { useMe } from "@/api/core";
 import { ActorBadge, DotBadge, TimeAgo, type BadgeTone } from "@/components";
 import { LiteSection } from "@/layout/LiteParts";
 import type { AgentStateKey, DoingNow as DoingNowData, DoingRow } from "./homeSummary";
@@ -19,24 +20,34 @@ const ICONS: Record<DoingRow["kind"], { icon: LucideIcon; label: string }> = {
 
 const STATE: Record<AgentStateKey, { tone: BadgeTone; label: string }> = {
   working: { tone: "info", label: "Agent working" },
-  waiting: { tone: "warn", label: "Waiting for you" },
+  waiting: { tone: "warn", label: "Waiting for a person" },
   done: { tone: "ok", label: "Agent done" },
   failed: { tone: "danger", label: "Agent failed" },
+  quiet: { tone: "warn", label: "No update for days" },
 };
 
+/** The words of an agent state for the viewer: "Waiting for you" only for the agent's own
+ * person; everyone else reads "Waiting for Lena" (the server's label). */
+export function useAgentStateLabel(state: AgentStateKey, label?: string | null, personId?: string | null): string {
+  const { data: me } = useMe();
+  if (state === "waiting" && personId && me?.user?.id === personId) return "Waiting for you";
+  return label || STATE[state]?.label || state;
+}
+
 /** The small state of a task an agent works on (also for the Tasks page). */
-export function AgentStateChip({ state, title }: { state: AgentStateKey; title?: string }) {
-  const s = STATE[state];
+export function AgentStateChip({ state, label, personId, title }: { state: AgentStateKey; label?: string | null; personId?: string | null; title?: string }) {
+  const s = STATE[state] ?? STATE.working;
+  const text = useAgentStateLabel(state, label, personId);
   return (
     <DotBadge tone={s.tone} title={title}>
-      {s.label}
+      {text}
     </DotBadge>
   );
 }
 
 /** The chip of a Doing now row: the agent state of a task, or "Lost?" for a run with no sign of
  * life for 48 h (computed, never written to the record). */
-function RowState({ state }: { state: DoingRow["state"] }) {
+function RowState({ state, label, personId }: { state: DoingRow["state"]; label?: string | null; personId?: string | null }) {
   if (!state) return null;
   if (state === "lost")
     return (
@@ -44,7 +55,7 @@ function RowState({ state }: { state: DoingRow["state"] }) {
         Lost?
       </DotBadge>
     );
-  return <AgentStateChip state={state} />;
+  return <AgentStateChip state={state} label={label} personId={personId} />;
 }
 
 export function DoingNowSection({ data }: { data: DoingNowData | undefined }) {
@@ -68,14 +79,14 @@ export function DoingNowSection({ data }: { data: DoingNowData | undefined }) {
                 </Link>
                 {r.state && (
                   <span className="mt-1 sm:hidden">
-                    <RowState state={r.state} />
+                    <RowState state={r.state} label={r.state_label} personId={r.state_person} />
                   </span>
                 )}
               </div>
               <div className="relative flex shrink-0 items-center gap-2 text-meta text-muted">
                 {r.state && (
                   <span className="hidden sm:inline-flex">
-                    <RowState state={r.state} />
+                    <RowState state={r.state} label={r.state_label} personId={r.state_person} />
                   </span>
                 )}
                 {r.since && <TimeAgo date={r.since} />}

@@ -524,7 +524,7 @@ class _Story:
                         {"name": "cloud", "units": "0/1", "description": "cloud flag"},
                     ],
                     "temporal_coverage": {"start": "2015-01-01", "end": "2022-12-31"},
-                    "spatial_coverage": {"bbox": [5.0, 43.5, 16.5, 48.5], "crs": "EPSG:3035"},
+                    "spatial_coverage": {"bbox": [5.0, 43.5, 16.5, 48.5], "crs": "EPSG:4326"},
                     "resolution": {"spatial": "1 km", "temporal": "1 day"},
                     "format": "GeoTIFF",
                     "keywords": ["satellite", "snow cover"],
@@ -2085,6 +2085,19 @@ def _spread_history(db: Session, project_id: str, days: int = 14) -> None:
                 values = {"started_at": created}
             if values:
                 db.execute(update(model).where(model.id == row.id).values(**values))
+    # a check happened when its event happened ("checked by Tom 3 days ago", not "1 minute ago")
+    from cairn.models.log import Finding
+
+    checked_at: dict[str, datetime] = {}
+    for ev in events:
+        if ev.kind == "finding.checked":
+            checked_at[ev.entity_id] = ev.ts
+    for fid, ts in checked_at.items():
+        db.execute(
+            update(Finding)
+            .where(Finding.id == fid, Finding.checked_at.is_not(None))
+            .values(checked_at=ts)
+        )
     by_event = {ev.id: ev.ts for ev in events}
     for note in db.scalars(select(Notification).where(Notification.project_id == project_id)):
         ts = by_event.get(note.event_id)

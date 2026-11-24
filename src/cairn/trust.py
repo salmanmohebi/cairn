@@ -314,10 +314,22 @@ def run_trust_states(db: Session, project: Project, runs: list[Run]) -> dict[str
     out: dict[str, TrustOut] = {}
     for run in runs:
         mine = [r for r in newest if r.id in cites.get(run.id, [])]
-        good = [r for r in mine if states[r.id].state == "checked"]
-        stale = [r for r in mine if states[r.id].state == "needs_check"]
+        # an edit of the result's text does not touch the run: the check of the run holds
+        good = [
+            r
+            for r in mine
+            if states[r.id].state == "checked"
+            or (states[r.id].state == "needs_check" and states[r.id].reason == REASON_EDITED)
+        ]
+        stale = [r for r in mine if r not in good and states[r.id].state == "needs_check"]
         if good:
-            t = states[good[0].id].model_copy(update={"via": f"finding:{good[0].id}"})
+            g = states[good[0].id]
+            if g.state != "checked":
+                who = g.by.name if g.by else "a teammate"
+                g = g.model_copy(
+                    update={"state": "checked", "label": f"Checked by {who}", "reason": None}
+                )
+            t = g.model_copy(update={"via": f"finding:{good[0].id}"})
         elif stale:
             t = states[stale[0].id].model_copy(update={"via": f"finding:{stale[0].id}"})
         elif run.created_by_agent_id:

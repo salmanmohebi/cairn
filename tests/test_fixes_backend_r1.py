@@ -605,9 +605,9 @@ def test_first_agent_token_can_be_limited_to_the_project(lab) -> None:  # noqa: 
     assert tok["projects"] == ["lab"] and tok["expires_at"]
     listed = next(t for t in lena.get("/api/tokens").json() if t["id"] == tok["id"])
     assert listed["projects"] == ["lab"] and listed["expires_at"]
-    # without limits: as before (all projects, no expiry)
+    # without limits: all projects, and the documented default expiry of 90 days
     r = lena.post("/api/agents", json={"name": "Other", "kind": "custom"})
-    assert r.json()["token"]["projects"] is None and r.json()["token"]["expires_at"] is None
+    assert r.json()["token"]["projects"] is None and r.json()["token"]["expires_at"]
     # a project the person is not in is refused
     r = lena.post("/api/agents", json={"name": "Bad", "projects": ["nope"]})
     assert r.status_code == 422

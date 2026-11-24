@@ -67,7 +67,7 @@ def wrap_up_session(db: Session, actor: Actor, project: str, note: str) -> dict[
         "session.wrapped_up",
         "project",
         p.id,
-        f"{actor.display} wrapped up a work session",
+        "Wrapped up a work session",
         {"note": text[:4000]},
     )
     sid = (ev.payload or {}).get("session")

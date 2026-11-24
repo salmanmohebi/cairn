@@ -172,7 +172,12 @@ of the uncommitted diff), the environment (the Python of the experiment, not of 
 the first lock file found with its sha256, container or uenv, CUDA, GPU name, host, Slurm job id),
 the wall time, and the metrics the command writes to `$CAIRN_METRICS_FILE` (or `--metrics
 file.json`). `--run <run-id>` attaches to an existing run; `--no-run` only logs a step;
-`--note "..."` saves the outcome. It warns when the git tree has uncommitted changes.
+`--note "..."` saves the outcome. It warns when the git tree has uncommitted changes. The seed
+comes from the command (`SEED=1`, `--seed 1`, `seed=1`) or `--seed N`; settings go in with
+`--config lr=0.001` (repeat) or `--config settings.json`. Runs of one group that differ only by
+seed fold into one row ("0.78 ± 0.02, 3 seeds"), and Compare shows the settings side by side.
+A `cairn run` with your token joins your current session (one session to review, not one per
+call).
 
 ## Tools that were removed
 

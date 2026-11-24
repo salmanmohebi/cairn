@@ -82,8 +82,8 @@ def whats_missing(
 def doing_now(db: Session, actor: Actor, project: str) -> dict[str, Any]:
     """What people and agents work on right now: open steps, running runs, agents active in
     the last 30 minutes, and tasks in Doing (with the agent state of tasks an agent works on:
-    working, waiting for you, done, failed). Use it before you start, so two agents do not do
-    the same work.
+    working, waiting for a person, done, failed, or quiet: no update for 2 days). Use it
+    before you start, so two agents do not do the same work.
 
     Args:
         project: the project slug.
@@ -100,6 +100,7 @@ def doing_now(db: Session, actor: Actor, project: str) -> dict[str, Any]:
                 "what": r.what,
                 "since": iso(r.since),
                 "state": r.state,
+                **({"state_label": r.state_label} if r.state_label else {}),
                 "url": absolute_url(r.url),
             }
             for r in out.items

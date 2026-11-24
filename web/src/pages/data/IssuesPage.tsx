@@ -16,6 +16,36 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
   return <Badge tone={SEVERITY_TONE[severity] ?? "neutral"}>{severity}</Badge>;
 }
 
+const TYPE_WORDS: Record<string, [string, string]> = {
+  dataset: ["dataset", "datasets"],
+  run: ["run", "runs"],
+  finding: ["result", "results"],
+  step: ["step", "steps"],
+  doc: ["doc", "docs"],
+  decision: ["decision", "decisions"],
+  meeting: ["meeting", "meetings"],
+  pointer: ["data file", "data files"],
+};
+
+/** "1 dataset", "6 runs, 5 results" */
+export function countWords(counts: Record<string, number>): string {
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([t, n]) => {
+      const w = TYPE_WORDS[t] ?? [t, `${t}s`];
+      return `${n} ${n === 1 ? w[0] : w[1]}`;
+    })
+    .join(", ");
+}
+
+/** "affects 1 dataset · 32 downstream": the same numbers as the issue page. */
+export function impactWords(i: Issue): string {
+  const direct: Record<string, number> = {};
+  for (const a of i.affects) direct[a.target.type] = (direct[a.target.type] ?? 0) + 1;
+  const down = Object.values(i.downstream ?? {}).reduce((a, b) => a + b, 0);
+  return `affects ${countWords(direct)}${down ? ` · ${down} downstream` : ""}`;
+}
+
 type Show = "active" | "fixed" | "all";
 
 /** One issue as a list row: number and title, kind, severity, what it affects; status on the right. */
@@ -34,13 +64,12 @@ export function IssueRow({ slug, issue: i }: { slug: string; issue: Issue }) {
         <>
           <span>{ISSUE_KIND_LABELS[i.kind]}</span>
           <span aria-hidden>·</span>
-          <span className={i.severity === "high" || i.severity === "critical" ? "text-danger" : undefined}>{i.severity}</span>
+          {/* the same meaning color as the severity chip of the issue page */}
+          <span className={i.severity === "critical" ? "text-danger" : i.severity === "high" ? "text-warn" : undefined}>{i.severity}</span>
           {i.affects.length > 0 && (
             <>
               <span aria-hidden>·</span>
-              <span className="min-w-0 truncate">
-                affects {i.affects.length} item{i.affects.length === 1 ? "" : "s"}
-              </span>
+              <span className="min-w-0 truncate">{impactWords(i)}</span>
             </>
           )}
           <span aria-hidden>·</span>

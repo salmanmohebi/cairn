@@ -764,7 +764,7 @@ def _task_line(db: Session, project: Project, t: Task) -> str:
     if t.status in ("doing", "review"):
         bits.append("in progress" if t.status == "doing" else "in review")
     if t.due_date:
-        bits.append(f"due {t.due_date.isoformat()}")
+        bits.append(f"due {_day(t.due_date, year=False)}")
     label = f"#{t.number}"
     from cairn.vault import engine
 
@@ -773,13 +773,18 @@ def _task_line(db: Session, project: Project, t: Task) -> str:
     return f"- [ ] {link} {_one_line(t.title)}{tail}"
 
 
+def _day(d: dt.date, year: bool = True) -> str:
+    """18 Nov 2026 (or 18 Nov): how people write dates in notes."""
+    return f"{d.day} {d.strftime('%b')}" + (f" {d.year}" if year else "")
+
+
 def _one_line(text: str, n: int = 120) -> str:
     text = " ".join((text or "").split()).replace("[[", "(").replace("]]", ")")
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
 def _since_items(
-    db: Session, project: Project, user_id: str, since: dt.datetime
+    db: Session, project: Project, user_id: str, since: dt.datetime, prev: Meeting | None = None
 ) -> list[tuple[str, list[str]]]:
     """[(kind label, [links])] of what one person (and their agents) recorded since `since`."""
     from cairn.models.data import Issue
@@ -812,7 +817,12 @@ def _since_items(
     results = rows(Finding)
     if results:
         out.append(("Results", links("finding", results, lambda r: r.title)))
-    decisions = rows(Decision)
+    # not the decisions taken in the earlier meeting itself (they are not news since then)
+    decisions = [
+        d
+        for d in rows(Decision)
+        if prev is None or getattr(d, "source_meeting_id", None) != prev.id
+    ]
     if decisions:
         out.append(("Decisions", links("decision", decisions, lambda r: f"D{r.number} {r.title}")))
     issues = rows(Issue)
@@ -860,7 +870,7 @@ def follow_up_text(
         only_active = False
     wrote = False
     for u in people:
-        items = _since_items(db, project, u.id, since)
+        items = _since_items(db, project, u.id, since, prev)
         if not items and only_active:
             continue
         wrote = True
@@ -872,7 +882,7 @@ def follow_up_text(
             lines.append("- Nothing new in Cairn.")
         lines.append("")
     if not wrote:
-        lines += [f"Nothing new in Cairn since {prev.date.isoformat()}.", ""]
+        lines += [f"Nothing new in Cairn since {_day(prev.date)}.", ""]
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -1121,7 +1131,7 @@ def _create_task(
     pos = db.scalar(
         select(func.max(Task.position)).where(Task.project_id == project.id, Task.status == status)
     )
-    lines = [f"From the meeting {meeting_link(db, project, m, mtitle)} on {m.date.isoformat()}."]
+    lines = [f"From the meeting {meeting_link(db, project, m, mtitle)} on {_day(m.date)}."]
     # the owner line only when no member matched (else it repeats the assignee)
     if it.owner_guess and member is None:
         lines.append(f"Owner named in the notes: **{it.owner_guess}**")
@@ -1181,8 +1191,7 @@ def _create_decision(
         number=next_number(db, Decision, project.id),
         title=it.title,
         context=(
-            f"Decided in the meeting {meeting_link(db, project, m, mtitle)} on "
-            f"{m.date.isoformat()}."
+            f"Decided in the meeting {meeting_link(db, project, m, mtitle)} on {_day(m.date)}."
         ),
         # the line is the title; repeat it in the body only when it says more (a long line
         # whose title was cut)

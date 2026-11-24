@@ -76,7 +76,7 @@ def record_event(
         stage = payload["stage"]
     lock_project(db, project_id)  # no two writers compute the same seq (Postgres)
     # D6: an agent's (or a CLI call's) events carry the id of its session (cairn.agent_sessions)
-    attached = _session_for(db, project_id, actor)
+    attached = _session_for(db, project_id, actor, kind)
     if attached is not None:
         sess, is_new = attached
         payload = {**payload, "session": sess.id}
@@ -111,7 +111,7 @@ def record_event(
     return ev
 
 
-def _session_for(db: Session, project_id: str, actor: Actor | None) -> Any:
+def _session_for(db: Session, project_id: str, actor: Actor | None, kind: str = "") -> Any:
     """(session, is_new) for the actor's next event, or None. Never breaks the write."""
     if actor is None or actor.user_id is None:
         return None
@@ -120,7 +120,7 @@ def _session_for(db: Session, project_id: str, actor: Actor | None) -> Any:
         return None  # a person in the web app: no session, no extra query
     try:
         with db.begin_nested():
-            return agent_sessions.attach(db, project_id, actor)
+            return agent_sessions.attach(db, project_id, actor, kind)
     except Exception:  # noqa: BLE001
         log.exception("agent session lookup failed")
         return None

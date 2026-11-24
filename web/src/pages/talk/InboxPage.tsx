@@ -46,6 +46,38 @@ const REASONS: Record<string, string> = {
   run: "run failed",
 };
 
+/** The reason word of a row, from the event when the plain reason says too little: a comment on
+ * your item is "commented on your item", a suggested edit is "suggested an edit", a marked
+ * answer is "marked an answer". */
+function reasonWord(n: InboxItem): string {
+  const kind = n.event.kind ?? "";
+  const payload = (n.event.payload ?? {}) as Record<string, unknown>;
+  if (n.reason === "reply") {
+    if (kind.includes("answer")) return "marked an answer";
+    if (kind === "comment.added" && (payload.suggestion || payload.kind === "suggestion")) return "suggested an edit";
+    if (kind === "comment.added" && !payload.reply_to_user_id && !payload.reply_to_user_ids) return "commented on your item";
+  }
+  return REASONS[n.reason] ?? n.reason;
+}
+
+/** The row text for the person who reads it: a check request names the result ("asks you to
+ * check" is the reason word), not "Asked <your own name> to check result …". */
+function rowText(n: InboxItem): string {
+  const text = n.event.summary ?? "";
+  if (n.reason !== "review_requested") return text;
+  const m = /^Asked .+? to check (?:result)?:?\s*(.+)$/.exec(text);
+  return m ? m[1].replace(/^"(.*)"$/, "$1") : text;
+}
+
+function Short({ long, short }: { long: string; short: string }) {
+  return (
+    <>
+      <span className="hidden sm:inline">{long}</span>
+      <span className="sm:hidden">{short}</span>
+    </>
+  );
+}
+
 const SNOOZE: { preset: SnoozePreset; label: string }[] = [
   { preset: "later_today", label: "Later today" },
   { preset: "tomorrow", label: "Tomorrow" },
@@ -125,9 +157,10 @@ export default function InboxPage() {
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <Tabs
           tabs={[
-            { id: "needs", label: "Needs you", count: c?.needs || undefined },
-            { id: "approve", label: "To approve", count: c?.to_approve || undefined },
-            { id: "other", label: "Everything else", count: c?.other || undefined },
+            // short words on phones, so all five tabs fit without scrolling
+            { id: "needs", label: <Short long="Needs you" short="You" />, count: c?.needs || undefined },
+            { id: "approve", label: <Short long="To approve" short="Approve" />, count: c?.to_approve || undefined },
+            { id: "other", label: "Other", count: c?.other || undefined },
             { id: "saved", label: "Saved" },
             { id: "done", label: "Done" },
           ]}
@@ -153,14 +186,14 @@ export default function InboxPage() {
             Proposed decisions, suggested edits on your text and draft results of your agents show up here.
           </EmptyState>
         ) : (
-          <WaitingRows items={waiting.data!.items} showProject={(slug) => (project ? undefined : (projectNames.get(slug) ?? slug))} />
+          <WaitingRows items={waiting.data!.items} showProject={(slug) => (project || projectNames.size <= 1 ? undefined : (projectNames.get(slug) ?? slug))} />
         )
       ) : list.isLoading ? (
         <PageSpinner />
       ) : items.length === 0 ? (
         <Empty tab={tab} onShow={(t) => set("tab", t, "needs")} />
       ) : (
-        <InboxList groups={groups} tab={tab} projectNames={projectNames} />
+        <InboxList groups={groups} tab={tab} projectNames={project || projectNames.size <= 1 ? new Map() : projectNames} />
       )}
       {tab !== "approve" && list.data && list.data.total > items.length && (
         <div className="mt-4 text-center">
@@ -265,7 +298,7 @@ function InboxList({ groups, tab, projectNames }: { groups: { day: string; items
                 key={n.id}
                 n={n}
                 tab={tab}
-                projectName={projectNames.get(n.project_slug) ?? n.project_slug}
+                projectName={projectNames.size === 0 ? "" : (projectNames.get(n.project_slug) ?? n.project_slug)}
                 onOpen={() => open(n as never)}
                 onDone={() => markDone(n)}
                 onSnooze={(p) => snoozeTo(n, p)}
@@ -321,9 +354,9 @@ function InboxRow({
           <span className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted">
             <ActorBadge actor={n.event.actor} size="sm" />
             <span aria-hidden>·</span>
-            <span>{REASONS[n.reason] ?? n.reason}</span>
+            <span>{reasonWord(n)}</span>
           </span>
-          <span className={clsx("mt-0.5 block text-sm break-words", unread ? "font-medium text-fg" : "text-fg")}>{n.event.summary}</span>
+          <span className={clsx("mt-0.5 block text-sm break-words", unread ? "font-medium text-fg" : "text-fg")}>{rowText(n)}</span>
           <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-muted">
             {n.event.entity_type && n.event.entity_type !== "project" && (
               <>
@@ -331,8 +364,12 @@ function InboxRow({
                 <span aria-hidden>·</span>
               </>
             )}
-            <span className="truncate">{projectName}</span>
-            <span aria-hidden>·</span>
+            {projectName && (
+              <>
+                <span className="truncate">{projectName}</span>
+                <span aria-hidden>·</span>
+              </>
+            )}
             <TimeAgo date={n.created_at} className="shrink-0" />
             {tab === "snoozed" && n.snooze_until && <span>· until {formatDate(n.snooze_until, "d MMM, HH:mm")}</span>}
           </span>

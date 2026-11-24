@@ -176,14 +176,18 @@ function useTaskProperties(slug: string, task: Task, canWrite: boolean, onSave: 
           label: "Assignee",
           inline: true,
           value: task.assignee ? (
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <ActorBadge actor={task.assignee} size="sm" />
-              {agentState && <AgentStateChip state={agentState.state} title={agentState.note || undefined} />}
-            </span>
+            <ActorBadge actor={task.assignee} size="sm" />
           ) : (
             <span className="text-muted">Nobody</span>
           ),
           edit: { type: "select", value: assigneeValue(task), options: assigneeOptions(assignees, task), placeholder: "Nobody", onChange: (v) => onSave(assigneeFields(v)) },
+        },
+        // how the agent's work on it goes: its own row, so the Assignee row keeps one line
+        {
+          label: "Agent",
+          inline: true,
+          hidden: !agentState,
+          value: agentState ? <AgentStateChip state={agentState.state} label={agentState.label} personId={agentState.person?.id} title={agentState.note || undefined} /> : undefined,
         },
         // the default "normal" priority is not shown under the title (it is in Details)
         { label: "Priority", inline: task.priority !== "normal", value: <PriorityBadge priority={task.priority} showNormal />, edit: { type: "select", value: task.priority, options: priorityOptions, onChange: (v) => onSave({ priority: v as Priority }) } },

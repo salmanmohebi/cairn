@@ -465,7 +465,7 @@ export function TaskCard({ task, projectSlug, overlay, handle }: { task: Task; p
         {(task.status === "backlog" || task.status === "review") && <span className="rounded bg-subtle px-1.5 py-px text-meta text-muted">{TASK_STATUS_LABELS[task.status]}</span>}
         {task.priority !== "normal" && <PriorityBadge priority={task.priority} />}
         <DueDate task={task} />
-        {agentState && <AgentStateChip state={agentState.state} title={agentState.note || undefined} />}
+        {agentState && <AgentStateChip state={agentState.state} label={agentState.label} personId={agentState.person?.id} title={agentState.note || undefined} />}
         <span className="ml-auto">
           <AssigneeAvatar actor={task.assignee} />
         </span>

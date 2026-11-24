@@ -13,8 +13,8 @@ import {
   type RunStatus,
 } from "@/api/log";
 import { compareUrl, useSetBaseline, type DataUse, type ProRunDetail } from "@/api/runs";
-import { Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, formatDate, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
-import { TrustChip, useTrust } from "@/components/TrustChip";
+import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, formatDate, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { TrustChip, useTrust, type Trust } from "@/components/TrustChip";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
 import { PointersPanel } from "@/pages/data/PointersPanel";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -25,17 +25,21 @@ import { RunFormModal } from "./RunForm";
 import { JsonView, LogStepModal, formatDuration, formatValue } from "./shared";
 import { WandbRunPanel } from "@/components/slots/WandbRunPanel";
 
-function EntityList({ items }: { items: EntityInfo[] }) {
+function EntityList({ items, trust }: { items: EntityInfo[]; trust?: Record<string, Trust> }) {
   return (
     <ul className="space-y-1">
-      {items.map((i) => (
-        <li key={`${i.type}:${i.id}`} className="flex items-center gap-2 text-sm">
-          <Link to={i.url} className="min-w-0 truncate text-accent hover:underline">
-            {i.title}
-          </Link>
-          {i.status && <StatusBadge status={i.status} />}
-        </li>
-      ))}
+      {items.map((i) => {
+        // results: the one trust chip (the same words as the result page), not the raw status
+        const chip = trust?.[`${i.type}:${i.id}`];
+        return (
+          <li key={`${i.type}:${i.id}`} className="flex items-center gap-2 text-sm">
+            <Link to={i.url} className="min-w-0 truncate text-accent hover:underline">
+              {i.title}
+            </Link>
+            {chip ? <TrustChip trust={chip} short /> : i.status && <StatusBadge status={i.status} />}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -102,7 +106,7 @@ function DataUsed({ items }: { items: DataUse[] }) {
           {u.changed ? (
             <span className="inline-flex items-center gap-1 text-meta text-warn">
               <AlertTriangle size={12} aria-hidden />
-              changed since: {u.note}
+              {u.note || "changed since"}
             </span>
           ) : null}
         </li>
@@ -180,7 +184,7 @@ export default function RunPage() {
   const { data: runData, isLoading, error } = useRun(slug, runId);
   const run = runData as ProRunDetail | undefined;
   const setBaseline = useSetBaseline(slug);
-  const trust = useTrust(slug, runId ? [`run:${runId}`] : []);
+  const trust = useTrust(slug, runId ? [`run:${runId}`, ...(runData?.results ?? []).filter((r) => r.type === "finding").map((r) => `finding:${r.id}`)] : []);
   const groups = useRunGroups(slug);
   const update = useUpdateRun(slug, runId);
   const del = useDeleteRun(slug);
@@ -253,13 +257,17 @@ export default function RunPage() {
       // the "Started" row says when; a run that never started says when it was added
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-          {!run.started_at && (
-            <span>
-              Added <TimeAgo date={run.created_at} />
-            </span>
-          )}
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            By <ActorBadge actor={run.created_by} size="sm" />
+            {!run.started_at && (
+              <>
+                · added <TimeAgo date={run.created_at} />
+              </>
+            )}
+          </span>
           {run.status === "running" && run.started_at && !run.lost && <span>Running for {fmtFor((Date.now() - new Date(run.started_at).getTime()) / 1000)}</span>}
-          <TrustChip trust={trust[`run:${run.id}`]} />
+          {/* nothing to review while it runs; a failed run is not a claim */}
+          {run.status === "done" && <TrustChip trust={trust[`run:${run.id}`]} />}
         </span>
       }
       actions={
@@ -315,7 +323,7 @@ export default function RunPage() {
         )}
         {run.results.length > 0 && (
           <PlainSection title="Results">
-            <EntityList items={run.results} />
+            <EntityList items={run.results} trust={trust} />
           </PlainSection>
         )}
         {run.steps.length > 0 && (

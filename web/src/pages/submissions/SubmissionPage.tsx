@@ -1,5 +1,6 @@
 /** One submission (module O1): status, deadline, linked paper and repos, and the rebuttal:
  * every reviewer point with our response, grouped by reviewer, with progress and export. */
+import { statusWord } from "@/components/StatusBadge";
 import clsx from "clsx";
 import {
   Check,
@@ -308,7 +309,7 @@ function LinkedList({ items, onRemove, empty }: { items: LinkedRef[]; onRemove?:
           <Link to={x.url} className="min-w-0 flex-1 truncate text-fg hover:text-accent hover:underline" title={x.title}>
             {x.title}
           </Link>
-          {x.status && <span className="shrink-0 text-xs text-muted">{x.status.replace(/_/g, " ")}</span>}
+          {x.status && <span className="shrink-0 text-xs text-muted">{statusWord(x.status)}</span>}
           {onRemove && (
             <button type="button" aria-label={`Remove link to ${x.title}`} className="shrink-0 text-muted opacity-60 hover:text-danger hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100" onClick={() => onRemove(x)}>
               <X size={14} />

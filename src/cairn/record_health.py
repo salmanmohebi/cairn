@@ -191,8 +191,8 @@ def gaps_of(db: Session, project: Project, etype: str, row: Any, ctx: _Ctx) -> l
         n = ctx.action_items.get(row.id, 0)
         if n:
             g = _gap(db, project, etype, row, "action_items", count=n)
-            word = "action item" if n == 1 else "action items"
-            out.append(g.model_copy(update={"label": f"{n} {word} as tasks"}))
+            words = "action item is not a task yet" if n == 1 else "action items are not tasks yet"
+            out.append(g.model_copy(update={"label": f"{n} {words}"}))
     return out
 
 

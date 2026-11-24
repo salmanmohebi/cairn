@@ -69,6 +69,7 @@ from cairn.enums import (
     StepStatus,
     TaskStatus,
     ThreadCategory,
+    status_word,
 )
 from cairn.events import record_event
 from cairn.links import LinkError, Ref, links_of
@@ -2755,7 +2756,10 @@ def update_task(
     if not changes:
         raise CairnToolError("Nothing to change.")
     if moved and len(changes) == 1:
-        kind, summary = "task.moved", f"Moved task #{row.number} from {old} to {status}"
+        kind, summary = (
+            "task.moved",
+            (f"Moved task #{row.number} from {status_word(old)} to {status_word(status)}"),
+        )
     else:
         kind, summary = "task.updated", f"Updated task #{row.number} {_short(row.title)}"
     record_event(
@@ -4804,6 +4808,7 @@ def _briefing_extras(
                         "what": _short(r.what, 100),
                         "since": _iso(r.since),
                         "state": r.state,
+                        **({"state_label": r.state_label} if r.state_label else {}),
                     }
                 )
         except Exception:  # noqa: BLE001 - fall back to the simple list below
@@ -4931,6 +4936,30 @@ def _briefing_extras(
                 )
                 if len(answered) >= 5:
                     break
+            # open questions (Ideas › Questions) whose answer was marked
+            from cairn.models.talk import Post, Thread
+
+            for post, thread in db.execute(
+                select(Post, Thread)
+                .join(Thread, Thread.id == Post.thread_id)
+                .where(
+                    Thread.project_id == pid,
+                    Thread.created_by_user_id == actor.user_id,
+                    Post.is_answer.is_(True),
+                    Post.updated_at >= since,
+                )
+                .order_by(Post.updated_at.desc())
+                .limit(5)
+            ).all():
+                if len(answered) >= 5 or not entities.visible(db, pid, "thread", thread.id):
+                    break
+                answered.append(
+                    {
+                        "question": _short(thread.title, 160),
+                        "on": f"thread:{thread.number}",
+                        "answer": _short(post.body, 200),
+                    }
+                )
             if answered:
                 out["answered_questions"] = answered
 

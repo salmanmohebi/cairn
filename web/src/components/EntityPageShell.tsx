@@ -53,6 +53,8 @@ export type EntityPageShellProps = {
   /** turn off parts of "Details" you do not want */
   showAttachments?: boolean;
   showLinks?: boolean;
+  /** "Missing: …" keys the page already says in its own words (see MissingLine `skip`) */
+  missingSkip?: string[];
 };
 
 /**
@@ -83,6 +85,7 @@ export function EntityPageShell({
   properties,
   showAttachments = true,
   showLinks = true,
+  missingSkip,
 }: EntityPageShellProps) {
   const target = { projectSlug, targetType, targetId };
   const follow = useFollowAction(target);
@@ -171,8 +174,8 @@ export function EntityPageShell({
             )}
           </div>
         </div>
-        <MissingLine projectSlug={projectSlug} targetType={targetType} targetId={targetId} className="mt-2" />
-        {inlineRows.length > 0 && <PropertiesPanel className="mt-4 max-w-md" rows={inlineRows} canEdit={canEdit} saving={properties?.saving} />}
+        <MissingLine projectSlug={projectSlug} targetType={targetType} targetId={targetId} className="mt-2" skip={missingSkip} />
+        {inlineRows.length > 0 && <PropertiesPanel className="mt-4 max-w-xl" rows={inlineRows} canEdit={canEdit} saving={properties?.saving} />}
         <details ref={detailsRef} className="group mt-2" onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
           <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-control py-1 pr-1.5 text-sm text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden">
             <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden />

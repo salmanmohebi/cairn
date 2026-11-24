@@ -37,6 +37,7 @@ from cairn.db import (
     next_number,
     page_params,
 )
+from cairn.enums import status_word
 from cairn.events import record_event
 from cairn.links import remove_links_of
 from cairn.models.core import Agent, Membership, Project, User
@@ -308,9 +309,9 @@ def _record_assignment(
 
 def _record_move(db: Session, project: Project, actor: Actor, task: Task, old_status: str) -> None:
     if old_status != task.status:
-        summary = f"Moved task {_label(task)} from {old_status} to {task.status}"
+        summary = f"Moved task {_label(task)} from {status_word(old_status)} to {status_word(task.status)}"
     else:
-        summary = f"Reordered task {_label(task)} in {task.status}"
+        summary = f"Reordered task {_label(task)} in {status_word(task.status)}"
     record_event(
         db,
         project.id,

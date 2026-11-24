@@ -652,6 +652,50 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+_SEED_TOKEN = re.compile(r"^(?:--)?(?:random_)?seed[=:](-?\d+)$", re.I)
+
+
+def seed_from_command(command: list[str]) -> int | None:
+    """The seed a command sets: `SEED=1 python …`, `env SEED=1 …`, `--seed 1`, `--seed=1`,
+    `seed=1` (Hydra). None when it sets none."""
+    for i, tok in enumerate(command):
+        if m := _SEED_TOKEN.match(tok):
+            return int(m.group(1))
+        if tok.lower() in ("--seed", "--random-seed", "--random_seed") and i + 1 < len(command):
+            nxt = command[i + 1]
+            if re.fullmatch(r"-?\d+", nxt):
+                return int(nxt)
+    return None
+
+
+def _value(text: str) -> Any:
+    """'0.001' -> 0.001, '64' -> 64, 'true' -> True, anything else stays text."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def parse_config(items: list[str]) -> dict[str, Any]:
+    """--config lr=0.001 --config model=unet, or --config settings.json (a JSON object)."""
+    out: dict[str, Any] = {}
+    for item in items:
+        if "=" in item:
+            k, _, v = item.partition("=")
+            if k.strip():
+                out[k.strip()] = _value(v.strip())
+            continue
+        path = Path(item).expanduser()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            fail(f"--config {item}: give KEY=VALUE or a JSON file ({e})")
+        if not isinstance(data, dict):
+            fail(f"--config {item}: the JSON file must hold an object of settings")
+        out.update(data)
+    return out
+
+
 @app.command(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
 )
@@ -705,6 +749,22 @@ def run(
         bool,
         typer.Option("--force", help="Run even when a run with the same code and data exists."),
     ] = False,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            "--seed",
+            help="The random seed of the run (default: from the command, e.g. SEED=1 or "
+            "--seed 1). Runs that differ only by seed fold into one row.",
+        ),
+    ] = None,
+    config_items: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--config",
+            help="A setting of the run, KEY=VALUE (repeat), or a JSON file of settings. "
+            "Compare shows them side by side.",
+        ),
+    ] = None,
     project: ProjectOpt = None,
 ) -> None:
     """Run a command and record it as a run in Experiments, with the step that ran it.
@@ -751,7 +811,9 @@ def run(
     cmd_text = shlex.join(command)
     name = (title or " ".join(command))[:300]
     diff = git_diff(cwd) if git.get("dirty") else None
-    if not run_id and not no_run and not force:
+    # --seed / --config make runs of one command differ: the same-run check knows only the
+    # command, so it is skipped then
+    if not run_id and not no_run and not force and seed is None and not config_items:
         _ask_if_same_run(api, slug, git, cmd_text, in_refs, diff)
     how_parts = []
     if in_paths:
@@ -768,9 +830,14 @@ def run(
         )
     started = _now()
     made_run = False
+    run_config = parse_config(config_items or [])
+    run_seed = seed if seed is not None else seed_from_command(command)
     if not run_id and not no_run:
         made_run = True
-        run_id = _start_run(api, slug, name, why, group, in_refs, started, git, diff)
+        run_id = _start_run(
+            api, slug, name, why, group, in_refs, started, git, diff,
+            config=run_config, seed=run_seed,
+        )  # fmt: skip
     body: dict[str, Any] = {
         "stage": stage,
         "title": name[:500],
@@ -903,6 +970,9 @@ def _start_run(
     started: str,
     git: dict[str, Any] | None = None,
     diff: str | None = None,
+    *,
+    config: dict[str, Any] | None = None,
+    seed: int | None = None,
 ) -> str | None:
     """Register a new run (status running) with its code and the uncommitted changes (so they
     are kept even when the job is killed). None when Cairn cannot be reached."""
@@ -914,6 +984,10 @@ def _start_run(
         "started_at": started,
         "inputs": inputs,
     }
+    if config:
+        body["config"] = config
+    if seed is not None:
+        body["seed"] = seed
     if git:
         code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
         if diff is not None:

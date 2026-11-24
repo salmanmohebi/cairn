@@ -194,7 +194,12 @@ def seed(story: Any) -> None:
             "started_at": (now - timedelta(hours=20)).isoformat(),
             "ended_at": (now - timedelta(hours=19)).isoformat(),
             "metrics": {"station_mae_cm": 7.9, "hit_rate": 0.91},
-            "inputs": [_ref("dataset", stations["id"]), _ref("run", seeds[0]["id"])],
+            # the satellite labels are checked here too: the target data has a direct user
+            "inputs": [
+                _ref("dataset", stations["id"]),
+                _ref("dataset", "satellite-snow"),
+                _ref("run", seeds[0]["id"]),
+            ],
             "code": {"repo": REPO, "commit": COMMIT, "branch": "main", "dirty": False},
             "environment": ENV,
             "seed": 0,

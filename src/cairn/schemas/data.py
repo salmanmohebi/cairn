@@ -302,6 +302,9 @@ class IssueOut(EntityOut):
     affects: list[AffectsOut] = []
     fixed_by: list[EntityInfoOut] = []
     client_key: str | None = None
+    # open issues: what it reaches beyond the items it affects directly, by type
+    # ({"run": 6, "finding": 5, "dataset": 1}); the full list is GET /impact/issue/{number}
+    downstream: dict[str, int] = {}
 
 
 class SimilarIssueOut(BaseModel):

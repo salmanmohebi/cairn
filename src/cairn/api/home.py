@@ -147,15 +147,19 @@ class DoingRow(BaseModel):
     what: str
     url: str
     since: datetime | None
-    state: str | None = None  # task: working | waiting | done | failed (agent state); run: lost
+    state: str | None = None  # task: working | waiting | done | failed | quiet; run: lost
+    state_label: str | None = None  # "Waiting for Lena", "No update for 7 days"
+    state_person: str | None = None  # the user id the agent waits for ("Waiting for you")
 
 
 class AgentState(BaseModel):
-    state: str  # working | waiting | done | failed
-    label: str  # "Agent working", "Waiting for you", ...
+    state: str  # working | waiting | done | failed | quiet (working, but no update for days)
+    label: str  # "Agent working", "Waiting for Lena", "No update for 7 days", ...
     since: datetime | None = None
     note: str = ""
     agent: dict[str, Any] | None = None
+    # the person the agent acts for: the UI says "Waiting for you" only to this person
+    person: dict[str, Any] | None = None
 
 
 class DoingOut(BaseModel):
@@ -315,7 +319,7 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
             items.append(
                 HomeItem(
                     id=n.id,
-                    title=ev.summary or ev.kind,
+                    title=_for_recipient(db, ev, reason),
                     url=_event_url(db, slug, ev),
                     meta=reason,
                     ts=ev.ts,
@@ -357,6 +361,25 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
         + out.runs_total
     )
     return out
+
+
+def _who_short(ev: Event) -> str:
+    """'Lena' or "Lena's agent" (the person an agent acts for)."""
+    a = ev.actor if isinstance(ev.actor, dict) else {}
+    user = _first_name((a.get("user") or {}).get("name"))
+    return f"{user}'s agent" if a.get("agent") else user
+
+
+def _for_recipient(db: Session, ev: Event, reason: str) -> str:
+    """The line for the person it is for: "Lena's agent asks you to check “X”" instead of the
+    log's "Asked <your name> to check result X"."""
+    if reason == "review_requested" and ev.entity_type == "finding":
+        row = db.get(Finding, ev.entity_id)
+        if row is not None:
+            return f"{_who_short(ev)} asks you to check “{row.title}”"
+    if reason == "mention":
+        return f"{_who_short(ev)} mentioned you: {ev.summary or ev.kind}"
+    return ev.summary or ev.kind
 
 
 def _task_meta(t: Task, today: date) -> str:
@@ -936,10 +959,31 @@ LIVE_DAYS = 7  # a step or run open for longer is stale (tidy-up), not "now"
 DOING_LIMIT = 8
 AGENT_STATES = {
     "working": "Agent working",
-    "waiting": "Waiting for you",
+    "waiting": "Waiting for a person",
     "done": "Agent done",
     "failed": "Agent failed",
 }
+# a "working" state with no sign of life for this long is shown as "No update for N days"
+QUIET_AFTER = timedelta(hours=48)
+
+
+def _aware(ts: datetime) -> datetime:
+    from datetime import UTC
+
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _first_name(name: str | None) -> str:
+    return (name or "").strip().split(" ")[0] or "someone"
+
+
+def _state_label(state: str, since: datetime | None, person: dict[str, Any] | None) -> str:
+    if state == "waiting":
+        return f"Waiting for {_first_name(person['name'])}" if person else AGENT_STATES[state]
+    if state == "quiet":
+        days = max(2, int((utcnow() - _aware(since)).total_seconds() // 86400)) if since else 2
+        return f"No update for {days} days"
+    return AGENT_STATES[state]
 
 
 def _who(user: Any, agent: Any) -> dict[str, Any]:
@@ -1037,6 +1081,8 @@ def doing_now(db: Session, project: Project, actor: Actor) -> DoingOut:
                 url=entity_url(db, project.slug, "task", t),
                 since=moved.get(t.id) or t.updated_at,
                 state=st.state if st else None,
+                state_label=st.label if st else None,
+                state_person=(st.person or {}).get("id") if st else None,
             )
         )
         if agent is not None and st is not None and st.state == "working":
@@ -1190,6 +1236,31 @@ def task_agent_states(db: Session, project: Project, tasks: list[Any]) -> dict[s
         if all_steps
         else {}
     )
+    # when each agent last wrapped up a work session here: "working" before that is over
+    agent_ids = {t.assignee_agent_id for t in tasks if t.assignee_agent_id} | {
+        e.actor_agent_id for e in explicit.values() if e.actor_agent_id
+    }
+    wrapped: dict[str, datetime] = {}
+    if agent_ids:
+        for aid, ts in db.execute(
+            select(Event.actor_agent_id, func.max(Event.ts))
+            .where(
+                Event.project_id == project.id,
+                Event.kind == "session.wrapped_up",
+                Event.actor_agent_id.in_(list(agent_ids)),
+            )
+            .group_by(Event.actor_agent_id)
+        ):
+            wrapped[aid] = _aware(ts)
+    from cairn.models.core import Agent, User
+
+    owners: dict[str, Any] = {}
+    for a in db.scalars(select(Agent).where(Agent.id.in_(list(agent_ids) or [""]))):
+        if a.owner_user_id:
+            u = db.get(User, a.owner_user_id)
+            if u is not None:
+                owners[a.id] = {"id": u.id, "name": u.name}
+    now = utcnow()
     out: dict[str, AgentState] = {}
     for t in tasks:
         ev = explicit.get(t.id)
@@ -1201,15 +1272,25 @@ def task_agent_states(db: Session, project: Project, tasks: list[Any]) -> dict[s
         )
         if ev is not None and agent_out is None and ev.actor_agent_id:
             agent_out = (ev.actor.get("agent") if isinstance(ev.actor, dict) else None) or None
+        aid = (agent_out or {}).get("id") or (ev.actor_agent_id if ev is not None else None)
         mine = sorted(
             (steps[s] for s in step_of.get(t.id, ()) if s in steps),
             key=lambda s: s.started_at or s.created_at,
         )
+        ended = [
+            _aware(s.ended_at) for s in mine if s.ended_at is not None and s.status != "running"
+        ]
+        wrap = wrapped.get(aid or "")
+        ev_state = (ev.payload or {}).get("state") if ev is not None else None
+        if ev is not None and ev_state == "working":
+            # "working" ends when the agent wraps up its session or finishes a step of the task
+            if (wrap and wrap >= _aware(ev.ts)) or any(e >= _aware(ev.ts) for e in ended):
+                ev_state = None
         state, since, note = None, None, ""
         if t.status == "done":
             state, since = "done", t.updated_at
-        elif ev is not None and (ev.payload or {}).get("state") in AGENT_STATES:
-            state, since, note = ev.payload["state"], ev.ts, (ev.payload or {}).get("note", "")
+        elif ev is not None and ev_state in AGENT_STATES:
+            state, since, note = ev_state, ev.ts, (ev.payload or {}).get("note", "")
         elif any(s.status == "running" for s in mine):
             state = "working"
             since = next(s.started_at or s.created_at for s in mine if s.status == "running")
@@ -1217,12 +1298,20 @@ def task_agent_states(db: Session, project: Project, tasks: list[Any]) -> dict[s
             state, since = "waiting", t.updated_at
         elif mine and mine[-1].status == "failed":
             state, since = "failed", mine[-1].ended_at or mine[-1].created_at
-        elif t.status == "doing":
+        elif t.status == "doing" and not (wrap and wrap >= _aware(t.updated_at)):
             state, since = "working", t.updated_at
         if state is None:
             continue
+        if state == "working" and since is not None and now - _aware(since) > QUIET_AFTER:
+            state = "quiet"  # computed, never written: no sign of life for days
+        person = owners.get(aid or "")
         out[t.id] = AgentState(
-            state=state, label=AGENT_STATES[state], since=since, note=note, agent=agent_out
+            state=state,
+            label=_state_label(state, since, person),
+            since=since,
+            note=note,
+            agent=agent_out,
+            person=person,
         )
     return out
 
@@ -1245,9 +1334,13 @@ def set_task_agent_state(
         payload["note"] = note.strip()[:500]
     if state in ("waiting", "failed") and person:
         payload["review_requested_user_ids"] = [person]
+    from cairn.models.core import User
+
+    who = db.get(User, person) if person else None
     words = {
         "working": "is working on",
-        "waiting": "waits for you on",
+        # the Log is read by everyone: name the person, never "you"
+        "waiting": f"is waiting for {_first_name(who.name) if who else 'a person'} on",
         "done": "finished",
         "failed": "could not finish",
     }
@@ -1258,7 +1351,7 @@ def set_task_agent_state(
         "task.agent_state",
         "task",
         task.id,
-        f'Agent {words[state]} task #{task.number} "{task.title}"',
+        f'{words[state][0].upper()}{words[state][1:]} task #{task.number} "{task.title}"',
         payload,
     )
     return task_agent_states(db, project, [task])[task.id]

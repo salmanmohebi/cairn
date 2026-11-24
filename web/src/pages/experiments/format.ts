@@ -1,8 +1,9 @@
 /** Small text helpers for runs: numbers, deltas, seeds, "running for 12 min". */
 import type { ComparePro, MetricDelta, MetricStat, ProRun } from "@/api/runs";
 
-/** 0.21234 -> "0.2123"; big or tiny values in short exponent form. */
-export function fmtNum(v: number | null | undefined, digits = 4): string {
+/** 0.21234 -> "0.212" (3 significant digits, the same in every cell of a table); big or tiny
+ * values in short exponent form. */
+export function fmtNum(v: number | null | undefined, digits = 3): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   if (v === 0) return "0";
   const a = Math.abs(v);

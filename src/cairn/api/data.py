@@ -609,7 +609,39 @@ def dataset_chain(db: Session, project: Project, ds: Dataset, vis: Any = None) -
         "run_count": len(runs),
         "results": results,
         "changed_count": sum(1 for r in out_runs if r["changed"]),
+        "indirect": _indirect_use(db, project, ds, run_ids, vis),
     }
+
+
+def _indirect_use(
+    db: Session, project: Project, ds: Dataset, direct: set[str], vis: Any = None
+) -> list[dict[str, Any]]:
+    """Runs that use this data through data made from it ("Used through Training tiles by 8
+    runs"): one row per derived dataset, with its run count. From the link graph (impact)."""
+    from cairn.links import impact
+
+    counts: dict[str, set[str]] = defaultdict(set)
+    for it in impact(db, ("dataset", ds.id), project):
+        if it.ref.type != "run" or it.ref.id in direct:
+            continue
+        if vis is not None and not vis.allows("run", it.ref.id):
+            continue
+        via = [r for r in it.path[1:-1] if r.type == "dataset"]
+        if via:
+            counts[via[-1].id].add(it.ref.id)
+    if not counts:
+        return []
+    rows = {d.id: d for d in db.scalars(select(Dataset).where(Dataset.id.in_(list(counts))))}
+    return [
+        {
+            "id": did,
+            "title": rows[did].name,
+            "url": entities.entity_url(db, project.slug, "dataset", rows[did]),
+            "run_count": len(rids),
+        }
+        for did, rids in sorted(counts.items(), key=lambda kv: -len(kv[1]))
+        if did in rows and (vis is None or vis.allows("dataset", did))
+    ]
 
 
 @router.get("/datasets/{key}/chain")
@@ -1579,8 +1611,26 @@ def issues_out(db: Session, project: Project, rows: list[Issue]) -> list[IssueOu
             for lk in fixes.get(i.id, [])
             if (lk.src_type, lk.src_id) in infos
         ]
+        if i.status in ("open", "confirmed") and len(rows) <= DOWNSTREAM_LIST_MAX:
+            item.downstream = downstream_counts(db, project, i)
         out.append(item)
     return out
+
+
+DOWNSTREAM_LIST_MAX = 50  # issues per answer that get their downstream counts
+
+
+def downstream_counts(db: Session, project: Project, issue: Issue) -> dict[str, int]:
+    """{type: n} of what an open issue reaches beyond what it affects directly (one number for
+    the Data list and the issue page: "affects 1 dataset · 32 downstream")."""
+    from collections import Counter
+
+    from cairn.links import impact
+
+    c: Counter[str] = Counter(
+        it.ref.type for it in impact(db, ("issue", issue.id), project) if it.via != "affects"
+    )
+    return dict(c)
 
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}

@@ -31,7 +31,7 @@ export function Tabs({ tabs, value, onChange, className }: { tabs: TabItem[]; va
             aria-selected={active}
             onClick={() => onChange(t.id)}
             className={clsx(
-              "-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors",
+              "-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap transition-colors sm:px-3",
               active ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
             )}
           >

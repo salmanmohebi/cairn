@@ -457,7 +457,10 @@ def put_raw(
             "file.created" if not exists else "file.edited",
             "file",
             rel,
-            f"{'Created' if not exists else 'Edited'} the file {rel}",
+            # status.md holds the summary of Home "Where we stand": say that, not the file name
+            "Updated the project summary"
+            if rel == "status.md"
+            else f"{'Created' if not exists else 'Edited'} the file {rel}",
             {"path": rel},
         )
         engine._record(db, project, rel, sha256_bytes(data), _entity_ref(db, project, rel))

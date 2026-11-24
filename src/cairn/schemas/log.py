@@ -466,6 +466,8 @@ class FindingOut(EntityOut):
     trust: TrustOut | None = None
     client_key: str | None = None
     evidence: list[EvidenceOut] = []
+    # evidence this reader may not see (a guest without the runs part): {type: count}
+    hidden_evidence: dict[str, int] = {}
     figures: list[FigureOut] = []
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []

@@ -488,6 +488,16 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
     detail.fixed_issues = fixed_issues(db, project, [me]).get(me, [])
     detail.output_tail = run.output_tail or ""
     xp.decorate_runs(db, project, [run], [detail])
+    from cairn import trust
+
+    # the one trust chip (the list has it too) and "same as run X" (code, command and data)
+    detail.trust = trust.run_trust_states(db, project, [run]).get(run.id)
+    command = next((s.command for s in steps if s.command), None)
+    try:
+        with db.begin_nested():
+            detail.same_runs = xp.same_runs_for(db, project, run, command=command)
+    except Exception:  # noqa: BLE001 - a hint, never a reason to fail the page
+        detail.same_runs = []
     return detail
 
 
@@ -691,7 +701,7 @@ def update_run(
     if "intent" in changed:
         payload["intent"] = run.intent
         payload.update(sync_mentions_safe(db, project.id, actor, ("run", run.id), run.intent))
-    why = f" ({run.end_reason})" if run.end_reason and "status" in changed else ""
+    why = f": {run.end_reason}" if run.end_reason and "status" in changed else ""
     record_event(
         db, project.id, actor, kind, "run", run.id, f'{verb} run "{run.name}"{why}', payload
     )

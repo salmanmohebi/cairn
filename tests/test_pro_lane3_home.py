@@ -120,8 +120,13 @@ def test_waiting_for_you_accept_decline_and_agents_cannot(client, team, new_clie
         {"title": "Drop gappy stations", "decision": "Drop them.", "status": "proposed"},
         bot,
     )
+    run = _api(client, "POST", P(slug, "/runs"), {"name": "flood-run"}, bot)
     draft = _api(
-        client, "POST", P(slug, "/findings"), {"title": "Floods come late", "status": "draft"}, bot
+        client,
+        "POST",
+        P(slug, "/findings"),
+        {"title": "Floods come late", "status": "draft", "evidence": [f"run:{run['id']}"]},
+        bot,
     )
     w = _api(client, "GET", P(slug, "/waiting"))
     kinds = {i["kind"]: i for i in w["items"]}

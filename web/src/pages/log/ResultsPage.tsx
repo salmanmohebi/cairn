@@ -54,7 +54,7 @@ export default function ResultsPage() {
         actions={
           canWrite && (
             <Button variant="primary" icon={<Plus size={15} />} onClick={() => setSharing(true)}>
-              Share a result
+              New result
             </Button>
           )
         }

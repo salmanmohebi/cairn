@@ -141,6 +141,7 @@ cairn whoami
 cairn run -m "Masks had NaN borders, so we clip them" --stage data \
   --title "Clip snow masks" --in dataset:snow-daily -- python scripts/clip_masks.py
 
+cairn run --group lstm --seed 2 --config lr=0.001 -- python train.py   # seeds fold into one row
 cairn run --no-run -m "Fetch the raw files" -- ./fetch.sh   # only a step, no run
 cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily

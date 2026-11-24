@@ -40,9 +40,29 @@ export type SinceVisit = {
   issues_on_your_data: number;
 };
 
-export type DoingRow = { kind: "step" | "run" | "task" | "session"; id: string; who: ActorRef; what: string; url: string; since: string | null; state: AgentStateKey | "lost" | null };
-export type AgentStateKey = "working" | "waiting" | "done" | "failed";
-export type AgentState = { state: AgentStateKey; label: string; since: string | null; note: string; agent: { id: string; name: string; kind: string } | null };
+export type DoingRow = {
+  kind: "step" | "run" | "task" | "session";
+  id: string;
+  who: ActorRef;
+  what: string;
+  url: string;
+  since: string | null;
+  state: AgentStateKey | "lost" | null;
+  /** "Waiting for Lena", "No update for 7 days" */
+  state_label?: string | null;
+  /** the user the agent waits for (the UI says "Waiting for you" to this person only) */
+  state_person?: string | null;
+};
+/** quiet: "working", but no sign of life for 48 h (computed) */
+export type AgentStateKey = "working" | "waiting" | "done" | "failed" | "quiet";
+export type AgentState = {
+  state: AgentStateKey;
+  label: string;
+  since: string | null;
+  note: string;
+  agent: { id: string; name: string; kind: string } | null;
+  person?: { id: string; name: string } | null;
+};
 export type DoingNow = { items: DoingRow[]; total: number; task_states: Record<string, AgentState> };
 export type TidyItem = { key: string; ref: string; title: string; url: string; line: string };
 export type FirstWeekItem = { key: string; label: string; done: boolean; url: string };

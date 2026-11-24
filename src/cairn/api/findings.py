@@ -119,9 +119,14 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
         [(link.dst_type, link.dst_id) for link in links] + issue_keys(impact_map, me),
     )
     ev: dict[str, list[EvidenceOut]] = defaultdict(list)
+    hidden: dict[str, dict[str, int]] = defaultdict(dict)
     for link in links:
         if (i := info.get((link.dst_type, link.dst_id))) is not None:
             ev[link.src_id].append(EvidenceOut(**i.model_dump(), link_id=link.id, note=link.note))
+        elif entities.exists(db, project.id, link.dst_type, link.dst_id):
+            # it exists but this reader may not see it: say so, never "no evidence"
+            h = hidden[link.src_id]
+            h[link.dst_type] = h.get(link.dst_type, 0) + 1
     figs: dict[str, list[FigureOut]] = defaultdict(list)
     if ids:
         for a in db.scalars(
@@ -161,6 +166,7 @@ def findings_out(db: Session, project: Project, rows: list[Finding]) -> list[Fin
         uid = r.checked_by_user_id
         o.checked_by = UserRef(id=uid, name=checkers[uid]) if uid in checkers else None
         o.evidence = ev.get(r.id, [])
+        o.hidden_evidence = hidden.get(r.id, {})
         o.figures = figs.get(r.id, [])
         o.open_issues = issues.get(Ref("finding", r.id), [])
         o.fixed_issues = old_issues.get(Ref("finding", r.id), [])
@@ -429,7 +435,8 @@ def check_card(db: Session, project: Project, actor: Actor, f: Finding) -> Check
         trust=chip,
         can_check=blocker is None and f.status != "retracted",
         blocker=blocker,
-        numbers=trust.number_checks(f.title, runs),
+        # the claim and the body: agents put the numbers in the body (AGENTS.md)
+        numbers=trust.number_checks(f"{f.title}\n{f.body or ''}", runs),
         items=trust.check_item_hints(runs, sets),
         since_check=since,
         papers=papers,
@@ -651,8 +658,29 @@ def apply_patch(
         payload["reason"] = reason
     f.updated_at = utcnow()
     record_event(db, project.id, actor, kind, "finding", f.id, summary, payload)
+    if checking and actor.user_id:
+        _close_check_requests(db, project, f, actor.user_id)
     _index(db, f)
     return True
+
+
+def _close_check_requests(db: Session, project: Project, f: Finding, user_id: str) -> None:
+    """The checker did what was asked: their "asks you to check" rows on this result are read
+    (they leave "Needs you" and Home)."""
+    from cairn.models.core import Event, Notification
+
+    ids = select(Event.id).where(
+        Event.project_id == project.id, Event.entity_type == "finding", Event.entity_id == f.id
+    )
+    for n in db.scalars(
+        select(Notification).where(
+            Notification.user_id == user_id,
+            Notification.reason == "review_requested",
+            Notification.read_at.is_(None),
+            Notification.event_id.in_(ids),
+        )
+    ):
+        n.read_at = utcnow()
 
 
 @router.post("/{finding_id}/request-check", response_model=FindingOut)

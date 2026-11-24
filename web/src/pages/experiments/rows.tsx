@@ -1,9 +1,9 @@
 /** List rows shared by Experiments and its "All …" lists: a result, a step. */
 import clsx from "clsx";
-import { FileText, Terminal } from "lucide-react";
+import { Terminal } from "lucide-react";
 import { Link } from "react-router";
 import type { Result, Step } from "@/api/log";
-import { ActorBadge, IssueBadge, TimeAgo } from "@/components";
+import { ActorBadge, TimeAgo } from "@/components";
 import { TrustChip } from "@/components/TrustChip";
 import { LiteRow, QuietStatus } from "@/layout/LiteParts";
 import { OUTCOME_WORD, type TrustResult } from "../log/resultTrust";
@@ -16,9 +16,12 @@ export function ResultRow({ slug, r }: { slug: string; r: Result }) {
   const outcome = (r as TrustResult).outcome;
   return (
     <li className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 sm:px-2">
-      <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-control bg-subtle">
-        {img ? <img src={img.url} alt="" loading="lazy" className="h-full w-full object-cover" /> : <FileText size={16} className="text-muted" aria-hidden />}
-      </div>
+      {/* a thumbnail only when there is a figure (no grey placeholder boxes) */}
+      {img && (
+        <div className="hidden h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-control bg-subtle sm:flex">
+          <img src={img.url} alt="" loading="lazy" className="h-full w-full object-cover" />
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         <Link
           to={`/p/${slug}/results/${r.id}`}
@@ -42,14 +45,28 @@ export function ResultRow({ slug, r }: { slug: string; r: Result }) {
               <span className="text-fg">{OUTCOME_WORD[outcome]}</span>
             </>
           )}
+          {(r.open_issues?.length ?? 0) > 0 && (
+            <>
+              <span aria-hidden>·</span>
+              {/* one quiet word, not a second colored badge next to the trust chip */}
+              <span className="text-warn">{issueWords(r.open_issues)}</span>
+            </>
+          )}
         </p>
       </div>
-      <div className="relative z-10 flex max-w-[45%] shrink-0 flex-col items-end gap-1 pt-0.5">
+      <div className="relative z-10 flex max-w-[40%] shrink-0 flex-col items-end gap-1 pt-0.5">
         <TrustChip trust={(r as TrustResult).trust} short />
-        <IssueBadge hits={r.open_issues} />
       </div>
     </li>
   );
+}
+
+/** "open issue #1" / "2 open issues" (one issue counted once). */
+function issueWords(hits: Result["open_issues"]): string {
+  const nums = [...new Set((hits ?? []).map((h) => h.issue.number).filter((n) => n !== null && n !== undefined))];
+  if (nums.length === 1) return `open issue #${nums[0]}`;
+  const n = nums.length || (hits ?? []).length;
+  return `${n} open issue${n === 1 ? "" : "s"}`;
 }
 
 /** "17 Nov 2026" for a YYYY-MM-DD day (no time zone shift). */

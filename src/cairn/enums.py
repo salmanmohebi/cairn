@@ -153,3 +153,28 @@ NOTIFICATION_REASONS: tuple[str, ...] = get_args(NotificationReason)
 SECTIONS: tuple[str, ...] = get_args(Section)
 # guest == viewer for rank checks; module L limits guests to their scopes (permissions.can).
 ROLE_RANK = {"guest": 1, "viewer": 1, "commenter": 2, "editor": 3, "owner": 4}
+
+
+# The words people read for a status in event summaries (the same as `statusWord` in the web
+# app): "To do", "Done", "Won't fix". Unknown values: the value with "_" as spaces, capitalised.
+STATUS_WORDS = {
+    "todo": "To do",
+    "backlog": "Backlog",
+    "doing": "Doing",
+    "review": "Review",
+    "done": "Done",
+    "raw": "New",
+    "wontfix": "Won't fix",
+    "wont_address": "Won't address",
+    "to_read": "To read",
+    "not_relevant": "Not relevant",
+    "under_review": "Under review",
+    "camera_ready": "Camera ready",
+    "no_access": "No access",
+}
+
+
+def status_word(status: str | None) -> str:
+    s = status or ""
+    w = STATUS_WORDS.get(s) or s.replace("_", " ")
+    return w[:1].upper() + w[1:]

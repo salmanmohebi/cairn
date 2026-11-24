@@ -10,7 +10,28 @@ import { LiveTrustChip, type LiveTrust } from "@/components/docview/LiveNumbers"
 
 type ChainRun = { id: string; title: string; url: string; status: string; group: string; version: string | null; changed: boolean; note: string };
 type ChainResult = { id: string; title: string; url: string; status: string; outcome: string; run_id: string | null; trust: LiveTrust };
-type Chain = { runs: ChainRun[]; run_count: number; results: ChainResult[]; changed_count: number };
+type Indirect = { id: string; title: string; url: string; run_count: number };
+type Chain = { runs: ChainRun[]; run_count: number; results: ChainResult[]; changed_count: number; indirect?: Indirect[] };
+
+/** "Used through Training tiles by 8 runs": runs that use data made from this data. */
+function IndirectUse({ items }: { items: Indirect[] }) {
+  if (items.length === 0) return null;
+  return (
+    <p className="text-sm text-muted">
+      Used through{" "}
+      {items.map((d, i) => (
+        <span key={d.id}>
+          {i > 0 && (i === items.length - 1 ? " and " : ", ")}
+          <Link to={d.url} className="text-fg underline decoration-line-strong underline-offset-2 hover:text-accent">
+            {d.title}
+          </Link>{" "}
+          by {d.run_count} {d.run_count === 1 ? "run" : "runs"}
+        </span>
+      ))}
+      .
+    </p>
+  );
+}
 
 export function useDatasetChain(slug: string, datasetId: string) {
   return useQuery({
@@ -26,11 +47,18 @@ export function DataChain({ slug, datasetId }: { slug: string; datasetId: string
   const { data } = useDatasetChain(slug, datasetId);
   const [all, setAll] = useState(false);
   if (!data) return null;
+  const indirect = data.indirect ?? [];
   if (data.runs.length === 0)
     return (
       <section>
         <h2 className="mb-1 text-sm font-semibold text-muted">Used by</h2>
-        <p className="text-sm text-muted">No run lists this data as an input yet. Runs made with <code>cairn run --in dataset:…</code> show here.</p>
+        {indirect.length > 0 ? (
+          <IndirectUse items={indirect} />
+        ) : (
+          <p className="text-sm text-muted" title="Agents and the CLI link a run to its data with cairn run --in dataset:<slug> (or the inputs of register_run).">
+            No run uses this data yet.
+          </p>
+        )}
       </section>
     );
   const runs = all ? data.runs : data.runs.slice(0, SHOW);
@@ -76,6 +104,11 @@ export function DataChain({ slug, datasetId }: { slug: string; datasetId: string
         <button type="button" className="mt-1 text-sm text-accent hover:underline" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${data.runs.length}`}
         </button>
+      )}
+      {indirect.length > 0 && (
+        <div className="mt-2">
+          <IndirectUse items={indirect} />
+        </div>
       )}
       {direct.length > 0 && (
         <div className="mt-2">

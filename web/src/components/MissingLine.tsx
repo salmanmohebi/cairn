@@ -9,9 +9,11 @@ import { Fragment } from "react";
 import { Link } from "react-router";
 import { useItemHealth, type Gap } from "@/api/inbox";
 
-export function MissingLine({ projectSlug, targetType, targetId, className }: { projectSlug: string; targetType: string; targetId: string; className?: string }) {
+/** `skip`: gap keys the page already shows in its own words (an empty section that says
+ * "No alternatives written", an issue banner), so the same thing is not said twice. */
+export function MissingLine({ projectSlug, targetType, targetId, className, skip }: { projectSlug: string; targetType: string; targetId: string; className?: string; skip?: string[] }) {
   const { data } = useItemHealth(projectSlug, targetType, targetId);
-  const gaps = data?.gaps ?? [];
+  const gaps = (data?.gaps ?? []).filter((g) => !skip?.includes(g.key));
   if (gaps.length === 0) return null;
   const missing = gaps.filter((g) => g.kind !== "warn");
   const warn = gaps.filter((g) => g.kind === "warn");

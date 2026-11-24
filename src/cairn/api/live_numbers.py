@@ -531,8 +531,11 @@ def unlinked_numbers(md: str, limit: int = 50) -> list[dict[str, Any]]:
             continue
         if in_fence or not s:
             continue
-        if _LIVE_OR_LINK.search(line):
-            continue  # the line names its run or result
+        if any("#" not in m.group(0) for m in _LIVE_OR_LINK.finditer(line)):
+            continue  # the line names its run or result as the source of its numbers
+        # live values ([[run:x#metric]]) are numbers themselves: other numbers on the line
+        # still need a source
+        line = _LIVE_OR_LINK.sub(" ", line)
         if s.startswith("|") and s.replace("|", "").replace("-", "").replace(":", "").strip() == "":
             continue  # a table rule line
         clean = _MATH.sub(" ", _INLINE_CODE.sub(" ", line))

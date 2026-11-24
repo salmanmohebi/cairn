@@ -309,7 +309,7 @@ def _diff(kind: str, pinned: dict[str, Any], now: dict[str, Any] | None) -> list
             continue
         if str(a) != str(b):
             if k == "version":
-                notes.append(f"version {a} -> {b}")
+                notes.append(f"now {b}")
             else:
                 notes.append(f"{words[k]} changed")
     return notes
@@ -424,9 +424,11 @@ def run_seed(run: Run) -> Any:
 
 def seed_key(run: Run) -> str | None:
     """The same key for runs that differ only by seed: group, code commit and the config
-    without seed keys. None when the run has no config (nothing to compare)."""
+    without seed keys. A run whose config is only a seed (or that has only a seed, as `cairn
+    run --seed` or `SEED=1` records it) folds by group and commit. None when there is nothing
+    to compare (no config and no seed, or no group)."""
     conf = {k: v for k, v in flatten(run.config or {}).items() if not _is_seed_key(k)}
-    if not conf:
+    if not conf and (run_seed(run) is None or not run.group):
         return None
     commit = (run.code or {}).get("commit") if isinstance(run.code, dict) else None
     raw = json.dumps([run.group or "", commit or "", conf], sort_keys=True, default=str)

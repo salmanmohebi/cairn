@@ -81,6 +81,11 @@ def words(text: str) -> set[str]:
         if len(low) < 3 and not low.isdigit():
             continue
         out.add(_stem(low))
+        # "degree-day" also matches "degree day" (people type either form)
+        if "-" in low or "_" in low:
+            for part in re.split(r"[-_]+", low):
+                if part and part not in _STOP and (len(part) >= 3 or part.isdigit()):
+                    out.add(_stem(part))
     return out
 
 

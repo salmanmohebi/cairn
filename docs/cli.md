@@ -126,7 +126,12 @@ Run again? [y/N]
 ```
 
 In a terminal it asks; "no" stops (exit code 1). In a batch job (no terminal) it only warns and
-runs. `--force` skips the check.
+runs. `--force` skips the check (and so do `--seed` and `--config`: they make runs of one
+command differ).
+
+Seeds and settings: `--seed N` (or the seed the command sets: `SEED=1`, `--seed 1`, `seed=1`)
+and `--config KEY=VALUE` (repeat) or `--config settings.json`. Runs of one `--group` that differ
+only by seed fold into one row in Experiments and one column in Compare.
 
 ### `cairn rerun`: how to run a run again
 

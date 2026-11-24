@@ -70,6 +70,8 @@ class ShareItemRef(BaseModel):
     status: str | None = None
     stage: str | None = None
     number: int | None = None
+    # results and runs: the one trust chip (the same words as in the app)
+    trust: dict[str, Any] | None = None
 
 
 class ShareViewOut(BaseModel):
@@ -446,6 +448,40 @@ def _read_vault_file(project: Project, path: str, keep_front: bool = False) -> s
     return text
 
 
+def _evidence_md(db: Session, project: Project, f: Any) -> str:
+    """What backs a shared result, for an outside reviewer: each evidence run with its status,
+    main metrics and commit; datasets with their version; other items by title. Plain text (the
+    app links are private)."""
+    from cairn import entities, trust
+    from cairn.models.data import Dataset
+    from cairn.models.log import Run
+
+    refs = trust.evidence_refs(db, [f.id]).get(f.id, [])
+    lines: list[str] = []
+    for t, i in refs:
+        if t == "run":
+            r = db.get(Run, i)
+            if r is None:
+                continue
+            nums = [
+                f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}"
+                for k, v in list((r.metrics or {}).items())[:4]
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ]
+            commit = ((r.code or {}).get("commit") or "")[:7]
+            bits = [r.status, *nums, *([f"commit {commit}"] if commit else [])]
+            lines.append(f"- Run **{r.name}**: " + " · ".join(bits))
+        elif t == "dataset":
+            d = db.get(Dataset, i)
+            if d is not None:
+                lines.append(f"- Dataset **{d.name}**" + (f" {d.version}" if d.version else ""))
+        else:
+            info = entities.resolve_many(db, project, [(t, i)]).get((t, i))
+            if info is not None:
+                lines.append(f"- {t.capitalize()}: {info.title}")
+    return "\n".join(lines)
+
+
 def render_item(db: Session, project: Project, t: str, row: Any) -> tuple[str, list[ShareField]]:
     """(Markdown, fields) of one entity for the shared view. Never emails or user ids."""
     f: list[tuple[str, Any]] = []
@@ -460,10 +496,11 @@ def render_item(db: Session, project: Project, t: str, row: Any) -> tuple[str, l
         from cairn import trust
 
         chip = trust.trust_state(db, project, "finding", row) or {}
-        f = [("Status", row.status), ("Trust", chip.get("label")), ("Stage", row.stage)]
+        # the trust chip is the one status an outside reader sees (no raw "checked")
+        f = [("Trust", chip.get("label")), ("Stage", row.stage)]
         if getattr(row, "outcome", "positive") != "positive":
             f.insert(1, ("Outcome", trust.OUTCOME_WORDS.get(row.outcome, row.outcome)))
-        md = row.body
+        md = _join(row.body, _sections(("Evidence", _evidence_md(db, project, row))))
     elif t == "idea":
         md = _join(
             row.body,
@@ -509,7 +546,7 @@ def render_item(db: Session, project: Project, t: str, row: Any) -> tuple[str, l
         chip = trust.trust_state(db, project, "run", row) or {}
         f = [
             ("Status", row.status),
-            ("Trust", chip.get("label")),
+            ("Trust", chip.get("label") if row.status == "done" else None),
             ("Group", row.group),
             ("Started", row.started_at),
         ]
@@ -628,6 +665,13 @@ def open_share(
             items=[],
         )
     items = [ShareItemRef(**i.model_dump(exclude={"url"})) for i in share_items(db, project, share)]
+    from cairn import trust
+
+    chips = trust.trust_for_refs(
+        db, project, [f"{i.type}:{i.id}" for i in items if i.type in ("finding", "run")]
+    )
+    for i in items:
+        i.trust = chips.get(f"{i.type}:{i.id}")
     out = ShareViewOut(
         title=share.title or project.name,
         project_name=project.name,

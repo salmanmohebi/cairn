@@ -271,17 +271,28 @@ def waiting_for(
 
     if my_agents:
         # draft results my agents made
-        for f in db.scalars(
-            select(Finding)
-            .where(
-                Finding.project_id == pid,
-                Finding.status == "draft",
-                Finding.created_by_agent_id.in_(my_agents),
+        from cairn import trust
+
+        drafts = list(
+            db.scalars(
+                select(Finding)
+                .where(
+                    Finding.project_id == pid,
+                    Finding.status == "draft",
+                    Finding.created_by_agent_id.in_(my_agents),
+                )
+                .order_by(Finding.created_at.desc())
+                .limit(SCAN_LIMIT)
             )
-            .order_by(Finding.created_at.desc())
-            .limit(SCAN_LIMIT)
-        ):
-            items.append(_item(db, project, "result", "finding", f, f.title, _short(f.body)))
+        )
+        trust_evidence = trust.evidence_refs(db, [f.id for f in drafts])
+        for f in drafts:
+            item = _item(db, project, "result", "finding", f, f.title, _short(f.body))
+            if not trust_evidence.get(f.id):
+                # no evidence: it cannot be shared yet (open it to add evidence, or discard it)
+                item.actions = [a for a in item.actions if a.key != "share"]
+                item.line = "No evidence yet: open it to add a run or dataset before you share it."
+            items.append(item)
         # GitHub issue drafts my agents made
         for t in db.scalars(
             select(Task)
@@ -418,11 +429,14 @@ def act(
 
 def _set_finding_status(db: Session, project: Project, actor: Actor, rid: str, action: str) -> str:
     """Share (published) or discard (retracted, so the record stays honest) a draft result."""
-    from cairn import search
+    from cairn import search, trust
     from cairn.events import record_event
 
     f = db.get(Finding, rid)
     assert f is not None
+    if action == "share" and not trust.evidence_refs(db, [f.id]).get(f.id):
+        # the evidence rule: a result without evidence stays a draft
+        raise HTTPException(422, trust.NO_EVIDENCE)
     old = f.status
     f.status = "published" if action == "share" else "retracted"
     f.updated_at = utcnow()
