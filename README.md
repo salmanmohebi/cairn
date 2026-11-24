@@ -11,6 +11,29 @@ any editor.
 
 A cairn is a pile of stones that hikers leave to mark the trail for the next people.
 
+## Cairn Lite and Full Cairn
+
+Cairn opens in **Cairn Lite**, a simple view for daily work. **Full Cairn** shows every part.
+
+- **Lite**: eight rows in the sidebar (Home, Ideas, Tasks, Meetings, Decisions, Data,
+  Experiments, Docs), one **+ New** menu in the top bar (Idea, Task, Meeting notes, Decision,
+  Dataset, Doc), and calm item pages: a title, a status, one line with author and date, one main
+  button (usually **Edit**) and one **…** menu for the rest. The 3-5 most useful properties show
+  under the title; the others are in a closed **Details** section.
+- **Full**: the grouped sidebar with tabs (Story, Status, Literature, Submissions, Code, Log and
+  more), side columns, reactions and comment threads, as before.
+- **The switch**: "Cairn Lite" in the sidebar footer, in the account menu (top right) and in
+  Account settings › View. The choice is saved in this browser. Pages that Lite does not list stay
+  reachable by URL.
+- **Only the view changes.** The API, the agent (MCP) tools, the Markdown files and the data are
+  the same in both modes.
+
+**Notes in the margin.** Decisions, meeting minutes, datasets, tasks, ideas, results, runs,
+issues and docs show their text like a shared document, with notes in the right margin. Select
+text to add a note to that passage, or press **Add a note** for a note on the whole page. On a
+phone the notes are listed below the text. Notes are normal Cairn comments (the same API, MCP
+tools and `comments/` files), so comments made before Lite show up as notes too.
+
 ## What is new in v2
 
 - **Plain Markdown files.** Every project is a folder of `.md` files in a git repository. The
@@ -118,12 +141,14 @@ All commands: [docs/cli.md](docs/cli.md).
   (the contract; v2 wins where they differ)
 - [docs/VAULT.md](docs/VAULT.md): the project folders: file format, safe hand edits, rebuild
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organized
+- [docs/DESIGN.md](docs/DESIGN.md): the design system and the Cairn Lite rules for new pages
 - [docs/DEPLOY.md](docs/DEPLOY.md): run Cairn on a server with a domain, backups
 - [docs/AGENTS.md](docs/AGENTS.md): how agents should log their work, and the MCP tools
 - [docs/cli.md](docs/cli.md): the `cairn` CLI, importers and the data checker
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
 
-The in-app guide (**How Cairn works**, at `/guide`) explains the features for new team members.
+The in-app guide (**How Cairn works**, at `/guide`, also in the account menu) explains the
+features for new team members.
 
 Settings are environment variables with the `CAIRN_` prefix; see [.env.example](.env.example).

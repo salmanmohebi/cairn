@@ -211,7 +211,8 @@ needs `permissions.COMMENT_ROLE` (still `viewer`, because v1 lets every member c
 ### Frontend slots
 
 `EntityPageShell` renders `ShareButton` (L), `GitHubIssueButton` (K) in the header and
-`OpenFileLink` (S), `ChapterChip` (M), `GitHubChips` (K) in the side column, all with
+`OpenFileLink` (S), `ChapterChip` (M), `GitHubChips` (K) in the side column (Full mode; in
+Cairn Lite most of these are items of the one "…" menu), all with
 `{projectSlug, targetType, targetId}` (`components/slots/types.ts`). `RunPage` renders
 `WandbRunPanel {projectSlug, runId}` (O), `DocsPage` renders `TemplatePicker {projectSlug, onPick}`
 (O), account settings render `GitHubTokenCard` (K) and `WandbKeyCard` (O), project settings render
@@ -464,3 +465,53 @@ Web
   (reduced motion), `typeLabel()` (one name per type), `NewItemsBanner` ("N new — show").
 - Browser tests (Playwright, opt-in with `CAIRN_UI_TESTS=1` and a built frontend):
   `tests/test_ui_shell.py`, `tests/test_ui_components.py`, `tests/test_ui_pages.py`.
+
+## Cairn Lite: two views of the same app (2026-11)
+
+Cairn has two UI modes. **Cairn Lite** (on by default) shows 8 sidebar rows and calm item pages
+with notes in the margin; **Full Cairn** shows every part. The rules for building Lite pages are
+in docs/DESIGN.md ("Cairn Lite").
+
+The mode
+- `web/src/layout/lite.ts`: `useLite()` returns `[lite, setLite]`. It is `useCollapsed(LITE_KEY,
+  true)` (`components/collapse.ts`): stored in `localStorage` under `cairn-lite`, default `true`,
+  and every component that calls it stays in sync. Do not change this API.
+- The mode is a browser choice only. It is not sent to the server, not stored on the account and
+  not in the project files. Two people on one project can use different modes.
+
+What is the same in both modes
+- The REST API, the MCP tools, the CLI, the Markdown files, the database and the events. No
+  route, tool or file format knows about Lite.
+- Notes are comments: a Lite "note" is a normal comment (`api/comments.py`, the `comments/`
+  sidecar files, MCP `add_comment` / `add_anchored_comment` / `list_comments`). A note on the whole
+  page is a comment with no anchor; a note on a passage has an anchor (quote + field). So every
+  comment made before Lite, by a person or an agent, shows as a note, and the other way round.
+- Every route. Pages that Lite does not list in the sidebar still open by URL. Lite adds one
+  route, `/p/:slug/experiments` (results and runs on one page, `pages/experiments/`).
+
+What changes (all in `web/src`)
+- Shell: `layout/Sidebar.tsx` (Lite: `LITE_NAV` / `visibleLiteNav` from `layout/nav.ts`, flat
+  rows; Full: `PROJECT_NAV` groups with tabs), `layout/TopBar.tsx` (Lite: the "+ New" menu,
+  help and theme move to `layout/UserMenu.tsx`), `layout/ProjectLayout.tsx` (no tab strip in
+  Lite; the first visible row is the landing page for guests), `layout/LiteSwitch.tsx` (one
+  switch, used in the sidebar footer, the user menu and `pages/settings/UserSettingsPage.tsx`),
+  `components/CommandPalette.tsx` (Lite pages and Lite create actions only).
+- Create: `layout/newItem.ts` (`NEW_ITEMS`, `openNewItem(kind)`) and `layout/NewItemHost.tsx`.
+- List pages: a page component picks its variant at the top, for example
+  `lite ? <LiteDecisionsPage /> : <FullDecisionsPage />`. Lite variants use `layout/LiteParts.tsx`.
+  `pages/data/DataTabs.tsx` hides itself in Lite.
+- Item pages: `components/EntityPageShell.tsx` renders `LiteShell` or `FullShell` from the same
+  props. Lite-only props: `liteActions` (the one main action), `liteMoreItems` (extra "…" items),
+  and `inline` on `properties.rows` (`components/PropertiesPanel.tsx`; the rest go into
+  "Details"). Full ignores them, so a page can add Lite props without changing Full.
+- Status words: `liteStatusLabel()` in `components/StatusBadge.tsx`.
+- Document view: `components/DocumentView.tsx` takes `lite`, `pageNotes`, `outline`,
+  `editing`/`onEditingChange` and `sections` (several fields in one view, one margin). See the
+  props contract at the top of the file.
+  `components/docview/marginRegistry.ts` tracks which targets and fields have a view on screen
+  and whether one lists the page notes; `docview/EntityNotes.tsx` is the fallback list the shell
+  shows when no view does, so no comment is lost. `docview/NoteComposer.tsx` is "Add a note".
+
+Rule for new work: a Lite change goes behind `lite` (or into a Lite-only prop), and Full mode must
+look and work as before. Tests: `tests/test_margin_notes.py` (notes are comments: anchors, page
+notes, sidecar files) and `tests/test_web_pages_static.py`.

@@ -185,13 +185,16 @@ const FEATURES: { icon: LucideIcon; title: string; where: string; text: ReactNod
   },
   {
     icon: MessageSquareText,
-    title: "Comments in the margin",
-    where: "Any doc, meeting or file",
+    title: "Notes and comments in the margin",
+    where: "Docs, meetings, decisions, data, tasks, ideas and more",
     text: (
       <>
-        Select text and choose <b>Comment</b>, <b>Suggest edit</b> or <b>Copy link to here</b>. Comments show in the right
-        margin next to the text. A suggested edit shows old → new; an editor can <b>Accept</b> it. Resolve a comment when it is
-        done. <b>Edit</b> changes the text in place; <b>Print</b> saves it as a PDF.
+        Select text and choose <b>Comment</b> (in Cairn Lite: <b>Add a note</b>), <b>Suggest edit</b> or{" "}
+        <b>Copy link to here</b>. Notes show in the right margin next to the text. In Cairn Lite, <b>Add a note</b> at the
+        top of the margin adds a note on the whole page, and on a phone the notes are listed below the text. Notes and
+        comments are the same thing, so both modes show them. A suggested edit shows old → new; an editor can{" "}
+        <b>Accept</b> it. Resolve a note when it is done. <b>Edit</b> changes the text in place; in Full Cairn,{" "}
+        <b>Print</b> saves it as a PDF.
       </>
     ),
   },

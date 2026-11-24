@@ -73,7 +73,7 @@ list, for example). `typeLabel(type)` gives the name people see for an entity ty
 
 ## Layout rules (SPEC-V2 U)
 
-- Right side columns can collapse to a thin bar: `SideColumnLayout` (entity pages, Home) and the
+- (Full mode) Right side columns can collapse to a thin bar: `SideColumnLayout` (entity pages, Home) and the
   comment margin of `DocumentView` (the bar shows the comment count). The state is remembered per
   browser with `useCollapsed(COLLAPSE_KEYS.…)` from `components/collapse.ts`.
 - One obvious way to each destination: no page-header button that repeats a sidebar item.
@@ -81,32 +81,92 @@ list, for example). `typeLabel(type)` gives the name people see for an entity ty
 ## Cairn Lite (the default mode)
 
 "Cairn Lite" is the simple mode and is on by default; "Full Cairn" shows every part. Only the UI
-changes between the two: API, agent (MCP) tools, Markdown files and data are the same. The switch
-is `useLite()` from `layout/lite.ts` (`[lite, setLite]`, remembered per browser); people find it in
-the sidebar footer, the avatar menu and Account settings › View.
+changes between the two: API, agent (MCP) tools, Markdown files and data are the same. **Full mode
+stays as it is**: a Lite change must not change what Full shows. The switch is `useLite()` from
+`layout/lite.ts` (`[lite, setLite]`, remembered per browser); the same control
+(`layout/LiteSwitch.tsx`) sits in the sidebar footer, the avatar menu and Account settings › View,
+in both modes, so it never moves or vanishes when you click it.
 
-- Navigation: `LITE_NAV` in `layout/nav.ts` (8 flat rows, no group titles, no tabs). A row stays
-  active on the hidden pages it holds (`also`). Hidden pages stay reachable by URL and in Full.
-- Create: one "+ New" menu in the top bar. `openNewItem(kind)` from `layout/newItem.ts` opens a
-  create form from anywhere in a project (`layout/NewItemHost.tsx` shows it).
-- List pages: the parts in `layout/LiteParts.tsx` (`LiteSection`, `LiteList`, `LiteRow`,
-  `QuietStatus`, `Segmented`, `LiteSearch`). One primary action per page; the rest in a "…" menu.
-  Status is a colored dot plus a word, not a filled badge, with the same human word everywhere
+Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
+- **Few choices.** Every extra row or button makes each choice slower (Hick's law). Lite keeps
+  only what a team uses every week; the rest is one switch or one URL away.
+- **One obvious action per page.** One primary button tells people what the page is for. Other
+  actions wait in one "…" menu.
+- **Progressive disclosure.** Show the few things most people need; put the rest one click away
+  ("Details", "Show", the "…" menu). Nothing is removed, only hidden until asked for.
+- **The text is the page.** Notes sit next to the text they are about, like comments in Google
+  Docs, not in a thread at the bottom that people must scroll to and match by hand.
+- **Calm look.** White space and type do the grouping, not boxes and borders. One accent color.
+
+### The 8 rows and the top bar
+
+- Sidebar: `LITE_NAV` in `layout/nav.ts`: Home, Ideas, Tasks, Meetings, Decisions, Data,
+  Experiments, Docs. Flat rows, no group titles, no tabs. A row stays active on the hidden pages
+  it holds (`also`; for example Ideas holds Discussions and Boards, Data holds Issues). Footer:
+  the Settings and Agents icons and the "Cairn Lite" switch. Hidden parts (Story, Map, Numbers,
+  Boards, Discussions, Literature, Submissions, Presentations, Code, Log, Live, Stages, This week)
+  stay reachable by URL and in Full. Do not add a ninth row; put a new part under an existing row
+  (`also`) or in Full only.
+- Top bar: logo, project switcher, Search, "+ New", the bell, the avatar. "How Cairn works", the
+  theme and the Lite switch are in the avatar menu.
+- Create: one "+ New" menu (Idea, Task, Meeting notes, Decision, Dataset, Doc).
+  `openNewItem(kind)` from `layout/newItem.ts` opens a create form from anywhere in a project
+  (`layout/NewItemHost.tsx` shows it). List pages use the same words ("New decision").
+
+### List pages
+
+- The parts in `layout/LiteParts.tsx` (`LiteSection`, `LiteList`, `LiteRow`, `QuietStatus`,
+  `Segmented`, `LiteSearch`). One primary action per page; the rest in a "…" menu. No filter bar:
+  a search box and at most one small segmented choice.
+- Status is a colored dot plus a word, not a filled badge, with the same human word everywhere
   (`liteStatusLabel`: "To do", "New", "Accepted"; `StatusBadge` and `QuietStatus` use it in Lite).
-  Tasks: three lanes (To do / Doing / Done; backlog shows in To do, review in Doing), one "Add a
+- Tasks: three lanes (To do / Doing / Done; backlog shows in To do, review in Doing), one "Add a
   task" per lane, drag handle and "…" only on hover (always on touch screens), one list on phones.
-- Item pages: `EntityPageShell` picks the Lite layout itself. Give it `properties` (mark the 3-5
-  most useful rows `inline`; the rest go into the closed "Details"), `liteActions` (the one main
-  action) and `liteMoreItems` (actions that are buttons in Full). No side column, no reactions row,
-  no comments thread at the bottom, no in-page tabs (secondary parts open on demand with a quiet
-  "Show"). Empty properties go into "Details"; dates show as text ("18 Nov 2026") and become a
-  field on click. Story chapters and stages are not shown in Lite.
-- Notes in the margin: show the main text with `DocumentView` and pass `lite={lite}`. A page with
-  several text fields (decision, idea, step, issue, run) uses ONE view with `sections` (one entry
-  per field: `field`, `title`, `markdown`, `onEdit`): one margin, one notes header, one "Add a
-  note", and on phones all notes once at the end, like one Google Doc. With a single view per page,
-  that view lists the page notes (`pageNotes`, default on in Lite). Notes are the normal comments. If no view lists the page notes, the shell shows
-  them in a small "Notes" list (`docview/EntityNotes.tsx`), so no comment disappears.
+- Empty states: one short sentence and the one action that fills the page.
+
+### Item pages
+
+`EntityPageShell` picks the Lite layout itself (`LiteShell`). A Lite item page has:
+
+- **Header**: breadcrumb (it starts at the Lite sidebar row), title, status, ONE meta line
+  (author, date).
+- **One main action** on the right, from `liteActions` (usually Edit).
+- **One "…" menu** next to it: the page's own items first (`liteMoreItems`: actions that are
+  buttons in Full), then Follow, Share, Add to presentation, Create a GitHub issue, Attachments,
+  Links and backlinks, Open file, and last the destructive items.
+- **Properties**: give the shell `properties`; mark the 3-5 most useful rows `inline` (they show
+  under the title). The rest, and every empty property, go into a closed **Details** disclosure.
+  Dates show as text ("18 Nov 2026") and become a field on click.
+- **No** side column, reactions row, "Discussions about this" box, comment thread at the bottom,
+  or in-page tabs. Secondary parts (a reproduce checklist, a run's metrics table) open on demand
+  with a quiet "Show". Story chapters and stages are not shown in Lite.
+
+### Notes in the margin
+
+- Show the main text with `DocumentView` and pass `lite={lite}`. Select text and press "Add a
+  note" for a note on that passage; the "Add a note" button in the margin header adds a note on
+  the whole page. In Lite the word is "note"; in Full it is "comment". They are the same thing.
+- A page with several text fields (decision, idea, step, issue, run, dataset) uses ONE view with
+  `sections` (one entry per field: `field`, `title`, `markdown`, `onEdit`): one margin, one notes
+  header, one "Add a note", and on phones all notes once at the end, like one Google Doc. (Full
+  still shows one view per field on some pages; see docs/ROADMAP.md.)
+- One view per page lists the page notes (`pageNotes`, default on in Lite). It also lists notes
+  on a field that no view on screen shows. If no view lists the page notes (no main text, or the
+  edit form is open), the shell shows them in a small "Notes" list (`docview/EntityNotes.tsx`).
+  Rule: **no existing comment may disappear** when a page moves to Lite.
+- Narrow screens (by container width, not window width): the notes go below the text, not into a
+  bottom sheet.
+- Suggested edits can be accepted only on types whose text the backend can change
+  (`SUGGEST_TYPES` in `DocumentView.tsx`); tasks, datasets, runs and steps take notes only.
+
+### Look
+
+- Fewer boxes: white space and headings group things, not cards inside cards. Lists are
+  `LiteList` rows with thin dividers; properties use `PropertiesPanel variant="list"` (no box).
+- One accent color (teal) for the primary button, the active row, links and focus. Meaning
+  colors only for meaning; at most one colored status per row.
+- Keep the type scale, tokens and accessibility rules below. Every icon-only control in Lite
+  (drag handle, "…", the rail switch) keeps its `aria-label` and a visible focus ring.
 
 ## Accessibility
 
