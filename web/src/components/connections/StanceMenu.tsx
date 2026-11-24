@@ -24,6 +24,7 @@ export function StanceMenu({
   canWrite,
   title,
   className,
+  onOpenChange,
 }: {
   slug: string;
   linkId?: string | null;
@@ -31,6 +32,7 @@ export function StanceMenu({
   canWrite: boolean;
   title?: string;
   className?: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const set = useSetStance(slug);
   const confirm = useConfirmLink(slug);
@@ -91,6 +93,7 @@ export function StanceMenu({
         buttonClassName="nodrag nopan rounded-control px-1 hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent"
         trigger={pill}
         items={items}
+        onOpenChange={onOpenChange}
       />
       {error && <span className="text-meta text-danger">Not saved</span>}
     </span>

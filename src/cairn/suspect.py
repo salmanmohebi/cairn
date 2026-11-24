@@ -1,22 +1,25 @@
 """Suspect items (graph design, Phase 2): what may be wrong because something it rests on is.
 
 `suspect_refs(db, project)` returns {"type:id": reason}: one plain line per item, for example
-'dataset "Satellite snow maps" has open issue #1'. The spread starts at five kinds of causes
-and walks DOWNSTREAM along lineage and evidence:
+'Open data issue #1 on "Satellite snow maps"'. The UI shows it after the one word for this state,
+"Needs a new check" (the same words as the trust chip). The spread starts at five kinds of
+causes and walks DOWNSTREAM along the "rests on" links:
 
-| cause                                   | the cause itself       | reason                              |
-|-----------------------------------------|------------------------|-------------------------------------|
-| an open data issue (open, confirmed)     | the affected item too  | <type> "<title>" has open issue #N  |
-| a retracted result                       | not marked (dead)      | result "<title>" was retracted      |
-| a superseded decision                    | not marked (dead)      | decision #N "<title>" was superseded|
-| a deprecated dataset                     | not marked (dead)      | dataset "<title>" is deprecated     |
-| a dataset that changed since a run used it | the run too          | dataset "<title>" changed since run "<name>" used it (version v1 -> v2) |
+| cause                                     | the cause itself      | reason                                   |
+|-------------------------------------------|-----------------------|------------------------------------------|
+| an open issue (open, confirmed)           | the affected item too | Open data issue #N on "<title>"          |
+| a retracted result                        | not marked (dead)     | Retracted result: "<title>"              |
+| a superseded decision                     | not marked (dead)     | Superseded decision #N: "<title>"        |
+| a deprecated dataset                      | not marked (dead)     | Deprecated dataset: "<title>"            |
+| data that changed since a run or step used it | the run / step too | Data changed: "<title>" since run "<name>" used it (v1 -> v2) |
 
-Downstream means: X is suspect when X `derived_from` / `produced_by` a suspect item, or X has a
-suspect item as `evidence`. Evidence links that touch an idea or a question are "tests", not
-"rests on" (finding -evidence-> idea), so they never spread. Plain `mentions` never spread
-either (the same rule as links.open_issue_impact: an issue on a data file also counts for the
-dataset or run that owns the file).
+Downstream means: X is suspect when X rests on a suspect item (links.is_rest_link): X
+`derived_from` / `produced_by` it, X has it as `evidence`, or X is a decision, doc, submission
+or chapter that `relates` to or `mentions` it (a decision made on a result). Evidence links that
+touch an idea or a question are "tests", not "rests on" (finding -evidence-> idea), so they never
+spread. Meetings are records of what was said: they never become suspect. (The same rule as
+links.open_issue_impact: an issue on a data file also counts for the dataset or run that owns
+the file.)
 
 When an item has several causes, the first kind in the table wins (an open issue first), then
 the nearest cause. Items that are themselves dead (retracted results, superseded or rejected
@@ -32,6 +35,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -85,17 +89,27 @@ def _word(t: str) -> str:
     return type_word(t)
 
 
+# records of what was said: they mention items but never "rest on" them for this rule
+NEVER_SUSPECT = ("meeting",)
+
+
 def _downstream(db: Session, project_id: str) -> dict[str, list[str]]:
-    """{"type:id": ["type:id" of the items that rest on it]} (one query)."""
+    """{"type:id": ["type:id" of the items that rest on it]} (one query). The edge rule is
+    links.is_rest_link, the same rule as the Connections trace (so a decision that `relates`
+    to a result under an open issue is suspect too)."""
+    from cairn.links import is_rest_link
+
     rows = db.execute(
         select(Link.src_type, Link.src_id, Link.rel, Link.dst_type, Link.dst_id).where(
             Link.project_id == project_id,
-            Link.rel.in_((*SPREAD_LINEAGE, "evidence")),
+            Link.rel.in_((*SPREAD_LINEAGE, "evidence", "relates", "mentions")),
         )
     )
     down: dict[str, list[str]] = defaultdict(list)
     for st, si, rel, dt, di in rows:
         if rel == "evidence" and (st in TEST_TYPES or dt in TEST_TYPES):
+            continue
+        if st in NEVER_SUSPECT or not is_rest_link(st, rel, dt):
             continue
         down[_ref(dt, di)].append(_ref(st, si))
     return down
@@ -175,8 +189,7 @@ def _causes(db: Session, project: Project) -> list[tuple[str, str, list[str], st
         starts = [target] + ([owners[di]] if dt == "pointer" and di in owners else [])
         named = owners.get(di, target) if dt == "pointer" else target
         title = names.get(named, (None, None))[0] or names.get(target, (None, None))[0]
-        what = f'{_word(named.partition(":")[0])} "{_short(title)}"' if title else "its data"
-        out.append(("issue", _ref("issue", issue_id), starts, f"{what} has open issue #{number}"))
+        out.append(("issue", _ref("issue", issue_id), starts, issue_reason(number, dt, title)))
 
     # 2. retracted results
     for fid, title in db.execute(
@@ -185,7 +198,7 @@ def _causes(db: Session, project: Project) -> list[tuple[str, str, list[str], st
         )
     ):
         ref = _ref("finding", fid)
-        out.append(("retracted", ref, [], f'result "{_short(title)}" was retracted'))
+        out.append(("retracted", ref, [], f'Retracted result: "{_short(title)}"'))
 
     # 3. superseded decisions
     for did, number, title in db.execute(
@@ -194,7 +207,7 @@ def _causes(db: Session, project: Project) -> list[tuple[str, str, list[str], st
         )
     ):
         ref = _ref("decision", did)
-        out.append(("superseded", ref, [], f'decision #{number} "{_short(title)}" was superseded'))
+        out.append(("superseded", ref, [], f'Superseded decision #{number}: "{_short(title)}"'))
 
     # 4. deprecated datasets
     for dsid, name in db.execute(
@@ -203,52 +216,75 @@ def _causes(db: Session, project: Project) -> list[tuple[str, str, list[str], st
         )
     ):
         ref = _ref("dataset", dsid)
-        out.append(("deprecated", ref, [], f'dataset "{_short(name)}" is deprecated'))
+        out.append(("deprecated", ref, [], f'Deprecated dataset: "{_short(name)}"'))
 
-    # 5. data that changed since a run used it (Lane 1 pins: version, files, checksum)
-    for run_ref, data_ref, line in _changed_runs(db, project):
-        out.append(("changed", data_ref, [run_ref], line))
+    # 5. data that changed since a run or step used it (Lane 1 pins: version, files, checksum)
+    for owner_ref, data_ref, line in _changed_owners(db, project):
+        out.append(("changed", data_ref, [owner_ref], line))
     return out
 
 
-def _changed_runs(db: Session, project: Project) -> list[tuple[str, str, str]]:
-    """[(run ref, data ref, reason)] for runs whose input data changed since they used it."""
+DATA_WORDS = ("dataset", "pointer", "location")
+
+
+def issue_reason(number: int | None, target_type: str, title: str | None) -> str:
+    """'Open data issue #3 on "Raw gauges"' (data), 'Open issue #3 on run "x"' (anything else)."""
+    if target_type in DATA_WORDS:
+        return (
+            f'Open data issue #{number} on "{_short(title)}"'
+            if title
+            else f"Open data issue #{number}"
+        )
+    if title:
+        return f'Open issue #{number} on {_word(target_type)} "{_short(title)}"'
+    return f"Open issue #{number}"
+
+
+def _changed_owners(db: Session, project: Project) -> list[tuple[str, str, str]]:
+    """[(run or step ref, data ref, reason)] for runs and steps whose input data changed since
+    they used it (the DVC "changed deps" idea)."""
     from types import SimpleNamespace
 
     from cairn.experiments import data_use_out, maybe_changed
-    from cairn.models.log import Run
+    from cairn.models.log import Run, Step
 
-    # plain columns, not Run rows: loading rows would also load each run's creator (selectin)
-    runs = [
-        SimpleNamespace(id=rid, name=name, data_used=used)
-        for rid, name, used in db.execute(
-            select(Run.id, Run.name, Run.data_used).where(
-                Run.project_id == project.id, Run.status != "discarded", Run.data_used.isnot(None)
+    # plain columns, not rows: loading rows would also load each creator (selectin)
+    owners: list[tuple[str, Any]] = []
+    for etype, model, dead in (("run", Run, "discarded"), ("step", Step, "abandoned")):
+        name_col = model.name if hasattr(model, "name") else model.title
+        owners.extend(
+            (etype, SimpleNamespace(id=oid, name=name, data_used=used))
+            for oid, name, used in db.execute(
+                select(model.id, name_col, model.data_used).where(
+                    model.project_id == project.id,
+                    model.status != dead,
+                    model.data_used.isnot(None),
+                )
             )
+            if used
         )
-        if used
-    ]
-    if not runs:
+    if not owners:
         return []
+    kinds = {o.id: t for t, o in owners}
     try:
-        runs = maybe_changed(db, project.id, runs)  # cheap first pass
-        if not runs:
+        changed = maybe_changed(db, project.id, [o for _t, o in owners])  # cheap first pass
+        if not changed:
             return []
-        uses = data_use_out(db, project, runs)
+        uses = data_use_out(db, project, changed)
     except Exception:  # noqa: BLE001 - advisory; never break a page for it
         return []
     out: list[tuple[str, str, str]] = []
-    for r in runs:
-        for u in uses.get(r.id, []):
+    for o in changed:
+        for u in uses.get(o.id, []):
             if not u.changed:
                 continue
             note = f" ({u.note})" if u.note else ""
             line = (
-                f'{_word(u.type)} "{_short(u.title)}" changed since run "{_short(r.name, 40)}" '
+                f'Data changed: "{_short(u.title)}" since {kinds[o.id]} "{_short(o.name, 40)}" '
                 f"used it{note}"
             )
-            out.append((_ref("run", r.id), _ref(u.type, u.id), line))
-            break  # one line per run
+            out.append((_ref(kinds[o.id], o.id), _ref(u.type, u.id), line))
+            break  # one line per run or step
     return out
 
 
@@ -293,7 +329,11 @@ def suspect_map(
                 if nxt not in seen:
                     seen.add(nxt)
                     queue.append((nxt, depth + 1))
-    out = {r: s for r, s in best.items() if r not in dead and not r.startswith("issue:")}
+    out = {
+        r: s
+        for r, s in best.items()
+        if r not in dead and not r.startswith("issue:") and r.partition(":")[0] not in NEVER_SUSPECT
+    }
     if visible is not None:
         shown: dict[str, Suspect] = {}
         for r, s in out.items():
@@ -302,7 +342,7 @@ def suspect_map(
                 continue
             ct, _, ci = s.cause.partition(":")
             if not visible(ct, ci):
-                s = Suspect("rests on an item with a problem", s.kind, s.cause, s.depth)
+                s = Suspect("Rests on an item with a problem", s.kind, s.cause, s.depth)
             shown[r] = s
         out = shown
     return out

@@ -314,10 +314,17 @@ def idea_detail(db: Session, project: Project, idea: Idea, actor: Actor | None) 
         for lk in links
     ]
     infos = resolve_many(db, project, refs)
+    # the stance of each evidence link: the same rule as Connections and the list badges
+    from cairn.connections import effective_stance, outcomes_of
+    from cairn.links import confirmed_ids
+
+    outcomes = outcomes_of(db, [i for t, i in refs if t == "finding"])
+    confirmed = confirmed_ids(db, links)
     for lk, ref in zip(links, refs, strict=True):
         info = infos.get(ref)
         if info is None:
             continue
+        stance, explicit = effective_stance(lk, outcomes)
         out.evidence.append(
             EvidenceItem(
                 link_id=lk.id,
@@ -325,6 +332,9 @@ def idea_detail(db: Session, project: Project, idea: Idea, actor: Actor | None) 
                 direction="out" if lk.src_id == idea.id else "in",
                 note=lk.note,
                 entity=EntityInfoOut(**asdict(info)),
+                stance=stance,
+                stance_explicit=explicit,
+                unconfirmed=lk.id not in confirmed,
             )
         )
     notes = db.execute(

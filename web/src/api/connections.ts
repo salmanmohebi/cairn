@@ -108,7 +108,12 @@ export function useSetStance(slug: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, stance }: { id: string; stance: Stance | null }) => api.patch(`/projects/${slug}/links/${id}`, { stance }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["project", slug, "links"] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["project", slug, "links"] });
+      // the idea page lists its evidence with the stance; badges on lists count stances
+      void qc.invalidateQueries({ queryKey: ["project", slug, "ideas"] });
+      void qc.invalidateQueries({ queryKey: ["project", slug, "for-against"] });
+    },
   });
 }
 

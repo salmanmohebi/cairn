@@ -14,7 +14,7 @@ import {
   type Result,
   type ResultStatus,
 } from "@/api/log";
-import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
+import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, LinksPanel, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import { HowDoWeKnow, TrustChip } from "@/components/TrustChip";
 import { openLogStep } from "@/layout/logStep";
 import { openReportIssue } from "@/layout/reportIssue";
@@ -205,6 +205,7 @@ export default function ResultPage() {
       projectSlug={slug}
       targetType="finding"
       targetId={result.id}
+      showLinks={false}
       breadcrumbs={[{ label: "Experiments", to: `/p/${slug}/experiments` }, { label: result.title }]}
       title={<span className={clsx(result.status === "retracted" && "line-through decoration-danger/60")}>{result.title}</span>}
       subtitle={
@@ -267,6 +268,8 @@ export default function ResultPage() {
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
       <Evidence slug={slug} result={result} canWrite={canWrite} adding={addingEvidence} setAdding={setAddingEvidence} />
+      {/* "How we got here", right under the evidence it walks from */}
+      <LinksPanel projectSlug={slug} targetType="finding" targetId={result.id} />
       <ResultBody slug={slug} result={result} canWrite={canWrite && !locked} />
       <RetractModal slug={slug} result={result} open={retracting} onClose={() => setRetracting(false)} />
 

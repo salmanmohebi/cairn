@@ -17,6 +17,7 @@ export function Menu({
   buttonClassName,
   label,
   children,
+  onOpenChange,
 }: {
   trigger: ReactNode;
   items?: MenuItem[];
@@ -26,8 +27,11 @@ export function Menu({
   buttonClassName?: string;
   label?: string;
   children?: ReactNode;
+  /** told when the menu opens or closes (e.g. to lift its box above neighbours) */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
   const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);

@@ -52,6 +52,7 @@ export type EntityPageShellProps = {
   properties?: PropertiesPanelProps;
   /** turn off parts of "Details" you do not want */
   showAttachments?: boolean;
+  /** the Connections section after the page content (false: the page places <LinksPanel> itself) */
   showLinks?: boolean;
   /** "Missing: …" keys the page already says in its own words (see MissingLine `skip`) */
   missingSkip?: string[];
@@ -65,8 +66,9 @@ export type EntityPageShellProps = {
  *   one quiet "Missing: license, location" line when the record has gaps (P3, MissingLine);
  *   a link with ?fix=<key> opens "Details", where the missing field is
  *   the most useful properties under the title; a closed "Details" section with the other
- *   properties, Attachments, Links and backlinks, the item's file and GitHub chips
+ *   properties, Attachments, the item's file and GitHub chips
  *   the page content (its DocumentView shows the comments in the margin)
+ *   Connections (LinksPanel): the item's links as a list or a graph, always open
  *   a "Comments" list only when no DocumentView on the page lists the page comments (and not on
  *   a discussion, whose replies are the conversation)
  */
@@ -192,12 +194,14 @@ export function EntityPageShell({
               <OpenFileLink {...target} />
               <GitHubChips {...target} />
               {showAttachments && <AttachmentUploader {...target} />}
-              {showLinks && <LinksPanel {...target} />}
             </div>
           )}
         </details>
       </header>
       <div className="space-y-6">{children}</div>
+      {/* Connections: open on every item page (not inside "Details"): what it rests on, what
+          rests on it, what supports or contradicts it. A page can place it itself (showLinks={false}). */}
+      {showLinks && <LinksPanel {...target} className="mt-10" />}
       {!hasPageNotes && !NO_COMMENTS_TYPES.has(targetType) && (
         <div className="mt-10">
           <EntityNotes {...target} />

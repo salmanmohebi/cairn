@@ -306,6 +306,11 @@ person (or `set_stance`) is written by listing the link under `supports:`, `oppo
 `informs:` instead of `evidence:`; moving a line between these keys by hand changes the stance,
 and moving it back under `evidence:` clears it. Old files with only `evidence:` keep working.
 
+Known limit: the files do not say who made a link. A rebuild into an empty database (disaster
+recovery) brings every link back as made by a person, so links an agent made and nobody
+confirmed are no longer drawn dashed in Connections. A rebuild in place keeps the database rows
+and loses nothing.
+
 ```yaml
 evidence:
   - "[[unet-cloudmask]]"

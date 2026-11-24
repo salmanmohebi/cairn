@@ -24,6 +24,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ConnEdge, ConnNode, Family, Stance } from "@/api/connections";
+import { statusWord } from "../StatusBadge";
 
 export const FAMILY_VAR: Record<Family, string> = {
   data: "var(--g-data)",
@@ -100,6 +101,22 @@ export function edgeTitle(e: ConnEdge): string {
   return parts.join(" ");
 }
 
+/** The one word for an item that may be wrong because of what it rests on (or that changed after
+ * its check). The same words as the trust chip. */
+export const RECHECK = "Needs a new check";
+
+/** "open data issue #1 on “Satellite snow maps”": the cause in plain words, lower-case start. */
+export function causeText(n: ConnNode): string | null {
+  const r = n.suspect_reason?.trim();
+  if (!r) return null;
+  return r.charAt(0).toLowerCase() + r.slice(1);
+}
+
+/** The word of a dead item: its own status ("failed", "retracted", "deprecated"). */
+export function deadWord(n: ConnNode): string {
+  return n.status ? statusWord(n.status).toLowerCase() : "no longer valid";
+}
+
 /** The words of a ring (status shown as a ring and as text, never by colour alone). */
 export function ringWord(n: ConnNode): string | null {
   switch (n.ring) {
@@ -108,11 +125,63 @@ export function ringWord(n: ConnNode): string | null {
     case "draft":
       return "not checked";
     case "dead":
-      return "no longer valid";
-    case "suspect":
-      return n.suspect_reason ? `suspect: ${n.suspect_reason}` : "suspect";
+      return deadWord(n);
+    case "suspect": {
+      const c = causeText(n);
+      return c ? `${RECHECK}: ${c}` : RECHECK;
+    }
     default:
       return null;
+  }
+}
+
+/** The words of an edge along its arrow (graph): arrows point from what came first to what came
+ * of it, so a lineage label reads "Satellite snow maps —used by→ Training tiles". `reversed` is
+ * true when the arrow points from the link's dst to its src. */
+export function flowLabel(e: ConnEdge, reversed: boolean): string {
+  if (e.style === "evidence" && e.stance) return stanceText(e.stance);
+  if (!reversed) return e.label;
+  switch (e.rel) {
+    case "derived_from":
+      return "used by";
+    case "produced_by":
+      return "produced";
+    case "evidence":
+      return "evidence for";
+    case "relates":
+      return e.label === "rests on" ? "basis for" : e.label;
+    case "mentions":
+      return "mentioned in";
+    default:
+      return e.label;
+  }
+}
+
+/** The words of an edge read from the walker's side (list paths): `fromSrc` = the walker is at the
+ * link's src ("rests on", "made from"), else the other way ("used by", "evidence for"). */
+export function pathWord(e: ConnEdge, fromSrc: boolean): string {
+  if (fromSrc || (e.style === "evidence" && e.stance)) return e.label;
+  switch (e.rel) {
+    case "derived_from":
+      return "used by";
+    case "produced_by":
+      return "produced";
+    case "evidence":
+      return "evidence for";
+    case "affects":
+      return "affected by";
+    case "fixes":
+      return "fixed by";
+    case "mentions":
+      return "mentioned in";
+    case "part_of":
+      return "contains";
+    case "tracks":
+      return "tracked by";
+    case "relates":
+      return e.label === "rests on" ? "basis for" : e.label;
+    default:
+      return e.label;
   }
 }
 

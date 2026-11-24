@@ -9,7 +9,7 @@
  * break?", and the command palette's "Connections of …").
  */
 import clsx from "clsx";
-import { AlertTriangle, ArrowLeft, ChevronRight, List, Waypoints } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronRight, Info, List, Waypoints } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { MODE_LABEL, useConnections, type ConnEdge, type ConnMode, type ConnNode, type Connections as ConnData } from "@/api/connections";
 import { useCanWrite, useLinks } from "@/api/core";
@@ -23,26 +23,40 @@ const ConnectionsGraph = lazy(() => import("./ConnectionsGraph"));
 export type ConnView = "list" | "graph";
 const VIEW_KEY = "cairn-connections-view";
 
-/** List | Graph, remembered per viewer in this browser. List is the default on narrow screens. */
-export function useConnView(): [ConnView, (v: ConnView) => void] {
+const narrow = () => typeof window !== "undefined" && window.innerWidth < 640;
+
+/** List | Graph, remembered per viewer in this browser. On narrow screens (under 640 px) it always
+ * opens on List (a graph does not fit a phone); Graph there is a choice for this visit only.
+ * `picked` is true once the person chose in this view. */
+export function useConnView(): [ConnView, (v: ConnView) => void, boolean] {
+  const [picked, setPicked] = useState(false);
   const [view, setView] = useState<ConnView>(() => {
+    if (narrow()) return "list";
     try {
       const v = localStorage.getItem(VIEW_KEY);
       if (v === "list" || v === "graph") return v;
     } catch {
       /* storage may be blocked */
     }
-    return typeof window !== "undefined" && window.innerWidth < 640 ? "list" : "graph";
+    return "graph";
   });
   const set = (v: ConnView) => {
     setView(v);
+    setPicked(true);
+    if (narrow()) return;
     try {
       localStorage.setItem(VIEW_KEY, v);
     } catch {
       /* storage may be blocked */
     }
   };
-  return [view, set];
+  return [view, set, picked];
+}
+
+/** A health line warns (amber) when it names something weak; else it is a quiet fact. */
+function healthWarns(mode: ConnMode, health: string): boolean {
+  if (mode === "up") return true;
+  return /needs? a new check|open issue|breaks|retracted|superseded|deprecated/i.test(health);
 }
 
 type Focus = { type: string; key: string; title?: string };
@@ -107,7 +121,7 @@ export function Connections({
   onState?: (s: { type: string; key: string; mode: ConnMode | undefined }) => void;
 }) {
   const canWrite = useCanWrite(projectSlug);
-  const [view, setView] = useConnView();
+  const [chosen, setView, picked] = useConnView();
   const [stack, setStack] = useState<Focus[]>([{ type, key: id }]);
   const [mode, setMode] = useState<ConnMode | undefined>(initialMode);
   // a new page item: start again from it
@@ -147,7 +161,10 @@ export function Connections({
 
   const modes = data?.modes ?? [];
   const activeMode = data?.mode ?? mode;
-  const empty = data && data.nodes.filter((n) => n.ref !== data.focus.ref).length === 0;
+  const others = data ? data.nodes.filter((n) => n.ref !== data.focus.ref).reduce((sum, n) => sum + (n.cluster?.count ?? 1), 0) : 0;
+  const empty = data && others === 0;
+  // three boxes or fewer: a graph adds nothing over the list (Graph stays one click away)
+  const view: ConnView = chosen === "graph" && !picked && size === "inline" && data && others <= 3 ? "list" : chosen;
 
   return (
     <div className={clsx("flex min-h-0 flex-col gap-2", size === "full" && "h-full")}>
@@ -188,7 +205,7 @@ export function Connections({
                   {titles[i]}
                 </button>
               ) : (
-                <span className="max-w-[14rem] truncate font-medium text-fg" aria-current="location">
+                <span className={clsx("font-medium text-fg", size === "full" ? "break-words" : "max-w-[14rem] truncate")} aria-current="location">
                   {titles[i]}
                 </span>
               )}
@@ -197,9 +214,18 @@ export function Connections({
         </nav>
       )}
 
+      {size === "full" && data && stack.length === 1 && (
+        // full screen: the whole title of the item (the box may cut it)
+        <p className="text-sm font-medium text-fg">{data.focus.title}</p>
+      )}
+
       {data?.health && (
         <p className="flex items-start gap-1.5 text-sm text-fg">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+          {healthWarns(data.mode, data.health) ? (
+            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+          ) : (
+            <Info size={14} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+          )}
           <span>{data.health.charAt(0).toUpperCase() + data.health.slice(1)}</span>
         </p>
       )}

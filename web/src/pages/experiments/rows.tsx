@@ -17,14 +17,14 @@ export function ResultRow({ slug, r, fa }: { slug: string; r: Result; fa?: ForAg
   const retracted = r.status === "retracted";
   const outcome = (r as TrustResult).outcome;
   return (
-    <li className="group relative flex items-start gap-3 py-3 hover:bg-subtle/50 sm:px-2">
+    <li className="group relative flex flex-wrap items-start gap-x-3 gap-y-1 py-3 hover:bg-subtle/50 sm:flex-nowrap sm:px-2">
       {/* a thumbnail only when there is a figure (no grey placeholder boxes) */}
       {img && (
         <div className="hidden h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-control bg-subtle sm:flex">
           <img src={img.url} alt="" loading="lazy" className="h-full w-full object-cover" />
         </div>
       )}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-full sm:basis-auto">
         <Link
           to={`/p/${slug}/results/${r.id}`}
           className={clsx("line-clamp-2 font-medium after:absolute after:inset-0 after:content-[''] group-hover:text-accent", retracted ? "text-muted line-through" : "text-fg")}
@@ -62,7 +62,8 @@ export function ResultRow({ slug, r, fa }: { slug: string; r: Result; fa?: ForAg
           )}
         </p>
       </div>
-      <div className="relative z-10 flex max-w-[40%] shrink-0 flex-col items-end gap-1 pt-0.5">
+      {/* under 640 px the chip goes below the title (never over it) */}
+      <div className="relative z-10 flex max-w-full shrink-0 flex-col items-start gap-1 sm:max-w-[40%] sm:items-end sm:pt-0.5">
         <TrustChip trust={(r as TrustResult).trust} short />
       </div>
     </li>

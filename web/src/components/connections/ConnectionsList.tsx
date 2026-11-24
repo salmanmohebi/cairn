@@ -3,17 +3,22 @@
  * - Nearby: the links of the item grouped by meaning ("Made from", "Evidence for"), as before,
  *   with the stance on evidence rows. Editors can remove a link.
  * - For and against: evidence by stance (For / Against / Informs), then the other links.
- * - How we got here / What depends on this: a real table with the relation path and the distance.
+ * - How we got here: one stacked row per item, nearest first (title; then type, status, "Needs a
+ *   new check: <cause>", owner, last change and the path from the focus). Rows never scroll
+ *   sideways, at any width.
+ * - What depends on this: the same rows grouped by type, the results, decisions and docs first;
+ *   runs and steps (the work in between) are folded ("Show 15 runs").
  */
 import clsx from "clsx";
-import { Trash } from "lucide-react";
+import { ChevronRight, Trash } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { ConnEdge, ConnNode, Connections } from "@/api/connections";
 import { useLinks, useRemoveLink, type LinkItem, type Rel } from "@/api/core";
 import { typeLabel } from "../EntityLink";
 import { StatusBadge } from "../StatusBadge";
 import { TimeAgo } from "../TimeAgo";
-import { agentName, FAMILY_VAR, isUnconfirmedAgent, ringWord, typeIcon } from "./family";
+import { agentName, causeText, deadWord, FAMILY_VAR, isUnconfirmedAgent, RECHECK, typeIcon } from "./family";
 import { flatNodes, pathsFromFocus, stanceGroups } from "./prepare";
 import { StanceMenu } from "./StanceMenu";
 
@@ -43,15 +48,28 @@ const IN_LABEL: Record<Rel, string> = {
 
 export type LinkIdOf = (e: ConnEdge) => string | null;
 
-/** A ring as words: "suspect: data issue #7", "no longer valid", "not checked". */
-function RingNote({ node }: { node: ConnNode }) {
-  if (node.ring !== "suspect" && node.ring !== "dead") return null;
-  const word = ringWord(node);
+/** A ring as words, with the cause inline (not only on hover): "Needs a new check: open data
+ * issue #1 on “Satellite snow maps”", "failed", "retracted". */
+export function RingNote({ node, hideCause }: { node: ConnNode; hideCause?: boolean }) {
+  if (node.ring === "dead") return <span className="text-meta text-muted">{deadWord(node)}</span>;
+  if (node.ring !== "suspect") return null;
+  const cause = hideCause ? null : causeText(node);
   return (
-    <span className={clsx("shrink-0 text-meta", node.ring === "suspect" ? "text-warn" : "text-muted")} title={word ?? undefined}>
-      {node.ring === "suspect" ? "! suspect" : "no longer valid"}
+    <span className="text-meta text-fg">
+      <span className="font-medium text-warn">
+        <span aria-hidden>! </span>
+        {RECHECK}
+      </span>
+      {cause && <span className="text-muted">: {cause}</span>}
     </span>
   );
+}
+
+/** "checked" / "not checked" for results and runs (the ring in words). */
+function TrustWord({ node }: { node: ConnNode }) {
+  if (node.ring === "checked") return <span className="text-meta text-ok">checked</span>;
+  if (node.ring === "draft" && (node.type === "finding" || node.type === "run")) return <span className="text-meta text-muted">not checked</span>;
+  return null;
 }
 
 function TypeChip({ type, family }: { type: string; family?: ConnNode["family"] }) {
@@ -67,14 +85,14 @@ function TypeChip({ type, family }: { type: string; family?: ConnNode["family"] 
 function AgentNote({ edge }: { edge: ConnEdge | undefined }) {
   if (!edge || !isUnconfirmedAgent(edge)) return null;
   return (
-    <span className="shrink-0 border-b border-dashed border-line-strong text-meta text-muted" title={`Made by ${agentName(edge)}, not confirmed by a person yet`}>
-      {agentName(edge)}
+    <span className="shrink-0 border-b border-dashed border-line-strong text-meta text-muted" title={`Link made by ${agentName(edge)}, not confirmed by a person yet`}>
+      link by {agentName(edge)}
     </span>
   );
 }
 
 function ItemTitle({ node }: { node: ConnNode }) {
-  const cls = clsx("min-w-0 truncate hover:text-accent hover:underline", node.ring === "dead" ? "text-muted line-through" : "text-fg");
+  const cls = clsx("min-w-0 break-words hover:text-accent hover:underline", node.ring === "dead" ? "text-muted line-through" : "text-fg");
   return node.url ? (
     <Link to={node.url} className={cls} title={node.title}>
       {node.title}
@@ -98,7 +116,7 @@ export function ConnectionsList({
   /** the focus is the page's own item (removing links is offered there) */
   isPageItem: boolean;
 }) {
-  if (data.mode === "up" || data.mode === "down") return <TraceTable data={data} slug={slug} canWrite={canWrite} linkIdOf={linkIdOf} />;
+  if (data.mode === "up" || data.mode === "down") return <TraceList data={data} slug={slug} canWrite={canWrite} linkIdOf={linkIdOf} />;
   if (data.mode === "for_against") return <ForAgainst data={data} slug={slug} canWrite={canWrite} linkIdOf={linkIdOf} />;
   return <NearbyList data={data} slug={slug} canWrite={canWrite} linkIdOf={linkIdOf} removable={isPageItem} />;
 }
@@ -179,28 +197,25 @@ function ForAgainst({ slug, data, canWrite, linkIdOf }: { slug: string; data: Co
           </h4>
           <ul className="space-y-1">
             {g.rows.map(({ node, edge }) => (
-              <li key={node.ref} className="flex items-start gap-1.5 text-sm">
-                {edge.style === "evidence" && (
-                  <StanceMenu
-                    slug={slug}
-                    linkId={linkIdOf(edge)}
-                    canWrite={canWrite}
-                    className="w-24"
-                    info={{ stance: edge.stance ?? "informs", stance_explicit: edge.stance_explicit, unconfirmed: isUnconfirmedAgent(edge) }}
-                  />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-start gap-1.5">
-                    <TypeChip type={node.type} family={node.family} />
-                    <ItemTitle node={node} />
-                  </span>
-                  {(node.status || node.ring === "suspect" || node.ring === "dead" || isUnconfirmedAgent(edge)) && (
-                    <span className="flex flex-wrap items-center gap-x-2 text-meta text-muted">
-                      {node.status && <StatusBadge status={node.status} />}
-                      <RingNote node={node} />
-                      <AgentNote edge={edge} />
-                    </span>
+              <li key={node.ref} className="text-sm">
+                {/* the title first, so it can wrap; the stance and the facts on the line below */}
+                <span className="flex min-w-0 items-start gap-1.5">
+                  <TypeChip type={node.type} family={node.family} />
+                  <ItemTitle node={node} />
+                </span>
+                <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-muted">
+                  {edge.style === "evidence" && (
+                    <StanceMenu
+                      slug={slug}
+                      linkId={linkIdOf(edge)}
+                      canWrite={canWrite}
+                      info={{ stance: edge.stance ?? "informs", stance_explicit: edge.stance_explicit, unconfirmed: isUnconfirmedAgent(edge) }}
+                    />
                   )}
+                  {node.status && <StatusBadge status={node.status} />}
+                  <TrustWord node={node} />
+                  <RingNote node={node} />
+                  <AgentNote edge={edge} />
                 </span>
               </li>
             ))}
@@ -211,73 +226,125 @@ function ForAgainst({ slug, data, canWrite, linkIdOf }: { slug: string; data: Co
   );
 }
 
-/** "How we got here" / "What depends on this": item, type, relation path, distance, status, owner, last change. */
-function TraceTable({ slug, data, canWrite, linkIdOf }: { slug: string; data: Connections; canWrite: boolean; linkIdOf: LinkIdOf }) {
+/** Types in "What depends on this", in the order a PI reads them: what may now be wrong first. */
+const DOWN_ORDER = ["finding", "decision", "doc", "submission", "chapter", "idea", "thread", "paper", "meeting", "dataset", "pointer", "issue", "repo", "run", "step"];
+/** The work between the focus and the claims: folded until asked for. */
+const FOLDED = new Set(["run", "step"]);
+
+function plural(type: string, n: number): string {
+  const word = type === "finding" ? "result" : type === "thread" ? "question" : type === "pointer" ? "data path" : typeLabel(type).toLowerCase();
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** "How we got here" (nearest first) and "What depends on this" (grouped by type, claims first). */
+function TraceList({ slug, data, canWrite, linkIdOf }: { slug: string; data: Connections; canWrite: boolean; linkIdOf: LinkIdOf }) {
   const paths = pathsFromFocus(data);
+  const titleOf = new Map([data.focus, ...data.nodes].map((n) => [n.ref, n.title]));
   const rows = flatNodes(data).sort((a, b) => a.distance - b.distance || a.type.localeCompare(b.type) || a.title.localeCompare(b.title));
   if (rows.length === 0) return <EmptyLine />;
   const edgeInto = (ref: string) => data.edges.find((e) => e.src === ref || e.dst === ref);
+  // "What does this break?" from an issue: every row needs a new check because of this issue
+  // (the health line says so once), so the rows do not repeat the cause
+  const fromIssue = data.mode === "down" && data.focus.type === "issue";
+  const row = (n: ConnNode) => (
+    <TraceRow key={n.ref} n={n} slug={slug} canWrite={canWrite} linkIdOf={linkIdOf} path={paths.get(n.ref)} titleOf={titleOf} edge={edgeInto(n.ref)} focus={data.focus.ref} hideCause={fromIssue} />
+  );
+  const label = data.mode === "up" ? "How we got here" : "What depends on this";
+  if (data.mode !== "down")
+    return (
+      <ul className="divide-y divide-line/60" aria-label={label}>
+        {rows.map(row)}
+      </ul>
+    );
+  const groups = new Map<string, ConnNode[]>();
+  for (const n of rows) groups.set(n.type, [...(groups.get(n.type) ?? []), n]);
+  const order = [...groups.keys()].sort((a, b) => (DOWN_ORDER.indexOf(a) + 1 || 99) - (DOWN_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b));
   return (
-    <div className="-mx-1 overflow-x-auto px-1" tabIndex={0} role="region" aria-label={data.mode === "up" ? "How we got here, as a table" : "What depends on this, as a table"}>
-      <table className="w-full min-w-[38rem] text-left text-sm">
-        <thead>
-          <tr className="border-b border-line text-meta text-muted">
-            <th scope="col" className="py-1.5 pr-3 font-normal">Item</th>
-            <th scope="col" className="py-1.5 pr-3 font-normal">How it connects</th>
-            <th scope="col" className="py-1.5 pr-3 text-right font-normal">Distance</th>
-            <th scope="col" className="py-1.5 pr-3 font-normal">Status</th>
-            <th scope="col" className="py-1.5 pr-3 font-normal">Owner</th>
-            <th scope="col" className="py-1.5 font-normal">Last change</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((n) => {
-            const p = paths.get(n.ref);
-            const e = edgeInto(n.ref);
-            return (
-              <tr key={n.ref} className="border-b border-line/60 align-top last:border-0">
-                <td className="max-w-[15rem] py-1.5 pr-3">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <ItemTitle node={n} />
-                    <RingNote node={n} />
-                  </span>
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-muted">
-                    {typeLabel(n.type)}
-                    {e && isUnconfirmedAgent(e) && (
-                      <>
-                        <span aria-hidden>·</span>
-                        <AgentNote edge={e} />
-                      </>
-                    )}
-                  </span>
-                </td>
-                <td className="py-1.5 pr-3 whitespace-nowrap text-muted">
-                  {e?.style === "evidence" && e.stance && p?.labels.length === 1 ? (
-                    <StanceMenu slug={slug} linkId={linkIdOf(e)} canWrite={canWrite} info={{ stance: e.stance, stance_explicit: e.stance_explicit, unconfirmed: isUnconfirmedAgent(e) }} />
-                  ) : (
-                    (p?.labels ?? []).join(" › ") || "—"
-                  )}
-                </td>
-                <td className="py-1.5 pr-3 text-right tabular-nums text-muted">{n.distance}</td>
-                <td className="py-1.5 pr-3">{n.status ? <StatusBadge status={n.status} /> : <span className="text-muted">—</span>}</td>
-                <td className="max-w-[9rem] truncate py-1.5 pr-3 whitespace-nowrap text-muted" title={n.owner ?? undefined}>
-                  {n.owner ?? "—"}
-                </td>
-                <td className="py-1.5 whitespace-nowrap text-muted">{n.updated_at ? <TimeAgo date={n.updated_at} /> : "—"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div className="space-y-3" aria-label={label}>
+      <p className="text-meta text-muted">{order.map((t) => plural(t, groups.get(t)!.length)).join(" · ")}</p>
+      {order.map((t) => (
+        <TraceGroup key={t} title={plural(t, groups.get(t)!.length)} folded={FOLDED.has(t)}>
+          {groups.get(t)!.map(row)}
+        </TraceGroup>
+      ))}
     </div>
+  );
+}
+
+function TraceGroup({ title, folded, children }: { title: string; folded: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(!folded);
+  return (
+    <section>
+      <h4 className="text-xs font-normal text-muted">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-1 rounded-control py-0.5 pr-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
+          <ChevronRight size={12} className={clsx("transition-transform motion-reduce:transition-none", open && "rotate-90")} aria-hidden />
+          {open || !folded ? title.charAt(0).toUpperCase() + title.slice(1) : `Show ${title}`}
+        </button>
+      </h4>
+      {open && <ul className="divide-y divide-line/60">{children}</ul>}
+    </section>
+  );
+}
+
+/** One stacked row: the title (wraps); then type, status, checked or not, the cause of a needed
+ * re-check, owner and last change; then how it connects to the focus. */
+function TraceRow({
+  n,
+  slug,
+  canWrite,
+  linkIdOf,
+  path,
+  titleOf,
+  edge,
+  focus,
+  hideCause,
+}: {
+  n: ConnNode;
+  slug: string;
+  canWrite: boolean;
+  linkIdOf: LinkIdOf;
+  path: { labels: string[]; via: string[] } | undefined;
+  titleOf: Map<string, string>;
+  edge: ConnEdge | undefined;
+  focus: string;
+  hideCause?: boolean;
+}) {
+  const direct = edge && (edge.src === focus || edge.dst === focus);
+  // "rests on" for a direct link; "via Training tiles › 14 runs" for an item further away
+  const between = (path?.via ?? []).slice(0, -1).map((r) => titleOf.get(r) ?? "");
+  const how = between.length ? `via ${between.map((t) => (t.length > 40 ? t.slice(0, 39) + "…" : t)).join(" › ")}` : (path?.labels[0] ?? "");
+  return (
+    <li className="py-1.5 text-sm">
+      <span className="flex min-w-0 items-start gap-1.5">
+        <TypeChip type={n.type} family={n.family} />
+        <ItemTitle node={n} />
+      </span>
+      <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-muted">
+        {n.status && <StatusBadge status={n.status} />}
+        <TrustWord node={n} />
+        <RingNote node={n} hideCause={hideCause} />
+        {n.owner && <span>{n.owner}</span>}
+        {n.updated_at && <TimeAgo date={n.updated_at} />}
+        {edge && isUnconfirmedAgent(edge) && <AgentNote edge={edge} />}
+      </span>
+      {(how || (direct && edge?.style === "evidence" && edge.stance)) && (
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-meta text-muted">
+          {direct && edge?.style === "evidence" && edge.stance ? (
+            <StanceMenu slug={slug} linkId={linkIdOf(edge)} canWrite={canWrite} info={{ stance: edge.stance, stance_explicit: edge.stance_explicit, unconfirmed: isUnconfirmedAgent(edge) }} />
+          ) : (
+            <span className="break-words">{how}</span>
+          )}
+        </span>
+      )}
+    </li>
   );
 }
 
 export function EmptyLine({ forAgainst }: { forAgainst?: boolean }) {
   return (
     <p className="text-sm text-muted">
-      {forAgainst ? "No evidence for or against yet." : "No connections yet."} Use <span className="font-medium text-fg">+</span> to add a link
-      {forAgainst ? ", or link this from a result as its evidence." : "."}
+      {forAgainst ? "No result tests this yet." : "No connections yet."} Use <span className="font-medium text-fg">+</span> to add a link
+      {forAgainst ? ", or link a result to it as its evidence." : "."}
     </p>
   );
 }

@@ -970,6 +970,12 @@ def _my_project_slugs(db: Session, actor: Actor) -> list[str]:
 
 def _unknown_project_message(db: Session, actor: Actor, slug: Any) -> str:
     mine = _my_project_slugs(db, actor)
+    if str(slug or "") in mine:
+        # a member whose role does not reach agent tools (a guest): say so, not "not found"
+        return (
+            f"You are a guest in project {slug!r}: guests cannot use agent tools on it. "
+            "Ask a project owner for member access."
+        )
     if not mine:
         return f"Project not found: {slug!r}. You have no projects yet (see list_projects)."
     close = difflib.get_close_matches(str(slug or ""), mine, n=1, cutoff=0.6)
@@ -3553,7 +3559,8 @@ def impact(db: Session, actor: Actor, project: str, ref: str) -> dict[str, Any]:
 
     p = _project(db, actor, project)
     t, row = _resolve(db, p, ref)
-    out = trace_report(db, p, t, row, "down", MAX_TRACE_DEPTH)
+    # complete for agents (the panel stops at 600): `truncated` says how many were left out
+    out = trace_report(db, p, t, row, "down", MAX_TRACE_DEPTH, max_nodes=IMPACT_MAX_ITEMS)
     items = []
     for i in out["items"]:
         items.append(
@@ -3573,8 +3580,13 @@ def impact(db: Session, actor: Actor, project: str, ref: str) -> dict[str, Any]:
         "source": _info(db, p, t, row),
         "items": items,
         "total": len(items),
+        "truncated": out["truncated"],
         "lines": out["lines"],
     }
+
+
+# impact() walks this many items at most (a project has a few thousand); more are counted
+IMPACT_MAX_ITEMS = 5000
 
 
 # --------------------------------------------------------------------------- literature

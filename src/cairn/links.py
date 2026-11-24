@@ -452,7 +452,14 @@ class Walk:
     depth: dict[Ref, int] = field(default_factory=dict)  # the start has depth 0
     parent: dict[Ref, tuple[Ref, Any]] = field(default_factory=dict)
     links: list[Any] = field(default_factory=list)  # rows with the _WALK_COLS columns
-    truncated: bool = False
+    # items found but left out because the walk reached max_nodes: ref -> (via, rel). The walk
+    # reads the newest links first, so the oldest items are the ones left out.
+    skipped: dict[Ref, tuple[Ref, str]] = field(default_factory=dict)
+
+    @property
+    def truncated(self) -> int:
+        """How many items were left out (at least: the walk does not go on from them)."""
+        return len(self.skipped)
 
     def path(self, ref: Ref) -> list[Ref]:
         """start ... ref along the BFS tree."""
@@ -476,6 +483,7 @@ _WALK_COLS = (
     Link.stance,
     Link.created_by_user_id,
     Link.created_by_agent_id,
+    Link.created_at,
 )
 
 
@@ -488,7 +496,9 @@ def _links_at(
 ) -> list[Any]:
     """Links whose `end` ("src" or "dst") is one of `frontier`: one indexed query per type
     (and per 400 ids), on (src_type, src_id, rel) or (dst_type, dst_id, rel). Read-only rows
-    with the columns of _WALK_COLS (not Link objects: change links through their id)."""
+    with the columns of _WALK_COLS (not Link objects: change links through their id).
+    Newest first: when a caller stops at a cap, the newest links (the ones people care about)
+    are kept."""
     by_type: dict[str, list[str]] = {}
     for r in frontier:
         by_type.setdefault(r.type, []).append(r.id)
@@ -501,7 +511,7 @@ def _links_at(
             stmt = stmt.where(Link.rel.in_(rels))
             if project_id is not None:
                 stmt = stmt.where(Link.project_id == project_id)
-            out.extend(db.execute(stmt.order_by(Link.created_at, Link.id)))
+            out.extend(db.execute(stmt.order_by(Link.created_at.desc(), Link.id.desc())))
     return out
 
 
@@ -553,7 +563,7 @@ def walk(
             )
             if there not in w.depth:
                 if len(w.depth) >= max_nodes:
-                    w.truncated = True
+                    w.skipped.setdefault(there, (here, link.rel))
                     continue
                 w.depth[there] = level
                 w.parent[there] = (here, link)

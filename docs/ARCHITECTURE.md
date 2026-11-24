@@ -619,7 +619,8 @@ questions, plus the same answers for agents. Migration `conn_A_stance` (after `p
 the nullable `links.stance`; `LATE_COLUMNS` stamps a `create_all` database at `pro_lane5`.
 
 **Walk and trace (`cairn/links.py`).** `walk(start, "up"|"down", depth)` goes level by level
-with indexed queries (`ix_links_src_rel`, `ix_links_dst_rel`; at most 600 items). Up follows
+with indexed queries (`ix_links_src_rel`, `ix_links_dst_rel`; at most 600 items, the newest
+links first, so the oldest are the ones left out; `Walk.skipped` / `truncated` count them). Up follows
 `derived_from`, `produced_by` and `evidence`; a decision, doc, submission or chapter also rests
 on the results, runs and data it `relates` to or `mentions`. Down is the old `impact()`
 generalised; for an issue it starts at the items it `affects`. A result -> idea or question
@@ -632,12 +633,19 @@ generalised; for an issue it starts at the items it `affects`. A result -> idea 
 (up for result, decision, doc, submission, run; down for dataset, pointer, issue, step, repo;
 for_against for idea and question; nearby else). Depth 1 for nearby and for_against, 4 for up
 and down (6 for an issue's down, so it reaches the results). At most 40 nodes; 5 or more
-siblings of one type and rel become one cluster node (by status, best metric). Nodes carry a
-family (6 colours) and a ring (checked, draft, dead, suspect: the amber ring goes on the item
-where a problem starts). Edges carry a style (lineage, evidence, problem, loose), the effective
-stance, a text label, the agent that made them and `confirmed`. The health line names the
-causes once ("rests on 1 unchecked run, 1 dataset with an open issue"); for an idea or question
-it is the For and against line. `PATCH /links/{id}` `{stance}` (null = back to the outcome) or
+siblings of one type and rel become one cluster node (by status, best metric over all members);
+in down mode the runs and steps of one column (distance 2+) become one node from 3 on; For and
+against never clusters its evidence. Items a walk found but did not load still count in their
+cluster ("2600 runs") or in `truncated`. Nearby loads at most 300 neighbours (newest first).
+Nodes carry a family (6 colours) and a ring (checked, draft, dead, suspect). The ring is the
+item's own and the same in every view; down from an open issue names that issue on everything
+it reaches. Edges carry a style (lineage, evidence, problem, loose), the effective stance, a text
+label, the agent that made them and `confirmed`. The health line depends on the mode (at most 3
+parts): up names the causes once ("rests on 1 unchecked run, 1 dataset with an open issue",
+"open issue further up" when the cause is past the trace depth); down says what it reaches
+("breaks 7 results (3 checked), 1 decision, 3 docs · owners: ..."; "used by" when the focus is
+not an open issue); for_against is the For and against line; nearby has none. Meetings have no
+up mode (they mention, they do not rest on). `PATCH /links/{id}` `{stance}` (null = back to the outcome) or
 `{confirmed: true}` (people only), editor or owner, events `link.updated` / `link.confirmed`.
 `GET /trace/{type}/{key}` is the CLI form (one text line per path).
 
@@ -649,14 +657,19 @@ under `supports:` / `opposes:` / `informs:` instead of `evidence:` and read back
 
 **Suspect (`cairn/suspect.py`).** `suspect_map(db, project, visible)` -> `{ref: Suspect(reason,
 kind, cause, depth)}`: open issues, retracted results, superseded decisions, deprecated data and
-data changed since a run used it spread down along lineage and rests-on evidence (never along
-"tests" or mentions). A guest never sees a hidden cause. Connections keeps the map of full
+data changed since a run or step used it spread down along every "rests on" link
+(`links.is_rest_link`: lineage, rests-on evidence, and a decision / doc / submission / chapter
+that `relates` to or `mentions` a result, run or data; never "tests", never meetings). Reasons
+are plain words for after "Needs a new check: " ('Open data issue #1 on "Satellite snow maps"',
+'Retracted result: "..."', 'Data changed: "..." since run "..." used it'). A guest never sees a
+hidden cause; a guest's agent gets "guests cannot use agent tools" instead of "not found". Connections keeps the map of full
 readers between answers while nothing it reads changed (counts and newest `updated_at` of the
 tables it reads, and the event head). `record_health` adds a "suspect" gap.
 
 **Loose ends and For and against (`cairn/loose_ends.py`, `cairn/for_against.py`,
 `api/loose_ends.py`, included by `api/home.py`).** Eight fixed rules, one action per row
-(`link_evidence`, `plan_run`, `open`). `GET /loose-ends`, `POST /loose-ends/ignore {rule, ref,
+(`link_evidence`, `plan_run`, `open`; "result on one run" opens the run). A result with a check
+request is left out of "agent result not checked" (it is in someone's inbox). `GET /loose-ends`, `POST /loose-ends/ignore {rule, ref,
 undo?}` (editor or owner; team-wide, in `Project.settings["loose_ends_ignored"]`, so it is in
 `project.md` and survives a rebuild), `GET /suspect?refs=`, `GET /for-against?refs=`.
 
@@ -667,8 +680,8 @@ garbage collector once (`_freeze_startup_objects`), which removed most of the sl
 
 | Part | Backend | Web (`web/src`) | MCP / CLI |
 |---|---|---|---|
-| Connections panel | `connections.py`, `links.py` (`walk`, `trace`), `api/connections.py` | `components/connections/` (List, lazy Graph, full-screen modal), `components/LinksPanel.tsx`, `api/connections.ts`, `pages/data/graph/layout.ts` (`layoutCompass`) | `trace`, `impact` (alias of a down trace), `get_entity.health`; `cairn trace` |
-| Stance, confirm | `links.set_stance`, `links.confirm_link`, `PATCH /links/{id}`, vault `supports:`/`opposes:`/`informs:` | `components/connections/StanceMenu.tsx` | `set_stance`, `add_link(stance=)` |
+| Connections panel | `connections.py`, `links.py` (`walk`, `trace`), `api/connections.py` | `components/connections/` (List, lazy Graph, full-screen modal), `components/LinksPanel.tsx`, `api/connections.ts`, `pages/data/graph/layout.ts` (`layoutCompass`) | `trace`, `impact` (alias of a down trace, up to 5000 items, with `truncated`), `get_entity.health`; `cairn trace` |
+| Stance, confirm | `links.set_stance`, `links.confirm_link`, `PATCH /links/{id}`, vault `supports:`/`opposes:`/`informs:`; the idea detail's `evidence[].stance` | `components/connections/StanceMenu.tsx` (graph, list, the idea page's "Tests and evidence") | `set_stance`, `add_link(stance=)` |
 | Entry points | (none) | `TrustChip` `trace` / `HowDoWeKnow` (result and run pages), issue page "What does this break?", palette "Connections of ..." | (none) |
 | Suspect | `suspect.py`, `record_health.py` | rings in the graph, `pages/home/` "Where we stand" lines | `trace` lines, `get_entity.health` |
 | Loose ends, For and against | `loose_ends.py`, `for_against.py`, `api/loose_ends.py` (via `api/home.py`) | `pages/home/LooseEnds.tsx`, `pages/home/ForAgainstLine.tsx`, `pages/home/looseEndsApi.ts` | `gaps`, `briefing.loose_ends`; `cairn gaps` |

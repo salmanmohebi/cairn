@@ -168,8 +168,9 @@ def test_connections_api_trace_of_a_result(client, login, lab):
     assert raw["ring"] == "suspect" and "issue #1" in raw["suspect_reason"]
     assert raw["side"] == "up" and raw["distance"] == 4 and raw["family"] == "data"
     tab = nodes[f"run:{lab['tab'].id}"]
-    # only the cause has the amber ring; the run inherits it and shows its own state
-    assert tab["ring"] == "draft" and tab["suspect_reason"] is None
+    # the ring is the item's own, the same in every view: the run rests on the data with the
+    # open issue, so it needs a new check too (with the same plain reason)
+    assert tab["ring"] == "suspect" and "issue #1" in tab["suspect_reason"]
     assert tab["owner"].startswith("claude-code (for")
     assert out["focus"]["ring"] == "suspect" and out["focus"]["suspect_reason"]
     assert f"idea:{lab['idea'].id}" not in nodes
@@ -216,7 +217,7 @@ def test_for_and_against_an_idea(client, login, lab, db):
     login(client, lab["ana"])
     open_issue = client.get("/api/projects/lab/connections/idea/1").json()
     # both results rest on data with an open issue
-    assert open_issue["health"] == "1 supports · 1 contradicts · 2 suspect"
+    assert open_issue["health"] == "1 supports · 1 contradicts · 2 need a new check"
     _close_issue(db, lab)
     out = client.get("/api/projects/lab/connections/idea/1").json()
     assert out["mode"] == "for_against"
@@ -339,7 +340,7 @@ def test_clusters_and_cap(client, login, lab, db, actor_for):
     assert cl["cluster"]["by_status"] == {"done": 12}
     assert cl["cluster"]["best"] == "rmse 0.89 (sweep-11)"
     assert len(cl["cluster"]["members"]) == 12
-    assert [e for e in out["edges"] if e["src"] == cl["ref"]][0]["label"] == "made from (12)"
+    assert [e for e in out["edges"] if e["src"] == cl["ref"]][0]["label"] == "made from"
     # many different items: at most 40 nodes, the rest counted
     many = [Step(project_id=p.id, title=f"step {i}", stage="data", **c) for i in range(30)] + [
         Doc(project_id=p.id, title=f"doc {i}", slug=f"doc-{i}", **c) for i in range(30)
@@ -729,7 +730,7 @@ def test_mcp_trace_impact_set_stance_and_health(client, lab, make_agent_token, d
     ent = _mcp(client, tok, "get_entity", project="lab", ref=f"result:{lab['wins'].id}")
     assert ent["health"].startswith("rests on ")
     idea = _mcp(client, tok, "get_entity", project="lab", ref="idea:1")
-    assert idea["health"] == "1 supports · 1 contradicts · 2 suspect"
+    assert idea["health"] == "1 supports · 1 contradicts · 2 need a new check"
     # add_link with a stance
     added = _mcp(
         client,

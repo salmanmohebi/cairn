@@ -138,8 +138,9 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
   (Delete).
 - **Properties**: give the shell `properties`; mark the 3-5 most useful rows `inline` (they show
   under the title). The "Status" row is the header status. The rest, and every empty property, go
-  into a closed **Details** disclosure, together with `side`, Attachments, Links and backlinks,
-  the item's file ("Open file") and the GitHub chips. Dates show as text ("18 Nov 2026")
+  into a closed **Details** disclosure, together with `side`, Attachments, the item's file
+  ("Open file") and the GitHub chips. Connections (links and backlinks) is open on the page,
+  after the content. Dates show as text ("18 Nov 2026")
   and become a field on click.
 - **No** side column, reactions, "Discussions about this" box, comment thread at the bottom, or
   in-page tabs. Secondary parts (a reproduce checklist, a run's metrics table) open on demand
@@ -204,16 +205,30 @@ Why these rules (the practice of Linear, Notion, Google Docs and Basecamp):
 
 ### Connections and loose ends
 
-- **Connections** (`components/connections/`): in Details of every item page, Lite and Full.
-  Header: List | Graph (remembered per browser; List under 640 px), Add link, Expand (full
-  screen). Below: only the modes the item type has ("How we got here", "What depends on this",
-  "For and against", "Nearby"), a Back trail after a re-centre, and the one health line.
+- **Connections** (`components/connections/`): open on every item page (after the content; on a
+  result right under Evidence), never inside the closed Details; Lite and Full. It loads when it
+  comes near the screen. Header: List | Graph (remembered per browser; a phone always opens on
+  List; 3 boxes or fewer open on List inline), Add link, Expand (full screen, with the whole
+  title of the item). Below: only the modes the item type has ("How we got here", "What depends
+  on this", "For and against", "Nearby"), a Back trail after a re-centre, and the one health
+  line per mode (amber triangle only when it names something weak).
+- **List**: stacked rows, never a wide table: title (wraps), then type, status, checked or not,
+  "Needs a new check: <cause>", owner, last change, then the path from the focus ("via Training
+  tiles › 14 runs"). "What depends on this" groups by type, results, decisions and docs first,
+  runs and steps folded ("Show 15 runs"). For and against puts the title first, the stance under it.
 - **Graph**: a fixed compass layout (left = what it rests on, right = what rests on it, top =
   part of, bottom = loose links; For on the left, Against on the right). Never force-directed.
   Six family tokens `--g-data`, `--g-work`, `--g-claim`, `--g-think`, `--g-problem`,
   `--g-source` (+ `--g-other`), stance tokens `--g-supports`, `--g-opposes`, `--g-informs`.
-  Rings: solid = checked, thin = not checked, struck through = no longer valid, amber with "!"
-  = suspect. Edge words: "+ supports", "- contradicts", "~ informs", "rests on", "made from".
+  Rings: solid = checked (and a check icon), thin = not checked (dashed-circle icon), struck
+  through with its status word = failed / retracted / deprecated, amber with "!" = "Needs a new
+  check" (the trust chip's words; the cause is in the list rows and the hover text). Edge words
+  read along the arrow, from what came first: "used by", "produced", "evidence for", "basis
+  for", "mentioned in", "+ supports", "- contradicts", "~ informs"; every edge has one. Boxes
+  show 2 title lines (3 in full screen, wider boxes). Edges that would point back against the
+  flow are quiet and unlabelled. The opening view fits the picture when it stays readable, else
+  a "More" cue at the cut edge pans there. "What depends on this" folds the runs and steps of
+  each column into one box ("14 runs").
   Dashed = an agent link no person confirmed ("claude-code (for Lena)" on hover). Click
   re-centres, Cmd/Ctrl-click opens, Enter and arrow keys work, hover fades the rest.
 - **Entry points**: "How do we know this?" (result and run pages, opens How we got here), the

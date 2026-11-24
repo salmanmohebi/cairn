@@ -79,7 +79,8 @@ GitHub issue drafts. Only a person who is not the author can mark a result check
   data and issues ("What does this break?"), "For and against" for an idea or question
   (results that support, contradict or inform it). A fixed layout, never a moving hairball.
   Evidence links can carry a stance; items that rest on a problem (open issue, retracted result,
-  changed data) are marked suspect; agent links stay dashed until a person confirms them. Home
+  changed data) say "Needs a new check" with the cause; agent links stay dashed until a person
+  confirms them. Home
   lists the **loose ends** (a result with one run, an idea nobody tested, ...), each with one
   action and Ignore. Agents get the same: `trace`, `set_stance`, `gaps` and `cairn trace`.
 - **Team and sharing.** Invite links, and the roles owner, editor, commenter, viewer and guest (a

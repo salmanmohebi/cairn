@@ -17,7 +17,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AlertTriangle, BadgeCheck, Bot, CircleDashed, XCircle } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Bot, CircleDashed, Network, XCircle } from "lucide-react";
 import { api } from "@/api/client";
 import { ConnectionsButton } from "./connections";
 
@@ -97,7 +97,8 @@ export function TrustChip({
   );
 }
 
-/** "How do we know this?": the item's Connections, full screen, on "How we got here". */
+/** "How do we know this?": the item's Connections, full screen, on "How we got here". The main
+ * entry to the first question a reader has, so it is a normal-size button, not a small link. */
 export function HowDoWeKnow({ projectSlug, type, id, className }: { projectSlug: string; type: string; id: string; className?: string }) {
   return (
     <ConnectionsButton
@@ -106,7 +107,8 @@ export function HowDoWeKnow({ projectSlug, type, id, className }: { projectSlug:
       id={id}
       mode="up"
       label="How do we know this?"
-      className={clsx("rounded-control px-1 text-meta text-accent hover:underline", className)}
+      icon={<Network size={14} aria-hidden />}
+      className={clsx("gap-1.5 rounded-control border border-line px-2 py-0.5 text-sm font-medium text-accent hover:bg-subtle", className)}
     />
   );
 }

@@ -5,9 +5,9 @@ has one cheap action and can be ignored.
 
 | rule                 | what                                                             | after  | action        |
 |----------------------|------------------------------------------------------------------|--------|---------------|
-| agent_unchecked      | a result an agent made that nobody checked                        | 7 days | open (Review) |
+| agent_unchecked      | a result an agent made that nobody checked or was asked to check  | 7 days | open (Review) |
 | result_no_evidence   | a result with no run, data, paper or result behind it            | 1 day  | link evidence |
-| result_one_run       | a result that rests on one run, and that run has no other seeds  | 1 day  | plan a run    |
+| result_one_run       | a result that rests on one run, and that run has no other seeds  | 1 day  | open the run  |
 | decision_no_evidence | an accepted decision with nothing linked as evidence             | 1 day  | link evidence |
 | idea_untested        | an idea (new, discussing, planned) with no run or result         | 14 days| plan a run    |
 | question_open        | an open question nobody marked as answered                       | 14 days| open          |
@@ -243,6 +243,24 @@ def _evidence_of(db: Session, pid: str, ids: list[str]) -> dict[str, list[tuple[
     return out
 
 
+def _check_requested(db: Session, pid: str, ids: list[str]) -> set[str]:
+    """Ids of the results with a check request (`finding.check_requested`)."""
+    from cairn.models.core import Event
+
+    if not ids:
+        return set()
+    return set(
+        db.scalars(
+            select(Event.entity_id).where(
+                Event.project_id == pid,
+                Event.entity_type == "finding",
+                Event.kind == "finding.check_requested",
+                Event.entity_id.in_(ids),
+            )
+        )
+    )
+
+
 def _rules_results(rows: _Rows) -> None:
     db, project, now = rows.db, rows.project, rows.now
     pid = project.id
@@ -265,10 +283,14 @@ def _rules_results(rows: _Rows) -> None:
     agents = _agent_names(db, {f.created_by_agent_id for f in findings if f.created_by_agent_id})
     people = _user_names(db, {f.created_by_user_id for f in findings if f.created_by_user_id})
     limit = _before(now, "agent_unchecked")
+    # a result someone was asked to check is in that person's inbox already: not a loose end
+    asked = _check_requested(db, pid, [f.id for f in findings if f.created_by_agent_id])
     n = 0
     for f in findings:
         if n >= PER_RULE:
             break
+        if f.id in asked:
+            continue
         if f.created_by_agent_id and f.checked_at is None and f.created_at < limit:
             who = agents.get(f.created_by_agent_id, "an agent")
             person = people.get(f.created_by_user_id or "")
@@ -324,8 +346,8 @@ def _rules_results(rows: _Rows) -> None:
                 f.title,
                 f'Rests on one run ("{run.name}") and no repeat with another seed',
                 Action(
-                    kind="plan_run",
-                    label="Rerun",
+                    kind="open",
+                    label="Open run",
                     url=entity_url(db, project.slug, "run", run),
                 ),
             )

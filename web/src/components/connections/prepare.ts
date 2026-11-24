@@ -4,6 +4,7 @@
  * "For and against".
  */
 import type { ConnEdge, ConnNode, Connections, Stance } from "@/api/connections";
+import { pathWord } from "./family";
 
 export const MENTIONS_REF = "cluster:mentions";
 
@@ -53,14 +54,20 @@ export function foldMentions(data: Connections): { nodes: ConnNode[]; edges: Con
 export type PathInfo = { labels: string[]; via: string[] };
 
 /**
- * The relation path from the focus to every node: the edge labels along the shortest walk
- * ("made from › produced by"). Members of a cluster get the path of their cluster.
+ * The relation path from the focus to every node, read from the focus ("rests on › made from" up,
+ * "used by › evidence for" down), and the refs along it. Members of a cluster get the path of their
+ * cluster.
  */
 export function pathsFromFocus(data: Connections): Map<string, PathInfo> {
+  // in a trace, a path only goes the way of the walk (up: to what an item rests on; down: to
+  // what rests on it), so a doc that mentions a run is never "on the way" to that run
+  const up = data.mode === "up";
+  const down = data.mode === "down";
   const adj = new Map<string, { to: string; label: string }[]>();
   for (const e of data.edges) {
-    adj.set(e.src, [...(adj.get(e.src) ?? []), { to: e.dst, label: e.label }]);
-    adj.set(e.dst, [...(adj.get(e.dst) ?? []), { to: e.src, label: e.label }]);
+    const affects = e.rel === "affects";
+    if (!down || affects) adj.set(e.src, [...(adj.get(e.src) ?? []), { to: e.dst, label: pathWord(e, true) }]);
+    if ((!up && !affects) || (!up && !down)) adj.set(e.dst, [...(adj.get(e.dst) ?? []), { to: e.src, label: pathWord(e, false) }]);
   }
   const out = new Map<string, PathInfo>([[data.focus.ref, { labels: [], via: [] }]]);
   const queue = [data.focus.ref];

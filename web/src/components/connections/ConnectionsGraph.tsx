@@ -21,6 +21,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useViewport,
   useViewportStore,
   type Edge,
   type EdgeProps,
@@ -28,15 +29,15 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import clsx from "clsx";
-import { X } from "lucide-react";
+import { BadgeCheck, ChevronLeft, ChevronRight, CircleDashed, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate } from "react-router";
 import type { ConnEdge, ConnNode, Connections } from "@/api/connections";
-import { CONN_COL_W as COL_W, CONN_W as NODE_W, layoutCompass, NODE_H, type Point } from "@/pages/data/graph/layout";
+import { CONN_H, CONN_H_FULL, CONN_W, CONN_W_FULL, layoutCompass, type Point } from "@/pages/data/graph/layout";
 import { prefersReducedMotion } from "../motion";
 import { StatusBadge, statusWord } from "../StatusBadge";
 import { typeLabel } from "../EntityLink";
-import { agentName, edgeTitle, FAMILY_VAR, isUnconfirmedAgent, ringWord, STANCE_VAR, stanceText, typeIcon, wantsOpen } from "./family";
+import { agentName, edgeTitle, FAMILY_VAR, flowLabel, isUnconfirmedAgent, RECHECK, ringWord, STANCE_VAR, typeIcon, wantsOpen } from "./family";
 import type { LinkIdOf } from "./ConnectionsList";
 import { foldMentions, MENTIONS_REF } from "./prepare";
 import { StanceMenu } from "./StanceMenu";
@@ -53,6 +54,7 @@ export type GraphProps = {
 type Ctx = {
   slug: string;
   canWrite: boolean;
+  full: boolean;
   linkIdOf: LinkIdOf;
   hovered: string | null;
   setHovered: (r: string | null) => void;
@@ -66,7 +68,7 @@ const useCtx = () => useContext(GraphCtx)!;
 type NodeData = { node: ConnNode; focus: boolean };
 type ConnNodeT = Node<NodeData, "conn">;
 type HeadingT = Node<{ label: string }, "heading">;
-type EdgeData = { edge: ConnEdge; faded: boolean; secondary: boolean };
+type EdgeData = { edge: ConnEdge; faded: boolean; secondary: boolean; reversed: boolean };
 type ConnEdgeT = Edge<EdgeData, "conn">;
 
 const HANDLES: { id: string; pos: Position }[] = [
@@ -80,19 +82,13 @@ const hiddenHandle = "h-1! w-1! min-h-0! min-w-0! border-0! bg-transparent! opac
 /** One box: type icon + type word + one status chip, the title, and the status ring. */
 function ConnNodeView({ data }: NodeProps<ConnNodeT>) {
   const { node, focus } = data;
-  const { hovered, setHovered, activate, onKey, related } = useCtx();
+  const { hovered, setHovered, activate, onKey, related, full } = useCtx();
   const Icon = typeIcon(node.type);
   const fam = FAMILY_VAR[node.family] ?? FAMILY_VAR.other;
   const faded = related !== null && !related.has(node.ref);
   const ring = ringWord(node);
   const cl = node.cluster;
-  const summary = cl
-    ? Object.entries(cl.by_status)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([s, n]) => `${n} ${statusWord(s).toLowerCase()}`)
-        .join(" · ")
-    : "";
+  const summary = cl ? clusterSummary(node) : "";
   const label = cl
     ? `${node.title}. ${summary}${cl.best ? `. Best ${cl.best}` : ""}. Press Enter to list them.`
     : `${typeLabel(node.type)}: ${node.title}${node.status ? `, ${statusWord(node.status)}` : ""}${ring ? `, ${ring}` : ""}${focus ? " (the focus)" : ""}`;
@@ -112,16 +108,10 @@ function ConnNodeView({ data }: NodeProps<ConnNodeT>) {
         onBlur={() => hovered === node.ref && setHovered(null)}
         onClick={(e: MouseEvent) => activate(node, e)}
         onKeyDown={(e) => onKey(node, e)}
-        className={clsx(
-          "nodrag nopan relative flex h-16 w-46 cursor-pointer flex-col justify-center gap-0.5 overflow-visible rounded-lg bg-surface py-1.5 pr-2.5 pl-3 text-left shadow-xs outline-none transition-opacity duration-150 motion-reduce:transition-none",
-          "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
-          node.ring === "dead" && "bg-subtle",
-          focus && "ring-2 ring-accent/70 ring-offset-2 ring-offset-bg",
-          faded && "opacity-30",
-          cl && "bg-subtle",
-        )}
         style={{
-          // the ring: solid = checked, thin = not checked, amber = suspect; a family stripe on the left
+          width: full ? CONN_W_FULL : CONN_W,
+          height: full ? CONN_H_FULL : CONN_H,
+          // the ring: solid = checked, thin = not checked, amber = needs a new check; a family stripe on the left
           border:
             node.ring === "checked"
               ? `2px solid ${fam}`
@@ -131,16 +121,27 @@ function ConnNodeView({ data }: NodeProps<ConnNodeT>) {
                   ? `1px solid ${fam}`
                   : "1px solid var(--c-line-strong)",
         }}
+        className={clsx(
+          "nodrag nopan relative flex cursor-pointer flex-col justify-center gap-0.5 overflow-visible rounded-lg bg-surface py-1.5 pr-2.5 pl-3 text-left shadow-xs outline-none transition-opacity duration-150 motion-reduce:transition-none",
+          "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
+          node.ring === "dead" && "bg-subtle",
+          focus && "ring-2 ring-accent/70 ring-offset-2 ring-offset-bg",
+          faded && "opacity-30",
+          cl && "bg-subtle",
+        )}
       >
         {/* the family colour: a stripe on the left (the type word says it too) */}
         <span className="absolute inset-y-1 left-0.5 w-[3px] rounded-full" style={{ background: fam }} aria-hidden />
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon size={13} className="shrink-0" style={{ color: fam }} aria-hidden />
           <span className="truncate text-meta font-semibold tracking-wide text-muted uppercase">{cl ? node.title : typeLabel(node.type)}</span>
+          {/* checked or not, in a shape (not only the border width) */}
+          {!cl && node.ring === "checked" && <BadgeCheck size={12} className="shrink-0 text-ok" aria-hidden />}
+          {!cl && node.ring === "draft" && (node.type === "finding" || node.type === "run") && <CircleDashed size={12} className="shrink-0 text-muted" aria-hidden />}
           <span className="flex-1" />
           {!cl && node.status && <StatusBadge status={node.status} className="min-w-0 truncate" />}
         </span>
-        <span className={clsx("line-clamp-1 text-sm font-medium", node.ring === "dead" ? "text-muted line-through" : "text-fg")}>
+        <span className={clsx("text-sm leading-snug font-medium", full ? "line-clamp-3" : "line-clamp-2", node.ring === "dead" ? "text-muted line-through" : "text-fg")}>
           {cl ? summary || "Show all" : node.title}
           {cl?.best && <span className="font-normal text-muted"> · best {cl.best}</span>}
         </span>
@@ -165,22 +166,43 @@ function HeadingView({ data }: NodeProps<HeadingT>) {
   return <div className="w-46 text-meta font-semibold tracking-wide text-muted uppercase">{data.label}</div>;
 }
 
+const TYPE_PLURAL: Record<string, string> = { finding: "results", thread: "questions", pointer: "data paths" };
+
+/** "6 done · 2 running · 1 failed" (one type), or "2 decisions · 3 docs · 1 meeting" (mixed). */
+function clusterSummary(node: ConnNode): string {
+  const cl = node.cluster!;
+  const types = new Map<string, number>();
+  for (const m of cl.members) types.set(m.type, (types.get(m.type) ?? 0) + 1);
+  if (types.size > 1)
+    return [...types.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([t, n]) => `${n} ${n === 1 ? typeLabel(t).toLowerCase() : (TYPE_PLURAL[t] ?? `${typeLabel(t).toLowerCase()}s`)}`)
+      .join(" · ");
+  return Object.entries(cl.by_status)
+    .filter(([s]) => s !== "none")
+    .sort((a, b) => b[1] - a[1])
+    .map(([s, n]) => `${n} ${statusWord(s).toLowerCase()}`)
+    .join(" · ");
+}
+
 /** One edge: lineage = solid arrow, evidence = stance colour + "+ supports", problem = red dotted,
  * loose = thin grey; an agent's link that no person confirmed is dashed. */
 function ConnEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, markerEnd }: EdgeProps<ConnEdgeT>) {
-  const { slug, canWrite, linkIdOf } = useCtx();
+  const { slug, canWrite, linkIdOf, related } = useCtx();
+  const [menuOpen, setMenuOpen] = useState(false);
   const [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
   if (!data) return null;
-  const { edge, faded, secondary } = data;
+  const { edge, faded, secondary, reversed } = data;
   const st = edge.style;
   const color = st === "evidence" && edge.stance ? STANCE_VAR[edge.stance] : st === "problem" ? "var(--g-problem)" : st === "loose" ? "var(--g-loose)" : "var(--g-lineage)";
   const dash = isUnconfirmedAgent(edge) ? "6 4" : st === "problem" ? "2 4" : undefined;
   const width = st === "loose" ? 1 : 1.6;
   const title = edgeTitle(edge);
-  const { related } = useCtx();
   const lit = related !== null && !faded; // a hovered path shows all its labels
-  const showLabel = (!secondary || lit) && (st !== "loose" || edge.rel === "part_of" || lit);
-  const text = st === "evidence" && edge.stance ? stanceText(edge.stance) : edge.label;
+  // every edge has a text label (meaning is never by line style alone); quiet edges show theirs on hover
+  const showLabel = !secondary || lit;
+  // the words along the arrow: "Satellite snow maps —used by→ Training tiles"
+  const text = flowLabel(edge, reversed);
   const linkId = st === "evidence" ? linkIdOf(edge) : null;
   return (
     <>
@@ -202,11 +224,19 @@ function ConnEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, 
         <EdgeLabelRenderer>
           <div
             className={clsx("nodrag nopan absolute rounded border border-line bg-surface px-1 text-meta whitespace-nowrap transition-opacity", faded ? "opacity-20" : "opacity-100", st === "evidence" ? "" : "text-muted")}
-            style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`, pointerEvents: "all", borderStyle: dash ? "dashed" : "solid" }}
+            // an open stance menu goes above the boxes (they come later in the page and would cover it)
+            style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`, pointerEvents: "all", borderStyle: dash ? "dashed" : "solid", zIndex: menuOpen ? 1001 : undefined }}
             title={title}
           >
             {st === "evidence" && edge.stance ? (
-              <StanceMenu slug={slug} linkId={linkId} canWrite={canWrite} title={title} info={{ stance: edge.stance, stance_explicit: edge.stance_explicit, unconfirmed: isUnconfirmedAgent(edge) }} />
+              <StanceMenu
+                slug={slug}
+                linkId={linkId}
+                canWrite={canWrite}
+                title={title}
+                onOpenChange={setMenuOpen}
+                info={{ stance: edge.stance, stance_explicit: edge.stance_explicit, unconfirmed: isUnconfirmedAgent(edge) }}
+              />
             ) : (
               <span>{text}</span>
             )}
@@ -230,9 +260,10 @@ function useIsDark(): boolean {
   return dark;
 }
 
-/** Zoom levels where the box text stays readable (inline panel, full screen); padding around. */
-const READABLE = 0.72;
-const READABLE_FULL = 0.68;
+/** The smallest opening zoom (inline panel, full screen): below it the text is too small to read,
+ * so the picture is cut and a "More" cue shows where it goes on. Padding around. */
+const READABLE = 0.6;
+const READABLE_FULL = 0.5;
 const PAD = 24;
 
 /** Boxes take clicks and hover themselves (React Flow turns pointer events off for nodes that
@@ -257,6 +288,9 @@ function flow(e: ConnEdge, typeOf: (ref: string) => string): [string, string] {
     const t = typeOf(e.dst);
     return t === "idea" || t === "thread" ? [e.src, e.dst] : [e.dst, e.src]; // a result tests an idea; a run backs a result
   }
+  // a decision or doc that rests on a result (relates / mentions): the result came first
+  if (e.rel === "relates" && e.label === "rests on") return [e.dst, e.src];
+  if (e.rel === "mentions") return [e.dst, e.src];
   return [e.src, e.dst];
 }
 
@@ -270,12 +304,16 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
   const wrap = useRef<HTMLDivElement>(null);
   const dark = useIsDark();
   const focusRef = data.focus.ref;
+  const full = size === "full";
+  const NODE_W = full ? CONN_W_FULL : CONN_W;
+  const NODE_H = full ? CONN_H_FULL : CONN_H;
+  const COL_W = NODE_W + 80;
 
   const folded = useMemo(() => foldMentions(data), [data]);
   const byRef = useMemo(() => new Map(folded.nodes.map((n) => [n.ref, n])), [folded]);
   const compass = useMemo(
-    () => layoutCompass(folded.nodes.filter((n) => n.ref !== focusRef), folded.edges, focusRef, data.mode),
-    [folded, focusRef, data.mode],
+    () => layoutCompass(folded.nodes.filter((n) => n.ref !== focusRef), folded.edges, focusRef, data.mode, { w: NODE_W, h: NODE_H }),
+    [folded, focusRef, data.mode, NODE_W, NODE_H],
   );
 
   // hover: the hovered node, its neighbours, and its path back to the focus stay; the rest fades
@@ -318,14 +356,18 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
       .filter((e) => (compass.positions.has(e.src) || e.src === focusRef) && (compass.positions.has(e.dst) || e.dst === focusRef))
       .map((e, i) => {
         const [from, to] = flow(e, typeOf);
-        const [sh, th] = sides(compass.positions.get(from)!, compass.positions.get(to)!);
+        const pf = compass.positions.get(from)!;
+        const pt = compass.positions.get(to)!;
+        const [sh, th] = sides(pf, pt);
         const color = e.style === "evidence" && e.stance ? STANCE_VAR[e.stance] : e.style === "problem" ? "var(--g-problem)" : "var(--g-lineage)";
         const faded = related !== null && !(related.has(e.src) && related.has(e.dst));
-        // a link between two boxes that are not one step apart (or both in one column) is drawn
-        // quietly and without a label: the picture stays readable with 40 boxes
+        // a link between two boxes that are not one step apart (or both in one column), or one
+        // that would point backwards against the flow of a trace, is drawn quietly and without
+        // a label: the picture stays readable with 40 boxes
         const da = e.src === focusRef ? 0 : (byRef.get(e.src)?.distance ?? 0);
         const db = e.dst === focusRef ? 0 : (byRef.get(e.dst)?.distance ?? 0);
-        const secondary = Math.abs(da - db) !== 1 && e.src !== focusRef && e.dst !== focusRef;
+        const backwards = (data.mode === "up" || data.mode === "down") && pt.x < pf.x - 1;
+        const secondary = backwards || (Math.abs(da - db) !== 1 && e.src !== focusRef && e.dst !== focusRef);
         return {
           id: `${e.src}>${e.rel}>${e.dst}#${i}`,
           type: "conn" as const,
@@ -333,13 +375,13 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
           target: to,
           sourceHandle: sh,
           targetHandle: th,
-          data: { edge: e, faded, secondary },
+          data: { edge: e, faded, secondary, reversed: from === e.dst },
           selectable: false,
           focusable: false,
-          markerEnd: e.style === "loose" ? undefined : { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
+          markerEnd: e.style === "loose" || backwards ? undefined : { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
         };
       });
-  }, [folded.edges, compass, byRef, focusRef, data.focus.type, related]);
+  }, [folded.edges, compass, byRef, focusRef, data.focus.type, data.mode, related]);
 
   // the content box of the layout (the column headings need a little room on top)
   const bounds = useMemo(() => {
@@ -347,12 +389,13 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
     return {
       minX: Math.min(...pts.map((p) => p.x)),
       maxX: Math.max(...pts.map((p) => p.x)) + NODE_W,
-      minY: Math.min(...pts.map((p) => p.y)) - (compass.headings.length ? 32 : 0),
+      minY: Math.min(...pts.map((p) => p.y), ...compass.headings.map((h) => h.y - 8)),
       maxY: Math.max(...pts.map((p) => p.y)) + NODE_H,
     };
-  }, [compass]);
-  // inline: the box is as tall as the picture needs at a readable zoom (between 11 and 26 rem)
-  const inlineH = Math.round(Math.min(416, Math.max(176, (bounds.maxY - bounds.minY) * READABLE + 2 * PAD + 24)));
+  }, [compass, NODE_W, NODE_H]);
+  // inline: the box is as tall as the picture needs at the zoom that fits its width (11 to 28 rem)
+  const fitW = width ? Math.min((width - 2 * PAD) / (bounds.maxX - bounds.minX), 1) : READABLE;
+  const inlineH = Math.round(Math.min(448, Math.max(176, (bounds.maxY - bounds.minY) * Math.max(READABLE, fitW) + 2 * PAD + 24)));
 
   // the opening view: everything when it fits at a readable zoom; else a readable zoom with the
   // focus near the edge it looks away from (up: right edge, down: left edge)
@@ -363,16 +406,24 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
     const first = lastKey.current === "";
     lastKey.current = `${layoutKey}|${width}|${height}`;
     const { minX, maxX, minY, maxY } = bounds;
+    // fit everything when that stays readable; else the smallest readable zoom, with the focus at
+    // the edge it looks away from and the far end cut (a "More" cue shows the way)
     const fit = Math.min((width - 2 * PAD) / (maxX - minX), (height - 2 * PAD) / (maxY - minY), 1) + 0.001;
-    const zoom = Math.max(fit, size === "full" ? READABLE_FULL : READABLE);
+    const zoom = Math.max(fit, full ? READABLE_FULL : READABLE);
     let x: number;
     if ((maxX - minX) * zoom <= width - 2 * PAD) x = width / 2 - ((minX + maxX) / 2) * zoom;
-    else if (data.mode === "up") x = width - PAD - NODE_W * zoom - 24; // the focus at the right, upstream to the left
-    else if (data.mode === "down") x = PAD + 24; // the focus at the left
+    else if (data.mode === "up") x = width - PAD - maxX * zoom; // the focus at the right, upstream to the left
+    else if (data.mode === "down") x = PAD - minX * zoom; // the focus at the left
     else x = width / 2 - (NODE_W / 2) * zoom;
     const y = (maxY - minY) * zoom <= height - 2 * PAD + 2 ? height / 2 - ((minY + maxY) / 2) * zoom : height / 2 - (NODE_H / 2) * zoom;
     void rf.setViewport({ x, y, zoom }, { duration: first || prefersReducedMotion() ? 0 : 250 });
-  }, [rf, rf.viewportInitialized, width, height, layoutKey, bounds, size, data.mode]);
+  }, [rf, rf.viewportInitialized, width, height, layoutKey, bounds, full, data.mode, NODE_W, NODE_H]);
+
+  // "More" cues: the picture goes on past the left or right edge
+  const vp = useViewport();
+  const cutLeft = width > 0 && bounds.minX * vp.zoom + vp.x < -4;
+  const cutRight = width > 0 && bounds.maxX * vp.zoom + vp.x > width + 4;
+  const pan = (dir: -1 | 1) => void rf.setViewport({ x: vp.x - dir * width * 0.6, y: vp.y, zoom: vp.zoom }, { duration: prefersReducedMotion() ? 0 : 250 });
 
   // close an open cluster list when the focus changes
   useEffect(() => setOpenCluster(null), [focusRef]);
@@ -424,10 +475,10 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
       if (sx < 0 || sy < 0 || sx + NODE_W * vp.zoom > width || sy + NODE_H * vp.zoom > height)
         void rf.setCenter(p.x + NODE_W / 2, p.y + NODE_H / 2, { zoom: vp.zoom, duration: prefersReducedMotion() ? 0 : 200 });
     },
-    [activate, compass, folded.edges, focusRef, rf, width, height],
+    [activate, compass, folded.edges, focusRef, rf, width, height, NODE_W, NODE_H, COL_W],
   );
 
-  const ctx: Ctx = { slug, canWrite, linkIdOf, hovered, setHovered, activate, onKey, related };
+  const ctx: Ctx = { slug, canWrite, full, linkIdOf, hovered, setHovered, activate, onKey, related };
   return (
     <GraphCtx.Provider value={ctx}>
       <div ref={wrap} className="relative h-full w-full" style={size === "inline" ? { height: inlineH } : undefined}>
@@ -453,11 +504,31 @@ function GraphInner({ slug, data, canWrite, linkIdOf, size, onRecentre }: GraphP
         >
           {size === "full" && <Controls showInteractive={false} position="bottom-right" />}
         </ReactFlow>
+        {cutLeft && <MoreCue side="left" onClick={() => pan(-1)} />}
+        {cutRight && <MoreCue side="right" onClick={() => pan(1)} />}
         {openCluster?.cluster && (
           <ClusterList node={openCluster} onClose={() => setOpenCluster(null)} onPick={(m, e) => (wantsOpen(e) && m.url ? navigate(m.url) : onRecentre(m))} />
         )}
       </div>
     </GraphCtx.Provider>
+  );
+}
+
+/** A soft fade at a cut edge with a "More" button that pans that way. */
+function MoreCue({ side, onClick }: { side: "left" | "right"; onClick: () => void }) {
+  return (
+    <div className={clsx("pointer-events-none absolute inset-y-0 flex w-16 items-center", side === "right" ? "right-0 justify-end bg-gradient-to-l" : "left-0 justify-start bg-gradient-to-r", "from-bg to-transparent")}>
+      <button
+        type="button"
+        onClick={onClick}
+        className="pointer-events-auto mx-1 inline-flex items-center gap-0.5 rounded-control border border-line bg-surface px-1.5 py-0.5 text-meta text-muted shadow-xs hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+        aria-label={side === "right" ? "Show more to the right" : "Show more to the left"}
+      >
+        {side === "left" && <ChevronLeft size={12} aria-hidden />}
+        More
+        {side === "right" && <ChevronRight size={12} aria-hidden />}
+      </button>
+    </div>
   );
 }
 
@@ -499,7 +570,7 @@ function ClusterList({ node, onClose, onPick }: { node: ConnNode; onClose: () =>
               >
                 <Icon size={13} className="shrink-0" style={{ color: FAMILY_VAR[m.family] ?? FAMILY_VAR.other }} aria-hidden />
                 <span className={clsx("min-w-0 flex-1 truncate", m.ring === "dead" ? "text-muted line-through" : "text-fg")}>{m.title}</span>
-                {m.ring === "suspect" && <span className="shrink-0 text-meta text-warn">! suspect</span>}
+                {m.ring === "suspect" && <span className="shrink-0 text-meta text-warn" title={ringWord(m) ?? undefined}>! {RECHECK.toLowerCase()}</span>}
                 {m.status && <StatusBadge status={m.status} />}
               </button>
             </li>

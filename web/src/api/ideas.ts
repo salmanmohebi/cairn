@@ -72,7 +72,18 @@ export type Idea = EntityBase & {
   evidence_count: number;
 };
 
-export type EvidenceItem = { link_id: string; rel: "evidence" | "relates"; direction: "out" | "in"; note: string; entity: EntityInfo };
+export type EvidenceItem = {
+  link_id: string;
+  rel: "evidence" | "relates";
+  direction: "out" | "in";
+  note: string;
+  entity: EntityInfo;
+  /** evidence links: the stance (explicit, else from the result's outcome) */
+  stance?: "supports" | "opposes" | "informs" | null;
+  stance_explicit?: boolean;
+  /** an agent made the link and no person confirmed it yet */
+  unconfirmed?: boolean;
+};
 export type SourceNote = { board_id: string; board_title: string; note_id: string; text: string; votes: number };
 export type IdeaDetail = Idea & { sub_ideas: IdeaRef[]; evidence: EvidenceItem[]; source_notes: SourceNote[] };
 

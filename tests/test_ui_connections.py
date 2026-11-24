@@ -168,11 +168,14 @@ def _settle(page) -> None:
 
 
 def _panel(page, url: str):
+    """The Connections section of an item page: open on the page (not inside "Details"); it loads
+    when it comes near the screen."""
     page.goto(f"{BASE}{url}")
     _settle(page)
-    page.get_by_text("Details", exact=True).click()
     sec = page.locator("section[aria-label=Connections]")
     sec.wait_for()
+    sec.scroll_into_view_if_needed()
+    sec.get_by_role("group", name="Show as").wait_for()
     _settle(page)
     return sec
 
@@ -219,7 +222,10 @@ def test_click_recentres_and_back_returns(server, browser):
     assert sec.get_by_role("button", name="What depends on this", pressed=True).count() == 1
     target = sec.locator("[data-conn-ref^='issue:']").first
     if target.count() == 0:
-        target = sec.locator("[data-conn-ref]:not([data-conn-ref^='dataset:'])").first
+        # a box (not a cluster: a cluster opens the list of its members)
+        target = sec.locator(
+            "[data-conn-ref]:not([data-conn-ref^='dataset:']):not([data-conn-ref^='cluster:'])"
+        ).first
     _click_box(page, target)
     _settle(page)
     assert sec.get_by_role("button", name="Back").count() == 1
@@ -244,19 +250,51 @@ def test_keyboard_moves_between_boxes_and_enter_recentres(server, browser):
     assert page.evaluate("document.activeElement.dataset.connRef").startswith("finding:")
 
 
-def test_list_view_is_a_table_in_trace_mode(server, browser):
+def test_list_view_rows_in_trace_mode(server, browser):
     page = _page(browser, server, view="list")
     sec = _panel(page, _result_url(server))
-    table = sec.get_by_role("table")
-    assert table.count() == 1
-    heads = table.locator("th").all_inner_texts()
-    assert heads[:3] == ["Item", "How it connects", "Distance"]
-    # every run is a row (cluster members are listed one by one), plus the idea it tests
-    body = table.inner_text()
+    rows = sec.get_by_role("list", name="How we got here")
+    assert rows.count() == 1
+    # every run is a row (cluster members are listed one by one)
+    body = rows.inner_text()
     for r in server["runs"]:
         assert r["name"] in body
-    # an agent-made link names the agent
+    # an agent-made link names the agent; the cause of a needed re-check is in the row
     assert "claude-code" in body
+    assert "Needs a new check: open data issue #" in body
+    # stacked rows: nothing scrolls sideways, even at 390 px
+    page.set_viewport_size({"width": 390, "height": 844})
+    _settle(page)
+    assert sec.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+
+def test_connections_is_open_on_the_page(server, browser):
+    page = _page(browser, server)
+    page.goto(f"{BASE}/p/{server['slug']}/ideas/{server['idea']['number']}")
+    _settle(page)
+    # no "Details" click: the section is on the page and shows the stance
+    sec = page.locator("section[aria-label=Connections]")
+    sec.scroll_into_view_if_needed()
+    sec.get_by_role("group", name="Show as").wait_for()
+    _settle(page)
+    assert "contradicts" in sec.inner_text()
+    # the idea's own "Tests and evidence" block shows the stance too (not a bare "evidence")
+    assert page.get_by_role("button", name=re.compile("Stance: contradicts")).count() >= 2
+
+
+def test_stance_menu_works_in_the_graph(server, browser):
+    page = _page(browser, server)
+    sec = _panel(page, f"/p/{server['slug']}/ideas/{server['idea']['number']}")
+    sec.get_by_role("button", name="Graph").click()  # 3 boxes or fewer open on the list
+    sec.locator("path[data-conn-stance=opposes]").wait_for(state="attached")
+    trig = sec.locator(".react-flow").get_by_role("button", name=re.compile("Stance: contradicts"))
+    trig.first.scroll_into_view_if_needed()
+    trig.first.click()
+    # the menu is above the boxes: a real click reaches it
+    page.get_by_role("menuitem", name=re.compile("Informs")).click(timeout=3000)
+    _settle(page)
+    sec.locator("path[data-conn-stance=informs]").wait_for(state="attached")
+    assert not page.errors  # type: ignore[attr-defined]
 
 
 def test_idea_for_and_against_and_stance_change(server, browser):
@@ -286,6 +324,7 @@ def test_idea_for_and_against_and_stance_change(server, browser):
 def test_idea_graph_shows_a_red_opposes_edge(server, browser):
     page = _page(browser, server)
     sec = _panel(page, f"/p/{server['slug']}/ideas/{server['idea']['number']}")
+    sec.get_by_role("button", name="Graph").click()  # 3 boxes or fewer open on the list
     sec.locator("[data-conn-ref^='finding:']").first.wait_for()
     edge = sec.locator("path[data-conn-stance=opposes]")
     assert edge.count() == 1
@@ -355,6 +394,10 @@ def test_phone_defaults_to_list(server, browser):
     sec = _panel(page, _result_url(server))
     assert sec.get_by_role("button", name="List", pressed=True).count() == 1
     assert sec.locator("[data-conn-ref]").count() == 0
+    # also when Graph was chosen on a bigger screen: a phone opens on the list
+    page.evaluate("localStorage.setItem('cairn-connections-view', 'graph')")
+    sec = _panel(page, _result_url(server))
+    assert sec.get_by_role("button", name="List", pressed=True).count() == 1
 
 
 def test_home_loose_ends_ignore_and_undo(server, browser):

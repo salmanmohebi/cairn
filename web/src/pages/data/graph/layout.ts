@@ -302,14 +302,18 @@ export type Compass = {
 
 /** Boxes per column before it wraps outwards into one more column. */
 const COMPASS_ROWS = 6;
-/** The Connections boxes are a little narrower than the pipeline boxes (w-46 = 184 px), so three
- * columns fit the item page's "Details" column at a readable zoom. */
+/** The Connections boxes: inline (2 title lines) and full screen (wider, 3 title lines). */
 export const CONN_W = 184;
+export const CONN_H = 76;
+export const CONN_W_FULL = 232;
+export const CONN_H_FULL = 100;
 export const CONN_COL_W = CONN_W + 80;
-const ROW_GAP_X = CONN_W + 28;
+export type CompassSize = { w: number; h: number };
 
-export function layoutCompass(nodes: CompassNode[], edges: CompassEdge[], focusRef: string, mode: string): Compass {
-  const COL_W = CONN_COL_W;
+export function layoutCompass(nodes: CompassNode[], edges: CompassEdge[], focusRef: string, mode: string, size: CompassSize = { w: CONN_W, h: CONN_H }): Compass {
+  const COL_W = size.w + 80;
+  const ROW_H = size.h + 22;
+  const ROW_GAP_X = size.w + 28;
   const positions = new Map<string, Point>();
   const zone = new Map<string, CompassZone>();
   const headings: Compass["headings"] = [];

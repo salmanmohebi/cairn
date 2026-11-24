@@ -135,7 +135,7 @@ def test_suspect_spreads_down_from_an_open_issue(client, team, db):
     }
     assert {k: v.depth for k, v in m.items() if k in want} == want
     reason = m[f"decision:{c['dec']['id']}"].reason
-    assert reason == f'dataset "Raw gauges" has open issue #{issue["number"]}'
+    assert reason == f'Open data issue #{issue["number"]} on "Raw gauges"'
     # "tests" never spreads: the idea the result tests is not suspect
     assert f"idea:{c['idea']['id']}" not in m
     assert m[f"finding:{c['res']['id']}"].kind == "issue"
@@ -164,7 +164,7 @@ def test_suspect_from_retracted_superseded_deprecated_and_changed(client, team, 
     _api(client, "PATCH", P(slug, f"/findings/{c['res']['id']}"), {"status": "retracted"})
     m = _smap(db, slug)
     assert m[f"finding:{later['id']}"].kind == "retracted"
-    assert m[f"finding:{later['id']}"].reason == 'result "LSTM beats persistence" was retracted'
+    assert m[f"finding:{later['id']}"].reason == 'Retracted result: "LSTM beats persistence"'
     assert m[f"decision:{c['dec']['id']}"].kind == "retracted"
     # the retracted result itself is dead, not suspect
     assert f"finding:{c['res']['id']}" not in m
@@ -179,7 +179,7 @@ def test_suspect_from_retracted_superseded_deprecated_and_changed(client, team, 
     db.commit()
     m = _smap(db, slug)
     assert m[f"doc:{doc['id']}"].kind == "superseded"
-    assert m[f"doc:{doc['id']}"].reason == f'decision #{old["number"]} "Daily steps" was superseded'
+    assert m[f"doc:{doc['id']}"].reason == f'Superseded decision #{old["number"]}: "Daily steps"'
     assert f"decision:{old['id']}" not in m  # dead
 
     # a deprecated dataset: everything below it
@@ -187,7 +187,7 @@ def test_suspect_from_retracted_superseded_deprecated_and_changed(client, team, 
     db.commit()
     m = _smap(db, slug)
     assert m[f"run:{c['run']['id']}"].kind == "deprecated"
-    assert m[f"run:{c['run']['id']}"].reason == 'dataset "Raw gauges" is deprecated'
+    assert m[f"run:{c['run']['id']}"].reason == 'Deprecated dataset: "Raw gauges"'
 
 
 def test_suspect_when_data_changed_since_the_run(client, team, db):
@@ -212,7 +212,7 @@ def test_suspect_when_data_changed_since_the_run(client, team, db):
     m = _smap(db, slug)
     assert m[f"run:{run['id']}"].kind == "changed"
     assert m[f"run:{run['id']}"].depth == 0
-    assert 'changed since run "eval-1" used it' in m[f"run:{run['id']}"].reason
+    assert 'Data changed: "Stations" since run "eval-1" used it' in m[f"run:{run['id']}"].reason
     assert m[f"finding:{res['id']}"].kind == "changed"
     # the dataset itself is fine (it is the newer version)
     assert f"dataset:{ds['id']}" not in m
@@ -230,7 +230,7 @@ def test_suspect_hides_items_and_causes_a_guest_cannot_see(client, team, db):
     only_results = lambda t, _i: t == "finding"  # noqa: E731
     m = _smap(db, slug, only_results)
     assert set(m) == {f"finding:{c['res']['id']}"}
-    assert m[f"finding:{c['res']['id']}"].reason == "rests on an item with a problem"
+    assert m[f"finding:{c['res']['id']}"].reason == "Rests on an item with a problem"
 
 
 def test_record_health_names_a_suspect_decision(client, team, db):
@@ -331,7 +331,8 @@ def test_loose_end_rules(client, team, db):
     assert rows["agent_unchecked"]["why"].startswith("Made by claude-code (for Ana) 8 days ago")
     assert rows["result_no_evidence"]["action"]["kind"] == "link_evidence"
     assert rows["result_no_evidence"]["action"]["url"].endswith("?fix=run")
-    assert rows["result_one_run"]["action"]["kind"] == "plan_run"
+    assert rows["result_one_run"]["action"]["kind"] == "open"
+    assert rows["result_one_run"]["action"]["label"] == "Open run"
     assert rows["result_one_run"]["action"]["url"].endswith(f"/runs/{run1['id']}")
     plan = rows["idea_untested"]["action"]
     assert plan["api"] == {

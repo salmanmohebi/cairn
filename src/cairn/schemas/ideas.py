@@ -139,6 +139,11 @@ class EvidenceItem(BaseModel):
     direction: Literal["out", "in"]
     note: str
     entity: EntityInfoOut
+    # evidence links: supports | opposes | informs (explicit, else from the result's outcome)
+    stance: str | None = None
+    stance_explicit: bool = False
+    # an agent made the link and no person confirmed it yet
+    unconfirmed: bool = False
 
 
 class SourceNote(BaseModel):

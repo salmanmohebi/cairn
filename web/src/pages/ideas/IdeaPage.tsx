@@ -3,6 +3,7 @@
 import { FormattingHelp } from "@/pages/docs/FormattingHelp";
 import clsx from "clsx";
 import { ArrowRight, FlaskConical, GitBranch, Link2, Pencil, Search, Trash, Unlink } from "lucide-react";
+import { StanceMenu } from "@/components/connections/StanceMenu";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError, errorMessage } from "@/api/client";
@@ -308,7 +309,13 @@ function EvidenceSection({ slug, idea, canWrite, adding, setAdding }: { slug: st
                       {e.entity.title}
                     </Link>
                     {e.note && <span className="hidden truncate text-xs text-muted sm:inline">{e.note}</span>}
-                    {e.rel === "evidence" && <Badge tone="info">evidence</Badge>}
+                    {/* the stance in words and a glyph (+ supports / − contradicts), the same as Connections */}
+                    {e.rel === "evidence" &&
+                      (e.stance ? (
+                        <StanceMenu slug={slug} linkId={e.link_id} canWrite={canWrite} info={{ stance: e.stance, stance_explicit: !!e.stance_explicit, unconfirmed: !!e.unconfirmed }} />
+                      ) : (
+                        <Badge tone="info">evidence</Badge>
+                      ))}
                     <StatusBadge status={e.entity.status} />
                     {canWrite && (
                       <button

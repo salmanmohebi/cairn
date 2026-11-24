@@ -1,5 +1,6 @@
 import { Maximize2, Network, Plus } from "lucide-react";
-import { useCallback, useState } from "react";
+import clsx from "clsx";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { errorMessage } from "@/api/client";
 import type { ConnMode } from "@/api/connections";
 import { ENTITY_LABELS, ENTITY_TYPES, RELS, useAddLink, useCanWrite, type Rel } from "@/api/core";
@@ -14,30 +15,57 @@ import { Select } from "./Select";
 
 const iconBtn = "rounded p-1 text-muted hover:bg-subtle hover:text-fg focus-visible:outline-2 focus-visible:outline-accent";
 
+/** True once the element is on screen or close to it (then it stays true). */
+function useNearView(ref: RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (near || !el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const obs = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), { rootMargin: "600px 0px" });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [ref, near]);
+  return near;
+}
+
 /**
- * Connections of one entity (in "Details" of every item page): a List | Graph switch. List is the
- * links grouped by meaning (or, for a result or a dataset, the trace as a table); Graph is the
- * fixed compass view. Editors can add and remove links and change the stance of evidence.
- * The Expand button shows the same view full screen.
+ * Connections of one entity (open on every item page, after its content): a List | Graph switch.
+ * List is the links grouped by meaning (or the trace as stacked rows); Graph is the fixed compass
+ * view. Editors can add and remove links and change the stance of evidence. The Expand button
+ * shows the same view full screen. It loads when it comes near the screen.
  */
-export function LinksPanel({ projectSlug, targetType, targetId }: { projectSlug: string; targetType: string; targetId: string }) {
+export function LinksPanel({ projectSlug, targetType, targetId, className }: { projectSlug: string; targetType: string; targetId: string; className?: string }) {
+  const box = useRef<HTMLElement>(null);
+  const near = useNearView(box);
   const canWrite = useCanWrite(projectSlug);
   const [adding, setAdding] = useState(false);
   const [expanded, setExpanded] = useState<{ type: string; key: string; mode: ConnMode | undefined } | null>(null);
   const [state, setState] = useState<{ type: string; key: string; mode: ConnMode | undefined }>({ type: targetType, key: targetId, mode: undefined });
   const onState = useCallback((s: { type: string; key: string; mode: ConnMode | undefined }) => setState(s), []);
 
+  if (!near)
+    return (
+      <section ref={box} aria-label="Connections" className={clsx("min-h-40", className)}>
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
+          <Network size={13} aria-hidden /> Connections
+        </h2>
+      </section>
+    );
   return (
-    <section aria-label="Connections">
+    <section ref={box} aria-label="Connections" className={className}>
       <Connections
         projectSlug={projectSlug}
         type={targetType}
         id={targetId}
         onState={onState}
         heading={
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
+          <h2 className="flex items-center gap-1.5 text-sm font-semibold text-muted">
             <Network size={13} aria-hidden /> Connections
-          </h3>
+          </h2>
         }
         actions={
           <>

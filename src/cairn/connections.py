@@ -22,16 +22,26 @@ down = right, what rests on the focus (in for_against: opposes); top = part_of t
 issues that affect the focus; bottom = loose links (relates, mentions; in for_against: informs).
 
 5 or more siblings with the same type and rel (reached through the same node, on the same side)
-become one cluster node ("12 runs"). At most MAX_NODES nodes are returned; `truncated` counts the
-items left out.
+become one cluster node ("12 runs"). In "What depends on this", the runs and steps between the
+focus and the results (distance 2 and more) are grouped per column and type from 3 on ("9 runs"),
+so the results, decisions and docs it reaches stay single boxes (the dbt / W&B lineage pattern).
+"For and against" never groups its evidence (each piece keeps its own stance menu).
+At most MAX_NODES nodes are returned; `truncated` counts the items left out (the walk keeps the
+newest links when it reaches its cap).
+
+A node's ring is the same in every answer: it comes from the item (cairn.suspect and the trust
+chip), never from the view. Only "What does this break?" (down from an open issue) names that
+issue as the reason on everything it reaches.
 
 Edges carry a style (lineage / evidence / problem / loose), the stance of evidence links
 (explicit on the link, else computed from the result's outcome for "tests" links), a text label,
 and the agent that made the link with `confirmed` = a person made it or touched it since.
 
-`health` is one line: for items that rest on something, what is weak in what they rest on
-("rests on 1 unchecked run, 1 dataset with an open issue"); for ideas and questions, the
-evidence tally ("2 support (1 checked), 1 contradicts"). None when there is nothing to say.
+`health` is one line per mode, at most 3 parts: up = what is weak in what the item rests on
+("rests on 1 unchecked run, 1 dataset with an open issue"); down = what it reaches ("breaks 7
+results (3 checked), 1 decision, 3 docs" from an open issue, "used by ..." otherwise);
+for_against = the evidence tally of an idea or question ("2 support (1 checked), 1 contradicts");
+nearby = None.
 
 Suspect items come from cairn.suspect.suspect_refs (Lane B) when that module exists, else from
 the open issues (links.open_issue_impact) and results that need a new check.
@@ -102,6 +112,7 @@ FAMILIES: dict[str, str] = {
 UP_DEFAULT = ("finding", "decision", "doc", "submission", "run")
 DOWN_DEFAULT = ("dataset", "pointer", "issue", "step", "repo")
 # types that can rest on something (the up mode and the trace health line make sense)
+# (not meetings: a meeting mentions things, it does not rest on them)
 UP_TYPES = (
     "finding",
     "run",
@@ -112,7 +123,6 @@ UP_TYPES = (
     "doc",
     "submission",
     "chapter",
-    "meeting",
 )
 DOWN_TYPES = (
     "finding",
@@ -131,12 +141,22 @@ FOR_AGAINST_TYPES = ("idea", "thread", "finding")
 
 MAX_NODES = 40
 CLUSTER_MIN = 5
+# "What depends on this": runs and steps from distance 2 on are grouped per column from this many
+COLUMN_MIN = 3
+COLUMN_TYPES = ("run", "step")
+# Nearby / For and against: at most this many neighbours are loaded (the newest links first);
+# the rest are counted in `truncated` (and in the cluster they would belong to)
+HOP_ONE_MAX = 300
+# a health line names at most this many things ("..., and 2 more")
+HEALTH_PARTS = 3
 MENTIONS_MIN = 3  # incoming mentions are collapsed from this many on ("Mentioned in 7")
 CLUSTER_MEMBERS_MAX = 200
 DEFAULT_DEPTH = {"up": 4, "down": 4, "for_against": 1, "nearby": 1}
 MAX_DEPTH = {"up": 8, "down": 8, "for_against": 3, "nearby": 3}
 
 STANCE_LABEL = {"supports": "+ supports", "opposes": "- contradicts", "informs": "~ informs"}
+# the one word for a suspect item, the same as the trust chip ("Needs a new check")
+RECHECK = "needs a new check"
 REL_LABEL = {
     "derived_from": "made from",
     "produced_by": "produced by",
@@ -579,7 +599,7 @@ def _ring(
     if suspect:
         return "suspect", suspect
     if state == "needs_check":
-        return "suspect", getattr(trust_state, "label", None) or "needs a new check"
+        return "suspect", _stale_reason(entity_type, getattr(trust_state, "reason", None))
     if state == "checked":
         return "checked", None
     if state in ("agent", "unchecked"):
@@ -591,6 +611,16 @@ def _ring(
     if entity_type == "finding" and status == "draft":
         return "draft", None
     return "none", None
+
+
+def _stale_reason(entity_type: str, reason: str | None) -> str:
+    """The cause of a stale check, in plain words ("Edited after check")."""
+    text = (reason or "").strip()
+    if entity_type == "run" and "evidence changed" in text:
+        text = "the result it backs changed after the check"
+    if not text:
+        text = "changed after the check"
+    return text[0].upper() + text[1:]
 
 
 # --------------------------------------------------------------------------- gather
@@ -605,10 +635,15 @@ class Gathered:
     side: dict[Ref, str] = field(default_factory=dict)
     anchor: dict[Ref, tuple[Ref, str]] = field(default_factory=dict)  # (via node, rel)
     links: dict[str, Link] = field(default_factory=dict)
-    truncated: int = 0
+    # items found but not loaded (a walk or the first hop reached its cap): ref -> (via, rel, side)
+    skipped: dict[Ref, tuple[Ref, str, str]] = field(default_factory=dict)
 
     def add_link(self, link: Link) -> None:
         self.links.setdefault(link.id, link)
+
+    def skip(self, ref: Ref, via: Ref, rel: str, side: str) -> None:
+        if ref not in self.distance:
+            self.skipped.setdefault(ref, (via, rel, side))
 
 
 def _from_walk(g: Gathered, w: Walk, side: str) -> None:
@@ -621,8 +656,8 @@ def _from_walk(g: Gathered, w: Walk, side: str) -> None:
         g.anchor[ref] = (via, link.rel)
     for link in w.links:
         g.add_link(link)
-    if w.truncated:
-        g.truncated += 1
+    for ref, (via, rel) in w.skipped.items():
+        g.skip(ref, via, rel, side)
 
 
 def _other(link: Link, ref: Ref) -> tuple[Ref, bool]:
@@ -648,13 +683,22 @@ def _nearby_side(link: Link, focus_is_src: bool) -> str:
 
 
 def _hop_one(db: Session, project_id: str, focus: Ref) -> list[Link]:
-    return _links_at(db, project_id, [focus], "src", tuple(RELS)) + _links_at(
+    """Every link of the focus, the newest first."""
+    found = _links_at(db, project_id, [focus], "src", tuple(RELS)) + _links_at(
         db, project_id, [focus], "dst", tuple(RELS)
     )
+    found.sort(key=lambda lk: (lk.created_at is not None, lk.created_at, lk.id), reverse=True)
+    return found
 
 
 def gather(
-    db: Session, project: Project, focus: Ref, mode: str, depth: int, outcomes: dict[str, str]
+    db: Session,
+    project: Project,
+    focus: Ref,
+    mode: str,
+    depth: int,
+    outcomes: dict[str, str],
+    hop_one: list[Link] | None = None,
 ) -> Gathered:
     g = Gathered(focus)
     g.distance[focus] = 0
@@ -664,7 +708,7 @@ def gather(
         return g
     # nearby and for_against: hop 1 by hand, then (for_against) what the evidence rests on
     first: list[Ref] = []
-    for link in _hop_one(db, project.id, focus):
+    for link in hop_one if hop_one is not None else _hop_one(db, project.id, focus):
         other, focus_is_src = _other(link, focus)
         if other == focus:
             continue
@@ -674,6 +718,10 @@ def gather(
                 continue
         else:
             side = _nearby_side(link, focus_is_src)
+        if other not in g.distance and len(first) >= HOP_ONE_MAX:
+            rel = link.rel if link.rel != "mentions" or focus_is_src else "mentioned_in"
+            g.skip(other, focus, rel, side)
+            continue
         g.add_link(link)
         if other not in g.distance:
             g.distance[other] = 1
@@ -724,8 +772,8 @@ def _merge_deeper(g: Gathered, w: Walk, root: Ref) -> None:
         g.anchor[ref] = (via, link.rel)
     for link in w.links:
         g.add_link(link)
-    if w.truncated:
-        g.truncated += 1
+    for ref, (via, rel) in w.skipped.items():
+        g.skip(ref, via, rel, g.side[root])
 
 
 def _nearby_deeper(
@@ -856,37 +904,56 @@ def _best_metric(members: list[Any]) -> str | None:
     return f"{metric} {fmt_num(val)} ({best.name})"
 
 
+def _group_key(g: Gathered, mode: str, ref: Ref, via: Ref, rel: str, side: str, d: int) -> Any:
+    """The cluster group of one item, or None when it always stays a box of its own."""
+    if mode == "for_against" and d <= 1:
+        return None  # each piece of evidence keeps its own stance (and stance menu)
+    if mode == "down" and ref.type in COLUMN_TYPES and d >= 2:
+        return ("col", d, ref.type, side)
+    if rel == "mentioned_in":
+        return (via, rel, "*", side)
+    return (via, rel, ref.type, side)
+
+
 def _cluster(
     db: Session,
     project: Project,
     g: Gathered,
     infos: dict[Ref, NodeInfo],
-) -> tuple[dict[Ref, Ref], dict[Ref, dict[str, Any]]]:
-    """Groups of CLUSTER_MIN+ siblings (same anchor, rel, type, side) -> one node each.
-    Returns ({member: cluster ref}, {cluster ref: node dict})."""
-    groups: dict[tuple[Ref, str, str, str], list[Ref]] = defaultdict(list)
+    mode: str = "nearby",
+) -> tuple[dict[Ref, Ref], dict[Ref, dict[str, Any]], int]:
+    """Groups of siblings -> one node each: CLUSTER_MIN+ items of the same type reached from the
+    same item by the same rel (on the same side), and in "What depends on this" the runs and
+    steps of one column (COLUMN_MIN+). Items the walk found but did not load count too ("2600
+    runs" with the first 200 listed). Returns ({member: cluster ref}, {cluster ref: node dict},
+    how many not-loaded items the clusters stand for)."""
+    groups: dict[Any, list[Ref]] = defaultdict(list)
     for ref in infos:
         if ref == g.focus or ref not in g.anchor:
             continue
         via, rel = g.anchor[ref]
-        if rel == "mentioned_in":
-            groups[(via, rel, "*", g.side[ref])].append(ref)
-        else:
-            groups[(via, rel, ref.type, g.side[ref])].append(ref)
+        key = _group_key(g, mode, ref, via, rel, g.side[ref], g.distance[ref])
+        if key is not None:
+            groups[key].append(ref)
+    extra: Counter[Any] = Counter()
+    for ref, (via, rel, side) in g.skipped.items():
+        key = _group_key(g, mode, ref, via, rel, side, g.distance.get(via, 0) + 1)
+        if key is not None and key in groups:
+            extra[key] += 1
     member_of: dict[Ref, Ref] = {}
     nodes: dict[Ref, dict[str, Any]] = {}
     run_rows: dict[str, Any] = {}
+    absorbed = 0
     n = 0
-    for (_via, rel, _t, side), refs in sorted(groups.items(), key=lambda kv: str(kv[0])):
-        least = MENTIONS_MIN if rel == "mentioned_in" else CLUSTER_MIN
-        if len(refs) < least:
+    for key, refs in sorted(groups.items(), key=lambda kv: str(kv[0])):
+        side = key[3]
+        column = key[0] == "col"
+        rel = Counter(g.anchor[r][1] for r in refs).most_common(1)[0][0] if column else key[1]
+        least = COLUMN_MIN if column else MENTIONS_MIN if rel == "mentioned_in" else CLUSTER_MIN
+        total = len(refs) + extra[key]
+        if total < least:
             continue
-        # members that lead on to other items stay visible (the chain must not break)
-        if any(g.anchor.get(r, (None,))[0] in refs for r in g.anchor):
-            leaders = {g.anchor[r][0] for r in g.anchor if g.anchor[r][0] in refs}
-            refs = [r for r in refs if r not in leaders]
-            if len(refs) < least:
-                continue
+        absorbed += extra[key]
         n += 1
         types = Counter(r.type for r in refs)
         ctype = types.most_common(1)[0][0]
@@ -922,9 +989,7 @@ def _cluster(
             if rings == {"dead"}
             else "none"
         )
-        title = (
-            f"Mentioned in {len(members)}" if rel == "mentioned_in" else plural(ctype, len(members))
-        )
+        title = f"Mentioned in {total}" if rel == "mentioned_in" else plural(ctype, total)
         newest = max((infos[r].updated_at for r in members if infos[r].updated_at), default=None)
         nodes[cref] = {
             "ref": f"cluster:{n}",
@@ -941,7 +1006,7 @@ def _cluster(
             "distance": min(g.distance[r] for r in members),
             "side": side,
             "cluster": {
-                "count": len(members),
+                "count": total,
                 "rel": "mentions" if rel == "mentioned_in" else rel,
                 "by_status": dict(by_status),
                 "best": best,
@@ -953,7 +1018,7 @@ def _cluster(
             "owner": None,
             "updated_at": newest.isoformat() if newest else None,
         }
-    return member_of, nodes
+    return member_of, nodes, absorbed
 
 
 SIDE_ORDER = {"center": 0, "up": 1, "down": 1, "top": 2, "bottom": 3}
@@ -982,15 +1047,16 @@ def connections(
 
     # findings around the focus decide the stance of "tests" links: load outcomes on demand
     outcomes: dict[str, str] = {}
+    first: list[Link] | None = None
     if mode in ("for_against", "nearby"):
         first = _hop_one(db, project.id, focus)
         outcomes = outcomes_of(
             db,
-            [lk.src_id for lk in first if lk.src_type == "finding"]
-            + [lk.dst_id for lk in first if lk.dst_type == "finding"]
+            [lk.src_id for lk in first[: HOP_ONE_MAX * 2] if lk.src_type == "finding"]
+            + [lk.dst_id for lk in first[: HOP_ONE_MAX * 2] if lk.dst_type == "finding"]
             + ([focus.id] if focus.type == "finding" else []),
         )
-    g = gather(db, project, focus, mode, depth, outcomes)
+    g = gather(db, project, focus, mode, depth, outcomes, first)
     cache: dict[str, Any] = {}  # the project's suspect map, computed once per answer
     infos = load_nodes(db, project, list(g.distance), cache)
     if focus not in infos:
@@ -1014,13 +1080,15 @@ def connections(
         )
     )
     hidden = [r for r in g.distance if r not in infos]  # deleted or not visible
-    # the amber "suspect" ring goes on the item where a problem starts (and on the focus);
-    # items that only inherit it show their own state, so the cause stands out
-    causes = suspect_causes(g.links.values(), infos)
-    for r, info in infos.items():
-        if info.ring == "suspect" and r not in causes and r != focus:
-            infos[r] = replace(info, ring=info.base_ring, suspect_reason=info.base_reason)
-    member_of, cluster_nodes = _cluster(db, project, g, infos)
+    # the ring is the item's own (the same in every view). "What does this break?" from an open
+    # issue: everything it reaches needs a new check because of this issue
+    if mode == "down" and focus_type == "issue":
+        reason = _issue_focus_reason(db, project, focus_row)
+        if reason is not None:
+            for r, info in infos.items():
+                if r != focus and info.ring != "dead" and r.type not in ("meeting", "issue"):
+                    infos[r] = replace(info, ring="suspect", suspect_reason=reason)
+    member_of, cluster_nodes, absorbed = _cluster(db, project, g, infos, mode)
 
     # plain nodes, then the cap (the nearest stay; a parent is always nearer than its child)
     plain = [r for r in infos if r not in member_of]
@@ -1045,7 +1113,8 @@ def connections(
     truncated = sum(
         cluster_nodes[r]["cluster"]["count"] if kind == "cluster" else 1 for kind, r in dropped
     )
-    truncated += g.truncated
+    # items the walk found but did not load, unless a cluster counts them already
+    truncated += len(g.skipped) - absorbed
     shown_refs = {r for _k, r in shown}
 
     nodes: list[dict[str, Any]] = []
@@ -1093,20 +1162,19 @@ def connections(
     edges = []
     for key, e in merged.items():
         if counts[key] > 1:
+            # one edge for several links (into a cluster): the cluster box says how many
             e["id"] = f"{key[0]}>{key[2]}>{key[1]}"
             base = STANCE_LABEL.get(e["stance"] or "", None) if key[2] == "evidence" else None
-            e["label"] = f"{base or e['label']} ({counts[key]})"
+            e["label"] = base or e["label"]
         edges.append(e)
 
-    health = (
-        tested_health(db, project, focus, cache)
-        if focus_type in TESTED_TYPES
-        else trace_health(
-            db, project, focus, g if mode == "up" else None, infos if mode == "up" else None, cache
-        )
-        if focus_type in UP_TYPES
-        else None
-    )
+    health: str | None = None
+    if mode == "up":
+        health = trace_health(db, project, focus, g, infos, cache)
+    elif mode == "down":
+        health = down_health(focus, focus_row, g, infos)
+    elif mode == "for_against" and focus_type in TESTED_TYPES:
+        health = tested_health(db, project, focus, cache)
     return {
         "focus": _node_out(focus, infos[focus], 0, "center"),
         "mode": mode,
@@ -1138,7 +1206,85 @@ def tested_health(
         return None
     refs = [Ref(*r.split(":", 1)) for r in fa.refs]
     n = len(suspect_map(db, project, refs, cache))
-    return fa.line + (f" · {n} suspect" if n else "")
+    if not n:
+        return fa.line
+    return fa.line + f" · {n} {'needs' if n == 1 else 'need'} a new check"
+
+
+def _issue_focus_reason(db: Session, project: Project, issue: Any) -> str | None:
+    """'Open data issue #1 on "Satellite snow maps"' for an open issue (None when it is closed)."""
+    from cairn.suspect import OPEN_ISSUE_STATUSES, issue_reason
+
+    if getattr(issue, "status", None) not in OPEN_ISSUE_STATUSES:
+        return None
+    first = _links_at(db, project.id, [Ref("issue", issue.id)], "src", ("affects",))
+    if not first:
+        return f"Open issue #{issue.number}"
+    target = first[-1]  # the first thing it was reported on
+    row = entities.get_entity(db, project.id, target.dst_type, target.dst_id)
+    title = entities.entity_title(target.dst_type, row) if row is not None else None
+    return issue_reason(issue.number, target.dst_type, title)
+
+
+# what "What does this break?" counts first: the claims and the writing that rest on the data
+DOWN_COUNTED = ("finding", "decision", "doc", "submission", "chapter")
+DOWN_WORK = ("run", "step", "dataset", "pointer", "repo")
+
+
+def _person(owner: str | None) -> str | None:
+    """ "Lena" from "Lena Meier" or "claude-code (for Lena Meier)"."""
+    if not owner:
+        return None
+    m = re.search(r"\(for ([^)]+)\)", owner)
+    name = m.group(1) if m else owner
+    return None if name == "someone" else name.split()[0]
+
+
+def _join_parts(parts: list[str]) -> str:
+    if len(parts) > HEALTH_PARTS:
+        return ", ".join(parts[:HEALTH_PARTS]) + f" and {len(parts) - HEALTH_PARTS} more"
+    return ", ".join(parts)
+
+
+def down_health(focus: Ref, focus_row: Any, g: Gathered, infos: dict[Ref, NodeInfo]) -> str | None:
+    """ "breaks 7 results (3 checked), 1 decision, 3 docs · owners: Lena, Marco" (down from an
+    open issue), "used by ..." otherwise. Counts every item the walk reached (cluster members
+    too). Runs and steps are named only when nothing else depends on the focus."""
+    count: Counter[str] = Counter()
+    checked = 0
+    owners: list[str] = []
+    for r, info in infos.items():
+        if r == focus or r not in g.distance or info.ring == "dead":
+            continue
+        count[r.type] += 1
+        if r.type == "finding" and (
+            info.base_ring == "checked" or info.status in ("checked", "published")
+        ):
+            checked += 1  # checked before the problem: the check is what is at stake
+        if r.type in DOWN_COUNTED:
+            who = _person(info.owner)
+            if who and who not in owners:
+                owners.append(who)
+    kinds = [t for t in DOWN_COUNTED if count[t]] or [t for t in DOWN_WORK if count[t]]
+    if not kinds:
+        return None
+    parts = []
+    for t in kinds:
+        text = plural(t, count[t])
+        if t == "finding" and checked:
+            text += f" ({checked} checked)"
+        parts.append(text)
+    is_open_issue = focus.type == "issue" and getattr(focus_row, "status", None) in (
+        "open",
+        "confirmed",
+    )
+    verb = "breaks" if is_open_issue else "affected" if focus.type == "issue" else "used by"
+    line = f"{verb} {_join_parts(parts)}"
+    if len(g.skipped):
+        line += f" (and {len(g.skipped)} more not loaded)"
+    if owners and kinds[0] in DOWN_COUNTED:
+        line += " · owners: " + ", ".join(owners[:3]) + (" and more" if len(owners) > 3 else "")
+    return line
 
 
 def suspect_causes(links: Iterable[Link], infos: dict[Ref, NodeInfo]) -> set[Ref]:
@@ -1202,6 +1348,13 @@ def trace_health(
         bad[text] += 1
 
     causes = suspect_causes(g.links.values(), infos)
+    # a cause inside the trace is named once; an item that only looks like a cause because the
+    # trace stops above it adds nothing when the real cause is named already
+    further = {
+        (infos[r].suspect_reason or "").lower()
+        for r in causes
+        if r in infos and r != focus and infos[r].suspect_root
+    }
 
     for r in sorted(ups, key=lambda r: (g.distance[r], r.type)):
         info = infos.get(r)
@@ -1215,10 +1368,16 @@ def trace_health(
             add(f"{info.status or 'retracted'} {word}")
         elif ring == "suspect":
             reason = (info.suspect_reason or "").lower()
-            if "issue" in reason:
+            if "issue" in reason and not info.suspect_root:
+                # the issue is on something further up than this trace goes: name the cause,
+                # not this item (which has no issue of its own)
+                if reason not in further:
+                    further.add(reason)
+                    add("open issue further up")
+            elif "issue" in reason:
                 add(f"{word} with an open issue")
             else:
-                add(f"suspect {word}")
+                add(f"{word} that {RECHECK}")
         elif ring == "draft" and r.type in ("run", "finding"):
             add(f"unchecked {word}")
     # evidence an agent linked and no person confirmed (lineage links that agents log with
@@ -1242,8 +1401,11 @@ def trace_health(
                 if w in _TYPE_WORDS:
                     words[i] = PLURALS.get(_TYPE_WORDS[w], w + "s")
                     break
+            words = [("need" if w == "needs" else w) for w in words]
+            if words[:3] == ["open", "issue", "further"]:
+                words[1] = "issues"
             parts.append(f"{n} {' '.join(words)}")
-    return "rests on " + ", ".join(parts)
+    return "rests on " + _join_parts(parts)
 
 
 _TYPE_WORDS = {entities.type_word(t): t for t in entities.REGISTRY} | {"link": "link"}
@@ -1253,7 +1415,7 @@ PLURALS.setdefault("link", "links")
 # --------------------------------------------------------------------------- trace text
 
 
-_OPEN_ISSUE = re.compile(r"open issue #(\d+)(.*)$", re.IGNORECASE)
+_OPEN_ISSUE = re.compile(r"open (?:data )?issue #(\d+)(.*)$", re.IGNORECASE)
 
 
 def _annotation(info: NodeInfo, cause: bool) -> str:
@@ -1331,6 +1493,7 @@ def trace_report(
     row: Any,
     direction: str = "up",
     depth: int = 4,
+    max_nodes: int | None = None,
 ) -> dict[str, Any]:
     """The trace as text for agents and the CLI: one line per path from the item to the end of
     the chain, each item as type:key with its status, e.g.
@@ -1338,7 +1501,11 @@ def trace_report(
     Also {items} (one per item: ref, title, url, depth, via, path) and the health line."""
     start = Ref(entity_type, row.id)
     depth = max(1, min(int(depth), MAX_TRACE_DEPTH))
-    w = walk(db, start, direction, depth, project.id)
+    w = (
+        walk(db, start, direction, depth, project.id, max_nodes=max_nodes)
+        if max_nodes
+        else walk(db, start, direction, depth, project.id)
+    )
     cache: dict[str, Any] = {}
     infos = load_nodes(db, project, list(w.depth), cache)
     if start not in infos:
@@ -1420,7 +1587,8 @@ def trace_report(
 
 
 def health_line(db: Session, project: Project, entity_type: str, row: Any) -> str | None:
-    """The one-line health of an item for get_entity and pages (None when nothing to say)."""
+    """The one-line health of an item for get_entity and pages (None when nothing to say): the
+    evidence tally of an idea or question, else what is weak in what the item rests on."""
     if entity_type in TESTED_TYPES:
         return connections(db, project, entity_type, row, "for_against", 1)["health"]
     if entity_type in UP_TYPES:

@@ -119,5 +119,6 @@ class TraceOut(BaseModel):
     lines: list[str]
     items: list[TraceItemOut]
     total: int
-    truncated: bool = False
+    # how many items were left out (the walk stops at 600; the newest links are kept)
+    truncated: int = 0
     health: str | None = None

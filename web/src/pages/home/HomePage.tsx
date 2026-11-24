@@ -326,8 +326,7 @@ function WhereWeStand({ slug }: { slug: string }) {
                         <p className="mt-0.5 flex items-start gap-1 text-meta text-muted" title={suspect[`${it.type}:${it.id}`]}>
                           <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" aria-hidden />
                           <span className="line-clamp-2">
-                            <span className="sr-only">May need a re-check: </span>
-                            {suspect[`${it.type}:${it.id}`]}
+                            <span className="text-fg">Needs a new check:</span> {suspect[`${it.type}:${it.id}`].charAt(0).toLowerCase() + suspect[`${it.type}:${it.id}`].slice(1)}
                           </span>
                         </p>
                       )}
