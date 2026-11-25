@@ -202,10 +202,10 @@ def test_log_token_rest_matches_mcp_rules(client, login, lab, db):
         headers=log,
     )
     assert r.status_code == 200, r.text
-    # files: on its own runs only
+    # files: on the runs of its own person only (as MCP get_upload_url), never another person's
     mine = client.post(f"{P}/runs", json={"name": "mine", "status": "done"}, headers=log).json()
     assert _up(client, mine["id"], "fig.png", PNG, headers=log).status_code == 201
-    other = _run(client, name="ana-run")
+    other = _run(lab["vic_c"], name="vic-run")
     assert _up(client, other["id"], "fig.png", PNG, headers=log).status_code == 403
     assert db.scalar(select(Decision).where(Decision.title == "Use 2020")) is not None
 

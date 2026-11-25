@@ -330,7 +330,8 @@ class Outbox:
         file; any other error keeps it and stops (with `skip_failed`, a record the server refuses
         is moved to failed/ and the replay goes on; a network error always stops). A file upload
         the server refuses for good (400, 413, 415, 422) is always moved to failed/, so one bad
-        file never blocks the records after it. Records for another server are left alone."""
+        file never blocks the records after it; nor does an upload whose saved file is gone. Records
+        for another server are left alone."""
         res = SyncResult()
         server = server.rstrip("/")
         t0 = time.monotonic()
@@ -400,8 +401,12 @@ class Outbox:
                 try:
                     blob = (self.dir / up["blob"]).read_bytes()
                 except OSError as e:
-                    if stop_or_park(rec, f"the saved file is missing ({e})"):
-                        break
+                    # a saved file that is gone (a /scratch cleaner, a manual rm) can never
+                    # be sent: move the record aside and go on, like a refused upload
+                    where = self.park(rec, f"the saved file is missing ({e})")
+                    res.parked += 1
+                    res.lines.append(f"saved file missing, moved to {where.parent.name}/: "
+                                     f"{up_name(data)}")  # fmt: skip
                     continue
                 upload = {**up, "data": blob}
             out_rec = Record(rec.file, {**data, "path": path})

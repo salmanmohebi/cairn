@@ -1216,7 +1216,7 @@ async def upload_run_file(
     """Keep a file the run made (a figure, a small table, a log): attached to the run, with
     its sha256; `caption` is its relative path ("out/fig.png"). The same bytes under the same
     name are not stored twice (a retried upload answers the first one, `duplicate: true`).
-    A "log" token may add files to its own runs."""
+    A "log" token may add files to its own person's runs."""
     import hashlib
     from contextlib import nullcontext
 
@@ -1225,7 +1225,11 @@ async def upload_run_file(
 
     project = require_project_role(db, slug, actor, "viewer", section="runs")
     run = _get_run(db, project, run_id)
-    own = run.created_by_user_id == actor.user_id and run.created_by_agent_id == actor.agent_id
+    # the same rule as POST /attachments and MCP get_upload_url: a "log" token adds files to
+    # the runs of its own person (made by the person, by the CLI or by any of their agents)
+    own = actor.user_id is not None and run.created_by_user_id == actor.user_id
+    if actor.log_only and not own:
+        raise HTTPException(403, "This token can only add files to its own person's runs.")
     with allow_log_writes() if own else nullcontext():
         project = require_project_role(db, slug, actor, "editor", section="runs")
     run = _get_run(db, project, run_id)

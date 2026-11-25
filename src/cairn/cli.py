@@ -2847,7 +2847,12 @@ def step_log(
         "inputs": in_refs,
         "outputs": out_refs,
     }
-    step = call(lambda: api.post(proj(slug, "/steps"), json=body))
+    step = call(lambda: api.post(proj(slug, "/steps"), json=body)) or {}
+    if step.get("offline"):
+        # Cairn cannot be reached: the step waits in the local outbox (no title, no id yet)
+        typer.secho(f"Cairn not reachable: step {title!r} saved locally. Send it with: cairn sync",
+                    fg=typer.colors.YELLOW, err=True)  # fmt: skip
+        return
     typer.echo(f"Logged step: {step['title']}  {link(api, f'/p/{slug}/steps/{step["id"]}')}")
     _warn_open_issues(api, step)
 

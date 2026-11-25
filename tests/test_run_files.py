@@ -142,12 +142,18 @@ def test_quota_applies(client, login, lab, settings):
     settings.max_user_storage_mb = 0
 
 
-def test_log_token_adds_files_to_its_own_runs_only(client, login, lab, anon_client):
+def test_log_token_adds_files_to_its_own_runs_only(
+    client, login, lab, anon_client, make_user, add_member
+):
     mine = _run(anon_client, headers=lab["log"], name="agent-run")
     r = _up(anon_client, mine["id"], "a.csv", b"a\n", headers=lab["log"])
     assert r.status_code == 201, r.text
-    login(client, lab["ana"])
-    other = _run(client, name="ana-run")
+    # a run of another person: refused (a run of its own person is allowed, as in
+    # POST /attachments and MCP get_upload_url; see test_fix_r2b_1)
+    eve = make_user("eve@example.org", "Eve")
+    add_member(lab["p"], eve, "editor")
+    login(client, eve)
+    other = _run(client, name="eve-run")
     r = _up(anon_client, other["id"], "a.csv", b"a\n", headers=lab["log"])
     assert r.status_code == 403
 

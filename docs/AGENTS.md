@@ -90,11 +90,14 @@ your proposals (accepted, declined, checked); `waiting_for_your_person` says how
 2. **MCP server** with `?tools=core`. Claude Code: `.mcp.json` in the repo gets a `cairn` server
    whose token comes from a `headersHelper` (`cairn agent headers`), so no config file and no
    environment variable holds the token. `--scope user` uses `claude mcp add-json --scope user`
-   instead. Codex: `~/.codex/config.toml` (`bearer_token_env_var = "CAIRN_AGENT_TOKEN"`; only
-   the `[mcp_servers.cairn]` table is changed, your comments and other tables stay).
+   instead. Codex: `~/.codex/config.toml` (`bearer_token_env_var = "CAIRN_AGENT_TOKEN"`, and
+   `env_http_headers` that sends `$CAIRN_WINDOW` as `X-Cairn-Window` when it is set; only the
+   `[mcp_servers.cairn]` table is changed, your comments and other tables stay).
    Cursor: `.cursor/mcp.json` (`${env:CAIRN_AGENT_TOKEN}`). For Codex and Cursor put
    `export CAIRN_AGENT_TOKEN="$(cairn agent headers --raw --project <project>)"` in your shell
-   profile (the line has no token in it).
+   profile (the line has no token in it). For Codex also add
+   `codex() { CAIRN_WINDOW="cx$$-$RANDOM$RANDOM" command codex "$@"; }`: each Codex window then
+   has its own window id, so two Codex windows with one token are two session cards.
 3. **Hooks**, merged into `.claude/settings.json` (Codex: `.codex/hooks.json`; Cursor:
    `.cursor/hooks.json`; `--scope user`: the files in your home folder). Your own hooks stay.
 4. **Rules**: the agent rules between `<!-- cairn -->` markers in `CLAUDE.md` (Codex, Cursor:
@@ -122,13 +125,27 @@ SessionStart text says the key). Then the window's MCP calls without a key of th
 SessionStart hook and the `headersHelper` (`cairn agent headers`) of one window send the same
 window id (`X-Cairn-Window`, from the Claude Code process they run under), so each window's MCP
 calls and its MCP wrap-up go to its own card. A call with a window id never takes another
-window's session. A client without a window id (no `headersHelper`) joins the window that called
-`briefing` last, except when two sessions are in use at once: then its writes start their own
-session, and `check_my_session` / `wrap_up_session` ask for `session=`. `cairn wrap-up` without a
-session key goes to the agent's current session (the one `check_my_session` reports), not to a
-new empty one. Limits: two Codex or Cursor windows with the same token (no window id, no session
-key) still share one card, and the window bindings are kept in memory, so a server restart in
-the middle forgets them.
+window's session, and a call without a window id never joins a session that a window started.
+A client without a window id (no `headersHelper`; Codex without `CAIRN_WINDOW`; Cursor) joins the
+window that called `briefing` last, except when an older bound session was written to after that
+briefing: then its writes start their own session, and `check_my_session` / `wrap_up_session` ask
+for `session=`. `cairn wrap-up` without a session key goes to the agent's current session (the one
+`check_my_session` reports), not to a new empty one.
+
+The window bindings are kept in memory, but the first event of a session (and the first one
+from each other window) has the window id in its payload (`session_window`, in the project
+folder too). After a server restart, a window's first call with no binding finds the session
+that window wrote to last (24 h) and goes on there, so two windows stay on their own cards. A
+window whose session had no MCP write before the restart (only `cairn` calls, which send no
+window id) starts a new card of its own after the restart.
+
+Limit: two windows with one token and **no window id** (Cursor; Codex without `CAIRN_WINDOW`)
+cannot be told apart. Each calling `briefing(session=...)` does not help: calls without a key go
+to the key bound last, so both windows' work lands on one card. Cairn says so: `briefing` and
+each write of such a call return `session_warning` while two bound sessions of the agent are in
+use (bound or written to in the last 30 minutes), and `wrap_up_session(session=<key>)` for a key
+that has no work yet says where the work went. Fix: give each window its own window id
+(`X-Cairn-Window`), or send `X-Cairn-Session: <key>` with every call.
 
 **Automatic notes without hooks.** A session that has had no work for 30 minutes and has no
 note gets the automatic note the next time any agent writes in the project. A note the agent

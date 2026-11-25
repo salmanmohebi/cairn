@@ -73,7 +73,10 @@ def _find_session(db: Session, p: Any, actor: Actor, session: str | None) -> Any
         if sess is None:
             sess = sessions.current_session(db, p.id, actor, key)
         if sess is None:
-            raise ToolFailed(f"No session {key!r} of yours in this project. Use list_sessions.")
+            raise ToolFailed(
+                f"No session {key!r} of yours in this project. Use list_sessions."
+                + sessions.why_no_session(db, p.id, actor, key)
+            )
     else:
         _refuse_ambiguous(db, p, actor)
         sess = sessions.current_session(db, p.id, actor)

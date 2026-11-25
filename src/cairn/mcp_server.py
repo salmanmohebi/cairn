@@ -1144,8 +1144,16 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
             sets_token = _ACTIVE_TOOLSETS.set(active)
             unknown_token = _UNKNOWN_TOOLSETS.set(unknown_sets)
             try:
-                with agent_sessions.use_hint(hint), agent_sessions.use_window(window):
-                    return run_tool(name, raw, **kwargs)
+                with (
+                    agent_sessions.use_hint(hint),
+                    agent_sessions.use_window(window),
+                    agent_sessions.collect_warning() as warned,
+                ):
+                    res = run_tool(name, raw, **kwargs)
+                if warned and isinstance(res, dict) and "session_warning" not in res:
+                    # two windows of one agent, and this call cannot say which one it is
+                    res = {**res, "session_warning": warned[0]}
+                return res
             finally:
                 _UNKNOWN_TOOLSETS.reset(unknown_token)
                 _ACTIVE_TOOLSETS.reset(sets_token)
@@ -5627,6 +5635,11 @@ def briefing(
             f"Your session key is {bound}: your writes join that session. At the end, call "
             "wrap_up_session(note, next=[...]). check_my_session lists what is still open."
         )
+        # another window of this agent is in use and this client sends no window id: its calls
+        # without a key cannot be kept apart from the other window's (say so, do not guess)
+        mixed = agent_sessions.mixed_windows_warning(db, pid, actor)
+        if mixed:
+            out["session_warning"] = mixed
     try:
         with db.begin_nested():
             hand = agent_sessions.handoff(db, p, actor)

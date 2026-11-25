@@ -115,6 +115,32 @@ _WINDOW: ContextVar[str | None] = ContextVar("cairn_session_window", default=Non
 # (project_id, agent_id, user_id) -> time of the last briefing: the next write starts a session
 _FRESH: dict[tuple[str, str | None, str | None], datetime] = {}
 _FRESH_LOCK = threading.Lock()
+# The window bindings live in memory. So that a server restart does not mix two windows, the
+# first event of a session (and the first event from each other window) has the window id in
+# its payload (`session_window`). After a restart, a call with a window id and no binding looks
+# up the newest session that window wrote to (once per window and process, `_restore_window`).
+# session id -> id of the window that started it ("" = none): a call without a session key only
+# joins a session of its own window (never another window's, `attach`)
+_SESS_WINDOW: dict[str, str] = {}
+# (session id, window id) already written in a `session_window` payload
+_WINDOW_NOTED: set[tuple[str, str]] = set()
+# (project_id, agent_id, user_id, window) already looked up in the log
+_RESTORED: set[tuple[str, str | None, str | None, str]] = set()
+# a warning for the current MCP call: it named no session and no window, while two sessions of
+# its agent are bound and in use (the MCP wrapper adds it to the tool result)
+_WARNING: ContextVar[str | None] = ContextVar("cairn_session_warning", default=None)
+_MAX_CACHE = 20_000
+
+
+def forget_bindings() -> None:
+    """Drop everything kept in memory (what a server restart loses; for tests)."""
+    with _FRESH_LOCK:
+        _BOUND.clear()
+        _BOUND_WINDOW.clear()
+        _FRESH.clear()
+        _SESS_WINDOW.clear()
+        _WINDOW_NOTED.clear()
+        _RESTORED.clear()
 
 
 def clean_key(value: str | None) -> str | None:
@@ -187,6 +213,9 @@ def bind_session(
         live = _BOUND.setdefault((project_id, actor.agent_id, actor.user_id), {})
         for k in [k for k, v in live.items() if v[0] <= now]:
             live.pop(k, None)
+        if win:  # a new key of the same window (/clear) replaces the window's old key
+            for k in [k for k, v in live.items() if v[1] == win]:
+                live.pop(k, None)
         live.pop(clean, None)
         live[clean] = (until, win, now)
         if win:
@@ -230,12 +259,17 @@ def _bound(
 ) -> tuple[str | None, bool]:
     win = clean_key(window) or _WINDOW.get()
     now = utcnow()
-    with _FRESH_LOCK:
-        if win:
+    if win:
+        with _FRESH_LOCK:
             hit = _BOUND_WINDOW.get((project_id, agent_id, user_id, win))
             if hit is not None and hit[1] > now:
                 return hit[0], False
             _BOUND_WINDOW.pop((project_id, agent_id, user_id, win), None)
+        if db is not None:
+            restored = _restore_window(db, project_id, agent_id, user_id, win)
+            if restored:
+                return restored, False
+    with _FRESH_LOCK:
         live = _BOUND.get((project_id, agent_id, user_id)) or {}
         for k in [k for k, v in live.items() if v[0] <= now]:
             live.pop(k, None)
@@ -263,6 +297,208 @@ def _bound(
         if busy:
             return None, True
     return newest, False
+
+
+def _restore_window(
+    db: Session, project_id: str, agent_id: str | None, user_id: str | None, win: str
+) -> str | None:
+    """A window with no binding in memory (the server restarted): the key of the newest session
+    this window wrote to in the last 24 h, from the `session_window` of the events. Looked up
+    once per window and process; a hit is bound again. None: no keyed session of this window."""
+    k4 = (project_id, agent_id, user_id, win)
+    with _FRESH_LOCK:
+        if k4 in _RESTORED:
+            return None
+        if len(_RESTORED) > _MAX_CACHE:
+            _RESTORED.clear()
+        _RESTORED.add(k4)
+    if not _has_table(db):
+        return None
+    row = _window_session_in_log(db, project_id, agent_id, user_id, win)
+    if row is None or not row.client_key or row.client_key.startswith("cli-"):
+        return None
+    until = _aware(row.started_at) + KEYED_SESSION_MAX
+    if until <= utcnow():
+        return None
+    with _FRESH_LOCK:
+        hit = _BOUND_WINDOW.setdefault(k4, (row.client_key, until))
+    return hit[0]
+
+
+def _window_session_in_log(
+    db: Session, project_id: str, agent_id: str | None, user_id: str | None, win: str
+) -> AgentSession | None:
+    """The session of the newest event (24 h) whose payload says it came from window `win`."""
+    from sqlalchemy import String as Str
+    from sqlalchemy import cast
+
+    from cairn.models import Event
+
+    q = select(Event).where(
+        Event.project_id == project_id,
+        Event.ts >= utcnow() - KEYED_SESSION_MAX,
+        Event.actor_user_id == user_id,
+        Event.actor_agent_id == agent_id if agent_id else Event.actor_agent_id.is_(None),
+        cast(Event.payload, Str).like(f"%{win}%"),
+    )
+    for ev in db.scalars(q.order_by(Event.seq.desc()).limit(50)):
+        payload = ev.payload or {}
+        if payload.get("session_window") == win and isinstance(payload.get("session"), str):
+            row = db.get(AgentSession, payload["session"])
+            if row is not None and row.project_id == project_id:
+                return row
+    return None
+
+
+def _row_window(db: Session, row: AgentSession) -> str | None:
+    """The id of the window that started a session (None: no window), from memory or from the
+    `session_window` of its first event."""
+    from sqlalchemy import String as Str
+    from sqlalchemy import cast
+
+    from cairn.models import Event
+
+    with _FRESH_LOCK:
+        known = _SESS_WINDOW.get(row.id)
+    if known is not None:
+        return known or None
+    found = ""
+    start = _aware(row.started_at)
+    if start is not None:
+        q = select(Event).where(
+            Event.project_id == row.project_id,
+            Event.ts >= start - timedelta(seconds=1),
+            Event.ts <= start + timedelta(seconds=1),
+            cast(Event.payload, Str).like(f"%{row.id}%"),
+        )
+        for ev in db.scalars(q.order_by(Event.seq).limit(20)):
+            payload = ev.payload or {}
+            if payload.get("session") == row.id:
+                win = payload.get("session_window")
+                found = (clean_key(win) or "") if isinstance(win, str) else ""
+                break
+    _remember_window(row.id, found)
+    return found or None
+
+
+def _remember_window(sid: str, win: str) -> None:
+    with _FRESH_LOCK:
+        if len(_SESS_WINDOW) > _MAX_CACHE:
+            _SESS_WINDOW.clear()
+        _SESS_WINDOW.setdefault(sid, win)
+
+
+def _note_window(row: AgentSession, win: str | None) -> AgentSession:
+    """Tell `record_event` to write the window id into the payload of this event
+    (`session_window`): on the first event of a session, and on the first event from each
+    other window (a resumed window). After a restart, `_restore_window` finds it there."""
+    note = None
+    if win:
+        with _FRESH_LOCK:
+            if (row.id, win) not in _WINDOW_NOTED:
+                if len(_WINDOW_NOTED) > _MAX_CACHE:
+                    _WINDOW_NOTED.clear()
+                _WINDOW_NOTED.add((row.id, win))
+                note = win
+    row.cairn_window = note  # type: ignore[attr-defined]  # read by events.record_event
+    return row
+
+
+def window_note(sess: Any) -> str | None:
+    """The window id to write into the payload of the event `attach` returned `sess` for."""
+    return getattr(sess, "cairn_window", None)
+
+
+def _live_keys(
+    db: Session, project_id: str, agent_id: str | None, user_id: str | None
+) -> list[str]:
+    """The bound keys of this agent and person that are in use: bound or written to in the
+    last 30 minutes (ACTIVE_WINDOW). Two of them, and a call without a window id or key: the
+    call cannot tell which window it is."""
+    now = utcnow()
+    cut = now - ACTIVE_WINDOW
+    with _FRESH_LOCK:
+        live = dict(_BOUND.get((project_id, agent_id, user_id)) or {})
+    live = {k: v for k, v in live.items() if v[0] > now}
+    if len(live) < 2:
+        return list(live)
+    used = {k for k, v in live.items() if v[2] > cut}
+    rest = [k for k in live if k not in used]
+    if rest and _has_table(db):
+        used |= set(
+            db.scalars(
+                select(AgentSession.client_key).where(
+                    AgentSession.project_id == project_id,
+                    AgentSession.user_id == user_id,
+                    AgentSession.agent_id == agent_id
+                    if agent_id
+                    else AgentSession.agent_id.is_(None),
+                    AgentSession.client_key.in_(rest),
+                    AgentSession.last_at > cut,
+                )
+            )
+        )
+    return sorted(used, key=lambda k: live[k][2])
+
+
+MIXED_WINDOWS_WARNING = (
+    "Two sessions of this agent are in use ({keys}), and this call sends no window id and no "
+    "session key, so Cairn cannot tell which window it comes from. Calls like this from both "
+    "windows land on one session card. Give each window its own id: the header X-Cairn-Window "
+    "(Codex: start each window with its own CAIRN_WINDOW, see the Cairn agent guide) or "
+    "X-Cairn-Session."
+)
+
+
+def mixed_windows_warning(db: Session, project_id: str, actor: Any) -> str | None:
+    """The warning for a call without a window id and a key while two bound sessions of its
+    agent are in use (None otherwise)."""
+    if getattr(actor, "agent_id", None) is None or _WINDOW.get():
+        return None
+    hint = _HINT.get()
+    if hint is not None and hint.key:
+        return None
+    keys = _live_keys(db, project_id, actor.agent_id, actor.user_id)
+    if len(keys) < 2:
+        return None
+    return MIXED_WINDOWS_WARNING.format(keys=", ".join(keys[-3:]))
+
+
+@contextmanager
+def collect_warning() -> Iterator[list[str]]:
+    """Collect the warning `attach` sets for the writes in this block (the MCP wrapper)."""
+    box: list[str] = []
+    token = _WARNING.set(None)
+    try:
+        yield box
+    finally:
+        msg = _WARNING.get()
+        if msg:
+            box.append(msg)
+        _WARNING.reset(token)
+
+
+def why_no_session(db: Session, project_id: str, actor: Any, key: str | None) -> str:
+    """More words for "No session <key> of yours": the key was bound by a briefing but nothing
+    was written under it (another window's calls took the place of this one's)."""
+    clean = clean_key(key)
+    if not clean or getattr(actor, "user_id", None) is None:
+        return ""
+    with _FRESH_LOCK:
+        live = _BOUND.get((project_id, actor.agent_id, actor.user_id)) or {}
+        bound = clean in live
+    if not bound:
+        return ""
+    text = f" Nothing was written under {clean} yet."
+    if not _WINDOW.get():
+        cur = current_session(db, project_id, actor)
+        where = f" (session {cur.id}, key {cur.client_key or 'none'})" if cur is not None else ""
+        text += (
+            " This client sends no window id: when two windows of one agent call briefing, "
+            f"calls without a session key go to the session bound last{where}. Give each window "
+            "its own id (header X-Cairn-Window) or send X-Cairn-Session with every call."
+        )
+    return text
 
 
 @contextmanager
@@ -320,13 +556,26 @@ def attach(
     wrap-up note still goes to the wrapped session."""
     if actor is None or getattr(actor, "user_id", None) is None:
         return None
-    hint = _HINT.get()
-    agent_id = actor.agent_id
     forced = _FORCED.get()
     if forced and _has_table(db):
         row = db.get(AgentSession, forced)
         if row is not None and row.project_id == project_id:
+            row.cairn_window = None  # type: ignore[attr-defined]
             return row, False
+    out = _attach(db, project_id, actor, kind)
+    if out is not None:
+        win = _WINDOW.get()
+        if out[1]:
+            _remember_window(out[0].id, win or "")
+        _note_window(out[0], win)
+    return out
+
+
+def _attach(
+    db: Session, project_id: str, actor: Any, kind: str | None = None
+) -> tuple[AgentSession, bool] | None:
+    hint = _HINT.get()
+    agent_id = actor.agent_id
     if agent_id is None and (hint is None or hint.source != "cli"):
         return None
     if not _has_table(db):
@@ -339,6 +588,9 @@ def attach(
         key = bound_key(project_id, agent_id, actor.user_id, db=db)
         if key:  # briefing(session=...) named this window's session
             hint = Hint("mcp", key)
+        warn = mixed_windows_warning(db, project_id, actor)
+        if warn:
+            _WARNING.set(warn)
     source = hint.source if hint else "api"
     now = utcnow()
     q = select(AgentSession).where(
@@ -383,11 +635,20 @@ def attach(
         ):
             return row, False
     elif not (hint and hint.key):
-        row = db.scalar(
-            q.where(AgentSession.client_key.is_(None), AgentSession.source == source).order_by(
-                AgentSession.last_at.desc()
-            )
-        )
+        # the newest session without a key of the same window (a call with a window id never
+        # joins another window's session; a call without one never joins a window's session)
+        win = _WINDOW.get()
+        row = None
+        for cand in db.scalars(
+            q.where(AgentSession.client_key.is_(None), AgentSession.source == source)
+            .order_by(AgentSession.last_at.desc())
+            .limit(5)
+        ):
+            if now - _aware(cand.last_at) >= SESSION_GAP:
+                break
+            if _row_window(db, cand) == (win or None):
+                row = cand
+                break
         if (
             row is not None
             and now - _aware(row.last_at) < SESSION_GAP

@@ -299,6 +299,10 @@ def wrap_up(
     if out.get("skipped"):
         typer.echo(f"Nothing written: {out.get('why')}.")
         return
+    if out.get("offline"):
+        typer.secho("Cairn not reachable: the wrap-up was saved locally. Send it with: cairn sync",
+                    fg=typer.colors.YELLOW, err=True)  # fmt: skip
+        return
     typer.echo(
         f"Wrapped up session {out.get('session')}: {out.get('did') or out.get('note') or ''}"
     )
@@ -894,7 +898,18 @@ def _cut_cairn_tables(text: str) -> tuple[str, bool]:
 
 
 def _cairn_entry(url: str) -> dict[str, Any]:
-    return {"url": _mcp_url(url), "bearer_token_env_var": "CAIRN_AGENT_TOKEN"}
+    # Codex sends the header X-Cairn-Window only when CAIRN_WINDOW is set (one id per Codex
+    # window, see CODEX_WINDOW_LINE): then two Codex windows with one token are two sessions,
+    # as the hooks (children of that Codex) send the same id
+    return {
+        "url": _mcp_url(url),
+        "bearer_token_env_var": "CAIRN_AGENT_TOKEN",
+        "env_http_headers": {"X-Cairn-Window": "CAIRN_WINDOW"},
+    }
+
+
+# a shell function for the profile: every Codex window gets its own window id
+CODEX_WINDOW_LINE = 'codex() { CAIRN_WINDOW="cx$$-$RANDOM$RANDOM" command codex "$@"; }'
 
 
 def _toml_merge_codex(path: Path, url: str) -> str:
@@ -1073,6 +1088,10 @@ def setup(
             "Codex reads the token from CAIRN_AGENT_TOKEN. Add this line to your shell profile "
             f'(it has no token in it): export CAIRN_AGENT_TOKEN="$(cairn agent headers --raw --project {slug} --agent {agent})"'
         )
+        plan.notes.append(
+            "Two Codex windows with one token: to keep their work on two session cards, give "
+            f"each window its own id. Add this line to your shell profile too: {CODEX_WINDOW_LINE}"
+        )
     else:  # cursor
         mcp_path = (
             (root / ".cursor" / "mcp.json") if scope == "repo" else (home / ".cursor" / "mcp.json")
@@ -1099,6 +1118,10 @@ def setup(
         plan.notes.append(
             "Cursor reads the token from CAIRN_AGENT_TOKEN. Add this line to your shell profile "
             f'(it has no token in it): export CAIRN_AGENT_TOKEN="$(cairn agent headers --raw --project {slug} --agent {agent})"'
+        )
+        plan.notes.append(
+            "Cursor sends no window id: two Cursor chats that use Cairn at the same time share "
+            "one session card for their MCP calls (Cairn adds a session_warning to the answers)."
         )
 
     # (4) the agent rules, between markers

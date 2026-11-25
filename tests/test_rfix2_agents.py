@@ -93,6 +93,8 @@ def test_codex_setup_and_remove_keep_comments_and_other_tables(home):
     assert data["mcp_servers"]["cairn"] == {
         "url": f"{URL}/mcp?tools=core",
         "bearer_token_env_var": "CAIRN_AGENT_TOKEN",
+        # Codex sends $CAIRN_WINDOW as X-Cairn-Window (two Codex windows, two session cards)
+        "env_http_headers": {"X-Cairn-Window": "CAIRN_WINDOW"},
     }
     assert data["mcp_servers"]["other"]["command"] == "other-mcp"
     path.write_text(new, encoding="utf-8")

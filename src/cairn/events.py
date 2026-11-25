@@ -84,6 +84,8 @@ def record_event(
             payload["session_via"] = sess.source
             if sess.client_key:
                 payload["session_key"] = sess.client_key
+        if agent_sessions.window_note(sess):  # the agent window: a restart keeps windows apart
+            payload["session_window"] = agent_sessions.window_note(sess)
     last = db.scalar(
         select(Event).where(Event.project_id == project_id).order_by(Event.seq.desc()).limit(1)
     )

@@ -932,9 +932,15 @@ def compare_table(out: Any, fmt: str = "markdown", only_differences: bool = True
     """A CompareOut as a Markdown, LaTeX (booktabs, best in bold) or CSV table."""
     cols = [c.label for c in out.columns]
     rows: list[tuple[str, list[str], int | None]] = []
+    # per metric row: which cells are numbers we formatted (safe in a CSV as they are)
+    numeric: list[list[bool]] = []
     for r in out.metrics:
         cells = []
+        numeric.append([isinstance(v, (int, float)) and not isinstance(v, bool) for v in r.values])
         for i, v in enumerate(r.values):
+            if v is None and fmt == "csv":
+                cells.append("")  # no value: an empty cell (pandas reads NaN), not "-"
+                continue
             s = _cell(v)
             spread = (r.spread or [None] * len(r.values))[i]
             if spread is not None:
@@ -948,14 +954,18 @@ def compare_table(out: Any, fmt: str = "markdown", only_differences: bool = True
     for r in [*out.config, *out.details]:
         if only_differences and not r.differs:
             continue
-        rows.append((r.key, [_cell(v) for v in r.values], None))
+        rows.append(
+            (r.key, ["" if v is None and fmt == "csv" else _cell(v) for v in r.values], None)
+        )
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.writer(buf, lineterminator="\n")
         w.writerow(["", *[csv_safe(c) for c in cols]])
         for i, (key, cells, _b) in enumerate(rows):
-            # metric cells are numbers we wrote ("-0.5 ± 0.1"); config and details are text
-            vals = cells if i < n_metric_rows else [csv_safe(c) for c in cells]
+            # a metric number we wrote ("-0.5 ± 0.1") stays as it is; a text metric ("=1+1"),
+            # config and details are text a spreadsheet could run as a formula
+            safe = numeric[i] if i < n_metric_rows else []
+            vals = [c if j < len(safe) and safe[j] else csv_safe(c) for j, c in enumerate(cells)]
             w.writerow([csv_safe(key), *vals])
         return buf.getvalue()
     if fmt == "latex":

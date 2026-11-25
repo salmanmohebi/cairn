@@ -78,21 +78,34 @@ export function foldSeeds(runs: ProRun[]): RunRowItem[] {
 
 // ---------------------------------------------------------------- copy as a table
 
-function cell(v: unknown): string {
-  if (v === null || v === undefined) return "-";
+function cell(v: unknown, csv = false): string {
+  if (v === null || v === undefined) return csv ? "" : "-"; // CSV: no value is an empty cell
   if (typeof v === "number") return fmtNum(v);
   if (typeof v === "boolean") return v ? "yes" : "no";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }
 
-type Row = { key: string; cells: string[]; best: number | null };
+/** `numeric[i]`: cell i is a number we formatted ("-0.5 ± 0.1"), safe in a CSV as it is. */
+type Row = { key: string; cells: string[]; best: number | null; numeric?: boolean[] };
 
-function rowsOf(c: ComparePro, onlyDiff: boolean, withDelta: boolean): Row[] {
+const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$|^[+-]?(inf|infinity|nan)$/i;
+
+/** A CSV cell a spreadsheet does not run as a formula: text that starts with = + - @ or a tab /
+ * carriage return gets a leading apostrophe; a plain number ("-0.5") stays (as the server's
+ * csv_safe). */
+export function csvSafe(s: string): string {
+  if (!/^[=+\-@\t\r]/.test(s) || PLAIN_NUMBER.test(s)) return s;
+  return "'" + s;
+}
+
+function rowsOf(c: ComparePro, onlyDiff: boolean, withDelta: boolean, csv = false): Row[] {
   const rows: Row[] = c.metrics.map((r) => ({
     key: r.key,
     best: r.best,
+    numeric: r.values.map((v) => typeof v === "number"),
     cells: r.values.map((v, i) => {
+      if (csv && (v === null || v === undefined)) return "";
       let s = cell(v);
       const sp = r.spread?.[i];
       if (sp !== null && sp !== undefined) s += ` ± ${fmtNum(sp, 2)}`;
@@ -101,17 +114,21 @@ function rowsOf(c: ComparePro, onlyDiff: boolean, withDelta: boolean): Row[] {
       return s;
     }),
   }));
-  for (const r of [...c.config, ...c.details]) if (!onlyDiff || r.differs) rows.push({ key: r.key, best: null, cells: r.values.map(cell) });
+  for (const r of [...c.config, ...c.details])
+    if (!onlyDiff || r.differs) rows.push({ key: r.key, best: null, cells: r.values.map((v) => cell(v, csv)) });
   return rows;
 }
 
 /** The comparison as Markdown, LaTeX (booktabs, best in bold) or CSV. */
 export function compareText(c: ComparePro, format: "markdown" | "latex" | "csv", onlyDiff = true): string {
   const cols = c.columns.map((x) => x.label);
-  const rows = rowsOf(c, onlyDiff, format !== "csv");
+  const rows = rowsOf(c, onlyDiff, format !== "csv", format === "csv");
   if (format === "csv") {
-    const q = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-    return [["", ...cols], ...rows.map((r) => [r.key, ...r.cells])].map((line) => line.map(q).join(",")).join("\n") + "\n";
+    const q = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+    // labels, keys, settings and text metrics come from people and agents: never a formula
+    const head = ["", ...cols.map(csvSafe)];
+    const body = rows.map((r) => [csvSafe(r.key), ...r.cells.map((s, i) => (r.numeric?.[i] ? s : csvSafe(s)))]);
+    return [head, ...body].map((line) => line.map(q).join(",")).join("\n") + "\n";
   }
   if (format === "latex") {
     const esc = (s: string) => s.replace(/([&%$#_{}])/g, "\\$1").replace(/±/g, "$\\pm$");

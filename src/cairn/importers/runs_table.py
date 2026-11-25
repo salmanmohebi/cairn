@@ -13,7 +13,8 @@ Header mapping (case does not matter):
   a text column whose cells are all web links is taken as the tracker link
 - other columns: numbers -> metrics, except names of usual settings (lr, batch_size, epochs,
   dropout, layers, ... and *_size / *_rate / *_dim) -> config; text -> config (with a warning).
-  A placeholder (NaN, n/a, NA, -, none, null) in a number column means "no value" for that row.
+  A placeholder (NaN, n/a, NA, -, none, null) in a number column means "no value" for that row;
+  a column with only placeholders (NaN, n/a, -, ...) is skipped (with a warning).
 - `seed_group`, `seeds` and `metric.<k>.mean|std` (from `cairn runs export --fold`) are skipped.
 
 A dry run (`preview` option, set by `?dry_run=true`) also lists the first 5 rows as they will be
@@ -170,6 +171,17 @@ def _missing(cell: str) -> bool:
     return cell.strip().lower() in MISSING
 
 
+def _only_placeholders(cells: list[str]) -> bool:
+    """Every filled cell is a placeholder (NaN, n/a, -, ...) and at least one is not "none" or
+    "null": those two alone can be a real setting (scheduler = none), so they stay text."""
+    lows = [c.strip().lower() for c in cells]
+    return (
+        bool(lows)
+        and all(c in MISSING for c in lows)
+        and any(c not in ("none", "null") for c in lows)
+    )
+
+
 def _is_link(cell: str) -> bool:
     return cell.startswith(("http://", "https://")) and " " not in cell
 
@@ -181,7 +193,8 @@ def _links_only(rows: list[list[str]], i: int) -> bool:
 
 
 def _plan(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str, str]]:
-    """{column index: (target, key)}: target is field | config | metric | skip."""
+    """{column index: (target, key)}: target is field | config | config_text | metric | skip |
+    empty (only placeholders: skipped with a warning)."""
     out = _plan_columns(head, rows)
     if not any(v == ("field", "tracker_url") for v in out.values()):
         # no tracker column by name: the first text column of web links only is the link
@@ -228,6 +241,10 @@ def _plan_columns(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str
             out[i] = ("metric", h.split(".", 1)[1])
         else:
             cells = [r[i].strip() for r in rows if i < len(r) and r[i].strip()]
+            if _only_placeholders(cells):
+                # every run has "no value" here (test_rmse never computed): nothing to keep
+                out[i] = ("empty", h)
+                continue
             # a placeholder (NaN, n/a, -) in some rows does not make a number column text
             nums = [c for c in cells if not _missing(c)]
             numeric = bool(nums) and all(_number(c) is not None for c in nums)
@@ -298,6 +315,8 @@ def import_runs_table(
             words.append(f"{h} -> config.{key}")
         elif target == "metric":
             words.append(f"{h} -> metric {key}")
+        elif target == "empty":
+            words.append(f"{h} -> skipped (no values)")
     result.warn("Columns: " + "; ".join(words)[:1500])
     if opts.get("preview"):
         for n, row in enumerate(rows[:PREVIEW_ROWS], start=2):
@@ -307,6 +326,8 @@ def import_runs_table(
     for i, (target, key) in plan.items():
         if target == "config_text":
             result.warn(f'Column "{head[i]}" has text, so it is kept as a setting (config.{key}).')
+        elif target == "empty":
+            result.warn(f'Column "{head[i]}" has no values (only NaN, n/a, -), so it is skipped.')
     if len(rows) > MAX_ROWS:
         result.warn(f"Only the first {MAX_ROWS} rows are imported.")
     filename = str(opts.get("filename") or opts.get("file") or "")
