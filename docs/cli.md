@@ -61,7 +61,10 @@ Everything after `--` is the command. By default `cairn run` makes a **run** tha
   `.python-version` file, or the first `python3` on `PATH`.
 - **Metrics**: the command can write a JSON object to the file named in `$CAIRN_METRICS_FILE`
   (for example `{"rmse": 0.81}`), or you pass `--metrics metrics.json` for a file it writes. The
-  metrics are saved on the run. `$CAIRN_RUN_ID` holds the run id.
+  metrics are saved on the run. `$CAIRN_RUN_ID` holds the run id. A NaN or Infinity value is
+  saved as the text `nan`, `inf` or `-inf`.
+- **Inside `cairn run`** the command gets `$CAIRN_PARENT_STEP` (the step of this run), not
+  `$CAIRN_STEP`, so a `cairn step finish` in the command never finishes the outer step by mistake.
 
 ```python
 import json, os
@@ -182,7 +185,9 @@ cairn rerun <run-id> --exec             # reproduce it here and print the verdic
 
 **After a fix.** `--affected-by issue:<n>` (or `dataset:<slug>`) lists the runs that used the
 broken data and were made before the fix; `--group` and `--status` narrow it. Each run gets one
-`cairn run --redo-of <id> ...` line with its group, settings and seed. `-o commands.txt` writes
+`cairn run --redo-of <id> ...` line with the run's name, group, settings (one `--config key=<JSON>`
+per top-level key, with `--no-auto-config`) and seed. A command on several lines becomes one
+`bash -c $'...'` line, so each run stays one line of the file. `-o commands.txt` writes
 the lines to a file and prints an sbatch array snippet
 (`sed -n ${SLURM_ARRAY_TASK_ID}p commands.txt | bash`).
 
@@ -215,9 +220,15 @@ three give the same rows. A bare key is a metric when a run has that metric, els
 `agent:name`, `trust:checked|needs-check`, `since:`/`until:` (a date or `7d`, `12h`, `4w`) and
 free words. A bad query prints one sentence with an example.
 
-`--wait` polls until no run of the group is planned or running and prints the table. Exit codes:
+`--wait` polls until no run of the group is planned or running and prints the table. It reads
+all matching runs (page by page). When some runs were still open at the start, runs that had
+already failed before the wait do not count; it says how many it left out. Exit codes:
 `0` all runs done, `1` a run failed or is "Lost?", `2` the timeout passed (handy for an agent
 that waits in a background shell, or for a Makefile).
+
+`cairn runs export` and the compare CSV put an apostrophe before text that a spreadsheet would
+run as a formula (`=`, `+`, `-`, `@`); plain numbers such as `-0.5` stay as they are, and
+`cairn import runs` removes the apostrophe again.
 
 ### `cairn numbers`: numbers for the paper
 
@@ -291,7 +302,7 @@ writes to the local outbox when Cairn cannot be reached.
 | `cairn result add "claim" --evidence run:<id> [--group G --best val_rmse] [--outcome negative] [--request-check @tom]` | a draft result with its evidence; `--group/--best` picks the best done run of the group (`--best -acc` for higher is better) | `share_result`, `request_check` |
 | `cairn decide "Use the 2020 split" -m "why" [--decision text] [--link issue:3]` | a decision: accepted from a person, proposed (To approve) from an agent token or with `--proposed` | `record_decision` |
 | `cairn step start "Train unet" -m why [--in dataset:x] [--env-file F]` | a running step; prints its id; `--env-file` appends `export CAIRN_STEP=<id>` | `start_step` |
-| `cairn step finish [ID\|--last] --status done\|failed --outcome "..." [--out ref]` | finish it (default: `$CAIRN_STEP`, else the last step started here) | `finish_step` |
+| `cairn step finish [ID\|--last] --status done\|failed --outcome "..." [--out ref]` | finish it (default: `$CAIRN_STEP`, else the step started in the same scope: the same `cairn run`, the same Slurm job and array task, the same agent session, or the same terminal; `--last`: the newest step started on this machine) | `finish_step` |
 | `cairn open run:<id> [--browser]` | the item's web address | `get_entity` |
 
 A shell-only agent does the whole loop like this:
@@ -331,8 +342,11 @@ never loses the record then:
   file system with the compute nodes); `cairn sync --all` sends every project.
 - Any other `cairn` command first tries a quiet sync (about 2 seconds) when the outbox is not
   empty, and `cairn doing` says `N records waiting in the local outbox on <host>`.
-- Records keep the server address, never the token. `cairn sync` sends only the records made for
-  the server you are logged in to.
+- Records keep the server address and a fingerprint of the token that wrote them, never the
+  token. `cairn sync` sends only the records made for the server you are logged in to, and each
+  record with the token that wrote it (your login token, `CAIRN_TOKEN`, or an agent token stored by
+  `cairn agent setup`). The quiet sync sends only the current token's records. Records of a token
+  this machine no longer has are listed; `cairn sync --as-me` sends them as you.
 
 ```sh
 # in the sbatch script (no network on the node)
@@ -473,7 +487,9 @@ cairn import runs past-runs.csv
 
 For teams that kept runs in a spreadsheet: one row per run. Columns such as `name`, `group`,
 `status`, `date`, `seed`, `commit`, `notes`, `config.<key>` / `param_<key>`, `metric.<key>` (or
-other number columns) and `wandb`/`url` are mapped; the dry run shows the mapping. Rows are
+other number columns) and `wandb`/`url` are mapped (`Run name`, `run-name` work for the name);
+the dry run shows the mapping. A placeholder (`NaN`, `n/a`, `NA`, `-`) in a number column means
+"no value" for that row, so one crashed run does not turn a metric into a setting. Rows are
 matched by group, name and seed, so an export from `cairn runs export`, edited and imported
 again, makes no doubles. Save an Excel sheet as CSV first.
 

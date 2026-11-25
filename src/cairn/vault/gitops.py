@@ -137,14 +137,19 @@ def run(
     input: bytes | None = None,  # noqa: A002 - the name subprocess uses
 ) -> Any:
     cmd = ["git", *_BASE, "-C", str(pdir), *args]
-    proc = subprocess.run(  # noqa: S603 - fixed binary, no shell
-        cmd,
-        capture_output=True,
-        env=_env(author, env),
-        timeout=timeout,
-        check=False,
-        input=input,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603 - fixed binary, no shell
+            cmd,
+            capture_output=True,
+            env=_env(author, env),
+            timeout=timeout,
+            check=False,
+            input=input,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # a GitError (the routes answer it with a clear message), never a bare 500
+        verb = args[0] if args else "git"
+        raise GitError(f"git {verb} took too long (more than {int(timeout)} s).") from exc
     if check and proc.returncode != 0:
         msg = proc.stderr.decode("utf-8", errors="replace").strip() or "git failed"
         raise GitError(msg)
@@ -419,14 +424,19 @@ def secret_skips(pdir: Path) -> list[str]:
 def rescan_secrets(pdir: Path) -> list[str]:
     """Scan the files git does not hold yet (new or changed) and the files of the last commit
     for secrets, and note each hit. The list of skipped files lives in memory, so after a
-    restart this is what tells a push that a file still holds a secret. Returns the paths."""
+    restart this is what tells a push that a file still holds a secret. Returns the paths.
+
+    Only the dirty files are read under the folder lock; the committed files are read after
+    it (objects never change), and only the blobs that changed since the last scanned commit.
+    Raises GitError when the scan takes too long."""
     if not available() or not is_repo(pdir):
         return secret_skips(pdir)
     with lock(pdir):
         st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", check=False)
         dirty = [p for p in _porcelain_paths(st.stdout) if _safe_rel(p)]
         found = _secret_files(pdir, dirty)
-        found |= _head_secrets(pdir)
+        head = run(pdir, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
+    found |= _head_secrets(pdir, head)
     for rel in secret_skips(pdir):  # removed or cleaned files leave the list
         if rel not in found:
             clear_secret(pdir, rel)
@@ -436,20 +446,53 @@ def rescan_secrets(pdir: Path) -> list[str]:
 
 
 _head_scans: dict[str, tuple[str, set[str]]] = {}  # folder -> (HEAD sha, secret paths)
+_SCAN_TIMEOUT_S = 120.0
+_NULL_SHA = "0" * 40
 
 
-def _head_secrets(pdir: Path) -> set[str]:
-    """Paths of the last commit whose committed bytes look like a secret (one git call; the
-    answer is kept per HEAD, so a status page does not read every file each time)."""
-    head = run(pdir, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
+def _head_secrets(pdir: Path, head: str | None = None) -> set[str]:
+    """Paths of the commit `head` (default HEAD) whose committed bytes look like a secret. The
+    answer is kept per folder; when HEAD moves only the blobs that changed since the scanned
+    commit are read (`git diff-tree`), so a status page does not read every file each time."""
+    if head is None:
+        head = run(pdir, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
     if not head:
         return set()
     cached = _head_scans.get(str(pdir))
     if cached is not None and cached[0] == head:
         return set(cached[1])
-    found = _scan_tree(pdir, head)
+    found: set[str] | None = None
+    if cached is not None:
+        found = _scan_changes(pdir, cached[0], head, cached[1])
+    if found is None:
+        found = _scan_tree(pdir, head)
     _head_scans[str(pdir)] = (head, set(found))
     return found
+
+
+def _scan_changes(pdir: Path, old: str, new: str, old_found: set[str]) -> set[str] | None:
+    """The secret paths of `new`, from those of `old` and the blobs that changed between them
+    (None: no diff, scan the whole tree)."""
+    proc = run(pdir, "diff-tree", "-r", "-z", "--no-renames", old, new, check=False)
+    if proc.returncode != 0:
+        return None
+    found = set(old_found)
+    todo: list[tuple[str, str]] = []
+    fields = proc.stdout.split("\0")
+    i = 0
+    while i + 1 < len(fields):
+        meta, rel = fields[i], fields[i + 1]
+        i += 2
+        if not meta.startswith(":"):
+            continue
+        parts = meta[1:].split()
+        if len(parts) < 5:
+            continue
+        new_mode, new_sha = parts[1], parts[3]
+        found.discard(rel)
+        if new_sha != _NULL_SHA and not new_mode.startswith("160"):  # not deleted, no submodule
+            todo.append((new_sha, rel))
+    return found | _scan_blobs(pdir, todo)
 
 
 def _scan_tree(pdir: Path, head: str) -> set[str]:
@@ -464,33 +507,85 @@ def _scan_tree(pdir: Path, head: str) -> set[str]:
         parts = meta.split()
         if len(parts) == 3 and parts[1] == "blob":
             entries.append((parts[2], rel))
+    return _scan_blobs(pdir, entries)
+
+
+def _scan_blobs(
+    pdir: Path, entries: list[tuple[str, str]], timeout: float | None = None
+) -> set[str]:
+    """The paths of `entries` [(blob sha, path)] whose bytes look like a secret."""
+    return {rel for _sha, rel in _scan_blob_hits(pdir, entries, timeout)}
+
+
+def _scan_blob_hits(
+    pdir: Path, entries: list[tuple[str, str]], timeout: float | None = None
+) -> set[tuple[str, str]]:
+    """The (sha, path) of `entries` [(blob sha, path)] whose bytes look like a secret. The blobs are
+    streamed from one `git cat-file --batch`; only the first _SCAN_LIMIT bytes of each one are
+    kept in memory (the scanner reads no more). GitError when it takes longer than `timeout`."""
     if not entries:
         return set()
-    proc = run(
-        pdir,
-        "cat-file",
-        "--batch",
-        input="".join(f"{sha}\n" for sha, _ in entries).encode(),
-        binary=True,
-        check=False,
-        timeout=120,
+    limit = _SCAN_TIMEOUT_S if timeout is None else timeout
+    proc = subprocess.Popen(  # noqa: S603 - fixed binary, no shell
+        ["git", *_BASE, "-C", str(pdir), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=_env(),
     )
-    out: set[str] = set()
-    data = proc.stdout or b""
-    pos = 0
-    for _sha, rel in entries:
-        nl = data.find(b"\n", pos)
-        if nl < 0:
-            break
-        head = data[pos:nl].split()
-        pos = nl + 1
-        if len(head) < 3 or head[1] == b"missing":
-            continue
-        size = int(head[2])
-        blob = data[pos : pos + size]
-        pos += size + 1
-        if has_secret(blob):
-            out.add(rel)
+    timed_out = threading.Event()
+
+    def stop() -> None:
+        timed_out.set()
+        proc.kill()
+
+    def feed() -> None:
+        try:
+            assert proc.stdin is not None
+            for sha, _rel in entries:
+                proc.stdin.write(f"{sha}\n".encode())
+            proc.stdin.close()
+        except (OSError, ValueError):  # the scan was stopped
+            pass
+
+    timer = threading.Timer(limit, stop)
+    timer.daemon = True
+    writer = threading.Thread(target=feed, daemon=True)
+    timer.start()
+    writer.start()
+    out: set[tuple[str, str]] = set()
+    try:
+        assert proc.stdout is not None
+        stream = proc.stdout
+        for sha, rel in entries:
+            line = stream.readline()
+            if not line:
+                break
+            head = line.split()
+            if len(head) < 3 or head[1] == b"missing":
+                continue
+            size = int(head[2])
+            blob = stream.read(min(size, _SCAN_LIMIT))
+            rest = size - len(blob)
+            while rest > 0:  # skip the part the scanner would not read
+                chunk = stream.read(min(rest, 1 << 20))
+                if not chunk:
+                    break
+                rest -= len(chunk)
+            stream.read(1)  # the newline after each object
+            if has_secret(blob):
+                out.add((sha, rel))
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        writer.join(timeout=1)
+    if timed_out.is_set():
+        raise GitError(
+            "The secret scan of the project folder took too long. Try again later; Cairn does "
+            "not push before the scan is done."
+        )
     return out
 
 
@@ -807,23 +902,40 @@ def push(pdir: Path, remote: str, token: str | None = None) -> str:
             "Some files look like they hold a secret (see Settings → Project folder). Remove "
             "the secret first; Cairn does not push until then."
         )
-    extra: dict[str, str] = {}
-    if token and not token_host_ok(remote):
-        token = None  # the GitHub token goes only to GitHub (never to another host)
-    if token:
-        import base64
-
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        extra = {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.extraheader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
-        }
     with lock(pdir):
+        head = run(pdir, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
         branch = (
             run(pdir, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip() or "main"
         )
-        proc = run(pdir, "push", remote, f"HEAD:{branch}", check=False, env=extra, timeout=120)
+    if not head:
+        raise GitError("The folder has no commit yet.")
+    if branch == "HEAD":
+        raise GitError("The folder is not on a branch (detached HEAD). Fix it with git first.")
+    if token and not token_host_ok(remote):
+        token = None  # the GitHub token goes only to GitHub (never to another host)
+    extra = _auth_env(remote, token)
+    _learn_remote(pdir, remote, branch, extra)
+    hit = _history_secret(pdir, remote, head)  # a push sends every commit the remote lacks
+    if hit is not None:
+        commit, rel = hit
+        raise SecretBlocked(
+            f'An earlier commit that is not pushed yet ({commit}) has "{rel}", which looks '
+            "like it holds a secret. A push sends the whole history, so Cairn does not push. "
+            "Remove that commit from the history with git first (for example git rebase)."
+        )
+    with lock(pdir):
+        # push the commit that was scanned (a commit made in the meantime goes next time)
+        proc = run(
+            pdir,
+            "push",
+            remote,
+            f"{head}:refs/heads/{branch}",
+            check=False,
+            env=extra,
+            timeout=120,
+        )
+        if proc.returncode == 0:
+            _mark_on_remote(pdir, remote, head)
     if proc.returncode != 0:
         msg = proc.stderr.strip().splitlines()
         text = msg[-1] if msg else "push failed"
@@ -831,6 +943,70 @@ def push(pdir: Path, remote: str, token: str | None = None) -> str:
             text = text.replace(token, "***")
         raise GitError(text)
     return branch
+
+
+def _remote_ref(remote: str) -> str:
+    """A local ref with the newest commit the remote is known to have (after a push or pull)."""
+    import hashlib
+
+    return f"refs/cairn/remote/{hashlib.sha256(remote.strip().encode()).hexdigest()[:16]}"
+
+
+def _mark_on_remote(pdir: Path, remote: str, sha: str) -> None:
+    run(pdir, "update-ref", _remote_ref(remote), sha, check=False)
+
+
+def _learn_remote(pdir: Path, remote: str, branch: str, env: dict[str, str]) -> None:
+    """The first push to `remote` (no commit of it known yet): fetch its branch once, so the
+    history scan skips what the remote already has. Quiet when the branch is not there."""
+    if run(pdir, "rev-parse", "-q", "--verify", _remote_ref(remote), check=False).stdout.strip():
+        return
+    with lock(pdir):
+        proc = run(pdir, "fetch", "-q", remote, branch, check=False, env=env, timeout=120)
+        if proc.returncode != 0:
+            return  # a new remote or branch: the whole history is scanned
+        theirs = run(pdir, "rev-parse", "-q", "--verify", "FETCH_HEAD", check=False)
+        if theirs.stdout.strip():
+            _mark_on_remote(pdir, remote, theirs.stdout.strip())
+
+
+_clean_blobs: dict[str, set[str]] = {}  # folder -> blob shas a history scan found clean
+
+
+def _history_secret(pdir: Path, remote: str, head: str) -> tuple[str, str] | None:
+    """(short commit, path) of a blob in the commits `remote` does not have yet (all history
+    on the first push) that looks like a secret, or None. Blobs found clean are remembered."""
+    known = run(pdir, "rev-parse", "-q", "--verify", _remote_ref(remote), check=False)
+    args = ["rev-list", "--objects", "--filter=object:type=blob", head]
+    base = known.stdout.strip()
+    if base:
+        args += ["--not", base]
+    proc = run(pdir, *args, check=False, timeout=_SCAN_TIMEOUT_S)
+    if proc.returncode != 0 and "filter" in (proc.stderr or ""):
+        # an old git without rev-list --filter: list every object (trees are scanned too,
+        # which costs a little time but finds the same blobs)
+        args.remove("--filter=object:type=blob")
+        proc = run(pdir, *args, check=False, timeout=_SCAN_TIMEOUT_S)
+    if proc.returncode != 0:
+        raise GitError("Cannot list the commits to push: " + (proc.stderr.strip() or "git failed"))
+    clean = _clean_blobs.setdefault(str(pdir), set())
+    todo: list[tuple[str, str]] = []
+    for line in proc.stdout.splitlines():
+        sha, _, rel = line.partition(" ")
+        if len(sha) >= 40 and rel and sha not in clean:
+            todo.append((sha, rel))
+    if not todo:
+        return None
+    hits = _scan_blob_hits(pdir, todo)
+    clean.update(sha for sha, _rel in todo if (sha, _rel) not in hits)
+    if not hits:
+        return None
+    sha, rel = sorted(hits, key=lambda x: x[1])[0]
+    # the oldest commit that has the blob (the one that added it)
+    lines = run(
+        pdir, "log", "--format=%h", "--reverse", f"--find-object={sha}", head, check=False
+    ).stdout.split()
+    return (lines[0] if lines else sha[:7]), rel
 
 
 # --------------------------------------------------------------------------- pull (merge-tree)
@@ -928,6 +1104,7 @@ def pull(
                 msg = msg.replace(token, "***")
             raise GitError(msg)
         theirs = run(pdir, "rev-parse", "FETCH_HEAD").stdout.strip()
+        _mark_on_remote(pdir, remote, theirs)  # the remote has these commits already
         head = run(pdir, "rev-parse", "--verify", "--quiet", "HEAD", check=False).stdout.strip()
         if not head:
             run(pdir, "reset", "-q", "--hard", theirs)

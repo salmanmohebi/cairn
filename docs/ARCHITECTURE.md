@@ -260,7 +260,8 @@ people is in [VAULT.md](VAULT.md).
   (the watcher reports folders too; `git add -A <folder>` would take other people's files and
   unscanned files). The list of files left out for a secret lives in memory, so "Push now" and
   the vault status scan the new or changed files and the last commit again
-  (`gitops.rescan_secrets`); a refused push answers 409. Doc version logs
+  (`gitops.rescan_secrets`); a push also scans every blob of the commits the remote lacks
+  (`rev-list --objects HEAD --not refs/cairn/remote/<hash>`); a refused push answers 409. Doc version logs
   (`.cairn/versions/`) never hold token-like text (`secretscan.scrub`). At startup Cairn commits
   what git does not hold yet (files written just before a kill, a crash or a backup;
   `engine.commit_leftovers`). git runs without the server user's

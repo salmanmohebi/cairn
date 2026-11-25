@@ -145,7 +145,10 @@ def test_setup_writes_hooks_mcp_rules_and_no_token(runner, lab, home, db):
     for f in repo.rglob("*"):
         if f.is_file():
             assert tok not in f.read_text(errors="ignore"), f
-    token_file = home / ".config" / "cairn" / "agent-lab-claude-code.token"
+    from cairn.cli_agent import token_file as agent_token_file
+
+    # the file name carries a hash of the server (a token never goes to another server)
+    token_file = agent_token_file("lab", "claude-code", URL)
     assert token_file.read_text().strip() == tok
     assert oct(token_file.stat().st_mode & 0o777) == "0o600"
     # the agent is an agent token with the log scope, limited to the project

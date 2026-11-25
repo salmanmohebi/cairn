@@ -153,7 +153,9 @@ def test_rerun_plan_after_a_fix_lists_only_pre_fix_runs(client, login, lab):
     words = shlex.split(line.split(" -- ")[0].split("&&")[-1])
     assert words[:4] == ["cairn", "run", "--redo-of", a["id"]]
     assert ["--group", "unet"] == words[4:6] and ["--seed", "1"] == words[6:8]
-    assert "--config" in words and "lr=0.001" in words and "seed=1" not in words
+    # the config exactly as it was (its seed key too), and no settings read from the command
+    assert "--config" in words and "lr=0.001" in words and "seed=1" in words
+    assert "--no-auto-config" in words
     assert line.startswith("cd /work/snow && ") and line.endswith(
         "-- python train.py --lr 0.001 seed=1"
     )

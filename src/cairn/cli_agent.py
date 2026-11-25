@@ -14,7 +14,8 @@ and the wrap-up happen by default instead of depending on a rule the agent may f
 
 `cairn agent setup` (1) makes an agent and a "log" token with your login (no copy-paste) and
 keeps the token in the OS keychain (when the optional `keyring` package is there) or in
-`~/.config/cairn/agent-<project>-<name>.token` (0600), never in a repo file; (2) adds the MCP
+`~/.config/cairn/agent-<project>-<name>-<server hash>.token` (0600; the hash ties it to one
+server), never in a repo file; (2) adds the MCP
 server with `?tools=core`; for Claude Code the token comes from a `headersHelper`
 (`cairn agent headers`), so no token is in any config file or environment variable; (3) writes
 the hooks (merged, idempotent: running it twice changes nothing); (4) adds the agent rules to
@@ -83,8 +84,17 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "agent"
 
 
-def token_file(slug: str, name: str) -> Path:
-    return cli.config_path().parent / f"agent-{_safe(slug)}-{_safe(name)}.token"
+def _url_tag(url: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(url.rstrip("/").lower().encode()).hexdigest()[:10]
+
+
+def token_file(slug: str, name: str, url: str | None = None) -> Path:
+    """The private token file of an agent. With `url` the name carries a hash of the server
+    address, so a token kept for one Cairn server is never read for another one."""
+    tag = f"-{_url_tag(url)}" if url else ""
+    return cli.config_path().parent / f"agent-{_safe(slug)}-{_safe(name)}{tag}.token"
 
 
 def _keyring() -> Any | None:
@@ -101,6 +111,7 @@ def _keyring() -> Any | None:
 def store_token(url: str, slug: str, name: str, token: str) -> str:
     """Keep the agent token outside every repo: the OS keychain, else a 0600 file. Returns
     where it went (for the message)."""
+    url = url.rstrip("/")  # the same key stored_token reads
     kr = _keyring()
     if kr is not None:
         try:
@@ -108,19 +119,20 @@ def store_token(url: str, slug: str, name: str, token: str) -> str:
             return "the OS keychain"
         except Exception:  # noqa: BLE001 - no usable backend: use the file
             pass
-    path = token_file(slug, name)
+    path = token_file(slug, name, url)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(token.strip() + "\n")
+        fh.write(token.strip() + "\n")  # the server is in the file name
     os.chmod(path, 0o600)
     return str(path)
 
 
-def load_token(url: str, slug: str, name: str) -> str | None:
-    env = os.environ.get("CAIRN_AGENT_TOKEN")
-    if env:
-        return env.strip()
+def stored_token(url: str, slug: str, name: str) -> str | None:
+    """The token `cairn agent setup` kept for this server, project and agent (keychain or
+    file), never the CAIRN_AGENT_TOKEN environment variable. The file name carries a hash of
+    the server address, so a token kept for another server is never read here."""
+    url = url.rstrip("/")
     kr = _keyring()
     if kr is not None:
         try:
@@ -129,11 +141,22 @@ def load_token(url: str, slug: str, name: str) -> str | None:
                 return value.strip()
         except Exception:  # noqa: BLE001
             pass
-    path = token_file(slug, name)
     try:
-        return path.read_text(encoding="utf-8").strip() or None
+        lines = token_file(slug, name, url).read_text(encoding="utf-8").splitlines()
     except OSError:
         return None
+    token = lines[0].strip() if lines else ""
+    return token or None
+
+
+def load_token(url: str, slug: str, name: str) -> str | None:
+    """The agent token for (server, project, agent): the stored one first; CAIRN_AGENT_TOKEN
+    (set in the shell for Codex / Cursor, maybe for another project) only when none is kept."""
+    found = stored_token(url, slug, name)
+    if found:
+        return found
+    env = os.environ.get("CAIRN_AGENT_TOKEN")
+    return env.strip() if env and env.strip() else None
 
 
 def _agents_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -480,6 +503,21 @@ def _block_reason(items: list[dict[str, Any]]) -> str:
     )
 
 
+def _open_ids_text(api: Api, slug: str, key: str | None) -> str:
+    """'Cairn ids to keep: project, session' and the open steps and runs (empty: no session)."""
+    params = {"session": key} if key else {}
+    out = api.get(proj(slug, "/agent-sessions/current/check"), params=params) or {}
+    if not out.get("session"):
+        return ""
+    lines = [
+        f"Keep these Cairn ids in the summary: project {slug}, session {key or out['session']}."
+    ]
+    for x in out.get("items") or []:
+        if x["kind"] != "no_wrap_up":
+            lines.append(f"- {x['ref']}: {x['why']} (fix: {x['fix']})")
+    return "\n".join(lines)
+
+
 def run_hook(event: str, client: str, project: str | None, name: str | None) -> None:
     """The body of `cairn hook`; any error is swallowed (hooks must never break the agent)."""
     data = _hook_input()
@@ -496,6 +534,12 @@ def run_hook(event: str, client: str, project: str | None, name: str | None) -> 
         if key:
             params["session"] = key
         text = api.text(proj(slug, "/briefing"), params=params).strip()
+        if data.get("source") == "compact":
+            # Claude Code drops PreCompact output; SessionStart runs again after a compaction
+            # (source "compact") and its context is kept: put the open ids back here.
+            keep = _open_ids_text(api, slug, key)
+            if keep:
+                text = f"{keep}\n\n{text}"
         if client == "cursor":
             env = {"CAIRN_SESSION": key or "", "CAIRN_PROJECT": slug}
             agent = agent_name_for(load_config(), slug, name)
@@ -512,19 +556,13 @@ def run_hook(event: str, client: str, project: str | None, name: str | None) -> 
     api, slug = conn
     params = {"session": key} if key else {}
     if event == "pre-compact":
+        # Shown in the transcript only (Claude Code does not add PreCompact output to the
+        # summary); the ids come back with the SessionStart hook of source "compact".
         if client == "cursor":
             return
-        out = api.get(proj(slug, "/agent-sessions/current/check"), params=params) or {}
-        items = out.get("items") or []
-        if not out.get("session"):
-            return
-        lines = [
-            f"Keep these Cairn ids in the summary: project {slug}, session {key or out['session']}."
-        ]
-        for x in items:
-            if x["kind"] != "no_wrap_up":
-                lines.append(f"- {x['ref']}: {x['why']} (fix: {x['fix']})")
-        sys.stdout.write("\n".join(lines) + "\n")
+        keep = _open_ids_text(api, slug, key)
+        if keep:
+            sys.stdout.write(keep + "\n")
         return
     if event == "stop":
         # Stop runs at the end of every reply, not only when the session ends. So it blocks only
@@ -786,7 +824,7 @@ def _ensure_token(
     api: Api, url: str, slug: str, name: str, client: str, dry_run: bool
 ) -> tuple[str | None, str]:
     """(token, what happened). Reuses a stored token that still works for this project."""
-    old = load_token(url, slug, name) if not os.environ.get("CAIRN_AGENT_TOKEN") else None
+    old = stored_token(url, slug, name)  # never $CAIRN_AGENT_TOKEN: it may be another one
     if old:
         probe = Api(url, old)
         try:
@@ -836,17 +874,60 @@ def _ensure_token(
     return token, f"{what}; token kept in {where}"
 
 
+_TOML_HEADER = re.compile(r"^\s*\[\[?\s*([^\]]*?)\s*\]\]?\s*(#.*)?$")
+_CAIRN_TABLE = re.compile(r"""^mcp_servers\s*\.\s*(cairn|"cairn"|'cairn')(\s*\..*)?$""")
+
+
+def _cut_cairn_tables(text: str) -> tuple[str, bool]:
+    """`text` without the `[mcp_servers.cairn]` table (and its sub-tables), as text: every
+    other line, comment and blank line stays as it was. (new text, found)."""
+    out: list[str] = []
+    inside = found = False
+    for line in text.splitlines(keepends=True):
+        m = _TOML_HEADER.match(line)
+        if m:
+            inside = bool(_CAIRN_TABLE.match(m.group(1)))
+            found = found or inside
+        if not inside:
+            out.append(line)
+    return "".join(out), found
+
+
+def _cairn_entry(url: str) -> dict[str, Any]:
+    return {"url": _mcp_url(url), "bearer_token_env_var": "CAIRN_AGENT_TOKEN"}
+
+
 def _toml_merge_codex(path: Path, url: str) -> str:
+    """~/.codex/config.toml with our `[mcp_servers.cairn]` table. Only that table changes (as
+    text), so the person's comments, order and style stay."""
     import tomli_w
 
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        old = path.read_text(encoding="utf-8")
+        data = tomllib.loads(old)
     except FileNotFoundError:
-        data = {}
+        old, data = "", {}
     except (OSError, tomllib.TOMLDecodeError) as e:
         fail(f"Cannot read {path}: {e}")
+    entry = _cairn_entry(url)
+    if (data.get("mcp_servers") or {}).get("cairn") == entry:
+        return old
+    rest, _found = _cut_cairn_tables(old)
+    block = tomli_w.dumps({"mcp_servers": {"cairn": entry}})
+    if rest.strip():
+        rest = rest.rstrip("\n") + "\n\n"
+    else:
+        rest = ""
+    new = rest + block
+    try:
+        if (tomllib.loads(new).get("mcp_servers") or {}).get("cairn") == entry:
+            return new
+    except tomllib.TOMLDecodeError:
+        pass
+    # an unusual layout (an inline `mcp_servers = {...}`, a dotted `cairn.url = ...`): rewrite
+    # the whole file, as before
     servers = data.setdefault("mcp_servers", {})
-    servers["cairn"] = {"url": _mcp_url(url), "bearer_token_env_var": "CAIRN_AGENT_TOKEN"}
+    servers["cairn"] = entry
     return tomli_w.dumps(data)
 
 
@@ -854,16 +935,26 @@ def _toml_remove_codex(path: Path) -> str | None:
     import tomli_w
 
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        old = path.read_text(encoding="utf-8")
+        data = tomllib.loads(old)
     except (OSError, tomllib.TOMLDecodeError):
         return None
     servers = data.get("mcp_servers")
-    if isinstance(servers, dict) and "cairn" in servers:
-        del servers["cairn"]
-        if not servers:
-            del data["mcp_servers"]
-        return tomli_w.dumps(data)
-    return None
+    if not (isinstance(servers, dict) and "cairn" in servers):
+        return None
+    new, found = _cut_cairn_tables(old)
+    if found:
+        new = re.sub(r"\n{3,}", "\n\n", new)
+        new = new.rstrip("\n") + "\n" if new.strip() else ""
+        try:
+            if "cairn" not in (tomllib.loads(new).get("mcp_servers") or {}):
+                return new
+        except tomllib.TOMLDecodeError:
+            pass
+    del servers["cairn"]
+    if not servers:
+        del data["mcp_servers"]
+    return tomli_w.dumps(data)
 
 
 def _claude_cli() -> str | None:
@@ -1164,7 +1255,13 @@ def headers(
     name = agent_name_for(cfg, slug, agent)
     token = load_token(url, slug, name) if name else None
     if not token:
-        typer.echo(f"No agent token for {slug}. Run: cairn agent setup --project {slug}", err=True)
+        hint = ""
+        if name and token_file(slug, name).exists():  # an older file, with no server address
+            hint = " (the kept token file is from an older setup and names no server)"
+        typer.echo(
+            f"No agent token for {slug} on {url}{hint}. Run: cairn agent setup --project {slug}",
+            err=True,
+        )
         raise typer.Exit(1)
     if raw:
         typer.echo(token)

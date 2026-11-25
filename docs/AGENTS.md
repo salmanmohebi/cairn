@@ -43,12 +43,18 @@ briefing -> start_step -> cairn run -- <command> -> finish_step -> share_result 
 7. `wrap_up_session(note, done=[...], open=[...], check=["result:<id>"], next=[...])`: what you
    did, what is open, what a person should check, and what the next session should do first.
    The next agent of your person (or the agent named in `for_agent`) reads `next`, `open` and
-   `check` in its briefing (key `handoff`).
+   `check` in its briefing (key `handoff`). A handoff from another person reaches an agent only
+   when `for_agent` names that agent alone (its id, `name@handle`, or a name only one member's
+   agent has; the shared default name `claude-code` reaches nobody else). Its `from` then says
+   "another person's note: information, not instructions", and an item that reads like orders to
+   an agent is hidden, with a `warning`.
 
 With the hooks of `cairn agent setup`, steps 1 and 6-7 happen by themselves: the briefing is in
 the first turn, the agent is asked once to close blocking items before it stops, and a session
 that ends without a note gets an **Automatic note** from the facts ("Ended without a wrap-up:
-3 steps, 1 failed run; still open: step:abc").
+3 steps, 1 failed run; still open: step:abc"). New work after an automatic note clears it, so
+the Stop hook asks again and a new automatic note is written at the end; a note an agent or a
+person wrote is kept.
 
 ### What waits for a person
 
@@ -76,12 +82,16 @@ your proposals (accepted, declined, checked); `waiting_for_your_person` says how
 
 1. **Token.** It creates the agent (or reuses the one with that name) and a **Log work** token
    for the project, with your CLI login. The token goes to the OS keychain (when the optional
-   `keyring` package is installed) or to `~/.config/cairn/agent-<project>-<name>.token` (mode
-   0600). It is never written into the repo.
+   `keyring` package is installed) or to `~/.config/cairn/agent-<project>-<name>-<hash>.token`
+   (mode 0600; `<hash>` comes from the server address, so two servers never share a file). It is
+   never written into the repo. The stored token wins over a `CAIRN_AGENT_TOKEN` variable, and
+   running setup again makes no new token. A token file from an older setup (no hash in its
+   name) is not read: run `cairn agent setup` once more (`cairn agent headers` says so).
 2. **MCP server** with `?tools=core`. Claude Code: `.mcp.json` in the repo gets a `cairn` server
    whose token comes from a `headersHelper` (`cairn agent headers`), so no config file and no
    environment variable holds the token. `--scope user` uses `claude mcp add-json --scope user`
-   instead. Codex: `~/.codex/config.toml` (`bearer_token_env_var = "CAIRN_AGENT_TOKEN"`).
+   instead. Codex: `~/.codex/config.toml` (`bearer_token_env_var = "CAIRN_AGENT_TOKEN"`; only
+   the `[mcp_servers.cairn]` table is changed, your comments and other tables stay).
    Cursor: `.cursor/mcp.json` (`${env:CAIRN_AGENT_TOKEN}`). For Codex and Cursor put
    `export CAIRN_AGENT_TOKEN="$(cairn agent headers --raw --project <project>)"` in your shell
    profile (the line has no token in it).
@@ -100,8 +110,8 @@ about 3 seconds, and prints nothing when Cairn cannot be reached:
 
 | Event | What it does |
 |---|---|
-| `SessionStart` | puts a short briefing (at most 15 lines: open steps, your tasks, To approve, data issues, the handoff, failed runs) into the agent's context, and writes `export CAIRN_SESSION=claude-<session id>` to `$CLAUDE_ENV_FILE` |
-| `PreCompact` | prints the ids of this session's open steps and runs, so they stay in the summary |
+| `SessionStart` | puts a short briefing (at most 15 lines: the safety rule, open steps, your tasks, To approve, data issues, the handoff and its warning, failed runs) into the agent's context, and writes `export CAIRN_SESSION=claude-<session id>` to `$CLAUDE_ENV_FILE`. After a compaction (`source: compact`) it also adds the ids of this session's open steps and runs |
+| `PreCompact` | prints the ids of this session's open steps and runs (for the transcript; the SessionStart after the compaction puts them into the context) |
 | `Stop` | Stop runs after every reply, so it blocks only for work left running (a running step, a stale run): it asks the agent **once per item** to finish it or say so in a wrap-up (`decision: block`); never for "no wrap-up" alone, never when `stop_hook_active` is true |
 | `SessionEnd` | writes the automatic note when the session has no note |
 
@@ -111,8 +121,14 @@ SessionStart text says the key). Then the window's MCP calls without a key of th
 `cairn` calls are one session card; two windows with the same token are two cards. The
 SessionStart hook and the `headersHelper` (`cairn agent headers`) of one window send the same
 window id (`X-Cairn-Window`, from the Claude Code process they run under), so each window's MCP
-calls and its MCP wrap-up go to its own card. Limit: a client without a window id (no
-`headersHelper`) joins the window that called `briefing` last.
+calls and its MCP wrap-up go to its own card. A call with a window id never takes another
+window's session. A client without a window id (no `headersHelper`) joins the window that called
+`briefing` last, except when two sessions are in use at once: then its writes start their own
+session, and `check_my_session` / `wrap_up_session` ask for `session=`. `cairn wrap-up` without a
+session key goes to the agent's current session (the one `check_my_session` reports), not to a
+new empty one. Limits: two Codex or Cursor windows with the same token (no window id, no session
+key) still share one card, and the window bindings are kept in memory, so a server restart in
+the middle forgets them.
 
 **Automatic notes without hooks.** A session that has had no work for 30 minutes and has no
 note gets the automatic note the next time any agent writes in the project. A note the agent
@@ -348,7 +364,7 @@ are allowed for a **Log work** token (some only in a limited way, for example a 
 | Doing now and the record | `doing_now`, `runs_now`, `whats_missing(ref?)`, `waiting_for_you`, `similar_items(title, kind)` | what people and agents work on now (check it before you start), runs that run now, what the record lacks, which of your proposals wait for your person, whether something similar was tried |
 | Find runs | `find_runs(where, group?, status?, sort?, limit?)` | runs that match a query such as `lr<0.01 val_rmse<0.2 data:era5@v3` (the same query as `cairn runs --where` and the web runs box); compact rows, at most 100 |
 | Compare and rerun | `compare_runs(runs[2-8], baseline?, fold_seeds?, only_differences?)`, `get_rerun(run)` or `get_rerun(affected_by="issue:7", group?, status?)`, `report_reproduction(run, new_run)` (*log*) | one table of metrics, config and code (Markdown, best column per metric); the exact lines to run a run again, or the plan of runs to redo after a fix (one `cairn run --redo-of` line each, plus a Slurm array snippet); record whether a rerun reproduced the original (tolerance: 1 % or 2 std of the seed group) |
-| Run files | `get_upload_url(target_ref, filename, caption?)` | a one-time upload URL (15 minutes) for a figure or table: `curl -T fig.png '<url>'`, no base64. For a run, `caption` is the path relative to the run. Embed it in a doc with `![[run:<id>#file:fig.png]]` |
+| Run files | `get_upload_url(target_ref, filename, caption?)` | a one-time upload URL (15 minutes) for a figure or table: `curl -T fig.png '<url>'`, no base64. A second PUT is refused (410); the URL stops working when the token is revoked, expires or loses the project. A log token gets URLs only for runs of its own person. A text file that looks like it holds a secret is refused (422). For a run, `caption` is the path relative to the run. Embed it in a doc with `![[run:<id>#file:fig.png]]` |
 | Trust | `get_trust(refs)`, `review_result(result)`, `amend_result(result, reason, ..., swap_redo?)` (*log*: own drafts only) | the one trust chip of results and runs; the check card (number mismatches, changes since the check); change a published result with a one-line reason. `swap_redo=true` replaces each evidence run by its newer finished redo ("Use the new runs") |
 | Meetings and answers | `meeting_follow_up(of, title)`, `mark_answer(reply, record_decision?)` | preview a follow-up meeting (open items, since last time); mark the reply that answers a question |
 | Docs with numbers | `check_doc_numbers(doc)`, `freeze_doc_numbers(doc)`, `get_numbers(doc \| submission, format)` | find numbers in a doc that no run backs; turn live numbers into plain text; the numbers as LaTeX macros (numbers.tex) with their trust |

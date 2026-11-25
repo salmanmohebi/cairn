@@ -563,6 +563,36 @@ def _agent_write_limit(request: Request, actor: Actor) -> None:
         raise HTTPException(429, wait, headers={"Retry-After": retry.group(1)} if retry else None)
 
 
+# Run files (POST .../runs/<id>/attachments, and signed upload URLs to a run): not counted by
+# the agent write limit (a sweep sends many), but limited per person like other uploads, with
+# a larger bucket, so a looping agent cannot fill the project's storage quota in minutes.
+RUN_FILE_LIMIT = (600, 3600)  # (count, seconds)
+_RUN_FILE_PATH = re.compile(r"^/api/projects/[^/]+/runs/[^/]+/attachments/?$")
+
+
+def check_upload_limit(request: Request, kind: str, user_id: str | None) -> None:
+    """429 when the person (`u:<user id>`) is over the `kind` upload limit ("upload" or
+    "run_file") of this app's rate limiter."""
+    from cairn.ratelimit import Limit, RateLimited, limiter_of, message
+
+    if not user_id:
+        return
+    lim = limiter_of(request.app)
+    if kind == "run_file":
+        lim.limits.setdefault("run_file", Limit(*RUN_FILE_LIMIT))
+    try:
+        lim.check(kind, f"u:{user_id}")
+    except RateLimited as e:
+        raise HTTPException(
+            429, message(e.retry_after), headers={"Retry-After": str(int(e.retry_after) + 1)}
+        ) from None
+
+
+def _run_file_limit(request: Request, actor: Actor) -> None:
+    if request.method == "POST" and _RUN_FILE_PATH.match(request.url.path):
+        check_upload_limit(request, "run_file", actor.user_id)
+
+
 def current_actor(request: Request, db: Session = Depends(get_db)) -> Actor:
     """FastAPI dependency. Never fails for anonymous visitors; fails 401 on a bad bearer token
     and on the session of a disabled account.
@@ -578,6 +608,8 @@ def current_actor(request: Request, db: Session = Depends(get_db)) -> Actor:
             raise HTTPException(401, TOKEN_REFUSED_MESSAGE)
         if not read and actor.agent_id is not None and actor.token is not None:
             _agent_write_limit(request, actor)
+        if not read:
+            _run_file_limit(request, actor)
         return actor
     cookie = session_cookie_value(request)
     if cookie:
@@ -588,7 +620,10 @@ def current_actor(request: Request, db: Session = Depends(get_db)) -> Actor:
             if session_needs_renewal(row):
                 renew_session(row, separate=read)
                 request.state.renew_session_cookie = cookie
-            return Actor(user=row.user, agent=None, scopes=FULL_SCOPES)
+            actor = Actor(user=row.user, agent=None, scopes=FULL_SCOPES)
+            if not read:
+                _run_file_limit(request, actor)
+            return actor
     return Actor(user=None, agent=None, scopes=ANONYMOUS_SCOPES)
 
 

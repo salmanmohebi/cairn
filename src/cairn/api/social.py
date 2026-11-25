@@ -39,6 +39,7 @@ do not.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -179,6 +180,12 @@ def _attachment_or_404(db: Session, project: Project, att_id: str) -> Attachment
     return a
 
 
+def _own_row(row: Any, actor: Actor) -> bool:
+    """The row was made by the actor's person (in the web, by the CLI or by one of the
+    person's agents)."""
+    return actor.user_id is not None and getattr(row, "created_by_user_id", None) == actor.user_id
+
+
 @router.post("/projects/{slug}/attachments", response_model=AttachmentOut, status_code=201)
 async def upload_attachment(
     slug: str,
@@ -193,6 +200,10 @@ async def upload_attachment(
         db, slug, actor, "editor", section=section_for_entity(target_type)
     )
     row = _target_or_404(db, project, target_type, target_id)
+    if target_type == "run" and actor.log_only and not _own_row(row, actor):
+        # a "log" token adds files to its person's runs only: a file named like another
+        # person's run file would replace the figure their docs embed (![[run:<id>#file:...]])
+        raise HTTPException(403, "This token can only add files to its own person's runs.")
     limit = att_service.max_bytes()
     data = await file.read(limit + 1)
     try:
@@ -353,20 +364,89 @@ async def _upload_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
+# attachment ids of signed uploads being saved right now (two PUTs of one URL at once)
+_UPLOADS_IN_FLIGHT: set[str] = set()
+_UPLOADS_LOCK = threading.Lock()
+USED_MESSAGE = "This upload link was used already. Ask for a new one."
+
+
+def _upload_used(db: Session, att_id: str) -> bool:
+    """The signed upload with this attachment id was used: its row exists, or its
+    `attachment.added` event does (the file was deleted after; the event log keeps it)."""
+    from cairn.models.core import Event
+
+    if db.get(Attachment, att_id) is not None:
+        return True
+    return (
+        db.scalar(
+            select(Event.id)
+            .where(Event.entity_type == "attachment", Event.entity_id == att_id)
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _upload_token_ok(db: Session, claim: dict[str, Any], project: Project) -> bool:
+    """The API token that asked for the link (claim "k") is still valid for the project: not
+    revoked, not expired, not limited to other projects. Links without "k" (made in a web
+    session) need nothing more."""
+    from cairn.auth import token_usable
+    from cairn.models.core import ApiToken
+
+    tid = claim.get("k")
+    if not tid:
+        return True
+    tok = db.get(ApiToken, str(tid))
+    if tok is None or not token_usable(tok):
+        return False
+    ids = list(tok.project_ids or [])
+    return not ids or project.id in ids
+
+
+def _upload_rate_limit(request: Request, kind: str, user_id: str) -> None:
+    """The upload limit for a signed upload (it has no Authorization header, so the route
+    rules would count it by IP): per person, like POST /attachments."""
+    from cairn.auth import check_upload_limit
+
+    check_upload_limit(request, kind, user_id)
+
+
 @router.put("/uploads/{token}", status_code=201)
 def put_upload(
-    token: str, data: bytes = Depends(_upload_body), db: Session = Depends(get_db)
+    token: str,
+    request: Request,
+    data: bytes = Depends(_upload_body),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """One file through a signed upload URL (night build, item 8). No other auth: the token
-    holds who asked for it (checked when it was made) and works once, for 15 minutes."""
-    from cairn.models.core import Agent, User
-
+    holds who asked for it (checked when it was made) and works once, for 15 minutes, while
+    the API token that asked for it is still valid."""
     try:
         claim = att_service.verify_upload(token)
     except att_service.AttachmentError as e:
         raise HTTPException(e.status, str(e)) from None
-    if db.get(Attachment, str(claim.get("a"))) is not None:
-        raise HTTPException(410, "This upload link was used already. Ask for a new one.")
+    att_id = str(claim.get("a"))
+    with _UPLOADS_LOCK:
+        if att_id in _UPLOADS_IN_FLIGHT:
+            raise HTTPException(410, USED_MESSAGE)
+        _UPLOADS_IN_FLIGHT.add(att_id)
+    try:
+        return _put_upload(request, claim, att_id, data, db)
+    finally:
+        with _UPLOADS_LOCK:
+            _UPLOADS_IN_FLIGHT.discard(att_id)
+
+
+def _put_upload(
+    request: Request, claim: dict[str, Any], att_id: str, data: bytes, db: Session
+) -> dict[str, Any]:
+    from sqlalchemy.exc import IntegrityError
+
+    from cairn.models.core import Agent, User
+
+    if _upload_used(db, att_id):
+        raise HTTPException(410, USED_MESSAGE)
     project = db.get(Project, str(claim.get("p")))
     user = db.get(User, str(claim.get("u"))) if claim.get("u") else None
     agent = db.get(Agent, str(claim.get("g"))) if claim.get("g") else None
@@ -374,6 +454,8 @@ def put_upload(
         raise HTTPException(403, "This upload link is not valid any more.")
     if agent is not None and (agent.archived_at is not None or agent.paused_at is not None):
         raise HTTPException(403, "This agent is paused or removed; the upload link does not work.")
+    if not _upload_token_ok(db, claim, project):
+        raise HTTPException(403, "The token that made this upload link was revoked or expired.")
     role = db.scalar(
         select(Membership.role).where(
             Membership.project_id == project.id, Membership.user_id == user.id
@@ -387,6 +469,7 @@ def put_upload(
         raise HTTPException(413, "The file is larger than this upload link allows.")
     target_type, target_id = str(claim.get("t")), str(claim.get("i"))
     row = _target_or_404(db, project, target_type, target_id)
+    _upload_rate_limit(request, "run_file" if target_type == "run" else "upload", user.id)
     actor = Actor(user=user, agent=agent, scopes=frozenset({"write"}))
     try:
         a = att_service.save_attachment(
@@ -398,11 +481,16 @@ def put_upload(
             str(claim.get("n") or "file"),
             data,
             str(claim.get("c") or ""),
-            att_id=str(claim.get("a")),
+            att_id=att_id,
             produced_by_run_id=claim.get("r") or None,
         )
     except att_service.AttachmentError as e:
         raise HTTPException(e.status, str(e)) from e
+    except IntegrityError:
+        # another PUT of the same link won (another process): drop the bytes this one wrote
+        db.rollback()
+        _drop_orphan(db, project.id, att_id, str(claim.get("n") or "file"), data)
+        raise HTTPException(410, USED_MESSAGE) from None
     record_event(
         db,
         project.id,
@@ -421,7 +509,12 @@ def put_upload(
         },
     )
     search.index_entity(db, project.id, "attachment", a.id, a.caption or a.filename, a.filename)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        _drop_orphan(db, project.id, att_id, str(claim.get("n") or "file"), data)
+        raise HTTPException(410, USED_MESSAGE) from None
     return {
         "id": a.id,
         "name": a.filename,
@@ -429,6 +522,23 @@ def put_upload(
         "size": a.size_bytes,
         "url": f"/api/projects/{project.slug}/attachments/{a.id}/download",
     }
+
+
+def _drop_orphan(db: Session, project_id: str, att_id: str, filename: str, data: bytes) -> None:
+    """Remove the file a failed upload wrote, unless it is the stored file of the row that
+    won (the same bytes give the same path)."""
+    import hashlib
+    from pathlib import Path
+
+    sha = hashlib.sha256(data).hexdigest()
+    rel = (Path(project_id) / sha[:2] / f"{att_id}{att_service.file_ext(filename)}").as_posix()
+    won = db.get(Attachment, att_id)
+    if won is not None and won.storage_path == rel:
+        return
+    try:
+        (att_service.storage_root() / rel).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------- notifications

@@ -1026,7 +1026,9 @@ change are merged; neither is lost.
 
 - A file that looks like it holds a secret (a GitHub, GitLab, Hugging Face, OpenAI/Anthropic,
   AWS, Slack or Google token, or a private key) is never committed; **Settings › Advanced ›
-  Project folder** lists it, and Push is refused until the secret is gone. Tokens pasted into a text are
+  Project folder** lists it, and Push is refused until the secret is gone. Before a push Cairn
+  scans every file version in the commits the remote does not have yet (not only the newest
+  commit), names the commit and path of a secret, and pushes exactly the commit it scanned. Tokens pasted into a text are
   removed from the event log (`[removed: looks like a secret]`).
 - git never runs hooks or `core.fsmonitor` of a folder (also of a folder you import), uses no
   global git settings of the server user, and only talks to https remotes (`ext::` and `fd::`

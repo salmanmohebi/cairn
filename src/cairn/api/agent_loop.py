@@ -151,6 +151,10 @@ def briefing_text(out: dict[str, Any], *, short: bool) -> str:
         f"Cairn briefing for {p.get('name', '')} ({p.get('slug', '')}), you are {out.get('you', '')}; "
         f"access: {out.get('access', '')}."
     ]
+    if out.get("safety"):
+        lines.append("Safety: " + _short(str(out["safety"]), 300))
+    if out.get("warning"):
+        lines.append("Warning: " + _short(str(out["warning"]), 300))
     if out.get("session_key"):
         lines.append(f"Your Cairn session: {out['session_key']}.")
     steps = out.get("your_running_steps") or []
@@ -189,6 +193,8 @@ def briefing_text(out: dict[str, Any], *, short: bool) -> str:
         )
         parts = [f"{k}: {_join(hand[k])}" for k in ("next", "open", "check") if hand.get(k)]
         lines.append(head + " " + " | ".join(parts))
+        if hand.get("warning"):
+            lines.append("Warning: " + _short(str(hand["warning"]), 300))
         if hand.get("check_changed"):
             lines.append(
                 "Changed since: "

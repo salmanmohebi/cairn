@@ -183,6 +183,29 @@ def parse_duration(text: str) -> float:
     return n * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
 
 
+WAIT_PAGE = 500  # the server's largest page
+WAIT_MAX_ROWS = 100_000
+
+
+def _all_items(api: Any, slug: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every run that matches `params`, page by page (not only the newest page)."""
+    out: list[dict[str, Any]] = []
+    while len(out) < WAIT_MAX_ROWS:
+        page = _fetch(api, slug, {**params, "limit": WAIT_PAGE, "offset": len(out)})
+        items = page.get("items", []) or []
+        out += items
+        if not items or len(out) >= int(page.get("total", 0) or 0):
+            break
+    return out
+
+
+def _bad_ids(api: Any, slug: str, base: dict[str, Any]) -> set[str]:
+    """Ids of the matching runs that failed, or that are lost (running, no sign of life)."""
+    failed = _all_items(api, slug, {**base, "status": "failed"})
+    running = _all_items(api, slug, {**base, "status": "running"})
+    return {r["id"] for r in failed} | {r["id"] for r in running if r.get("lost")}
+
+
 def wait_for_group(
     project: str | None,
     group: str | None,
@@ -193,23 +216,34 @@ def wait_for_group(
     sleep: Any = time.sleep,
 ) -> int:
     """Poll until no matching run is planned or running. Returns the exit code: 0 all done,
-    1 a run failed (or is lost), 2 the timeout passed."""
+    1 a run failed (or is lost), 2 the timeout passed. Every matching run counts (all pages).
+    When runs were still open at the start, runs that had failed before the wait do not count
+    (a group used again); when none was open, the exit code tells how the whole group went."""
     cli = _cli()
     if not group and not where:
         cli.fail("--wait needs --group (or --where) to know which runs to wait for.")
     api, slug = cli.connection(project)
     limit_s = parse_duration(timeout)
     start = time.monotonic()
-    base: dict[str, Any] = {"limit": 200}
+    base: dict[str, Any] = {}
     if group:
         base["group"] = group
     if where:
         base["where"] = where
     first = True
+    before: set[str] | None = None
     while True:
-        page = _fetch(api, slug, {**base, "status": "planned,running"})
-        lost = sum(1 for r in page.get("items", []) if r.get("lost"))
-        open_n = int(page.get("total", 0)) - lost  # a lost run will not finish by itself
+        params = {**base, "status": "planned,running"}
+        page = _fetch(api, slug, {**params, "limit": WAIT_PAGE})
+        items = page.get("items", []) or []
+        total = int(page.get("total", 0) or 0)
+        if total > len(items):
+            items = _all_items(api, slug, params)
+        lost = sum(1 for r in items if r.get("lost"))
+        open_n = total - lost  # a lost run will not finish by itself
+        if first:
+            # what had failed already: a group used again keeps its old failures out
+            before = _bad_ids(api, slug, base) if open_n > 0 else None
         if open_n <= 0:
             break
         if time.monotonic() - start > limit_s:
@@ -223,11 +257,14 @@ def wait_for_group(
             typer.echo(f"Waiting for {open_n} run(s) to finish (checking every {every:g} s)...")
             first = False
         sleep(every)
-    params = {k: v for k, v in base.items() if k != "limit"}
-    params.update({"limit": 200, "columns": "varying", "sort": "new"})
-    page = _fetch(api, slug, params)
+    page = _fetch(api, slug, {**base, "limit": 200, "columns": "varying", "sort": "new"})
     print_table(page.get("items", []), page.get("varying_config", []), page.get("total", 0))
-    bad = [r for r in page.get("items", []) if r.get("status") == "failed" or r.get("lost")]
+    bad = _bad_ids(api, slug, base)
+    old = len(bad & before) if before is not None else 0
+    if before is not None:
+        bad -= before
+    if old:
+        typer.echo(f"{old} run(s) had failed before the wait; they do not count.")
     if bad:
         typer.secho(f"{len(bad)} run(s) failed or lost.", fg=typer.colors.RED, err=True)
         return 1

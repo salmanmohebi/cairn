@@ -761,6 +761,8 @@ def build_numbers(
     seen: set[tuple[str, str, str]] = set()
     for ref in refs[:MAX_NUMBERS]:
         row = find_row(db, project, ref.etype, ref.key)
+        if row is not None and allows is not None and not allows(ref.etype, row.id):
+            row = None  # not shared with this reader: the same answer as a missing item
         if row is None:
             entries.append(
                 {
@@ -774,8 +776,6 @@ def build_numbers(
                     "trust": None,
                 }
             )
-            continue
-        if allows is not None and not allows(ref.etype, row.id):
             continue
         k = (ref.etype, row.id)
         if k not in items:
@@ -914,6 +914,8 @@ def numbers_tex(entries: list[dict[str, Any]], project: Project, source: str) ->
         lines.append("% " + _tex_comment(" ".join(bits)))
         value = _fmt_tex(e["value"]) if e.get("value") is not None else "??"
         body = f"\\cairnStale{{{value}}}" if e.get("stale") else value
+        if "\\times" in value:  # 1.2\times10^{-5} is math: also right in a sentence
+            body = f"\\ensuremath{{{body}}}"
         lines.append(f"\\newcommand{{\\{e['macro']}}}{{{body}}}")
         if e.get("pm_macro"):
             pm = f"{_fmt_tex(e['mean'])} \\pm {_fmt_tex(e['std'])}"

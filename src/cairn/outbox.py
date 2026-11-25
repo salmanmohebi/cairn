@@ -13,13 +13,17 @@ One file per call (not one JSONL file), so two jobs on a shared file system neve
 file. A create that waits gets a placeholder id `local:<id>`; later calls that use it (the step
 of the run, the finish PATCH, the metrics) wait too and are never sent before the create.
 Records keep the server URL: `cairn sync` sends only the records made for the server it is
-logged in to. Records never hold the token.
+logged in to. Records never hold the token; they keep `who`, a short fingerprint of the token
+that wrote them, so a record an agent wrote is sent as that agent, never as its person (and
+the reverse).
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -56,6 +60,34 @@ def uses_local_id(path: str, body: Any) -> bool:
         return bool(LOCAL_ID_RE.search(json.dumps(body, default=str)))
     except (TypeError, ValueError):
         return False
+
+
+def token_who(token: str) -> str:
+    """A short fingerprint of a token (never the token): who wrote an outbox record."""
+    return hashlib.sha256((token or "").strip().encode()).hexdigest()[:16]
+
+
+def json_safe(value: Any) -> Any:
+    """`value` with every NaN / Infinity float replaced by the text "nan" / "inf" / "-inf".
+    JSON has no such numbers: httpx refuses to send them, so one diverged loss would block
+    the outbox for ever."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_safe(v) for v in value]
+    return value
+
+
+def has_non_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(has_non_finite(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(has_non_finite(v) for v in value)
+    return False
 
 
 def _safe_name(project: str) -> str:
@@ -103,6 +135,7 @@ class SyncResult:
     sent: int = 0
     duplicates: int = 0
     other_server: int = 0
+    other_who: int = 0  # records written with another token (an agent's, or the person's)
     parked: int = 0  # records moved to failed/ (with skip_failed)
     error: str | None = None
     stopped_at: str | None = None  # the record that failed
@@ -135,9 +168,11 @@ class Outbox:
         local_id: str | None = None,
         params: dict[str, Any] | None = None,
         upload: dict[str, Any] | None = None,
+        who: str | None = None,
     ) -> dict[str, Any]:
         """Write one call to a new file. `upload` = {field, name, content_type, data(bytes),
-        form(dict)} for a multipart upload (the bytes go to a .blob file next to it)."""
+        form(dict)} for a multipart upload (the bytes go to a .blob file next to it). `who` =
+        token_who(token) of the writer: only that token sends the record."""
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         name = f"{stamp}-{new_id()}"
@@ -145,11 +180,12 @@ class Outbox:
             "v": VERSION,
             "method": method.upper(),
             "path": path,
-            "json": json_body,
+            "json": json_safe(json_body),
             "client_key": client_key,
             "local_id": local_id,
             "server": server.rstrip("/"),
             "session": session,
+            "who": who,
             "project": self.project,
             "host": socket.gethostname().split(".")[0],
             "created": datetime.now(UTC).isoformat(),
@@ -191,16 +227,50 @@ class Outbox:
         return sum(1 for f in self.dir.glob("*.json") if f.name != "ids.json")
 
     def ids(self) -> dict[str, str]:
+        """local:<id> -> server id. One small file per pair in ids.d/ (two jobs that replay at
+        once on a file system without flock never overwrite each other's pairs), plus the
+        older ids.json."""
+        out: dict[str, str] = {}
         try:
             data = json.loads((self.dir / "ids.json").read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                out.update(data)
         except (OSError, ValueError):
-            return {}
+            pass
+        d = self.dir / "ids.d"
+        try:
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith("."):
+                continue
+            try:
+                sid = (d / name).read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if sid:
+                out[f"local:{name}"] = sid
+        return out
 
-    def _save_ids(self, ids: dict[str, str]) -> None:
-        # keep the newest 5000 (a job may queue a call for a run after its create was sent)
-        items = list(ids.items())[-5000:]
-        _write_atomic(self.dir / "ids.json", json.dumps(dict(items), indent=1).encode())
+    def _save_id(self, local_id: str, server_id: str) -> None:
+        d = self.dir / "ids.d"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_atomic(d / local_id.removeprefix("local:"), server_id.encode())
+
+    def _prune_ids(self, keep_days: float = 60) -> None:
+        """Forget pairs older than `keep_days` (a job may queue a call for a run long after
+        its create was sent, so keep them a while)."""
+        d = self.dir / "ids.d"
+        cutoff = time.time() - keep_days * 86400
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return
+        for name in names:
+            with contextlib.suppress(OSError):
+                if (d / name).stat().st_mtime < cutoff:
+                    (d / name).unlink()
 
     def park(self, rec: Record, why: str) -> Path:
         """Move a record that the server refuses to <dir>/failed/ (kept, never sent again)."""
@@ -251,6 +321,7 @@ class Outbox:
         dry_run: bool = False,
         budget_s: float | None = None,
         skip_failed: bool = False,
+        who: str | None = None,
     ) -> SyncResult:
         """Send the waiting records in time order with `send(record, json, upload)`.
 
@@ -289,10 +360,20 @@ class Outbox:
             if (data.get("server") or "") != server:
                 res.other_server += 1
                 continue
-            body = _replace_ids(data.get("json"), ids)
+            if who is not None and data.get("who") and data["who"] != who:
+                res.other_who += 1
+                continue
+            body = json_safe(_replace_ids(data.get("json"), ids))
             path = _replace_ids(data.get("path", ""), ids)
             waiting = [m for m in LOCAL_ID_RE.findall(json.dumps([path, body], default=str))
                        if m not in planned]  # fmt: skip
+            if waiting:
+                # another process may have sent the create since this replay began
+                ids.update(self.ids())
+                body = json_safe(_replace_ids(data.get("json"), ids))
+                path = _replace_ids(data.get("path", ""), ids)
+                waiting = [m for m in LOCAL_ID_RE.findall(json.dumps([path, body], default=str))
+                           if m not in planned]  # fmt: skip
             if waiting:
                 why = (
                     f"{rec.label} needs {waiting[0]}, which was not sent yet "
@@ -350,10 +431,12 @@ class Outbox:
                 continue
             if data.get("local_id") and isinstance(answer, dict) and answer.get("id"):
                 ids[data["local_id"]] = str(answer["id"])
-                self._save_ids(ids)
+                self._save_id(data["local_id"], str(answer["id"]))
             self._remove(rec)
             res.sent += 1
             res.lines.append(f"sent {data.get('method')} {path}")
+        if res.sent and not dry_run:
+            self._prune_ids()
         return res
 
 

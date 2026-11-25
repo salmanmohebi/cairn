@@ -912,6 +912,22 @@ def _cell(v: Any) -> str:
     return str(v)
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(cell: Any) -> Any:
+    """A CSV cell that a spreadsheet does not run as a formula: text that starts with = + - @
+    or a tab / carriage return gets a leading apostrophe. Numbers (and text that is a plain
+    number, like "-0.5") stay as they are, so pandas still reads them as numbers."""
+    if not isinstance(cell, str) or not cell.startswith(_FORMULA_START):
+        return cell
+    try:
+        float(cell)
+        return cell
+    except ValueError:
+        return "'" + cell
+
+
 def compare_table(out: Any, fmt: str = "markdown", only_differences: bool = True) -> str:
     """A CompareOut as a Markdown, LaTeX (booktabs, best in bold) or CSV table."""
     cols = [c.label for c in out.columns]
@@ -928,6 +944,7 @@ def compare_table(out: Any, fmt: str = "markdown", only_differences: bool = True
                 s = f"{s} ({'+' if delta > 0 else ''}{fmt_num(delta, 2)})"
             cells.append(s)
         rows.append((r.key, cells, r.best))
+    n_metric_rows = len(rows)
     for r in [*out.config, *out.details]:
         if only_differences and not r.differs:
             continue
@@ -935,9 +952,11 @@ def compare_table(out: Any, fmt: str = "markdown", only_differences: bool = True
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.writer(buf, lineterminator="\n")
-        w.writerow(["", *cols])
-        for key, cells, _b in rows:
-            w.writerow([key, *cells])
+        w.writerow(["", *[csv_safe(c) for c in cols]])
+        for i, (key, cells, _b) in enumerate(rows):
+            # metric cells are numbers we wrote ("-0.5 ± 0.1"); config and details are text
+            vals = cells if i < n_metric_rows else [csv_safe(c) for c in cells]
+            w.writerow([csv_safe(key), *vals])
         return buf.getvalue()
     if fmt == "latex":
 
@@ -1424,7 +1443,8 @@ def briefing_runs(db: Session, project: Project, actor: Any = None) -> dict[str,
 
 QUERY_OPS = ("!=", "<=", ">=", "=", "<", ">", "~", ":")
 QUERY_EXAMPLE = "lr<0.01 val_rmse<0.2 status=done data:snow-daily since:7d"
-QUERY_MAX_ROWS = 5000
+QUERY_MAX_ROWS = 5000  # rows read (and matched in Python) per batch
+QUERY_MAX_SCAN = 200_000  # a safety cap on all rows one query reads; `truncated` past it
 RUN_FIELDS = ("group", "status", "seed", "commit", "branch", "host", "outcome", "name", "intent")
 SPECIAL_FIELDS = ("data", "by", "agent", "trust", "since", "until")
 TRUST_WORDS = {
@@ -1833,8 +1853,10 @@ def query_runs(
     db: Session, project: Project, q: RunQuery, stmt: Any = None
 ) -> tuple[list[Run], bool]:
     """(matching runs newest first, truncated). The SQL part narrows by group and status (and
-    since/until on created_at with a day of slack); the rest runs in Python on at most
-    QUERY_MAX_ROWS rows. `stmt` is a select(Run) the caller already narrowed."""
+    since/until on created_at with a day of slack); the rest runs in Python, batch by batch of
+    QUERY_MAX_ROWS rows, over every candidate row, so an old run that matches is never left out.
+    `truncated` is True only past QUERY_MAX_SCAN rows. `stmt` is a select(Run) the caller
+    already narrowed."""
     stmt = stmt if stmt is not None else select(Run).where(Run.project_id == project.id)
     for t in q.terms:
         if t.field == "group" and t.op == "=":
@@ -1846,15 +1868,25 @@ def query_runs(
             stmt = stmt.where(
                 or_(Run.created_at >= when - timedelta(days=1), Run.started_at >= when)
             )
-    rows = list(
-        db.scalars(stmt.order_by(Run.created_at.desc(), Run.id.desc()).limit(QUERY_MAX_ROWS + 1))
-    )
-    truncated = len(rows) > QUERY_MAX_ROWS
-    rows = rows[:QUERY_MAX_ROWS]
-    if not q:
-        return rows, truncated
-    ctx = _QueryCtx(db, project, q, rows)
-    return [r for r in rows if match_run(r, q, ctx)], truncated
+    ordered = stmt.order_by(Run.created_at.desc(), Run.id.desc())
+    out: list[Run] = []
+    offset = 0
+    truncated = False
+    while True:
+        size = min(QUERY_MAX_ROWS, QUERY_MAX_SCAN - offset)
+        if size <= 0:
+            truncated = db.scalar(ordered.offset(offset).limit(1)) is not None
+            break
+        batch = list(db.scalars(ordered.offset(offset).limit(size)))
+        offset += len(batch)
+        if q and batch:
+            ctx = _QueryCtx(db, project, q, batch)
+            out.extend(r for r in batch if match_run(r, q, ctx))
+        else:
+            out.extend(batch)
+        if len(batch) < size:
+            break
+    return out, truncated
 
 
 def varying_keys(runs: list[Run], limit: int = 50) -> list[str]:
@@ -1898,7 +1930,7 @@ def runs_csv(
             head += [f"metric.{k}.mean", f"metric.{k}.std"]
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(head)
+    w.writerow([csv_safe(h) for h in head])
     for r, c, m in zip(runs, confs, mets, strict=True):
         code = r.code if isinstance(r.code, dict) else {}
         seed = run_seed(r)
@@ -1924,7 +1956,7 @@ def runs_csv(
                     repr_num(st.mean) if st else "",
                     repr_num(st.std) if st and st.std is not None else "",
                 ]
-        w.writerow(row)
+        w.writerow([csv_safe(c) for c in row])
     return buf.getvalue()
 
 
@@ -2016,25 +2048,72 @@ def reproduction_verdict(
     return {"verdict": "differs", "text": f"differs: {words}", "details": details}
 
 
-def seed_std_of(db: Session, project: Project, run: Run) -> dict[str, float]:
-    """{metric: std} of the run's seed group (empty when it has none)."""
-    member, groups = project_seed_groups(db, project)
-    g = groups.get(member.get(run.id, ""))
+def seed_std_of(
+    db: Session, project: Project, run: Run, exclude: Iterable[str] = ()
+) -> dict[str, float]:
+    """{metric: std} of the run's seed group (empty when it has none), as the tolerance of a
+    reproduction. Reruns (runs with rerun_of set: redos and reproductions, which repeat a seed)
+    and the `exclude` ids do not count, so a reproduction never widens its own tolerance. One
+    run per seed (the run itself for its seed, else the oldest); empty below 2 seeds."""
+    key = seed_key(run)
+    if key is None or run_seed(run) is None:
+        return {}
+    skip = set(exclude) - {run.id}
+    stmt = select(Run).where(Run.project_id == project.id)
+    if run.group:
+        stmt = stmt.where(Run.group == run.group)
+    same = [
+        r
+        for r in db.scalars(stmt)
+        if r.id not in skip
+        and (r.id == run.id or r.rerun_of_id is None)
+        and r.status not in ("discarded", "planned")
+        and run_seed(r) is not None
+        and seed_key(r) == key
+    ]
+    same.sort(key=lambda r: (r.id != run.id, _aware(r.created_at) or _now(), r.id))
+    by_seed: dict[str, Run] = {}
+    for r in same:
+        by_seed.setdefault(json.dumps(run_seed(r), sort_keys=True, default=str), r)
+    if len(by_seed) < 2:
+        return {}
+    g = seed_groups(list(by_seed.values())).get(key)
     if g is None:
         return {}
     return {k: s.std for k, s in g.metrics.items() if s.std is not None}
 
 
 def _flag_value(v: Any) -> str:
-    return v if isinstance(v, str) else json.dumps(v, default=str)
+    """A --config value that `cairn run` reads back as the same value: JSON for everything but
+    a string that JSON would read as something else (or that has spaces at its ends)."""
+    if isinstance(v, str):
+        try:
+            json.loads(v)
+        except ValueError:
+            if v == v.strip():
+                return v
+        return json.dumps(v)
+    return json.dumps(v, default=str)
+
+
+def _one_line(line: str) -> str:
+    """A shell line with newlines as one physical line (commands.txt has one run per line and
+    a Slurm array task runs line k): `bash -c $'...'` keeps the same words."""
+    if "\n" not in line and "\r" not in line:
+        return line
+    q = line.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
+    return f"bash -c $'{q}'"
 
 
 def rerun_command(
     db: Session, project: Project, run: Run, *, insider: bool = True, kind: str = "redo"
 ) -> tuple[str, bool]:
     """(one shell line that runs `run` again as a linked run, runnable). The line is
-    `cairn run --redo-of <id> --group G --seed S --config k=v ... -- <the original command>`
-    (in its folder for team members). Without a recorded command: a "# ..." note, False."""
+    `cairn run --redo-of <id> --group G --seed S --name N --no-auto-config --config k=v ... --
+    <the original command>` (in its folder for team members). The settings are the run's config
+    as it was (one --config per top-level key, nested values and types kept as JSON), so the
+    rerun has the same config. A command with newlines becomes one `bash -c $'...'` line.
+    Without a recorded command: a "# ..." note, False."""
     import shlex
 
     step = command_step(run_steps(db, project, run))
@@ -2045,18 +2124,22 @@ def rerun_command(
     parts = ["cairn", "run", flag, run.id]
     if run.group:
         parts += ["--group", run.group]
-    seed = run_seed(run)
+    conf = run.config if isinstance(run.config, dict) else {}
+    seed = run.seed if run.seed not in (None, [], "") else None
     if isinstance(seed, int) and not isinstance(seed, bool):
         parts += ["--seed", str(seed)]
-    for k, v in flatten(run.config or {}).items():
-        if _is_seed_key(k) and seed is not None:
-            continue
+    elif seed is not None and not any(_is_seed_key(str(k)) for k in flatten(conf)):
+        conf = {**conf, "seed": seed}  # a seed --seed cannot hold (a list, text): keep it
+    if (run.name or "").strip():
+        parts += ["--name", run.name.strip()]  # the rerun keeps the name (not the command)
+    parts.append("--no-auto-config")
+    for k, v in conf.items():
         parts += ["--config", f"{k}={_flag_value(v)}"]
     line = " ".join(shlex.quote(p) for p in parts) + " -- " + command
     cwd = (step.cwd or "").strip() if (step and insider) else ""
     if cwd:
         line = f"cd {shlex.quote(cwd)} && {line}"
-    return line, True
+    return _one_line(line), True
 
 
 def sbatch_snippet(n: int) -> str:

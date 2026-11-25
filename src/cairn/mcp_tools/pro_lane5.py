@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from cairn import agent_sessions as sessions
+from cairn.db import utcnow
 from cairn.events import record_event
 from cairn.mcp_tools import Actor, Session, ToolFailed, absolute_url, iso, project_for, tool
 
@@ -50,6 +51,19 @@ def _out(slug: str, s: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in out.items() if v is not None}
 
 
+def _refuse_ambiguous(db: Session, p: Any, actor: Actor) -> None:
+    """No session key named, and two windows of this agent are bound and in use at once: ask
+    for the key instead of using the other window's session."""
+    hint = sessions.current_hint()
+    if hint is not None and hint.key and not hint.key.startswith("cli-"):
+        return
+    if sessions.binding_ambiguous(p.id, actor.agent_id, actor.user_id, db):
+        raise ToolFailed(
+            "Two windows of this agent are open at the same time. "
+            "Pass session=<your CAIRN_SESSION> so the right session is used."
+        )
+
+
 def _find_session(db: Session, p: Any, actor: Actor, session: str | None) -> Any:
     """The actor's session by id or key (None: the current one). Only the actor's own."""
     key = (session or "").strip()
@@ -61,12 +75,36 @@ def _find_session(db: Session, p: Any, actor: Actor, session: str | None) -> Any
         if sess is None:
             raise ToolFailed(f"No session {key!r} of yours in this project. Use list_sessions.")
     else:
+        _refuse_ambiguous(db, p, actor)
         sess = sessions.current_session(db, p.id, actor)
     if sess is not None and (
         sess.user_id != actor.user_id or (sess.agent_id or None) != (actor.agent_id or None)
     ):
         raise ToolFailed("That session is not yours.")
     return sess
+
+
+def _current_for_wrap_up(db: Session, p: Any, actor: Actor) -> Any:
+    """No session named: the agent's current session, the same one `check_my_session` and
+    `cairn agent check` report. `cairn wrap-up` in a shell without CAIRN_SESSION (Codex, a
+    person by hand) sends only a `cli-` process key, which names no window; without this the
+    note went to a new, empty session. None: let the write find its session as before."""
+    if actor.agent_id is None:
+        return None
+    hint = sessions.current_hint()
+    if hint is not None and hint.key and not hint.key.startswith("cli-"):
+        return None  # the client named its session (header): the write goes there
+    _refuse_ambiguous(db, p, actor)
+    sess = sessions.current_session(db, p.id, actor)
+    if sess is None:
+        return None
+    bound = sessions.bound_key(p.id, actor.agent_id, actor.user_id, db=db)
+    if bound and sess.client_key == bound:
+        return sess
+    last = sessions._aware(sess.last_at)  # noqa: SLF001 - same package
+    if last is not None and utcnow() - last < sessions.SESSION_GAP:
+        return sess
+    return None
 
 
 def wrap_up(
@@ -111,6 +149,8 @@ def wrap_up(
     if not text:
         raise ToolFailed("Please give a short note: what you did, what is open, what to check.")
     target = _find_session(db, p, actor, session) if (session or "").strip() else None
+    if target is None:
+        target = _current_for_wrap_up(db, p, actor)
     payload = sessions.wrap_up_payload(
         text, done=done, open=open, check=check, next=next, for_agent=for_agent
     )

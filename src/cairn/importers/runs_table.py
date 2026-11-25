@@ -4,7 +4,7 @@ Many teams keep their runs in a spreadsheet before they use Cairn. One row is on
 
 Header mapping (case does not matter):
 - `id`: a Cairn run id (from `cairn runs export`): that run is updated, never doubled
-- `name` | `run` | `title` -> name;  `group` | `sweep` -> group;  `status` (done when empty)
+- `name` | `run` | `title` | `Run name` | `run-name` -> name;  `group` | `sweep` -> group;  `status` (done when empty)
 - `date` | `created` | `started` | `started_at` -> when it ran;  `seed`;  `commit`
 - `notes` | `why` | `intent` -> intent (why the run exists)
 - `config.<k>` | `param_<k>` | `params.<k>` -> config;  `metric.<k>` | `metrics.<k>` -> metrics
@@ -12,7 +12,8 @@ Header mapping (case does not matter):
   (case, spaces and signs do not matter: "W&B", "W & B link", "wandb_url"); with no such column,
   a text column whose cells are all web links is taken as the tracker link
 - other columns: numbers -> metrics, except names of usual settings (lr, batch_size, epochs,
-  dropout, layers, ... and *_size / *_rate / *_dim) -> config; text -> config (with a warning)
+  dropout, layers, ... and *_size / *_rate / *_dim) -> config; text -> config (with a warning).
+  A placeholder (NaN, n/a, NA, -, none, null) in a number column means "no value" for that row.
 - `seed_group`, `seeds` and `metric.<k>.mean|std` (from `cairn runs export --fold`) are skipped.
 
 A dry run (`preview` option, set by `?dry_run=true`) also lists the first 5 rows as they will be
@@ -54,6 +55,10 @@ MAX_ROWS = 5000
 MAX_COLUMNS = 300
 
 NAME_COLS = ("name", "run", "title", "run_name")
+# the same with case, spaces and signs removed ("Run name", "run-name", "Run Name" -> "runname")
+NAME_KEYS = {"name", "run", "title", "runname", "runtitle"}
+# cells that mean "no value" in a number column (a crashed run): skipped, not text
+MISSING = {"nan", "n/a", "na", "-", "--", "—", "none", "null", "?"}
 GROUP_COLS = ("group", "sweep")
 STATUS_COLS = ("status", "state")
 DATE_COLS = ("date", "created", "started", "started_at", "created_at")
@@ -112,6 +117,14 @@ def _value(text: str) -> Any:
     return v
 
 
+def _unquote(cell: str) -> str:
+    """A cell without the apostrophe the export puts before text a spreadsheet would run as a
+    formula ("'=x" -> "=x", see experiments.csv_safe)."""
+    if cell.startswith("'") and cell[1:2] in ("=", "+", "-", "@", "\t", "\r"):
+        return cell[1:]
+    return cell
+
+
 def _number(text: str) -> float | None:
     try:
         f = float(text.strip())
@@ -135,7 +148,7 @@ def _read_table(text: str) -> tuple[list[str], list[list[str]]]:
     head = [h.strip() for h in rows[0]]
     if len(head) > MAX_COLUMNS:
         raise ImportFormatError(f"Too many columns ({len(head)}, at most {MAX_COLUMNS}).")
-    if not any(h.lower() in (*NAME_COLS, *ID_COLS) for h in head):
+    if not any(_is_name(h) or h.lower() in ID_COLS for h in head):
         raise ImportFormatError(
             "The table needs a column for the run name (name, run or title) or a Cairn id."
         )
@@ -145,6 +158,16 @@ def _read_table(text: str) -> tuple[list[str], list[list[str]]]:
 def _squash(name: str) -> str:
     """'W&B link' -> 'wblink': a header name without case, spaces and signs."""
     return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _is_name(header: str) -> bool:
+    """The run name column: name, run, title, run_name, "Run name", "run-name", ..."""
+    return header.lower() in NAME_COLS or _squash(header) in NAME_KEYS
+
+
+def _missing(cell: str) -> bool:
+    """A placeholder for "no value" (NaN, n/a, NA, -, ...)."""
+    return cell.strip().lower() in MISSING
 
 
 def _is_link(cell: str) -> bool:
@@ -177,7 +200,7 @@ def _plan_columns(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str
             out[i] = ("skip", "")
         elif low in ID_COLS:
             out[i] = ("field", "id")
-        elif low in NAME_COLS:
+        elif _is_name(h):
             out[i] = ("field", "name")
         elif low in GROUP_COLS:
             out[i] = ("field", "group")
@@ -205,7 +228,9 @@ def _plan_columns(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str
             out[i] = ("metric", h.split(".", 1)[1])
         else:
             cells = [r[i].strip() for r in rows if i < len(r) and r[i].strip()]
-            numeric = bool(cells) and all(_number(c) is not None for c in cells)
+            # a placeholder (NaN, n/a, -) in some rows does not make a number column text
+            nums = [c for c in cells if not _missing(c)]
+            numeric = bool(nums) and all(_number(c) is not None for c in nums)
             if numeric and _looks_like_setting(low):
                 out[i] = ("config", h)
             else:
@@ -338,16 +363,20 @@ def _import_row(
 ) -> None:
     fields: dict[str, Any] = {}
     config: dict[str, Any] = {}
+    raw_config: dict[str, str] = {}  # the cells as text (for settings that are text now)
     metrics: dict[str, Any] = {}
     for i, cell in enumerate(row[: len(head)]):
         cell = cell.strip()
         if not cell:
             continue
         target, key = plan.get(i, ("skip", ""))
+        if target in ("metric", "config") and _missing(cell):
+            continue  # "no value" in a number column (a crashed run)
         if target == "field":
             fields[key] = cell
         elif target in ("config", "config_text"):
             config[key] = _value(cell)
+            raw_config[key] = cell
         elif target == "metric":
             num = _number(cell)
             if num is None:
@@ -466,7 +495,16 @@ def _import_row(
         run.started_at = started
         changed.append("started_at")
     cur_c = flatten(run.config or {})
-    new_c = {k: v for k, v in config.items() if k not in cur_c or not _same(cur_c[k], v)}
+    new_c: dict[str, Any] = {}
+    for k, v in config.items():
+        if k in cur_c and isinstance(cur_c[k], str):
+            # a setting that is text stays text: "1.10", "0" or "null" in the export are not
+            # read back as numbers or JSON, so export -> import changes nothing
+            text = _unquote(raw_config.get(k, ""))
+            if text != cur_c[k]:
+                new_c[k] = text
+        elif k not in cur_c or not _same(cur_c[k], v):
+            new_c[k] = v
     if new_c:
         conf = json.loads(json.dumps(run.config or {}, default=str))
         for k, v in new_c.items():

@@ -271,15 +271,39 @@ def stale_reasons(
             facts = rerun_facts(db, project, run_ids)
             for r in rest:
                 mine = [i for t, i in ev.get(r.id, []) if t == "run"]
-                if any(facts.verdicts.get(i, {}).get("verdict") == "differs" for i in mine):
+                # only what came after the check: a person who checked the result again after
+                # seeing the redo or the verdict keeps the evidence on purpose
+                checked_at = _aware(r.checked_at)
+                if any(
+                    facts.verdicts.get(i, {}).get("verdict") == "differs"
+                    and _after(facts.verdicts[i].get("at"), checked_at)
+                    for i in mine
+                ):
                     out[r.id] = REASON_NOT_REPRODUCED
                     continue
                 for i in mine:
                     redo = facts.redos.get(i)
-                    if redo is not None and redo.id not in mine:
+                    if (
+                        redo is not None
+                        and redo.id not in mine
+                        and _after(redo.ended_at or redo.created_at, checked_at)
+                    ):
                         out[r.id] = facts.newer_text(i)
                         break
     return out
+
+
+def _after(ts: Any, checked_at: Any) -> bool:
+    """True when `ts` is after the check (or one of the two times is unknown). Compared in
+    whole seconds, as the project files keep them, so a vault rebuild gives the same answer;
+    the same second counts as after (a re-check is never that fast)."""
+    ts = _aware(ts)
+    if ts is None or checked_at is None:
+        return True
+    try:
+        return ts.replace(microsecond=0) >= checked_at.replace(microsecond=0)
+    except (AttributeError, TypeError):
+        return True
 
 
 def _prefer_newer_run(

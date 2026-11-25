@@ -566,6 +566,33 @@ def _norm_url(url: str) -> str:
     return u.rstrip("/")
 
 
+def _surname(name: str) -> str:
+    name = (name or "").strip()
+    if "," in name:
+        name = name.split(",", 1)[0]
+    else:
+        name = name.split()[-1] if name.split() else ""
+    return mf.normalize_title(name)
+
+
+def _citekey_clash(row: Paper, fields: dict[str, Any]) -> bool:
+    """True when the paper with this citekey is clearly another paper: a DOI, arXiv id, URL,
+    year or first author that both have and that differ. A title edited in Cairn alone is no
+    clash, so a re-import of the same .bib updates the same paper."""
+    if mf.normalize_title(row.title) == mf.normalize_title(fields.get("title") or ""):
+        return False
+    if fields.get("doi") and row.doi:
+        return row.doi != fields["doi"]
+    if fields.get("arxiv_id") and row.arxiv_id:
+        return row.arxiv_id != fields["arxiv_id"]
+    if fields.get("url") and row.url and _norm_url(row.url) != _norm_url(fields["url"]):
+        return True
+    if fields.get("year") and row.year and str(fields["year"]).strip() != str(row.year).strip():
+        return True
+    a, b = list(fields.get("authors") or []), list(row.authors or [])
+    return bool(a and b and _surname(str(a[0])) != _surname(str(b[0])))
+
+
 def _find_existing(
     db: Session, project: Project, fields: dict[str, Any], citekey: str = ""
 ) -> Paper | None:
@@ -574,12 +601,7 @@ def _find_existing(
         from sqlalchemy import func
 
         row = db.scalar(base.where(func.lower(Paper.citekey) == citekey.lower()))
-        if row is not None and (
-            not fields.get("title")
-            or mf.normalize_title(row.title) == mf.normalize_title(fields["title"])
-            or (fields.get("doi") and row.doi == fields["doi"])
-            or (fields.get("arxiv_id") and row.arxiv_id == fields["arxiv_id"])
-        ):
+        if row is not None and not _citekey_clash(row, fields):
             return row
     if fields.get("arxiv_id"):
         row = db.scalar(base.where(Paper.arxiv_id == fields["arxiv_id"]))
@@ -710,7 +732,9 @@ def import_entries(
             if f[key] and not getattr(row, key):
                 setattr(row, key, f[key])
                 changed.append(key)
-        if e.meta and e.meta.title and (not row.title or row.title == row.url):
+        if ((e.meta and e.meta.title) or (e.bib and e.bib.title)) and (
+            not row.title or row.title == row.url
+        ):
             row.title = f["title"]
             changed.append("title")
         if e.why and not row.why:

@@ -53,10 +53,12 @@ Rel = Literal[
     # v2: item -> chapter (M); Cairn entity -> github_issue (K)
     "part_of",
     "tracks",
-    # night build (item 9): run -> the run it redoes or reproduces (kept from runs.rerun_of_id;
-    # in files as `rerun_of:` / `rerun_kind:`, not as a relation list)
-    "reruns",
 ]
+# Rels that only Cairn itself makes (never through POST /links or the MCP add_link, which take
+# `Rel`). night build (item 9): run -> the run it redoes or reproduces, kept from
+# runs.rerun_of_id; in files as `rerun_of:` / `rerun_kind:`, not as a relation list, so a
+# `reruns` link made by hand would vanish on the next reconcile. Set rerun_of on the run.
+INTERNAL_RELS: tuple[str, ...] = ("reruns",)
 # Role ladder (SPEC-V2 L): guest < viewer < commenter < editor < owner.
 # A guest reads (and maybe comments on) only the sections/refs in Membership.scopes.
 Role = Literal["owner", "editor", "commenter", "viewer", "guest"]
@@ -149,7 +151,7 @@ ThreadStatus = Literal["open", "answered", "resolved", "closed"]
 
 STAGES: tuple[str, ...] = get_args(Stage)
 ENTITY_TYPES: tuple[str, ...] = get_args(EntityType)
-RELS: tuple[str, ...] = get_args(Rel)
+RELS: tuple[str, ...] = (*get_args(Rel), *INTERNAL_RELS)  # every rel a link can have
 ROLES: tuple[str, ...] = get_args(Role)
 REACTION_KINDS: tuple[str, ...] = get_args(ReactionKind)
 NOTIFICATION_REASONS: tuple[str, ...] = get_args(NotificationReason)

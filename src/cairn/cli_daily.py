@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
@@ -117,34 +118,88 @@ def _git_fields(cwd: Path) -> dict[str, Any]:
     return {"git_repo": git.get("repo", ""), "git_commit": git.get("commit", ""), "env": env}
 
 
-def _state_file() -> Path:
+def _state_dir() -> Path:
     from cairn.outbox import outbox_root
 
-    return outbox_root().parent / "last-step.json"
+    return outbox_root().parent / "last-step"
+
+
+def _host() -> str:
+    import socket
+
+    return socket.gethostname().split(".")[0]
+
+
+def step_scope() -> str:
+    """Where `cairn step start` ran, so that `cairn step finish` (no id) finishes the step
+    started in the same place, never one of another job or terminal: inside `cairn run` that
+    run; in Slurm the job (and array task); in an agent window its session; else this
+    terminal (the parent shell)."""
+    if os.environ.get("CAIRN_PARENT_STEP"):
+        return f"run:{os.environ['CAIRN_PARENT_STEP']}"
+    job = os.environ.get("SLURM_JOB_ID")
+    if job:
+        cluster = os.environ.get("SLURM_CLUSTER_NAME") or "-"
+        task = os.environ.get("SLURM_ARRAY_TASK_ID") or "-"
+        return f"slurm:{cluster}:{job}:{task}"
+    if os.environ.get("CAIRN_SESSION"):
+        return f"{_host()}:session:{os.environ['CAIRN_SESSION']}"
+    return f"{_host()}:shell:{os.getppid()}"
+
+
+def _state_name(slug: str, scope: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(f"{slug}\n{scope}".encode()).hexdigest()[:20] + ".json"
 
 
 def _remember_step(slug: str, step_id: str) -> None:
-    path = _state_file()
+    """One small file per (project, scope), written atomically: jobs that share $HOME never
+    overwrite each other's step."""
+    from cairn.outbox import _write_atomic
+
+    d = _state_dir()
+    data = {"slug": slug, "scope": step_scope(), "host": _host(), "id": step_id,
+            "at": time.time()}  # fmt: skip
     try:
-        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data[slug] = step_id
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path.write_text(json.dumps(data), encoding="utf-8")
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_atomic(d / _state_name(slug, data["scope"]), json.dumps(data).encode())
+        cutoff = time.time() - 30 * 86400
+        for f in d.iterdir():
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
     except OSError:
         pass
 
 
-def _last_step(slug: str) -> str | None:
+def _read_state(path: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(_state_file().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data.get(slug) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) and data.get("id") else None
+
+
+def _last_step(slug: str, anywhere: bool = False) -> str | None:
+    """The step `cairn step start` remembered in this scope (step_scope). anywhere=True: the
+    newest step started on this machine for the project (`--last`)."""
+    data = _read_state(_state_dir() / _state_name(slug, step_scope()))
+    if data is not None and data.get("slug") == slug:
+        return str(data["id"])
+    if not anywhere:
+        return None
+    best: dict[str, Any] | None = None
+    try:
+        files = list(_state_dir().glob("*.json"))
+    except OSError:
+        files = []
+    for f in files:
+        d = _read_state(f)
+        if d is None or d.get("slug") != slug or d.get("host") != _host():
+            continue
+        if best is None or float(d.get("at") or 0) > float(best.get("at") or 0):
+            best = d
+    return str(best["id"]) if best else None
 
 
 # --------------------------------------------------------------------------- note
@@ -636,7 +691,13 @@ def step_finish(
     step_id: Annotated[
         str | None, typer.Argument(help="The step id (default: $CAIRN_STEP, or --last)")
     ] = None,
-    last: Annotated[bool, typer.Option("--last", help="The last step started here")] = False,
+    last: Annotated[
+        bool,
+        typer.Option(
+            "--last",
+            help="The last step started here; if none, the newest started on this machine",
+        ),
+    ] = False,
     status: Annotated[str, typer.Option(help="done, failed or abandoned")] = "done",
     outcome: Annotated[str, typer.Option("--outcome", "-o", help="What came out of it")] = "",
     outputs: Annotated[
@@ -649,9 +710,16 @@ def step_finish(
     if status not in ("done", "failed", "abandoned"):
         c.fail("--status is done, failed or abandoned")
     api, slug = c.connection(project)
-    sid = step_id or (None if last else os.environ.get("CAIRN_STEP")) or _last_step(slug)
+    sid = (
+        step_id
+        or (None if last else os.environ.get("CAIRN_STEP"))
+        or _last_step(slug, anywhere=last)
+    )
     if not sid:
-        c.fail("Which step? Give the id, set $CAIRN_STEP, or start one with cairn step start.")
+        c.fail(
+            "Which step? Give the id (cairn step start prints it), set $CAIRN_STEP, or use "
+            "--last for the newest step started on this machine."
+        )
     out_refs = [_ref(r, "--out") for r in outputs or []]
     body: dict[str, Any] = {"status": status, "ended_at": c._now(), "outputs": out_refs}
     if outcome:

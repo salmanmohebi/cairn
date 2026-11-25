@@ -33,6 +33,7 @@ if __name__ == "__main__":
 
     _sys.exit(_cairn_app())
 
+import contextlib
 import hashlib
 import json
 import os
@@ -195,6 +196,7 @@ OUTBOX_PATHS = tuple(
 )
 _PROJECT_PATH = re.compile(r"^/api/projects/([^/]+)(/.*)?$")
 RETRY_LATER = (429, 502, 503, 504)  # 429: the agent write limit; `cairn sync` sends it later
+CONNECT_TIMEOUT = 10.0  # seconds to open a connection (the whole call may take longer)
 
 
 def offline_forced() -> bool:
@@ -216,7 +218,11 @@ class Api:
     "offline": true}`. Reads still fail. `queued` counts the records this client wrote."""
 
     def __init__(self, url: str, token: str, *, timeout: float = 120, offline: bool | None = None):
+        from cairn.outbox import token_who
+
         self.url = url.rstrip("/")
+        # who wrote a queued record (a fingerprint, never the token): only this token sends it
+        self.who = token_who(token)
         headers = {
             "Authorization": f"Bearer {token}",
             "User-Agent": f"cairn-cli/{__version__}",
@@ -226,10 +232,26 @@ class Api:
         if CLIENT_FACTORY is not None:
             self.client = CLIENT_FACTORY(self.url, headers)
         else:
-            self.client = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
+            # a short connect timeout: a server that drops packets is "not reachable" in
+            # seconds, so the write goes to the outbox before Slurm's SIGKILL
+            self.client = httpx.Client(
+                base_url=self.url,
+                headers=headers,
+                timeout=httpx.Timeout(timeout, connect=min(timeout, CONNECT_TIMEOUT)),
+            )
         self.offline = offline_forced() if offline is None else offline
         self.queued = 0
         self.use_outbox = True
+        # True: after the first "cannot reach", every later write goes straight to the outbox
+        # (the end of a killed job has only seconds left)
+        self.offline_after_fail = False
+
+    def hurry(self, seconds: float = 5.0) -> None:
+        """The job was killed (SIGTERM; SIGKILL follows soon): short timeouts, and after one
+        network failure the rest goes to the outbox at once."""
+        self.offline_after_fail = True
+        with contextlib.suppress(Exception):
+            self.client.timeout = httpx.Timeout(seconds)
 
     def text(self, path: str, **kw: Any) -> str:
         """GET a plain-text answer (a patch)."""
@@ -243,6 +265,8 @@ class Api:
             r = self.client.request(method, path, **kw)
         except httpx.HTTPError as e:
             raise CliError(f"Cannot reach {self.url}: {e}") from None
+        except (ValueError, TypeError) as e:  # the body cannot be encoded (never a network error)
+            raise CliError(f"Cannot send {method} {path}: {e}", 400) from None
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail")
@@ -284,6 +308,7 @@ class Api:
             local_id=local_id,
             params=kw.get("params"),
             upload=upload,
+            who=self.who,
         )
         self.queued += 1
         out: dict[str, Any] = {"offline": True, "queued": True}
@@ -294,6 +319,11 @@ class Api:
     def request(self, method: str, path: str, **kw: Any) -> Any:
         method = method.upper()
         body = kw.get("json")
+        if body is not None:
+            from cairn.outbox import has_non_finite, json_safe
+
+            if has_non_finite(body):  # NaN / Infinity: JSON has no such numbers
+                body = kw["json"] = json_safe(body)
         if method == "POST" and isinstance(body, dict) and not body.get("client_key"):
             # a retry or a replay from the outbox never makes a second row
             body = kw["json"] = {**body, "client_key": new_client_key()}
@@ -317,6 +347,8 @@ class Api:
                     ):
                         if upload is not None:
                             kw["_upload"] = upload
+                        if e.status is None and self.offline_after_fail:
+                            self.offline = True
                         return self._queue(slug, method, path, kw)
                     raise
                 return None if r.status_code == 204 or not r.content else r.json()
@@ -399,7 +431,9 @@ def quiet_sync(url: str, token: str, slug: str) -> None:
         with box.lock(wait=False) as got:
             if not got:
                 return
-            res = box.replay(api.send_record, server=api.url, budget_s=2.0)
+            # only this token's records: an agent's records are sent as the agent, never as its
+            # person (and the reverse); `cairn sync` sends the others with their own token
+            res = box.replay(api.send_record, server=api.url, budget_s=2.0, who=api.who)
     except Exception:  # noqa: BLE001 - never break the command
         return
     if res.sent:
@@ -1080,23 +1114,60 @@ class _LinkScanner:
                     pass
 
 
-def wandb_url_from_files(cwd: Path, since: float) -> str | None:
-    """After the run: wandb/latest-run (made after `since`) + $WANDB_ENTITY/$WANDB_PROJECT."""
+_WANDB_RUN_DIR = re.compile(r"^run-\d{8}_\d{6}-([A-Za-z0-9]+)$")
+
+
+def _wandb_same_host(meta: dict[str, Any]) -> bool:
+    host = str(meta.get("host") or "")
+    return not host or host.split(".")[0] == socket.gethostname().split(".")[0]
+
+
+def _wandb_same_args(meta: dict[str, Any], command: list[str] | None) -> bool:
+    """The run's arguments (wandb-metadata.json `args`) appear in this command, in order."""
+    args = meta.get("args")
+    if not command or not isinstance(args, list):
+        return False
+    want, tokens = [str(a) for a in args], [str(t) for t in command]
+    n = len(want)
+    return any(tokens[i : i + n] == want for i in range(len(tokens) - n + 1))
+
+
+def wandb_url_from_files(cwd: Path, since: float, command: list[str] | None = None) -> str | None:
+    """After the run: the W&B run folder this command made (+ $WANDB_ENTITY/$WANDB_PROJECT).
+
+    `wandb/latest-run` is shared by every job in the folder, so it is not trusted alone: the
+    run folders made after `since` on this host count (wandb-metadata.json); when there are
+    several, only the one with this command's arguments. No single match gives no link, rather
+    than another job's run."""
     entity, wproject = os.environ.get("WANDB_ENTITY"), os.environ.get("WANDB_PROJECT")
     if not entity or not wproject:
         return None
     base = Path(os.environ.get("WANDB_DIR") or cwd)
     for root in (base / "wandb", base):
-        latest = root / "latest-run"
-        meta = latest / "files" / "wandb-metadata.json"
         try:
-            if not meta.is_file() or meta.stat().st_mtime < since - 5:
+            if not root.is_dir():
                 continue
-            m = re.search(r"run-\d{8}_\d{6}-([A-Za-z0-9]+)$", latest.resolve().name)
+            folders = [d for d in root.iterdir() if _WANDB_RUN_DIR.match(d.name) and d.is_dir()]
         except OSError:
             continue
-        if m:
-            return f"https://wandb.ai/{entity}/{wproject}/runs/{m.group(1)}"
+        found: list[tuple[str, dict[str, Any]]] = []
+        for d in folders:
+            meta_file = d / "files" / "wandb-metadata.json"
+            try:
+                if not meta_file.is_file() or meta_file.stat().st_mtime < since - 5:
+                    continue
+                meta = json.loads(meta_file.read_text(encoding="utf-8") or "{}")
+            except (OSError, ValueError):
+                continue
+            m = _WANDB_RUN_DIR.match(d.name)
+            if m and isinstance(meta, dict) and _wandb_same_host(meta):
+                found.append((m.group(1), meta))
+        if len(found) > 1:
+            found = [f for f in found if _wandb_same_args(f[1], command)]
+        if len(found) == 1:
+            return f"https://wandb.ai/{entity}/{wproject}/runs/{found[0][0]}"
+        if found:
+            return None  # more than one: not sure which one is ours
     return None
 
 
@@ -1429,7 +1500,9 @@ def run(
         rerun_ref, rerun_kind = (redo_of, "redo") if redo_of else (reproduces, "reproduce")
         run_id, requeued = _start_run(
             api, slug, name, why, group, in_refs, started, git, diff,
-            config=run_config, seed=run_seed, client_key=slurm_client_key_for(cmd_text),
+            config=run_config, seed=run_seed,
+            client_key=slurm_client_key_for(cmd_text, config=run_config, seed=run_seed,
+                                            name=name, group=group),
             rerun_of=rerun_ref, rerun_kind=rerun_kind if rerun_ref else None,
         )  # fmt: skip
         if requeued:
@@ -1472,8 +1545,11 @@ def run(
         metrics_tmp = Path(tmp_name)
         child_env["CAIRN_METRICS_FILE"] = str(metrics_tmp)
         child_env["CAIRN_RUN_ID"] = run_id
+    # Not $CAIRN_STEP: `cairn step finish` inside the command would finish this run's step (or
+    # an outer step of the shell) instead of the step the command started itself.
+    child_env.pop("CAIRN_STEP", None)
     if step_id:
-        child_env["CAIRN_STEP"] = str(step_id)
+        child_env["CAIRN_PARENT_STEP"] = str(step_id)
     child_env["CAIRN_SESSION"] = SESSION_ID  # a `cairn note` inside joins this session
     scanner: _LinkScanner | None = None
     t_start = time.time()
@@ -1510,6 +1586,11 @@ def run(
     if killed:
         from cairn.experiments import KILLED_REASON
 
+        # SIGKILL follows in ~30 s: short timeouts, the outbox after one failure, and a second
+        # SIGTERM does not stop the saving of the finish
+        api.hurry()
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         end_reason = KILLED_REASON
         outcome = outcome or f"Stopped: {KILLED_REASON}. Metrics written so far are kept."
         typer.secho(f"The command was stopped by SIGTERM: {KILLED_REASON}.",
@@ -1559,7 +1640,7 @@ def run(
             if scanner is not None:
                 scanner.flush()
                 tracker_url = scanner.url
-            tracker_url = tracker_url or wandb_url_from_files(cwd, t_start)
+            tracker_url = tracker_url or wandb_url_from_files(cwd, t_start, command)
         # a run made here gets done/failed; an existing run (--run) keeps its status, because
         # it may have more steps
         _finish_run(
@@ -1573,7 +1654,9 @@ def run(
             status if made_run else None,
             metrics,
             output_tail=tail if made_run else "",
-            end_reason=end_reason if made_run else "",
+            # always for a run made here ("" when it ended well): a requeued attempt that ends
+            # well clears the "killed" of the attempt before, also when both waited offline
+            end_reason=end_reason if made_run else None,
             ended_at=ended if made_run else None,
             tracker_url=tracker_url,
         )
@@ -1604,15 +1687,71 @@ def run(
 LAST_RUN_ID: str | None = None
 
 
-def slurm_client_key_for(command: str) -> str | None:
-    """The Slurm key of this job, plus a short hash of the command: a requeued job runs the same
-    command again and joins its run, while two different `cairn run` lines in one job stay two
-    runs."""
+def _slurm_restart() -> int:
+    raw = os.environ.get("SLURM_RESTART_COUNT", "").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+def _slurm_ordinal(job_key: str, identity: str) -> int:
+    """How many `cairn run` calls with this identity this job attempt made before (1 for the
+    first). A requeued job (a new attempt) counts from 1 again, so its n-th call joins the n-th
+    run of the first attempt; two calls in one attempt (a seed loop with $SEED, the same eval
+    twice) get 1 and 2 and stay two runs. One file per call, made with O_EXCL: safe on a shared
+    file system."""
+    from cairn.outbox import outbox_root
+
+    attempt = f"{job_key}:r{_slurm_restart()}"
+    folder = outbox_root().parent / "slurm" / re.sub(r"[^A-Za-z0-9._-]", "_", attempt)
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _prune_slurm_counters(folder.parent)
+    except OSError:
+        return 1
+    for n in range(1, 1000):
+        try:
+            fd = os.open(folder / f"{identity}.{n}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return n
+        os.close(fd)
+        return n
+    return 1000
+
+
+def _prune_slurm_counters(root: Path, keep_days: float = 30) -> None:
+    cutoff = time.time() - keep_days * 86400
+    for d in root.iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def slurm_client_key_for(
+    command: str,
+    *,
+    config: dict[str, Any] | None = None,
+    seed: int | None = None,
+    name: str = "",
+    group: str = "",
+    count: bool = True,
+) -> str | None:
+    """The Slurm key of this job, plus a short hash of what the run is (command, settings,
+    seed, name, group) and the number of the call in this job attempt (count=True). A
+    requeued job runs the same lines again and each one joins its own run; two different
+    `cairn run` lines in one job, or the same line twice (`SEED=$s cairn run ...` in a loop),
+    stay two runs."""
     key = slurm_client_key()
     if key is None:
         return None
-    h = hashlib.sha1(command.encode()).hexdigest()[:8]
-    return f"{key}:{h}"[:100]
+    ident = json.dumps(
+        [command, config or {}, seed, name, group], sort_keys=True, default=str
+    )  # fmt: skip
+    h = hashlib.sha1(ident.encode()).hexdigest()[:8]
+    n = _slurm_ordinal(key, h) if count else 1
+    return f"{key[:80]}:{h}" + (f":{n}" if n > 1 else "")
 
 
 def _patch_quietly(api: Api, path: str, body: dict[str, Any]) -> None:
@@ -1687,6 +1826,20 @@ def _start_run(
         return None, False
     if made.get("offline"):
         return str(made["id"]), False
+    if client_key and made.get("duplicate") and _slurm_restart() == 0:
+        # the first attempt of the job (not a requeue) found a run with this key: another
+        # `cairn run` of this attempt made it (e.g. the call counter is not shared between the
+        # nodes). It is a different run: never overwrite it.
+        body["client_key"] = f"{client_key[:80]}:{uuid.uuid4().hex[:8]}"
+        try:
+            made = api.post(proj(slug, "/runs"), json=body)
+        except CliError as e:
+            typer.secho(f"Could not register the run in Cairn ({e}); logging only a step.",
+                        fg=typer.colors.YELLOW, err=True)  # fmt: skip
+            return None, False
+        if made.get("offline"):
+            return str(made["id"]), False
+        client_key = None  # a new run, not a requeue
     rid = str(made["id"])
     restart = os.environ.get("SLURM_RESTART_COUNT", "")
     requeued = bool(client_key) and (
@@ -1737,6 +1890,13 @@ def _read_metrics(paths: list[Path | None]) -> dict[str, Any]:
         else:
             typer.secho(f"Metrics in {path} must be a JSON object; skipped.",
                         fg=typer.colors.YELLOW, err=True)  # fmt: skip
+    from cairn.outbox import has_non_finite, json_safe
+
+    bad = [k for k, v in out.items() if has_non_finite(v)]
+    if bad:
+        typer.secho(f"Metric(s) {', '.join(bad[:5])} are NaN or Infinity; saved as text "
+                    "(nan / inf).", fg=typer.colors.YELLOW, err=True)  # fmt: skip
+        out = json_safe(out)
     return out
 
 
@@ -1751,7 +1911,7 @@ def _finish_run(
     status: str | None,
     metrics: dict[str, Any],
     output_tail: str = "",
-    end_reason: str = "",
+    end_reason: str | None = None,
     ended_at: str | None = None,
     tracker_url: str | None = None,
 ) -> None:
@@ -1770,7 +1930,7 @@ def _finish_run(
             from cairn.experiments import clean_output
 
             body["output_tail"] = clean_output(output_tail)
-        if end_reason:
+        if end_reason is not None:
             body["end_reason"] = end_reason
         if tracker_url:
             body["tracker_url"] = tracker_url
@@ -2317,14 +2477,32 @@ def _local_verdict(orig: dict[str, Any], new: dict[str, Any], tol: float = 0.01)
     return "reproduced"
 
 
-def _print_verdict(api: Api, slug: str, orig_id: str, new_id: str, orig: dict[str, Any]) -> None:
+def _recorded_verdict(api: Api, slug: str, orig_id: str, new_id: str) -> dict[str, Any] | None:
+    """The verdict Cairn already recorded for new_id on the original run (newest first), or
+    None. The server records it itself when a `--reproduces` run ends."""
     try:
-        out = api.post(proj(slug, f"/runs/{orig_id}/reproductions"), json={"new_run": new_id})
-        text = (out or {}).get("text") or (out or {}).get("verdict")
-    except CliError as e:
-        text = None
-        if e.status not in (404, 405):
-            typer.secho(f"Could not record the verdict: {e}", fg=typer.colors.YELLOW, err=True)
+        orig = api.get(proj(slug, f"/runs/{orig_id}")) or {}
+    except CliError:
+        return None
+    for v in orig.get("reproductions") or []:
+        if isinstance(v, dict) and str(v.get("new_run_id") or "") == new_id:
+            return v
+    return None
+
+
+def _print_verdict(api: Api, slug: str, orig_id: str, new_id: str, orig: dict[str, Any]) -> None:
+    text = None
+    known = _recorded_verdict(api, slug, orig_id, new_id)
+    if known is not None:  # recorded when the run ended: do not record (and ring) it twice
+        text = known.get("text") or known.get("verdict")
+    else:
+        try:
+            out = api.post(proj(slug, f"/runs/{orig_id}/reproductions"), json={"new_run": new_id})
+            text = (out or {}).get("text") or (out or {}).get("verdict")
+        except CliError as e:
+            if e.status not in (404, 405):
+                typer.secho(f"Could not record the verdict: {e}", fg=typer.colors.YELLOW,
+                            err=True)  # fmt: skip
     if not text:
         try:
             new = api.get(proj(slug, f"/runs/{new_id}")) or {}
@@ -2374,6 +2552,42 @@ def _print_outbox_waiting(slug: str) -> None:
                     fg=typer.colors.YELLOW)  # fmt: skip
 
 
+def _sync_senders(api: Api, slug: str) -> list[Api]:
+    """`api` first, then an Api for every other token this machine has for the project (the
+    person's login token, the agent token of `cairn agent setup`), one per token."""
+    cfg = load_config()
+    tokens: list[str] = [t for t in (os.environ.get("CAIRN_TOKEN"), cfg.get("token")) if t]
+    try:
+        from cairn import cli_agent
+
+        names = {n for n in (os.environ.get("CAIRN_AGENT"),
+                             cli_agent.agent_name_for(cfg, slug)) if n}  # fmt: skip
+        for name in sorted(names):
+            tok = cli_agent.load_token(api.url, slug, name)
+            if tok:
+                tokens.append(tok)
+    except Exception:  # noqa: BLE001 - no agent set up: only the login token
+        pass
+    out, seen = [api], {api.who}
+    for tok in tokens:
+        other = Api(api.url, tok, offline=api.offline)
+        if other.who not in seen:
+            seen.add(other.who)
+            out.append(other)
+    return out
+
+
+def _add_result(total: Any, part: Any, *, first: bool) -> None:
+    total.sent += part.sent
+    total.duplicates += part.duplicates
+    total.parked += part.parked
+    total.lines += part.lines
+    if first:
+        total.other_server = part.other_server
+    if part.error and not total.error:
+        total.error, total.stopped_at = part.error, part.stopped_at
+
+
 @app.command()
 def sync(
     dry_run: Annotated[
@@ -2394,6 +2608,14 @@ def sync(
         typer.Option(
             "--skip-failed",
             help="Move records that Cairn refuses (e.g. 404, 422) to failed/ and go on",
+        ),
+    ] = False,
+    as_me: Annotated[
+        bool,
+        typer.Option(
+            "--as-me",
+            help="Also send records written with a token this machine does not have any more "
+            "(e.g. an old login) with your token",
         ),
     ] = False,
     project: ProjectOpt = None,
@@ -2434,10 +2656,36 @@ def sync(
             box = ob.Outbox(s_)
             if not box.count():
                 continue
+            senders = _sync_senders(api, s_)
             with box.lock(wait=True):
-                res = box.replay(
-                    api.send_record, server=api.url, dry_run=dry_run, skip_failed=skip_failed
+                res = ob.SyncResult()
+                # each record goes with the token that wrote it (the person's, or an agent's).
+                # A record of one token may wait for a create of another token: a second round
+                # sends it once that create went through.
+                for rnd in range(2 if len(senders) > 1 else 1):
+                    stopped, sent_before = False, res.sent
+                    if rnd:
+                        res.error = res.stopped_at = None
+                    for i, sender in enumerate(senders):
+                        part = box.replay(sender.send_record, server=api.url, dry_run=dry_run,
+                                          skip_failed=skip_failed, who=sender.who)  # fmt: skip
+                        _add_result(res, part, first=rnd == 0 and i == 0)
+                        stopped = stopped or bool(part.error)
+                    if not stopped or res.sent == sent_before or dry_run:
+                        break
+                known = {x.who for x in senders}
+                res.other_who = sum(
+                    1
+                    for r in box.pending()
+                    if (r.data.get("server") or "") == api.url
+                    and r.data.get("who")
+                    and r.data["who"] not in known
                 )
+                if as_me and res.other_who and not res.error:
+                    part = box.replay(api.send_record, server=api.url, dry_run=dry_run,
+                                      skip_failed=skip_failed, who=None)  # fmt: skip
+                    _add_result(res, part, first=False)
+                    res.other_who = 0
             for line in res.lines:
                 typer.echo(f"  {line}")
             word = "Would send" if dry_run else "Sent"
@@ -2453,6 +2701,11 @@ def sync(
             if res.other_server:
                 typer.secho(f"  {res.other_server} record(s) were made for another server; "
                             "log in to it to send them.", fg=typer.colors.YELLOW)  # fmt: skip
+            if res.other_who:
+                typer.secho(f"  {res.other_who} record(s) were written with a token this "
+                            "machine does not have (another agent or an old login). Run cairn "
+                            "sync where that token is, or add --as-me to send them as you.",
+                            fg=typer.colors.YELLOW)  # fmt: skip
             if res.error:
                 code = 1
                 typer.secho(f"  Stopped at {res.stopped_at}: {res.error}", fg=typer.colors.RED,

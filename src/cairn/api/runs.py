@@ -227,6 +227,8 @@ def list_runs(
     fold: bool = Query(False, description="format=csv: add mean/std per seed group"),
     page: PageParams = Depends(page_params),
     ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
+    *,
+    response: Response,
 ) -> Any:
     db, project = ctx.db, ctx.project
     stmt = select(Run).where(Run.project_id == project.id)
@@ -258,7 +260,10 @@ def list_runs(
             q = xp.parse_run_query(where)
         except xp.QueryError as e:
             raise HTTPException(400, str(e)) from None
-        rows, _truncated = xp.query_runs(db, project, q, stmt)
+        rows, truncated = xp.query_runs(db, project, q, stmt)
+        # more rows than the safety cap of query_runs: say so (the list is not complete)
+        extra_headers = {"X-Cairn-Truncated": "1"} if truncated else {}
+        response.headers.update(extra_headers)
         rows = xp.sort_runs(project, rows, sort)
         if format == "csv":
             from cairn.config import public_base_url
@@ -269,7 +274,10 @@ def list_runs(
             return Response(
                 text,
                 media_type="text/csv; charset=utf-8",
-                headers={"Content-Disposition": f'attachment; filename="{project.slug}-runs.csv"'},
+                headers={
+                    "Content-Disposition": f'attachment; filename="{project.slug}-runs.csv"',
+                    **extra_headers,
+                },
             )
         sliced = rows[page.offset : page.offset + page.limit]
         items = runs_out(db, project, sliced)
@@ -698,7 +706,8 @@ def record_reproduction(
     original run (its person gets a bell item) and return the verdict. No commit."""
     if orig.id == new.id:
         raise HTTPException(422, "A run cannot reproduce itself")
-    v = xp.reproduction_verdict(orig, new, seed_std=xp.seed_std_of(db, project, orig))
+    std = xp.seed_std_of(db, project, orig, exclude=[new.id])  # not the new run itself
+    v = xp.reproduction_verdict(orig, new, seed_std=std)
     kind = new.rerun_kind if new.rerun_of_id == orig.id and new.rerun_kind else "reproduce"
     word = {
         "reproduced": "was reproduced by",
@@ -800,10 +809,12 @@ def _wandb_url(url: str | None) -> bool:
     return bool(url) and parse_run_url(url or "") is not None
 
 
-def fetch_wandb_later(run_id: str) -> None:
+def fetch_wandb_later(run_id: str, user_id: str | None, agent_id: str | None = None) -> None:
     """Background task (item 3g): pull W&B summary metrics and config into a run whose
-    tracker_url was just set, with the stored W&B key of the run's person. Cairn's own values
-    win on key clashes. Quiet on any failure (the run page has "Fetch from W&B")."""
+    tracker_url was just set, with the stored W&B key of the person who set it (`user_id`: the
+    acting person, or the owner of the acting agent). Never another person's key: an editor
+    who points someone else's run at a W&B URL only uses their own key, as the manual "Fetch
+    from W&B" does. Cairn's own values win on key clashes. Quiet on any failure."""
     import logging
 
     from cairn.api.wandb import stored_key
@@ -818,11 +829,7 @@ def fetch_wandb_later(run_id: str) -> None:
             if run is None or not run.tracker_url:
                 return
             parsed = parse_run_url(run.tracker_url)
-            uid = run.created_by_user_id
-            if uid is None and run.created_by_agent_id:
-                uid = db.scalar(
-                    select(Agent.owner_user_id).where(Agent.id == run.created_by_agent_id)
-                )
+            uid = user_id
             key = stored_key(db, db.get(User, uid)) if uid else None
             if parsed is None or key is None:
                 return
@@ -843,7 +850,7 @@ def fetch_wandb_later(run_id: str) -> None:
             from cairn.auth import Actor
 
             user = db.get(User, uid) if uid else None
-            agent = db.get(Agent, run.created_by_agent_id) if run.created_by_agent_id else None
+            agent = db.get(Agent, agent_id) if agent_id else None
             record_event(
                 db,
                 run.project_id,
@@ -1014,7 +1021,8 @@ def create_run(
     _after_finish(db, project, actor, run, None)
     db.commit()
     if _wandb_url(run.tracker_url) and run.source == "sync":
-        background.add_task(fetch_wandb_later, run.id)  # the outbox sends the link with the run
+        # the outbox sends the link with the run; the creator's own key
+        background.add_task(fetch_wandb_later, run.id, actor.user_id, actor.agent_id)
     out = run_detail(db, project, run)
     out.same_runs = same
     return _for_reader(ctx, out)
@@ -1031,6 +1039,27 @@ def _after_finish(
     orig = db.scalar(select(Run).where(Run.project_id == project.id, Run.id == run.rerun_of_id))
     if orig is not None:
         record_reproduction(db, project, actor, orig, run)
+
+
+def _recheck_reproduction(db: Session, project: Project, actor: Any, run: Run) -> None:
+    """Metrics of an ended reproduce run arrived after its status (the CLI PATCHes the status,
+    then POSTs the metrics): compute the verdict again and record it when it changed, so the
+    newest `run.reproduced` event uses the real numbers. No commit."""
+    if run.rerun_kind != "reproduce" or not run.rerun_of_id:
+        return
+    if run.status not in ("done", "failed"):
+        return
+    orig = db.scalar(select(Run).where(Run.project_id == project.id, Run.id == run.rerun_of_id))
+    if orig is None or orig.id == run.id:
+        return
+    std = xp.seed_std_of(db, project, orig, exclude=[run.id])  # not the new run itself
+    v = xp.reproduction_verdict(orig, run, seed_std=std)
+    for item in xp.reproductions_of(db, project, orig.id):
+        if str(item.get("new_run")) == run.id:
+            if item.get("verdict") == v["verdict"] and item.get("text") == v["text"]:
+                return  # same verdict already recorded
+            break
+    record_reproduction(db, project, actor, orig, run)
 
 
 @router.patch("/{run_id}", response_model=RunDetailOut)
@@ -1141,9 +1170,12 @@ def update_run(
     )
     _index(db, run)
     _after_finish(db, project, actor, run, old_status)
+    if "metrics" in changed and "status" not in changed:
+        _recheck_reproduction(db, project, actor, run)
     db.commit()
     if "tracker_url" in changed and _wandb_url(run.tracker_url) and run.tracker_url != old_tracker:
-        background.add_task(fetch_wandb_later, run.id)
+        # the key of whoever set the URL, never the run creator's (no confused deputy)
+        background.add_task(fetch_wandb_later, run.id, actor.user_id, actor.agent_id)
     return _for_reader(ctx, run_detail(db, project, run))
 
 
@@ -1167,6 +1199,7 @@ def log_metrics(
         f'Logged {len(body.metrics)} metric(s) for run "{run.name}"',
         {"stage": RUN_STAGE, "metrics": body.metrics},
     )
+    _recheck_reproduction(db, project, actor, run)
     db.commit()
     return _for_reader(ctx, run_detail(db, project, run))
 
@@ -1287,7 +1320,8 @@ def report_reproduction(
         require_project_role(db, project.slug, actor, "editor", section="runs")
     orig = _get_run(db, project, run_id)
     new = _get_run(db, project, body.new_run.removeprefix("run:").strip())
-    if new.rerun_of_id is None and (actor.can_write or new.created_by_agent_id == actor.agent_id):
+    own = new.created_by_user_id == actor.user_id and new.created_by_agent_id == actor.agent_id
+    if new.rerun_of_id is None and (actor.can_write or own):  # a log token: only its own runs
         new.rerun_of_id, new.rerun_kind = orig.id, "reproduce"
         _sync_rerun_link(db, project, actor, new)
     out = record_reproduction(db, project, actor, orig, new)

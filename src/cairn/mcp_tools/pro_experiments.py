@@ -26,6 +26,13 @@ FIND_MAX_ROWS = 100
 FIND_MAX_CHARS = 4000
 
 
+def _token_log_only(actor: Actor) -> bool:
+    """The actor's token is a "log" token. The MCP wrapper adds "write" to the actor's scopes
+    for the log tools, so `actor.log_only` is False inside them: read the token's own scopes."""
+    scopes = set(actor.token.scopes or []) if actor.token is not None else set(actor.scopes)
+    return "log" in scopes and "write" not in scopes
+
+
 def _run(db: Session, project: Any, key: str) -> Run:
     """A run by id, "run:<id>" or its exact name (when only one run has it)."""
     k = str(key or "").strip()
@@ -337,6 +344,10 @@ def get_upload_url(
     row = entities.get_entity(db, p.id, t, key.strip())
     if row is None:
         raise ToolFailed(f"No {t} {key.strip()!r} in project {p.slug}.")
+    if t == "run" and _token_log_only(actor) and row.created_by_user_id != actor.user_id:
+        # a "log" token adds files to its person's runs only (a file with the name of another
+        # person's run file would replace the figure their docs embed)
+        raise ToolFailed("This token can only add files to its own person's runs.")
     name = atts.safe_filename(filename)
     ext = atts.file_ext(name)
     if ext not in atts.ALLOWED and ext not in atts.DOWNLOAD_ONLY:
@@ -350,6 +361,7 @@ def get_upload_url(
         agent_id=actor.agent_id,
         produced_by_run_id=row.id if t == "run" else None,
         caption=caption or (name if t == "run" else ""),
+        token_id=actor.token.id if actor.token is not None else None,
     )
     from datetime import UTC, datetime
 
@@ -387,7 +399,10 @@ def report_reproduction(
     new = _run(db, p, new_run)
     if orig.id == new.id:
         raise ToolFailed("A run cannot reproduce itself: give the rerun as new_run.")
-    if new.rerun_of_id is None and (actor.can_write or new.created_by_agent_id == actor.agent_id):
+    own = new.created_by_user_id == actor.user_id and new.created_by_agent_id == actor.agent_id
+    # run_tool gives a "log" token the write scope for log tools: ask the token itself
+    full = actor.can_write and (actor.token is None or "write" in (actor.token.scopes or []))
+    if new.rerun_of_id is None and (full or own):  # a log token: only its own runs
         new.rerun_of_id, new.rerun_kind = orig.id, "reproduce"
         _sync_rerun_link(db, p, actor, new)
     try:

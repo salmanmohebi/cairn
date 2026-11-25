@@ -231,6 +231,34 @@ def check_quota(db: Session, project_id: str, user_id: str | None, new_bytes: in
             )
 
 
+def refuse_secret(filename: str, content_type: str, data: bytes) -> None:
+    """Raise AttachmentError (422) when a text file (or the text in a .jsonl.gz) looks like it
+    holds a secret: the same rule `cairn run --save` applies, so REST, upload URLs and MCP
+    uploads cannot store what the CLI refuses. Images and PDF are not scanned."""
+    from cairn.vault.secretscan import SCAN_LIMIT, has_secret
+
+    if content_type in TEXT_TYPES or content_type == "image/svg+xml":
+        text = data
+    elif content_type == "application/gzip":
+        import gzip
+        import io
+        import zlib
+
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as fh:
+                text = fh.read(SCAN_LIMIT)
+        except (OSError, EOFError, zlib.error):
+            text = b""
+    else:
+        return
+    if has_secret(text):
+        raise AttachmentError(
+            f'Not saved: "{filename}" looks like it holds a secret (a token or a private key). '
+            "Remove the secret and upload the file again.",
+            422,
+        )
+
+
 def save_attachment(
     db: Session,
     project_id: str,
@@ -258,6 +286,7 @@ def save_attachment(
         )
     filename = safe_filename(filename)
     content_type = detect_type(filename, data)
+    refuse_secret(filename, content_type, data)
     check_quota(db, project_id, actor.user_id, len(data))
     sha = hashlib.sha256(data).hexdigest()
     att_id = att_id or new_id()
@@ -364,8 +393,10 @@ def sign_upload(
     caption: str = "",
     seconds: int = UPLOAD_URL_SECONDS,
     now: float | None = None,
+    token_id: str | None = None,
 ) -> tuple[str, str, int]:
-    """(token, attachment id, expires at as a unix time) for one upload."""
+    """(token, attachment id, expires at as a unix time) for one upload. `token_id`: the API
+    token that asked for it (the PUT refuses once that token is revoked or expired)."""
     import hmac
     import json
     import time
@@ -385,6 +416,8 @@ def sign_upload(
         "m": max_bytes(),
         "e": exp,
     }
+    if token_id:
+        payload["k"] = token_id
     body = _b64(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = _b64(hmac.new(_upload_key(), body.encode("ascii"), hashlib.sha256).digest())
     return f"{body}.{sig}", att_id, exp
