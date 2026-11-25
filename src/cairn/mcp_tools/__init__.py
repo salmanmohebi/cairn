@@ -71,6 +71,7 @@ OPTIONAL_MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.connections",  # Connections: trace, set_stance
     "cairn.mcp_tools.loose_ends",  # Loose ends: gaps
     "cairn.mcp_tools.paper",  # functional plan item 10: get_numbers (numbers.tex)
+    "cairn.mcp_tools.handover",  # release 0.2.0: handover (read only)
 )
 
 

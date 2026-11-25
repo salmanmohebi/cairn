@@ -7,8 +7,9 @@ All examples use a fictional project called `snow-demo`.
 
 ## Set up
 
-1. In Cairn, open **Agents** and create a token (for yourself, or for an agent such as
-   `claude-code`). Copy it; it is shown only once.
+1. In Cairn, open the project's **Agents & tokens** page and click **New personal token** (or
+   make a token for an agent such as `claude-code`; all your tokens are under **Agents and
+   tokens (all projects)** in the account menu). Copy it; it is shown only once.
 2. Log in:
 
    ```sh
@@ -35,6 +36,11 @@ project = "snow-demo"
 
 Other account commands: `cairn use <project>` (change the default project), `cairn logout`
 (forget the token; revoke it in Cairn if it leaked).
+
+An environment variable wins over the config file. When `CAIRN_PROJECT`, `CAIRN_URL` or
+`CAIRN_TOKEN` is set and differs from the file, `cairn use` and `cairn whoami` print a warning
+(for example `project: x (from $CAIRN_PROJECT)`) with the fix: `unset CAIRN_PROJECT`, and remove
+it from your shell profile or `.env`. A token value is never printed.
 
 ## Log work
 
@@ -329,7 +335,7 @@ writes to the local outbox when Cairn cannot be reached.
 | Command | What it does | MCP twin |
 |---|---|---|
 | `cairn note "Clipped the masks" [--on dataset:x] [--stage data] [-m why]` | a done step; first line = title, the rest = how; git repo and commit of this folder; linked to `$CAIRN_RUN_ID` inside `cairn run` | `log_step` |
-| `cairn search "snow mask" [--type result,run] [--limit 20]` | search titles and text | `search` |
+| `cairn search snow mask [type:run by:me is:open since:7d] [--type result,run] [--limit 20]` | search titles and text; filters: `type:` (comma list), `by:` (a person, `me`; includes their agents), `agent:` (name or kind, `agent:any`), `is:open\|mine\|negative\|checked\|needs-check\|unchecked\|lost`, `since:`/`until:` (YYYY-MM-DD or 7d, 12h, 4w), `on:YYYY-MM-DD`; filters alone list items newest first; a bad filter prints the reason | `search` |
 | `cairn task ls [--mine] [--state doing] [--all]` | open tasks | `list` in `briefing` |
 | `cairn task add "Rerun the baseline" [--assign @tom] [--due 2026-12-01] [--link issue:3]` | a task on the board (`--assign me` for you) | `create_task` |
 | `cairn task claim 12` / `cairn task done 12 [--note "..."]` | take a task (moves it to doing) / finish it (the note is a comment; with a log token it records "finished" and a person moves it) | `claim_task`, `update_task` |
@@ -339,6 +345,9 @@ writes to the local outbox when Cairn cannot be reached.
 | `cairn step start "Train unet" -m why [--in dataset:x] [--env-file F]` | a running step; prints its id; `--env-file` appends `export CAIRN_STEP=<id>` | `start_step` |
 | `cairn step finish [ID\|--last] --status done\|failed --outcome "..." [--out ref]` | finish it (default: `$CAIRN_STEP`, else the step started in the same scope: the same `cairn run`, the same Slurm job and array task, the same agent session, or the same terminal; `--last`: the newest step started on this machine) | `finish_step` |
 | `cairn open run:<id> [--browser]` | the item's web address | `get_entity` |
+| `cairn export [-o FILE.zip] [--history]` | download the project folder as a .zip (members only); `--history` adds `<slug>.bundle` (git history), `tables/runs.csv`, `tables/results.csv`, `papers.bib` and a README with the restore steps (`git clone <slug>.bundle <slug>`, then `cairn vault import ./<slug>`). Streamed to a temp file, then renamed, so an error leaves no partial file | (none; web: Project settings › Advanced › Download with history) |
+| `cairn handover PERSON [--json]` | the open work of a member: tasks, data issues, ideas, planned or running steps, active datasets, unchecked results, agent tokens (`me` for you) | `handover` |
+| `cairn handover PERSON --to OTHER [--remove] [--stop-steps] [--yes]` | hand it over in one action (owners, or the person; a personal token). Tasks, issues and ideas get OTHER as assignee or owner; steps, datasets and results keep their author and OTHER follows them; agent tokens lose this project; a "Handover: A to B" doc lists it all. `--remove` also removes PERSON | (none; web: Members › Remove / Leave) |
 
 A shell-only agent does the whole loop like this:
 
@@ -382,7 +391,7 @@ window" is in [AGENTS.md](AGENTS.md#set-up-in-one-command-cairn-agent-setup-and-
 
 | Command | What it does | MCP twin |
 |---|---|---|
-| `cairn brief [--short\|--full] [--json] [--session KEY]` | the briefing of a work session (`--short`: at most 15 lines) | `briefing` |
+| `cairn brief [--short\|--full\|--primer] [--json] [--session KEY]` | the briefing of a work session (`--short`: at most 15 lines; `--primer`: only the newcomer primer, at most 20 lines) | `briefing` (`primer=true`) |
 | `cairn wrap-up -m "..." [--done ...] [--open ...] [--check ref] [--next ...] [--for-agent NAME]` | end the session with a note and a handoff for the next session (each list option repeats) | `wrap_up_session` |
 | `cairn agent check [--json]` | what the session leaves open (a running step, a stale run, no wrap-up, ...); exit 1 when something blocks | `check_my_session` |
 | `cairn agent headers [--raw]` | the MCP auth header of this repo's agent as JSON (or only the token) | (none) |
@@ -422,6 +431,8 @@ never loses the record then:
   record with the token that wrote it (your login token, `CAIRN_TOKEN`, or an agent token stored by
   `cairn agent setup`). The quiet sync sends only the current token's records. Records of a token
   this machine no longer has are listed; `cairn sync --as-me` sends them as you.
+- The Python client `cairn-client` ([notebook.md](notebook.md)) writes to the same outbox;
+  `cairn sync` sends its records too.
 
 ```sh
 # in the sbatch script (no network on the node)

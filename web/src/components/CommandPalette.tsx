@@ -15,6 +15,7 @@ import { Bot, Clock, CornerDownLeft, FolderOpen, Home, Inbox, Keyboard, LogIn, N
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
+import { ApiError } from "@/api/client";
 import { useCanWrite, useEntity, useMe, useProjects, useSearch, type SearchHit } from "@/api/core";
 import { navPages } from "@/layout/nav";
 import { NEW_ITEMS, openNewItem } from "@/layout/newItem";
@@ -148,7 +149,9 @@ function Palette({ onClose, onConnections }: { onClose: () => void; onConnection
     onClose();
     onConnections(t);
   };
-  const hits = useMemo(() => (searching ? rankHits(search.data?.items ?? []) : []), [searching, search.data]);
+  // a filter the server cannot read (400, e.g. "type:foo"): say why in one muted line, no old hits
+  const badFilter = searching && search.error instanceof ApiError && search.error.status === 400 ? search.error.detail : null;
+  const hits = useMemo(() => (searching && !badFilter ? rankHits(search.data?.items ?? []) : []), [searching, badFilter, search.data]);
   const dialog = useRef<HTMLDivElement>(null);
   // Tab stays in the palette, Escape closes it from anywhere, focus goes back on close (A13)
   useFocusTrap(dialog, true, { onEscape: onClose });
@@ -225,7 +228,7 @@ function Palette({ onClose, onConnections }: { onClose: () => void; onConnection
     { id: "g:keys", label: "Keyboard shortcuts", icon: Keyboard, to: "", run: openShortcuts, keywords: ["keys", "hotkeys", "help"], hint: "?" },
     ...(loggedIn
       ? [
-          { id: "g:agents", label: "Agents and tokens", icon: Bot, to: "/agents" },
+          { id: "g:agents", label: "Agents and tokens (all projects)", icon: Bot, to: "/agents", keywords: ["my agents", "api tokens", "personal token", "revoke"] },
           { id: "g:settings", label: "Account settings", icon: Settings, to: "/settings", keywords: ["password", "name"] },
         ]
       : []),
@@ -285,7 +288,8 @@ function Palette({ onClose, onConnections }: { onClose: () => void; onConnection
           </button>
         </div>
         <Command.List className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
-          {nothing && <div className="px-4 py-8 text-center text-sm text-muted">{search.isFetching ? "Searching…" : "No matches."}</div>}
+          {badFilter && <div className="px-4 pt-3 text-sm text-muted">{badFilter}</div>}
+          {nothing && !badFilter && <div className="px-4 py-8 text-center text-sm text-muted">{search.isFetching ? "Searching…" : "No matches."}</div>}
 
           {recent.length > 0 && (
             <Command.Group heading="Recent" className={groupClass}>

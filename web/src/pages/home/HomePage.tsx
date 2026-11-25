@@ -28,6 +28,7 @@ import { ActorBadge, Button, ErrorBox, Markdown, PageHeader, PageSpinner, Textar
 import { formatDate } from "@/components/TimeAgo";
 import { useCollapsed } from "@/components/collapse";
 import { LiteEmpty, LiteLink, LiteSection, plainText } from "@/layout/LiteParts";
+import { NewHereCard } from "@/pages/agents/NewHereCard";
 import { openNewItem } from "@/layout/newItem";
 import { TrustChip, useTrust } from "@/components/TrustChip";
 import { DoingNowSection } from "./DoingNow";
@@ -58,6 +59,7 @@ export default function HomePage() {
       {project && summaryLoaded && (project.start_here || (editStart && project.can_write)) && (
         <StartHere project={project} editing={editStart && project.can_write} setEditing={setEditStart} firstVisit={!summary.data?.last_seen_at} />
       )}
+      <NewHereCard slug={slug} />
       {summary.data?.first_week?.show && <FirstWeekList slug={slug} week={summary.data.first_week} />}
       {summary.data && <ForYou slug={slug} summary={summary.data} />}
       <DoingNowSection data={summary.data?.doing_now} />

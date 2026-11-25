@@ -11,7 +11,7 @@ import { useInstance } from "./instance";
 import { useTheme } from "./theme";
 import { NEXT_THEME, THEME_ICON, THEME_LABEL } from "./ThemeToggle";
 
-/** The account menu: agents, account settings, help ("How Cairn works") and the theme. */
+/** The account menu: agents and tokens (all projects), account settings, help ("How Cairn works") and the theme. */
 export function UserMenu() {
   const { data } = useMe();
   // "Sign up" only when the server says sign-up is open (hidden while loading; PLAN A5)
@@ -54,7 +54,7 @@ export function UserMenu() {
       }
       items={[
         { heading: user.email },
-        { label: "My agents", icon: <Bot size={15} />, to: "/agents" },
+        { label: "Agents and tokens (all projects)", icon: <Bot size={15} />, to: "/agents" },
         { label: "Account settings", icon: <Settings size={15} />, to: "/settings" },
         { label: "How Cairn works", icon: <BookOpen size={15} />, to: "/guide" },
         { label: "Keyboard shortcuts", icon: <Keyboard size={15} />, onClick: openShortcuts, shortcut: "?" },

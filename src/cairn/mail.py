@@ -15,20 +15,37 @@ Personal e-mail, not a project digest (principle 6). Account settings show one c
 `send_due()` does one round (the app's background loop calls it every minute when
 CAIRN_BACKGROUND_JOBS is on; `python -m cairn.mail send-due` does one round from cron).
 The network call happens outside any database transaction.
+
+Sending (`send_email`): port 465 = TLS from the start, other ports = STARTTLS (required, unless
+CAIRN_SMTP_TLS=false for a local relay). CAIRN_SMTP_FROM may be "Cairn <noreply@example.org>" or a
+bare address. Every e-mail has a plain-text part, Date, Message-ID, and Reply-To =
+CAIRN_ADMIN_EMAIL when set. Each SMTP step times out after SMTP_TIMEOUT; a failure is logged in
+one line and raised as MailError, never with the password. Invites use `send_soon` (waits at most
+INVITE_WAIT_SECONDS, the invite link is returned either way); password resets go out as a
+background task. `python -m cairn.manage test-mail you@example.org` sends a test e-mail.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
 import smtplib
+import socket
+import ssl
 import sys
+import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from typing import Any
+from urllib.parse import quote
 
 from cairn.config import Settings, get_settings
 
@@ -42,6 +59,10 @@ DIGEST_HOUR = 8
 DIGEST_MAX_AGE = timedelta(days=3)  # a daily e-mail never brings up older items
 MAX_ITEMS = 20
 LOOP_SECONDS = 60.0
+SMTP_TIMEOUT = 10.0  # seconds for each step with the SMTP server (connect, login, send)
+INVITE_WAIT_SECONDS = 15.0  # an invite request waits at most this long for its e-mail
+IMPLICIT_TLS_PORTS = {465}  # TLS from the first byte (SMTPS); other ports use STARTTLS
+DEFAULT_SENDER_NAME = "Cairn"
 
 REASON_WORDS = {
     "mention": "Mentioned you",
@@ -52,20 +73,281 @@ REASON_WORDS = {
 }
 
 
-def send_email(to: str, subject: str, text: str, settings: Settings | None = None) -> None:
-    """Send one plain-text e-mail with the CAIRN_SMTP_* settings."""
+class MailError(Exception):
+    """An e-mail could not be sent. The message is safe to show and log (never the password)."""
+
+
+def sender(settings: Settings | None = None) -> Address:
+    """The From address: CAIRN_SMTP_FROM as "Name <addr>" or a bare address (then the name is
+    "Cairn"); empty = the SMTP login, else cairn@<host>. Raises MailError when it is not valid."""
     s = settings or get_settings()
+    raw = (s.smtp_from or "").strip()
+    if not raw:
+        user = s.smtp_user.strip()
+        raw = user if "@" in user else f"cairn@{s.smtp_host.strip() or 'localhost'}"
+    name, addr = parseaddr(raw)
+    if "@" not in addr or addr.startswith("@") or addr.endswith("@"):
+        raise MailError(
+            f'CAIRN_SMTP_FROM is not a valid address: "{raw}". '
+            'Use "Cairn <noreply@example.org>" or "noreply@example.org".'
+        )
+    try:
+        return Address(display_name=name.strip() or DEFAULT_SENDER_NAME, addr_spec=addr)
+    except (ValueError, IndexError, HeaderParseError) as e:
+        raise MailError(f'CAIRN_SMTP_FROM is not a valid address: "{raw}" ({e})') from None
+
+
+def security(settings: Settings | None = None) -> str:
+    """How the connection is protected: "ssl" (port 465), "starttls" (CAIRN_SMTP_TLS, the
+    default, e.g. port 587) or "none" (CAIRN_SMTP_TLS=false: only for a local mail relay)."""
+    s = settings or get_settings()
+    if s.smtp_port in IMPLICIT_TLS_PORTS:
+        return "ssl"
+    return "starttls" if s.smtp_tls else "none"
+
+
+def smtp_status(settings: Settings | None = None) -> dict[str, Any]:
+    """What the server knows about its e-mail setup, for a health or status page. Never the
+    password (only whether one is set)."""
+    s = settings or get_settings()
+    out: dict[str, Any] = {"configured": s.smtp_enabled}
+    if not s.smtp_enabled:
+        return out
+    try:
+        frm: str | None = str(sender(s))
+        problem = None
+    except MailError as e:
+        frm, problem = None, str(e)
+    out.update(
+        host=s.smtp_host.strip(),
+        port=s.smtp_port,
+        security=security(s),
+        login=bool(s.smtp_user.strip()),
+        password_set=bool(s.smtp_password),
+        sender=frm,
+        problem=problem,
+    )
+    return out
+
+
+def build_message(
+    to: str,
+    subject: str,
+    text: str,
+    settings: Settings | None = None,
+    html: str | None = None,
+) -> EmailMessage:
+    """One e-mail: always a plain-text part (HTML is optional), with From, To, Date, a
+    Message-ID, and Reply-To = CAIRN_ADMIN_EMAIL when it is set."""
+    s = settings or get_settings()
+    frm = sender(s)
     msg = EmailMessage()
-    msg["From"] = s.smtp_from or s.smtp_user or "cairn@localhost"
+    msg["From"] = frm
     msg["To"] = to
     msg["Subject"] = subject
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Message-ID"] = make_msgid(domain=frm.domain or None)
+    admin = s.admin_email.strip()
+    if admin and "@" in admin:
+        msg["Reply-To"] = admin
+    msg["Auto-Submitted"] = "auto-generated"  # no out-of-office replies to the robot
     msg.set_content(text)
-    with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=30) as smtp:
-        if s.smtp_tls:
-            smtp.starttls()
-        if s.smtp_user:
-            smtp.login(s.smtp_user, s.smtp_password)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    return msg
+
+
+def _ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context()
+
+
+def _mask(address: str) -> str:
+    """ada@example.org -> a…@example.org (enough to find it in the log)."""
+    local, _, domain = address.partition("@")
+    return f"{local[:1]}…@{domain}" if domain else "…"
+
+
+def _scrub(text: str, s: Settings) -> str:
+    """Remove the password (also base64 as in AUTH PLAIN/LOGIN) from a message."""
+    pw = s.smtp_password
+    if not pw:
+        return text
+    secrets = {pw, base64.b64encode(pw.encode()).decode()}
+    secrets.add(base64.b64encode(f"\0{s.smtp_user}\0{pw}".encode()).decode())
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
+def _smtp_reply(e: smtplib.SMTPResponseException) -> str:
+    msg = e.smtp_error.decode(errors="replace") if isinstance(e.smtp_error, bytes) else e.smtp_error
+    return f"{e.smtp_code} {msg}".strip()
+
+
+def explain(e: BaseException, settings: Settings | None = None) -> str:
+    """A clear, one-line reason for an SMTP failure, with the server's own answer. Never the
+    password."""
+    s = settings or get_settings()
+    where = f"{s.smtp_host}:{s.smtp_port}"
+    if isinstance(e, MailError):
+        out = str(e)
+    elif isinstance(e, smtplib.SMTPAuthenticationError):
+        out = (
+            f"Login failed ({_smtp_reply(e)}). Check CAIRN_SMTP_USER and CAIRN_SMTP_PASSWORD "
+            "(for Brevo: the SMTP login and an SMTP key, not your account password)."
+        )
+    elif isinstance(e, smtplib.SMTPSenderRefused):
+        out = (
+            f"The server refused the sender {e.sender} ({_smtp_reply(e)}). Use a sender "
+            "address that your mail service has verified (CAIRN_SMTP_FROM)."
+        )
+    elif isinstance(e, smtplib.SMTPRecipientsRefused):
+        parts = [
+            f"{to} ({code} {m.decode(errors='replace') if isinstance(m, bytes) else m})"
+            for to, (code, m) in e.recipients.items()
+        ]
+        out = f"The server refused the recipient: {', '.join(parts)}."
+    elif isinstance(e, smtplib.SMTPNotSupportedError):
+        out = (
+            f"{where} does not offer STARTTLS ({e}). Use port 587 with STARTTLS or port 465 "
+            "(TLS); set CAIRN_SMTP_TLS=false only for a local mail relay."
+        )
+    elif isinstance(e, smtplib.SMTPResponseException):
+        out = f"The SMTP server answered {_smtp_reply(e)}."
+    elif isinstance(e, TimeoutError) or (
+        isinstance(e, smtplib.SMTPServerDisconnected) and "timed out" in str(e)
+    ):
+        out = f"No answer from {where} within {SMTP_TIMEOUT:g} seconds (timed out)."
+    elif isinstance(e, smtplib.SMTPServerDisconnected):
+        out = (
+            f"{where} closed the connection ({e or 'no reason given'}). "
+            "Port 465 needs TLS from the start; 587 uses STARTTLS."
+        )
+    elif isinstance(e, ssl.SSLError):
+        out = f"TLS with {where} failed: {e}."
+    elif isinstance(e, socket.gaierror):
+        out = f"Unknown mail server host {s.smtp_host!r} ({e})."
+    elif isinstance(e, OSError):
+        out = f"Could not connect to {where}: {e}."
+    else:
+        out = f"{type(e).__name__}: {e}"
+    return _scrub(out, s)
+
+
+def _deliver(msg: EmailMessage, s: Settings, timeout: float) -> None:
+    host = s.smtp_host.strip()
+    helo = msg["From"].addresses[0].domain or "localhost"
+    mode = security(s)
+    smtp: smtplib.SMTP
+    if mode == "ssl":
+        smtp = smtplib.SMTP_SSL(
+            host, s.smtp_port, local_hostname=helo, timeout=timeout, context=_ssl_context()
+        )
+    else:
+        smtp = smtplib.SMTP(host, s.smtp_port, local_hostname=helo, timeout=timeout)
+    with smtp:
+        if mode == "starttls":  # required: never fall back to sending in clear text
+            smtp.starttls(context=_ssl_context())
+            smtp.ehlo()
+        if s.smtp_user.strip():
+            smtp.login(s.smtp_user.strip(), s.smtp_password)
         smtp.send_message(msg)
+
+
+def send_email(
+    to: str,
+    subject: str,
+    text: str,
+    settings: Settings | None = None,
+    *,
+    html: str | None = None,
+    timeout: float | None = None,
+) -> None:
+    """Send one e-mail with the CAIRN_SMTP_* settings: port 465 = TLS, otherwise STARTTLS
+    (unless CAIRN_SMTP_TLS=false). Logs one line; raises MailError with a clear reason (never
+    the password) when it fails."""
+    s = settings or get_settings()
+    if not s.smtp_enabled:
+        raise MailError("E-mail is not set up on this server (CAIRN_SMTP_HOST is empty).")
+    where = f"{s.smtp_host.strip()}:{s.smtp_port}"
+    started = time.monotonic()
+    try:
+        msg = build_message(to, subject, text, s, html=html)
+        _deliver(msg, s, SMTP_TIMEOUT if timeout is None else timeout)
+    except Exception as e:  # noqa: BLE001 - every failure becomes one clear MailError
+        reason = explain(e, s)
+        log.warning(
+            "mail: could not send %r to %s via %s: %s", subject[:60], _mask(to), where, reason
+        )
+        raise MailError(reason) from None
+    log.info(
+        "mail: sent %r to %s via %s (%.1fs)",
+        subject[:60],
+        _mask(to),
+        where,
+        time.monotonic() - started,
+    )
+
+
+def send_soon(
+    to: str,
+    subject: str,
+    text: str,
+    settings: Settings | None = None,
+    wait: float | None = None,
+) -> tuple[bool, str | None]:
+    """Send in a background thread and wait at most `wait` seconds (INVITE_WAIT_SECONDS) for the
+    answer, so a slow mail server never holds a request. Returns (sent, error to show)."""
+    s = settings or get_settings()
+    result: dict[str, str | None] = {}
+
+    def run() -> None:
+        try:
+            send_email(to, subject, text, s)
+            result["error"] = None
+        except MailError as e:
+            result["error"] = str(e)
+        except Exception as e:  # noqa: BLE001
+            result["error"] = explain(e, s)
+
+    thread = threading.Thread(target=run, name="cairn-mail-send", daemon=True)
+    thread.start()
+    thread.join(INVITE_WAIT_SECONDS if wait is None else wait)
+    if "error" not in result:
+        log.warning("mail: %r to %s is still being sent after the wait", subject[:60], _mask(to))
+        return False, (
+            "The mail server is slow: the e-mail may still arrive. To be sure, copy the link "
+            "and send it yourself."
+        )
+    if result["error"] is not None:
+        return False, "The e-mail could not be sent. Copy the link and send it yourself."
+    return True, None
+
+
+# --------------------------------------------------------------------------- texts
+
+
+def invite_text(inviter: str, project_name: str, role: str, url: str) -> tuple[str, str]:
+    """(subject, text) of an invite e-mail. `url` is built from CAIRN_BASE_URL."""
+    subject = f'{inviter} invited you to "{project_name}" on Cairn'
+    text = (
+        f'Hello,\n\n{inviter} invited you to join the project "{project_name}" on Cairn '
+        f"as {role}.\n\nOpen this link to join (you can log in or create an account):\n{url}\n\n"
+        "If you did not expect this e-mail, you can ignore it.\n"
+    )
+    return subject, text
+
+
+def sample_text(base_url: str, settings: Settings) -> tuple[str, str]:
+    """(subject, text) of `python -m cairn.manage test-mail`."""
+    subject = "Cairn test e-mail"
+    text = (
+        "Hello,\n\nThis is a test e-mail from your Cairn server. E-mail works: invites, "
+        "password resets and Inbox e-mails can be sent.\n\n"
+        f"Server: {base_url}\n"
+        f"Mail server: {settings.smtp_host.strip()}:{settings.smtp_port} ({security(settings)})\n"
+    )
+    return subject, text
 
 
 # --------------------------------------------------------------------------- preferences
@@ -164,6 +446,15 @@ def _eligible(db: Any, user_id: str, now: datetime, oldest: datetime) -> list[An
     )
 
 
+def _run_group(db: Any, n: Any) -> dict[str, Any] | None:
+    """The run group text of a folded run item (None for other items and single runs)."""
+    if n.reason != "run" or n.event is None:
+        return None
+    from cairn import notify
+
+    return notify.run_group_alert(db, n.project_id, notify.run_group_of_event(db, n.event))
+
+
 def _render(db: Any, user: Any, items: list[Any], mode: str) -> tuple[str, str]:
     from cairn import entities
     from cairn.config import public_base_url
@@ -187,7 +478,12 @@ def _render(db: Any, user: Any, items: list[Any], mode: str) -> tuple[str, str]:
         if (who.get("agent") or {}).get("name") and (who.get("user") or {}).get("name"):
             name = f"{who['agent']['name']} (for {who['user']['name']})"
         head = REASON_WORDS.get(n.reason, n.reason)
-        lines.append(f"- {head}: {ev.summary}")
+        group = _run_group(db, n) if p is not None else None
+        if group:  # 0.2.0: one item per run group; the text is computed now (cairn.notify)
+            url = f"{base}/p/{p.slug}/runs?group={quote(group['name'], safe='')}"
+            lines.append(f"- Runs in {group['name']}: {group['text']}")
+        else:
+            lines.append(f"- {head}: {ev.summary}")
         lines.append(f"  {name + ' · ' if name else ''}{p.name if p else ''}")
         lines.append(f"  {url}")
     more = len(items) - MAX_ITEMS
@@ -195,7 +491,9 @@ def _render(db: Any, user: Any, items: list[Any], mode: str) -> tuple[str, str]:
         lines.append(f"- … and {more} more in your Inbox")
     count = len(items)
     if mode == "now" and count == 1:
-        subject = f"Cairn: {items[0].event.summary}"[:150]
+        one = _run_group(db, items[0])
+        summary = f"Runs in {one['name']}: {one['text']}" if one else items[0].event.summary
+        subject = f"Cairn: {summary}"[:150]
     else:
         subject = f"Cairn: {count} {'item needs' if count == 1 else 'items need'} you"
     setting = "Right away" if mode == "now" else "Daily"
@@ -298,8 +596,10 @@ def send_due(
             (send or (lambda to, subj, text: send_email(to, subj, text, s)))(
                 mail.to, mail.subject, mail.text
             )
-        except Exception:  # noqa: BLE001 - one bad address must not stop the others
-            log.warning("mail: could not send to user %s", mail.user_id, exc_info=True)
+        except MailError:  # already logged (without the password); try the others
+            continue
+        except Exception as e:  # noqa: BLE001 - one bad address must not stop the others
+            log.warning("mail: could not send to user %s: %s", mail.user_id, explain(e, s))
             continue
         with session_scope(write=True) as db:
             db.execute(

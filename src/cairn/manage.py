@@ -7,6 +7,7 @@
     python -m cairn.manage revoke-sessions ada@example.org
     python -m cairn.manage backup /backups --keep 14
     python -m cairn.manage rotate-secrets                   # after changing CAIRN_SECRET_KEY
+    python -m cairn.manage test-mail you@example.org        # send one test e-mail (CAIRN_SMTP_*)
 
 In Docker: `docker compose exec cairn python -m cairn.manage add-user ...`.
 Use add-user to create accounts when sign-up is closed (CAIRN_SIGNUP_MODE=closed): the first
@@ -286,6 +287,53 @@ def set_email(
             raise typer.Exit(1)
         user.email = new_email
     typer.echo(f"Changed the email to {new_email}.")
+
+
+@app.command("test-mail")
+def test_mail(
+    to: Annotated[str, typer.Argument(help="Send the test e-mail to this address")],
+) -> None:
+    """Send one test e-mail with the current CAIRN_SMTP_* settings. Prints the exact SMTP error
+    when it fails (never the password)."""
+    from cairn import mail
+    from cairn.config import public_base_url
+
+    s = get_settings()
+    address = to.strip()
+    if "@" not in address:
+        _fail("Give a valid e-mail address.")
+    if not s.smtp_enabled:
+        _fail("E-mail is not set up: CAIRN_SMTP_HOST is empty (see docs/DEPLOY.md).")
+    status = mail.smtp_status(s)
+    if status["problem"]:
+        _fail(status["problem"])
+    typer.echo(f"Mail server: {status['host']}:{status['port']} ({status['security']})")
+    login = s.smtp_user.strip() or "(none)"
+    typer.echo(f"Login:       {login}, password {'set' if status['password_set'] else 'NOT set'}")
+    typer.echo(f"From:        {status['sender']}")
+    if s.admin_email.strip():
+        typer.echo(f"Reply-To:    {s.admin_email.strip()}")
+    warnings = []
+    if not s.smtp_from.strip():
+        warnings.append(
+            "CAIRN_SMTP_FROM is empty: set the sender your mail service verified, "
+            'e.g. "Cairn <noreply@example.org>".'
+        )
+    if not s.base_url.strip():
+        warnings.append("CAIRN_BASE_URL is empty: links in e-mails may point to the wrong place.")
+    for w in warnings:
+        typer.secho(f"Warning: {w}", fg=typer.colors.YELLOW, err=True)
+    subject, text = mail.sample_text(public_base_url(s), s)
+    typer.echo(f"Sending a test e-mail to {address} ...")
+    try:
+        mail.send_email(address, subject, text, s)
+    except mail.MailError as e:
+        _fail(f"Failed: {e}")
+    typer.secho(
+        f"Sent: the mail server accepted the e-mail for {address}. "
+        "Check that inbox (and its spam folder).",
+        fg=typer.colors.GREEN,
+    )
 
 
 if __name__ == "__main__":

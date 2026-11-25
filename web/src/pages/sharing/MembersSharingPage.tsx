@@ -12,7 +12,6 @@ import {
   useDeleteShare,
   useInvites,
   useMembersV2,
-  useRemoveMemberV2,
   useRevokeInvite,
   useRevokeShare,
   useShares,
@@ -29,6 +28,7 @@ import {
   type ShareTarget,
 } from "@/api/sharing";
 import { Avatar, Badge, Button, Card, EmptyState, ErrorBox, Input, Modal, PageHeader, PageSpinner, Select, TimeAgo, actorName } from "@/components";
+import { HandoverDrawer } from "@/pages/settings/HandoverDrawer";
 import { CopyField, ItemsPicker, RoleSelect, ScopePicker, SectionSelect, ShareForm, ShareStatusBadge } from "./parts";
 
 const ALL_ROLES: Role[] = ["owner", "editor", "commenter", "viewer", "guest"];
@@ -80,24 +80,12 @@ function MembersCard({ project, publicProject }: { project: Project; publicProje
   const { data: me } = useMe();
   const { data: members, isLoading, error } = useMembersV2(slug);
   const update = useUpdateMemberV2(slug);
-  const remove = useRemoveMemberV2(slug);
   const isOwner = project.my_role === "owner";
   const [confirm, setConfirm] = useState<MemberV2 | null>(null);
   const [editScopes, setEditScopes] = useState<MemberV2 | null>(null);
   const [adding, setAdding] = useState(false);
   const guestsUnlimited = (members ?? []).some((m) => m.role === "guest" && (m.scopes_apply === false || publicProject));
   const counts = (members ?? []).reduce<Record<string, number>>((acc, m) => ({ ...acc, [m.role]: (acc[m.role] ?? 0) + 1 }), {});
-
-  const doRemove = () => {
-    if (!confirm) return;
-    const self = confirm.user.id === me?.user?.id;
-    remove.mutate(confirm.user.id, {
-      onSuccess: () => {
-        setConfirm(null);
-        if (self) navigate(project.visibility === "public" ? `/p/${slug}` : "/");
-      },
-    });
-  };
 
   return (
     <Card
@@ -218,28 +206,16 @@ function MembersCard({ project, publicProject }: { project: Project; publicProje
           onSave={(scopes) => update.mutate({ userId: editScopes.user.id, role: "guest", scopes }, { onSuccess: () => setEditScopes(null) })}
         />
       )}
-      <Modal
-        open={!!confirm}
-        onClose={() => {
+      <HandoverDrawer
+        project={project}
+        member={confirm}
+        isSelf={confirm?.user.id === me?.user?.id}
+        onClose={() => setConfirm(null)}
+        onDone={(left) => {
           setConfirm(null);
-          remove.reset();
+          if (left) navigate(project.visibility === "public" ? `/p/${slug}` : "/");
         }}
-        title={confirm?.user.id === me?.user?.id ? "Leave this project?" : `Remove ${confirm?.user.name}?`}
-        size="sm"
-        footer={
-          <>
-            <Button onClick={() => setConfirm(null)}>Cancel</Button>
-            <Button variant="danger" loading={remove.isPending} onClick={doRemove}>
-              {confirm?.user.id === me?.user?.id ? "Leave" : "Remove"}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-muted">
-          {confirm?.user.id === me?.user?.id ? "You lose access to this project unless it is public. An owner can add you again." : "They lose access to this project. What they wrote stays."}
-        </p>
-        <ErrorBox error={remove.error} className="mt-3" />
-      </Modal>
+      />
     </Card>
   );
 }

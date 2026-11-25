@@ -32,12 +32,14 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from cairn import notify
 from cairn.auth import Actor, current_actor
 from cairn.db import get_db, get_or_404, utcnow
 from cairn.entities import entity_url
@@ -318,15 +320,13 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
         items: list[HomeItem] = []
         for n in db.scalars(q.order_by(Notification.created_at.desc()).limit(LIST_LIMIT)):
             ev = n.event
-            items.append(
-                HomeItem(
-                    id=n.id,
-                    title=_for_recipient(db, ev, reason),
-                    url=_event_url(db, slug, ev),
-                    meta=reason,
-                    ts=ev.ts,
-                )
-            )
+            title, url = _for_recipient(db, ev, reason), _event_url(db, slug, ev)
+            if reason == "run":  # 0.2.0: one item per run group (cairn.notify folds them)
+                group = notify.run_group_alert(db, project.id, notify.run_group_of_event(db, ev))
+                if group:
+                    title = f"Runs in {group['name']}: {group['text']}"
+                    url = f"/p/{slug}/runs?group={quote(group['name'], safe='')}"
+            items.append(HomeItem(id=n.id, title=title, url=url, meta=reason, ts=ev.ts))
         return items, total
 
     out.mentions, out.mentions_total = unread("mention")

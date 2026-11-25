@@ -25,6 +25,11 @@ Records keep the server URL: `cairn sync` sends only the records made for the se
 logged in to. Records never hold the token; they keep `who`, a short fingerprint of the token
 that wrote them, so a record an agent wrote is sent as that agent, never as its person (and
 the reverse).
+
+clients/python/src/cairn_client/_outbox.py (the notebook client `cairn-client`) has a copy of
+this file format, writer and replay; it cannot import this module (it runs on Python 3.9 without
+the server package). Change both together and keep VERSION and LOCAL_ID_RE in step
+(tests/test_outbox_client_copy.py checks that).
 """
 
 from __future__ import annotations

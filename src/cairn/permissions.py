@@ -616,14 +616,16 @@ def visible_to(project_id_col: Any, user_id: str | None) -> Any:
 
 # --------------------------------------------------------------------------- token rules (A9)
 
-PAUSED_MESSAGE = "This agent is paused by its owner. Ask them to resume it on the Agents page."
+PAUSED_MESSAGE = (
+    "This agent is paused by its owner. Ask them to resume it on the Agents & tokens page."
+)
 LOG_ONLY_MESSAGE = (
     "This token can only log work (steps, runs, draft results, comments, ideas, issues, notes). "
     "Ask its owner for a token with full access to do this."
 )
 READ_ONLY_MESSAGE = "This token is read-only"
 # Where a person makes a token that acts as them (scripts, the cairn CLI, seeding a project).
-PERSONAL_TOKEN_WHERE = "My agents → API tokens → New token → Used by: Me"
+PERSONAL_TOKEN_WHERE = "in the project: Agents & tokens → New personal token"
 PERSONAL_TOKEN_HINT = f"Use a personal token with full access ({PERSONAL_TOKEN_WHERE})."
 
 

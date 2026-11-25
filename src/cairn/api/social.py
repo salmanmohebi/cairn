@@ -28,7 +28,7 @@ Routes:
   POST   /api/example-project              a new fictional example project (P1 day one)
 
 Inbox (pro round, M7): "Needs you" holds mentions, assignments, check requests, replies and
-failed runs; "Everything else" holds news about things you follow. Done hides a row (Undo
+failed runs (0.2.0: one item per run group, with `group` = its counts and end reasons); "Everything else" holds news about things you follow. Done hides a row (Undo
 brings it back), Snooze hides it until a time and then it comes back unread, Save keeps it in
 "Saved". These are personal state like read_at: no events, only in the database.
 
@@ -572,21 +572,79 @@ NEEDS_YOU_REASONS = ("mention", "assigned", "review_requested", "reply", "run")
 InboxView = Literal["needs", "other", "saved", "done", "snoozed"]
 
 
+class RunGroupReasonOut(BaseModel):
+    reason: str  # "OOM", "killed", "exit 1", ...
+    count: int
+
+
+class RunGroupOut(BaseModel):
+    """0.2.0: the run group a folded "run" item is about (see cairn.notify)."""
+
+    name: str
+    text: str  # "12 failed: OOM 9, killed 3" | "sweep finished: 48 done, 12 failed (...)"
+    finished: bool
+    runs: int
+    done: int
+    failed: int
+    lost: int
+    running: int
+    reasons: list[RunGroupReasonOut]
+
+
 class InboxItemOut(NotificationOut):
     done_at: datetime | None = None
     snooze_until: datetime | None = None
     saved_at: datetime | None = None
     needs_you: bool = False
+    # 0.2.0: set on a "run" item of a run group (2 runs or more): the text of the folded item.
+    # `url` then opens the group's runs and `title` names the group.
+    group: RunGroupOut | None = None
 
 
-def inbox_item_out(db: Session, n: Notification, projects: dict[str, Project]) -> InboxItemOut:
+def run_group_out(
+    db: Session, n: Notification, cache: dict[tuple[str, str], Any] | None = None
+) -> RunGroupOut | None:
+    """The group summary of a run item (None for other items and runs without a group)."""
+    from cairn import notify
+
+    if n.reason != "run":
+        return None
+    name = notify.run_group_of_event(db, n.event)
+    if not name:
+        return None
+    key = (n.project_id, name)
+    if cache is not None and key in cache:
+        return cache[key]
+    alert = notify.run_group_alert(db, n.project_id, name)
+    out = RunGroupOut.model_validate(alert) if alert else None
+    if cache is not None:
+        cache[key] = out
+    return out
+
+
+def inbox_item_out(
+    db: Session,
+    n: Notification,
+    projects: dict[str, Project],
+    groups: dict[tuple[str, str], Any] | None = None,
+) -> InboxItemOut:
+    from urllib.parse import quote
+
     base = notification_out(db, n, projects)
+    group = run_group_out(db, n, groups)
+    extra: dict[str, Any] = {}
+    if group is not None:
+        extra = {
+            "url": f"/p/{base.project_slug}/runs?group={quote(group.name, safe='')}",
+            "title": f"Runs in {group.name}",
+        }
     return InboxItemOut(
-        **base.model_dump(),
+        **{**base.model_dump(), **extra},
         done_at=n.done_at,
         snooze_until=n.snooze_until,
         saved_at=n.saved_at,
         needs_you=n.reason in NEEDS_YOU_REASONS,
+        group=group,
     )
 
 
@@ -646,7 +704,8 @@ def list_notifications(
         .offset(page.offset)
     )
     cache: dict[str, Project] = {}
-    return Page(items=[inbox_item_out(db, n, cache) for n in rows], total=total)
+    groups: dict[tuple[str, str], Any] = {}
+    return Page(items=[inbox_item_out(db, n, cache, groups) for n in rows], total=total)
 
 
 @router.get("/notifications/unread_count")

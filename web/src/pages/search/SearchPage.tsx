@@ -2,9 +2,11 @@ import clsx from "clsx";
 import { ChevronLeft, ChevronRight, Search as SearchIcon, SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
+import { ApiError } from "@/api/client";
 import { useMe, useProjects, useSearch, type EntityType, type SearchHit } from "@/api/core";
 import { Badge, Button, EmptyState, ErrorBox, Input, PageHeader, Spinner, typeLabel } from "@/components";
 import { useLite } from "@/layout/lite";
+import { addFilter, FILTER_HINTS, freeWords } from "./filters";
 import { Highlight } from "./Highlight";
 
 const PAGE = 20;
@@ -17,6 +19,8 @@ const FULL_TYPES: EntityType[] = ["paper", "submission"];
 /**
  * Search page. In a project (/p/:slug/search) it searches that project; at /search it searches all
  * your projects (and public ones, if you choose). The query, types and page live in the URL.
+ * 0.2.0: the box also takes filters (type: by: agent: is: since: until: on:, see ./filters.ts);
+ * the server reads them, and a filter it cannot read shows as one muted line with the reason.
  */
 export default function SearchPage() {
   const { slug } = useParams();
@@ -55,9 +59,24 @@ export default function SearchPage() {
     update({ types: [...set].join(",") || null, offset: null });
   };
 
-  const { data, isFetching, error } = useSearch(slug, { q, types, limit: PAGE, offset, includePublic });
+  const { data: found, isFetching, error } = useSearch(slug, { q, types, limit: PAGE, offset, includePublic });
+  // a filter the server cannot read (400): one muted line, not an error box, and no old hits
+  const badFilter = error instanceof ApiError && error.status === 400 ? error.detail : null;
+  const data = badFilter ? undefined : found;
   const hits = data?.items ?? [];
   const total = data?.total ?? 0;
+  const words = freeWords(q);
+  const addHint = (insert: string) => {
+    const next = addFilter(draft, insert);
+    setDraft(next);
+    if (!insert.endsWith(":")) update({ q: next.trim() || null, offset: null });
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.length, next.length);
+    });
+  };
   const projects = useProjects("default");
   const projectNames = new Map((projects.data?.items ?? []).map((p) => [p.slug, p.name]));
 
@@ -76,9 +95,37 @@ export default function SearchPage() {
         className="relative"
       >
         <SearchIcon size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
-        <Input ref={input} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Search words…" aria-label="Search words" className="h-10 pl-9 pr-9 text-base" type="search" />
+        <Input
+          ref={input}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Search words or filters…"
+          aria-label="Search words or filters"
+          aria-describedby="search-filters"
+          className="h-10 pl-9 pr-9 text-base"
+          type="search"
+        />
         {isFetching && <Spinner size={14} className="absolute top-1/2 right-3 -translate-y-1/2" />}
       </form>
+      <p id="search-filters" className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-meta text-muted">
+        <span>Filters:</span>
+        {FILTER_HINTS.map((h) => (
+          <button
+            key={h.label}
+            type="button"
+            onClick={() => addHint(h.insert)}
+            className="rounded-control font-mono hover:text-fg hover:underline"
+            title={h.insert.endsWith(":") ? `Add ${h.insert} and type a value` : `Add ${h.insert}`}
+          >
+            {h.label}
+          </button>
+        ))}
+      </p>
+      {badFilter && (
+        <p role="status" className="mt-1.5 text-sm text-muted">
+          {badFilter}
+        </p>
+      )}
 
       <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Filter by type">
         {chipTypes.map((t) => {
@@ -112,15 +159,16 @@ export default function SearchPage() {
       )}
 
       <div className="mt-6">
-        <ErrorBox error={error} />
-        {!q.trim() ? (
+        {!badFilter && <ErrorBox error={error} />}
+        {badFilter ? null : !q.trim() ? (
           <EmptyState icon={<SearchIcon />} title="Type to search">
-            Search finds words in titles and text. Tip: press <kbd className="rounded border border-line px-1 text-xs">⌘K</kbd> or{" "}
+            Search finds words in titles and text. Add filters to narrow it, for example{" "}
+            <code className="text-xs">type:run is:lost</code> or <code className="text-xs">by:me since:7d</code>. Tip: press <kbd className="rounded border border-line px-1 text-xs">⌘K</kbd> or{" "}
             <kbd className="rounded border border-line px-1 text-xs">Ctrl K</kbd> anywhere to search fast.
           </EmptyState>
         ) : data && hits.length === 0 ? (
           <EmptyState icon={<SearchX />} title="Nothing found">
-            No match for “{q}”{types.length > 0 && " with these types"}. Try other or fewer words.
+            No match for “{q}”{types.length > 0 && " with these types"}. Try other or fewer words or filters.
           </EmptyState>
         ) : (
           data && (
@@ -130,7 +178,7 @@ export default function SearchPage() {
               </p>
               <ul className={clsx("divide-y divide-line rounded-lg border border-line bg-surface", isFetching && "opacity-70")}>
                 {hits.map((h) => (
-                  <HitRow key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} q={q} project={!slug && h.project_slug ? (projectNames.get(h.project_slug) ?? h.project_slug) : ""} />
+                  <HitRow key={`${h.project_slug}:${h.type}:${h.id}`} hit={h} q={words} project={!slug && h.project_slug ? (projectNames.get(h.project_slug) ?? h.project_slug) : ""} />
                 ))}
               </ul>
               {total > PAGE && (

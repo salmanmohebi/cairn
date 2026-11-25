@@ -1,6 +1,6 @@
 # Cairn developer commands. Python: uv. Frontend: npm --prefix web.
-.PHONY: install dev backend web test check lint audit build demo migrate backup docker docker-up \
-	docker-smoke clean e2e
+.PHONY: install dev backend web test test-client check lint audit build demo migrate backup docker \
+	docker-up docker-smoke clean e2e
 
 BACKEND_PORT ?= 8810
 WEB_PORT ?= 5181
@@ -24,6 +24,10 @@ web:
 
 test:
 	uv run pytest
+
+# The notebook client (clients/python, `cairn-client`); not in the default `make test` run.
+test-client:
+	uv run --with ipython pytest -q clients/python/tests -p no:cacheprovider
 
 # End-to-end checks (docs/CHECKLIST.md): starts its own server from this working tree on port
 # E2E_PORT (and the 5 ports after it) with an empty data dir in a temp folder; never touches ./data.

@@ -8,7 +8,7 @@ and the wrap-up happen by default instead of depending on a rule the agent may f
     cairn agent check                                # what this agent's session leaves open
     cairn agent remove --client claude-code          # undo the setup (hooks, MCP entry, rules)
 
-    cairn brief [--short|--full] [--json]            # the briefing (REST twin of MCP briefing)
+    cairn brief [--short|--full|--primer] [--json]   # the briefing (REST twin of MCP briefing)
     cairn wrap-up -m "what I did" --next "..." --check result:12
     cairn hook session-start|pre-compact|stop|session-end   # called by the agent's hooks
 
@@ -232,6 +232,9 @@ def brief(
     full: Annotated[
         bool, typer.Option("--full", help="Add the overview and Where we stand.")
     ] = False,
+    primer: Annotated[
+        bool, typer.Option("--primer", help="Only the newcomer primer (at most 20 lines).")
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
     session: Annotated[
         str | None, typer.Option(help="Session key of this window (default $CAIRN_SESSION).")
@@ -240,7 +243,7 @@ def brief(
 ) -> None:
     """The briefing for a work session (the same as the MCP tool `briefing`)."""
     api, slug = agent_api(project, agent)
-    detail = "full" if full else ("short" if short else "concise")
+    detail = "primer" if primer else ("full" if full else ("short" if short else "concise"))
     params: dict[str, Any] = {"detail": detail, "format": "json" if as_json else "text"}
     key = session or os.environ.get("CAIRN_SESSION")
     if key:
@@ -1195,7 +1198,7 @@ def remove(
     ] = False,
 ) -> None:
     """Undo `cairn agent setup`: hooks, the MCP entry and the rules block (by marker). The
-    token stays; revoke it on the Agents page if you no longer need it."""
+    token stays; revoke it on the Agents & tokens page if you no longer need it."""
     if client not in CLIENTS:
         fail(f"--client must be one of: {', '.join(CLIENTS)}")
     root = (repo or repo_root()).resolve()

@@ -44,9 +44,9 @@ import {
   type Column,
 } from "@/components";
 import { SessionsSection } from "./SessionCards";
-import { AgentIcon, AgentRulesCard, KindBadge, rememberToken, ScopeBadges, TokenLimits, TokenOptions, TokenRevealModal, type TokenChoice } from "./shared";
+import { ACCOUNT_TITLE, AgentIcon, AgentRulesCard, KindBadge, PROJECT_TITLE, rememberToken, ScopeBadges, TokenLimits, TokenOptions, TokenRevealModal, TokenWho, tokenWho, type TokenChoice } from "./shared";
 
-/** /agents (my agents and tokens) and /p/:slug/agents (agents working in this project). */
+/** /agents (all my agents and tokens, all projects) and /p/:slug/agents (agents & tokens of this project). */
 export default function AgentsPage() {
   const { slug } = useParams();
   return slug ? <ProjectAgentsView slug={slug} /> : <MyAgentsView />;
@@ -68,7 +68,7 @@ function MyAgentsView() {
   if (!loggedIn) {
     return (
       <>
-        <PageHeader title="My agents" />
+        <PageHeader title={ACCOUNT_TITLE} />
         <EmptyState icon={<Bot />} title="Log in to manage your agents" action={<ButtonLink to="/login" variant="primary" icon={<LogIn size={16} />}>Log in</ButtonLink>}>
           Your AI agents (Claude Code, Codex, Cursor…) get their own token and act for you in your projects.
         </EmptyState>
@@ -86,8 +86,8 @@ function MyAgentsView() {
   return (
     <>
       <PageHeader
-        title="My agents"
-        description="Agents act for you in your projects. Each agent has its own token, and everything it does shows as “agent (for you)” in the project log."
+        title={ACCOUNT_TITLE}
+        description="All your agents and tokens, in every project. Each agent has its own token, and everything it does shows as “agent (for you)” in the project log. For one project, open its “Agents & tokens” page."
         // one way in when there is no agent yet (the empty state); then Connect + a manual "New agent"
         actions={
           agents.data &&
@@ -265,13 +265,18 @@ function TokensSection({ onNewToken }: { onNewToken: () => void }) {
       render: (t) => (
         <div className="min-w-0">
           <div className="font-medium text-fg">{t.name}</div>
-          <div className="text-xs text-muted md:hidden">{t.agent ? t.agent.name : "Personal"}</div>
+          <div className="text-xs text-muted md:hidden">
+            <TokenWho token={t} />
+          </div>
+          <div className="mt-1 md:hidden">
+            <ScopeBadges scopes={t.scopes} />
+          </div>
         </div>
       ),
     },
-    { key: "agent", header: "Used by", hideOnMobile: true, render: (t) => (t.agent ? <span className="inline-flex items-center gap-1.5"><Bot size={14} className="text-violet" aria-hidden />{t.agent.name}</span> : <span className="text-muted">Personal (CLI, scripts)</span>) },
+    { key: "agent", header: "Acts as", hideOnMobile: true, render: (t) => <TokenWho token={t} icon /> },
     { key: "prefix", header: "Token", hideOnMobile: true, render: (t) => <code className="font-mono text-xs text-muted">{t.prefix}…</code> },
-    { key: "scopes", header: "Access", render: (t) => <ScopeBadges scopes={t.scopes} /> },
+    { key: "scopes", header: "Access", hideOnMobile: true, render: (t) => <ScopeBadges scopes={t.scopes} /> },
     { key: "limits", header: "Where and until", hideOnMobile: true, render: (t) => <TokenLimits token={t} /> },
     {
       key: "last_used_at",
@@ -567,7 +572,8 @@ function RevokeTokenModal({ token, onClose }: { token: ApiToken | null; onClose:
       }
     >
       <p className="text-sm">
-        <span className="font-medium">{token?.name}</span> (<code className="font-mono text-xs">{token?.prefix}…</code>) stops working at once. Anything using it must get a new token.
+        <span className="font-medium">{token?.name}</span> (<code className="font-mono text-xs">{token?.prefix}…</code>, {token ? tokenWho(token) : ""}) stops working at once
+        {token && (!token.projects || token.projects.length !== 1) ? ", in every project it works in" : ""}. Anything using it must get a new token.
       </p>
       <ErrorBox error={revoke.error} className="mt-3" />
     </Modal>
@@ -583,107 +589,177 @@ function ProjectAgentsView({ slug }: { slug: string }) {
   const loggedIn = !!me.data?.user;
   const active = agents.data?.filter((a) => a.event_count > 0) ?? [];
   const idle = agents.data?.filter((a) => a.event_count === 0) ?? [];
-  // a personal token (CLI, scripts, seeding): members only, and never from an agent token
+  // tokens (personal or for an agent): members only, and never from an agent token
   const role = project.data?.my_role;
   const canMakeToken = loggedIn && !me.data?.agent && !!role && role !== "guest";
   const myAgents = useAgents(canMakeToken);
-  const [tokenOpen, setTokenOpen] = useState(false);
+  const [tokenFor, setTokenFor] = useState<Agent | null | "personal">(null);
   const [revealed, setRevealed] = useState<ApiTokenCreated | null>(null);
-  const tokenButton = canMakeToken && (
-    <Button icon={<KeyRound size={16} />} onClick={() => setTokenOpen(true)} title="A token that acts as you, for the cairn CLI and scripts">
-      New personal token
-    </Button>
-  );
 
   return (
     <>
       <PageHeader
-        title="Agents"
-        description="AI agents that work in this project. An agent always acts for a person, and everything it does is in the project log."
+        title={PROJECT_TITLE}
+        description="Connect your AI agent to this project, or make a personal token for the cairn CLI and scripts. An agent always acts for a person, and everything it does is in the project log."
         actions={
           loggedIn ? (
             <>
-              <ButtonLink to="/agents">My agents</ButtonLink>
-              {active.length > 0 && (
-                <>
-                  {tokenButton}
-                  <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
-                    Connect your agent
-                  </ButtonLink>
-                </>
+              {canMakeToken && (
+                <Button icon={<KeyRound size={16} />} onClick={() => setTokenFor("personal")} title="A token that acts as you, for the cairn CLI and scripts">
+                  New personal token
+                </Button>
               )}
+              <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
+                Connect your agent
+              </ButtonLink>
             </>
           ) : undefined
         }
       />
       {agents.isLoading && <PageSpinner />}
       <ErrorBox error={agents.error} />
-      {agents.data && active.length === 0 && (
-        <EmptyState
-          icon={<Bot />}
-          title="No agents have worked here yet"
-          action={
-            loggedIn ? (
-              <div className="flex flex-wrap justify-center gap-2">
-                <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
-                  Connect your agent
-                </ButtonLink>
-                {tokenButton}
-              </div>
-            ) : undefined
-          }
-        >
-          Connect Claude Code, Codex or any MCP client. It can then log steps, report issues, propose ideas and share results here.{canMakeToken && " For the cairn CLI and scripts, make a personal token."}
-        </EmptyState>
-      )}
-      {active.length > 0 && (
-        <>
-          <SessionsSection slug={slug} />
-          <section className="mt-10" aria-labelledby="agents-here">
-            <h2 id="agents-here" className="mb-2 text-section text-fg">
-              Agents in this project
-            </h2>
-            <div className="space-y-3">
-              {active.map((a) => (
-                <ProjectAgentCard key={a.agent.id} slug={slug} row={a} />
+
+      {active.length > 0 && <SessionsSection slug={slug} />}
+
+      <section className={active.length > 0 ? "mt-10" : undefined} aria-labelledby="agents-here">
+        <h2 id="agents-here" className="mb-2 text-section text-fg">
+          Agents in this project
+        </h2>
+        {agents.data && active.length === 0 && (
+          <p className="rounded-card border border-dashed border-line px-4 py-5 text-sm text-muted">
+            No agents have worked here yet. Connect Claude Code, Codex or any MCP client: it can then log steps, report issues, propose ideas and share results here.
+          </p>
+        )}
+        {active.length > 0 && (
+          <div className="space-y-3">
+            {active.map((a) => (
+              <ProjectAgentCard key={a.agent.id} slug={slug} row={a} />
+            ))}
+          </div>
+        )}
+        {idle.length > 0 && (
+          <div className="mt-4">
+            <p className="mb-2 text-sm text-muted">Your other agents have not done anything here yet:</p>
+            <div className="flex flex-wrap gap-2">
+              {idle.map((a) => (
+                <Link key={a.agent.id} to={`/agents/connect?project=${slug}&agent=${a.agent.id}`} className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm hover:bg-subtle">
+                  <AgentIcon size={22} />
+                  <span className="font-medium">{a.agent.name}</span>
+                  <span className="text-xs text-muted">Connect</span>
+                </Link>
               ))}
             </div>
-          </section>
-        </>
-      )}
+          </div>
+        )}
+      </section>
+
+      {canMakeToken && <ProjectTokensSection slug={slug} onNewToken={() => setTokenFor("personal")} />}
+
       {loggedIn && (
         <section className="mt-8" aria-label="Rules for agents">
           <AgentRulesCard slug={slug} />
         </section>
       )}
-      {idle.length > 0 && (
-        <section className="mt-8">
-          <h2 className="mb-2 text-sm font-semibold text-fg">Your other agents</h2>
-          <p className="mb-3 text-sm text-muted">They have not done anything in this project yet.</p>
-          <div className="flex flex-wrap gap-2">
-            {idle.map((a) => (
-              <Link key={a.agent.id} to={`/agents/connect?project=${slug}&agent=${a.agent.id}`} className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm hover:bg-subtle">
-                <AgentIcon size={22} />
-                <span className="font-medium">{a.agent.name}</span>
-                <span className="text-xs text-muted">Connect</span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
       <NewTokenModal
-        open={tokenOpen}
-        agent={null}
+        open={tokenFor !== null}
+        agent={tokenFor === "personal" ? null : tokenFor}
         agents={myAgents.data ?? []}
         project={slug}
-        onClose={() => setTokenOpen(false)}
+        onClose={() => setTokenFor(null)}
         onCreated={(t) => {
           rememberToken(t);
           setRevealed(t);
         }}
       />
-      <TokenRevealModal token={revealed} onClose={() => setRevealed(null)} />
+      <TokenRevealModal token={revealed} onClose={() => setRevealed(null)} connectTo={revealed?.agent ? `/agents/connect?project=${slug}&agent=${revealed.agent.id}` : undefined} />
     </>
+  );
+}
+
+/** A token works in this project when it is active and not limited to other projects. */
+function worksIn(token: ApiToken, slug: string): boolean {
+  return token.active && (!token.projects || token.projects.length === 0 || token.projects.includes(slug));
+}
+
+/** "Your tokens for this project": your personal tokens and your agents' tokens that work here. */
+function ProjectTokensSection({ slug, onNewToken }: { slug: string; onNewToken: () => void }) {
+  const tokens = useTokens(false);
+  const [revoking, setRevoking] = useState<ApiToken | null>(null);
+  const rows = (tokens.data ?? []).filter((t) => worksIn(t, slug));
+
+  const columns: Column<ApiToken>[] = [
+    {
+      key: "name",
+      header: "Token",
+      render: (t) => (
+        <div className="min-w-0">
+          <div className="font-medium text-fg">{t.name}</div>
+          <div className="text-xs text-muted">
+            <TokenWho token={t} />
+          </div>
+          <div className="mt-1 md:hidden">
+            <ScopeBadges scopes={t.scopes} />
+          </div>
+        </div>
+      ),
+    },
+    { key: "scopes", header: "Access", hideOnMobile: true, render: (t) => <ScopeBadges scopes={t.scopes} /> },
+    { key: "limits", header: "Where and until", hideOnMobile: true, render: (t) => <TokenLimits token={t} /> },
+    {
+      key: "last_used_at",
+      header: "Last used",
+      hideOnMobile: true,
+      render: (t) => (t.last_used_at ? <TimeAgo date={t.last_used_at} /> : <span className="text-muted">never</span>),
+    },
+    {
+      key: "actions",
+      header: <span className="sr-only">Actions</span>,
+      className: "text-right",
+      render: (t) => (
+        <Button size="sm" variant="ghost" className="text-danger" onClick={() => setRevoking(t)} aria-label={`Revoke ${t.name}`}>
+          Revoke
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <section className="mt-8" aria-label="Your tokens for this project">
+      <Card
+        flush
+        title="Your tokens for this project"
+        actions={
+          <>
+            <Link to="/agents" className="hidden text-xs text-muted hover:text-accent sm:inline">
+              All projects
+            </Link>
+            <Button size="sm" icon={<Plus size={14} />} onClick={onNewToken}>
+              New token
+            </Button>
+          </>
+        }
+      >
+        <p className="border-b border-line px-4 py-2.5 text-xs text-muted">
+          Tokens that work here: your personal tokens (they act as you, for the cairn CLI and scripts) and your agents’ tokens (they act for you). A token for all projects shows here too; revoking it stops it everywhere.
+        </p>
+        {tokens.isLoading && <PageSpinner />}
+        <ErrorBox error={tokens.error} className="m-4" />
+        {tokens.data && (
+          <Table
+            columns={columns}
+            rows={rows}
+            rowKey={(t) => t.id}
+            empty={<p className="px-4 py-8 text-center text-sm text-muted">No token works here yet. Connect your agent, or make a personal token.</p>}
+          />
+        )}
+        <p className="border-t border-line px-4 py-2.5 text-xs sm:hidden">
+          <Link to="/agents" className="text-accent hover:underline">
+            {ACCOUNT_TITLE}
+          </Link>
+        </p>
+      </Card>
+      <RevokeTokenModal token={revoking} onClose={() => setRevoking(null)} />
+    </section>
   );
 }
 

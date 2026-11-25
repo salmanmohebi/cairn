@@ -3,7 +3,7 @@ make the right token (a personal token). The rules themselves do not change."""
 
 from __future__ import annotations
 
-HINT = "My agents → API tokens → New token → Used by: Me"
+HINT = "in the project: Agents & tokens → New personal token"
 
 
 def test_agent_token_cannot_set_agent_rules_and_says_why(

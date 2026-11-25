@@ -13,9 +13,34 @@ import { ActorBadge } from "./ActorBadge";
 import { Spinner } from "./Spinner";
 import { TimeAgo } from "./TimeAgo";
 
+/** 0.2.0: the run group of a folded "run" item (GET /notifications `group`, src/cairn/notify.py):
+ * failed runs of one group are ONE item that updates, and says "sweep finished" at the end. */
+export type RunGroupAlert = {
+  name: string;
+  text: string; // "12 failed: OOM 9, killed 3" | "sweep finished: 48 done, 12 failed (…)"
+  finished: boolean;
+  runs: number;
+  done: number;
+  failed: number;
+  lost: number;
+  running: number;
+  reasons: { reason: string; count: number }[];
+};
+
+/** The run group of a notification (null for every other item). */
+export function runGroupOf(n: Notification): RunGroupAlert | null {
+  return (n as Notification & { group?: RunGroupAlert | null }).group ?? null;
+}
+
+/** The reason word of a folded run item: "runs in lr-sweep". */
+export function runGroupWord(g: RunGroupAlert): string {
+  return `runs in ${g.name}`;
+}
+
 /** One notification row (used by the bell and the Inbox page). */
 export function NotificationRow({ n, onOpen, compact }: { n: Notification; onOpen: (n: Notification) => void; compact?: boolean }) {
   const unread = !n.read_at;
+  const group = runGroupOf(n);
   return (
     <button
       type="button"
@@ -28,9 +53,9 @@ export function NotificationRow({ n, onOpen, compact }: { n: Notification; onOpe
         <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
           <ActorBadge actor={n.event.actor} size="sm" />
           <span>·</span>
-          <span>{REASON_LABELS[n.reason] ?? n.reason}</span>
+          <span>{group ? runGroupWord(group) : (REASON_LABELS[n.reason] ?? n.reason)}</span>
         </span>
-        <span className={clsx("mt-0.5 block text-sm", unread ? "font-medium text-fg" : "text-fg/80", compact && "line-clamp-2")}>{n.event.summary}</span>
+        <span className={clsx("mt-0.5 block text-sm", unread ? "font-medium text-fg" : "text-fg/80", compact && "line-clamp-2")}>{group ? group.text : n.event.summary}</span>
         <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
           <span className="truncate">{n.project_slug}</span>
           <span>·</span>

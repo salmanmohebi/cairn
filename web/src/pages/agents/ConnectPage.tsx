@@ -20,7 +20,7 @@ import {
 } from "@/api/agents";
 import { useMe, useProjects } from "@/api/core";
 import { Badge, Button, ButtonLink, Card, EmptyState, ErrorBox, Input, PageHeader, PageSpinner, Select, Tabs, type Crumb } from "@/components";
-import { AgentRulesCard, CodeBlock, rememberToken, StepSection, TokenOptions, TokenRevealModal, useLastToken, type TokenChoice } from "./shared";
+import { ACCOUNT_TITLE, AgentRulesCard, CodeBlock, PROJECT_TITLE, rememberToken, StepSection, TokenOptions, TokenRevealModal, useLastToken, type TokenChoice } from "./shared";
 
 type ClientTab = ConnectClient;
 
@@ -33,7 +33,7 @@ export default function ConnectPage() {
   const slug = search.get("project") || undefined;
   const me = useMe();
   const loggedIn = !!me.data?.user;
-  const crumbs: Crumb[] = slug ? [{ label: "Agents", to: `/p/${slug}/agents` }, { label: "Connect" }] : [{ label: "My agents", to: "/agents" }, { label: "Connect" }];
+  const crumbs: Crumb[] = slug ? [{ label: PROJECT_TITLE, to: `/p/${slug}/agents` }, { label: "Connect" }] : [{ label: ACCOUNT_TITLE, to: "/agents" }, { label: "Connect" }];
 
   if (me.isLoading) return <PageSpinner />;
   return (

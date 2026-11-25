@@ -29,6 +29,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
+from urllib.parse import quote as _urlquote
 
 import anyio
 from fastapi import HTTPException
@@ -597,6 +598,7 @@ _TOOLSET_EXTRAS: dict[str, tuple[str, ...]] = {
         "waiting_for_you",
         "read_doc",
         "append_to_doc",
+        "handover",
     ),
     "github": (
         "list_repos",
@@ -842,7 +844,7 @@ def _write_actor(name: str, actor: Actor, params: dict[str, Any]) -> Actor:
     if agent is not None and getattr(agent, "paused_at", None) is not None:
         raise CairnToolError(
             f'The agent "{agent.name}" is paused by its owner. It can still read, but it cannot '
-            "write until its owner resumes it on the Agents page."
+            "write until its owner resumes it on the Agents & tokens page."
         )
     if "write" in actor.scopes or "log" not in actor.scopes:
         return actor
@@ -1891,10 +1893,14 @@ def search(
     types: list[str] | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Full-text search over everything in a project (or in all your projects).
+    """Full-text search over everything in a project (or in all your projects), with filters.
 
     Args:
-        query: search words; every word must match (prefix match).
+        query: search words (every word must match, prefix match) and filters, combined:
+            type:run,result  by:ana | by:me  agent:claude-code | agent:any
+            is:open | is:mine | is:negative | is:checked | is:needs-check | is:unchecked | is:lost
+            since:2026-11-01 (or 7d)  until:2026-11-20  on:2026-11-20.
+            Filters alone list the matching items, newest first ("type:run is:lost").
         project: a project slug; leave empty to search all projects you are a member of.
         types: only these entity types, for example ["dataset", "issue", "step"].
         limit: maximum number of hits (1-100).
@@ -1909,19 +1915,34 @@ def search(
             for p in db.scalars(select(Project).where(Project.id.in_(ids)))
             if allowed is None or p.id in allowed
         }
-    bad = [t for t in types or [] if t not in entities.REGISTRY]
+    types = [search_service.type_of_word(t) or t for t in types or []]
+    bad = [t for t in types if t not in entities.REGISTRY]
     if bad:
         raise CairnToolError(f"Unknown types: {', '.join(bad)}")
     # guests see only what is shared with them (module L), like GET /api/search
     views = {pid: visibility_for(db, p, actor) for pid, p in projects.items()}
-    if all(v.full for v in views.values()):
-        hits, total = search_service.search(
-            db, list(projects), query, entity_types=types or None, limit=_limit(limit, 100)
-        )
-    else:
-        hits, _ = search_service.search(
-            db, list(projects), query, entity_types=types or None, limit=500
-        )
+    try:
+        if all(v.full for v in views.values()):
+            hits, total = search_service.search(
+                db,
+                list(projects),
+                query,
+                entity_types=types or None,
+                limit=_limit(limit, 100),
+                user_id=actor.user_id,
+            )
+        else:
+            hits, _ = search_service.search(
+                db,
+                list(projects),
+                query,
+                entity_types=types or None,
+                limit=500,
+                user_id=actor.user_id,
+            )
+    except search_service.SearchQueryError as e:
+        raise CairnToolError(str(e)) from e
+    if not all(v.full for v in views.values()):
         hits = [h for h in hits if views[h.project_id].allows(h.entity_type, h.entity_id)]
         total = len(hits)
         hits = hits[: _limit(limit, 100)]
@@ -3491,6 +3512,8 @@ def register_run(
         {
             "stage": stage,
             "status": run.status,
+            # the old status, so notify can tell that the run ended now (0.2.0 sweep finished)
+            **({"from": old_status} if not created and old_status != run.status else {}),
             "group": run.group,
             "metrics": metrics or {},
             **_texts(db, p, intent=intent),
@@ -5014,19 +5037,25 @@ def get_notifications(
         if not views[p.id].event(ev):
             continue  # a guest no longer sees this item (module L)
         info = entities.resolve(db, p, ev.entity_type, ev.entity_id)
-        items.append(
-            {
-                "id": n.id,
-                "project": p.slug,
-                "reason": n.reason,
-                "read": n.read_at is not None,
-                "at": _iso(n.created_at),
-                "summary": ev.summary,
-                "by": ev.actor,
-                "title": info.title if info else ev.summary,
-                "url": _abs(info.url) if info else _abs(f"/p/{p.slug}"),
-            }
-        )
+        item: dict[str, Any] = {
+            "id": n.id,
+            "project": p.slug,
+            "reason": n.reason,
+            "read": n.read_at is not None,
+            "at": _iso(n.created_at),
+            "summary": ev.summary,
+            "by": ev.actor,
+            "title": info.title if info else ev.summary,
+            "url": _abs(info.url) if info else _abs(f"/p/{p.slug}"),
+        }
+        if n.reason == "run":  # 0.2.0: one item per run group (cairn.notify folds them)
+            group = notify.run_group_alert(db, p.id, notify.run_group_of_event(db, ev))
+            if group:
+                item["group"] = group
+                item["summary"] = group["text"]
+                item["title"] = f"Runs in {group['name']}"
+                item["url"] = _abs(f"/p/{p.slug}/runs?group={_urlquote(group['name'], safe='')}")
+        items.append(item)
         if mark_read and n.read_at is None:
             n.read_at = now
     return {
@@ -5466,13 +5495,16 @@ def briefing(
     project: str,
     detail: Literal["concise", "full"] = "concise",
     session: str | None = None,
+    primer: bool | None = None,
 ) -> dict[str, Any]:
     """Start every work session with this: the project's rules for agents, the Start here text
     (short), your running steps (stale ones too), your claimed tasks, unread mentions, what
     changed since your last session, open issues with a workaround, and the newest decisions.
     It fits in about 4,000 characters. detail="full" adds a long overview of the project and
     "Where we stand" (data now, best models, main results, decisions in force, open questions,
-    next steps: the same as the Home page).
+    next steps: the same as the Home page). On your first session in a project it also has a
+    "primer" (at most 20 lines: Start here, key decisions, datasets in use, the best run per
+    group, open issues, the last 7 days).
 
     Args:
         project: the project slug.
@@ -5480,6 +5512,8 @@ def briefing(
         session: optional session key of your window (the value of $CAIRN_SESSION, e.g.
             "claude-<id>"): your later calls without their own key and your `cairn` CLI calls
             with that key are one session.
+        primer: true adds the newcomer primer even if you worked here before; false leaves it
+            out; empty (default) adds it only when you have done nothing in the project yet.
     """
     from cairn.models import User  # noqa: F401 - keeps the model registry loaded
 
@@ -5617,7 +5651,7 @@ def briefing(
         "recent_decisions": decisions_out,
         **_briefing_extras(db, actor, p, last_ts),
         "session": (
-            "Your next write starts a new session. People review it on the Agents page. "
+            "Your next write starts a new session. People review it on the Agents & tokens page. "
             "At the end, call wrap_up_session(note) with a short summary."
         )
         if actor.agent_id
@@ -5653,6 +5687,18 @@ def briefing(
     if safety.looks_injected(rules, p.start_here, [i.get("workaround") for i in issues_out]):
         out["warning"] = safety.INJECTION_WARNING
     out = _fit(out, BRIEFING_MAX_CHARS)
+    # 0.2.0 newcomer primer (cairn.primer): added after _fit, so it never pushes out the rest
+    # (default: only for an actor with no earlier event here; joining does not count)
+    if primer is not False:
+        try:
+            from cairn import primer as primer_mod
+
+            with db.begin_nested():
+                if primer or primer_mod.is_new(db, pid, actor):
+                    pr = primer_mod.build_primer(db, p, actor)
+                    out["primer"] = {"new_here": pr["new_here"], "lines": pr["lines"]}
+        except Exception:  # noqa: BLE001 - the primer must never break the briefing
+            log.exception("briefing primer failed")
     if detail == "full":
         out["full"] = _project_overview(db, actor, project)
         out["where_we_stand"] = _where_we_stand(db, actor, p)

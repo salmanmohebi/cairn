@@ -17,6 +17,13 @@ Who gets a notification for an event (one row per user and event, never the acto
   reproduced, `run.reproduced`) tells the person it belongs to (its
   creator, or the person of the agent that made it), also when that person made the change
   (the run usually ends while nobody watches it: a cluster job, an agent).
+  0.2.0: one bell item per run group. Alerts of runs of the same group (`Run.group`) fold into
+  ONE notification while it was updated in the last FOLD_WINDOW: the row is pointed at the
+  newest event, comes back unread (and out of Done; a snooze stays) and moves to the top. When
+  the last running run of a group (2 runs or more) ends, its person hears "sweep finished"
+  through the same item. `run_group_alert` gives the text people read ("12 failed: OOM 9,
+  killed 3"; "sweep finished: 48 done, 12 failed"), computed from the runs when it is read, so
+  nothing new is stored. Runs without a group behave as before.
 - **reply**: `payload["reply_to_user_id(s)"]`, and the author of the thing that got a new
   comment (`comment.added`).
 - **follow**: followers of the entity, of its parent (`payload["target_type"/"target_id"]`,
@@ -32,11 +39,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from cairn.db import utcnow
 from cairn.models.core import Agent, Event, Follow, Membership, Notification, Project, User
 
 REASON_RANK = {
@@ -226,13 +235,19 @@ def _run_alert_owner(db: Session, ev: Event, payload: dict[str, Any]) -> str | N
             )
         return None if owner == ev.actor_user_id else owner
     status = payload.get("status")
-    if status not in RUN_ALERT_STATUSES and ev.kind not in ("run.failed", "run.lost"):
-        return None
-    if payload.get("from") == status:
-        return None
     from cairn.models.log import Run
 
-    run = db.get(Run, ev.entity_id)
+    if status == "done" and _ends_a_run(ev, payload):
+        # 0.2.0: the last running run of a group ended -> "sweep finished" (one item per group)
+        run = db.get(Run, ev.entity_id)
+        if run is None or not run.group or not group_finished(db, run.project_id, run.group):
+            return None
+    else:
+        if status not in RUN_ALERT_STATUSES and ev.kind not in ("run.failed", "run.lost"):
+            return None
+        if payload.get("from") == status:
+            return None
+        run = db.get(Run, ev.entity_id)
     if run is None:
         return None
     if run.created_by_user_id:
@@ -410,9 +425,189 @@ def on_event(db: Session, event: Event) -> None:
         left = _agent_quota_left(db, [u for u, r in found.items() if r not in _ALWAYS])
         found = {u: r for u, r in found.items() if r in _ALWAYS or left.get(u, 0) > 0}
     for user_id, reason in found.items():
+        if reason == "run" and _fold_run_alert(db, event, user_id):
+            continue
         db.add(
             Notification(
                 user_id=user_id, project_id=event.project_id, event_id=event.id, reason=reason
             )
         )
     db.flush()
+
+
+# --------------------------------------------------------------------------- run groups (0.2.0)
+
+# Alerts of one run group fold into the group's item while that item was updated within this
+# time; after it, the next alert starts a new item. Built in, nothing to configure.
+FOLD_WINDOW = timedelta(hours=24)
+# A group needs at least this many runs to be shown (and finished) as a group.
+GROUP_MIN_RUNS = 2
+
+
+def _ends_a_run(ev: Event, payload: dict[str, Any]) -> bool:
+    """The event ends the run now (a status change, not a later edit of an ended run)."""
+    frm = payload.get("from")
+    if ev.kind == "run.finished":
+        return frm != payload.get("status")
+    return ev.kind == "run.updated" and isinstance(frm, str) and frm != payload.get("status")
+
+
+def _group_runs(db: Session, project_id: str, group: str) -> list[Any]:
+    from cairn.models.log import Run
+
+    return list(
+        db.execute(
+            select(
+                Run.id,
+                Run.status,
+                Run.end_reason,
+                Run.heartbeat_at,
+                Run.updated_at,
+                Run.started_at,
+                Run.created_at,
+                Run.source,
+                Run.ended_at,
+            ).where(Run.project_id == project_id, Run.group == group)
+        )
+    )
+
+
+def _lost(row: Any, now: datetime) -> bool:
+    from cairn.experiments import is_lost
+
+    return is_lost(row, now)  # duck-typed: is_lost reads only these columns
+
+
+def group_finished(db: Session, project_id: str, group: str) -> bool:
+    """The group has 2 runs or more and none of them is still running (a "Lost?" run does not
+    count as running)."""
+    rows = _group_runs(db, project_id, group)
+    if len(rows) < GROUP_MIN_RUNS:
+        return False
+    now = utcnow()
+    return not any(r.status == "running" and not _lost(r, now) for r in rows)
+
+
+def reason_label(end_reason: str | None) -> str:
+    """A short word for why a run ended: "OOM", "killed", "stopped", "exit 1", or the reason."""
+    r = " ".join((end_reason or "").split()).lower()
+    if not r:
+        return "no reason given"
+    if "out of memory" in r or re.search(r"\boom\b", r) or "memoryerror" in r:
+        return "OOM"
+    if r.startswith("killed") or "time limit" in r or "preempt" in r or "sigkill" in r:
+        return "killed"
+    if r.startswith("stopped") or "sigint" in r or "ctrl-c" in r:
+        return "stopped"
+    m = re.match(r"exit code (-?\d+)", r)
+    if m:
+        # 137 / 143: SIGKILL / SIGTERM (the cluster or the kernel's OOM killer stopped it)
+        return "killed" if m.group(1) in ("137", "143") else f"exit {m.group(1)}"
+    return r if len(r) <= 40 else r[:39] + "…"
+
+
+def _counted(pairs: list[tuple[str, int]], top: int = 3) -> str:
+    if len(pairs) == 1:
+        return pairs[0][0]  # one reason for all: "12 failed: OOM"
+    # "OOM 9", but "exit 1 ×2" (a number after a code would read as part of it)
+    shown = [f"{k} ×{n}" if k[-1:].isdigit() else f"{k} {n}" for k, n in pairs[:top]]
+    rest = sum(n for _k, n in pairs[top:])
+    if rest:
+        shown.append(f"other {rest}")
+    return ", ".join(shown)
+
+
+def run_group_alert(db: Session, project_id: str, group: str) -> dict[str, Any] | None:
+    """The text of a run group's bell item, from the runs now (None for a group of fewer than
+    GROUP_MIN_RUNS runs: it shows as a single run, as before 0.2.0).
+
+    {"name", "text", "finished", "runs", "done", "failed", "lost", "running", "reasons":
+    [{"reason", "count"}]}. Counts are for the whole group, as on its runs page."""
+    if not group:
+        return None
+    rows = _group_runs(db, project_id, group)
+    if len(rows) < GROUP_MIN_RUNS:
+        return None
+    now = utcnow()
+    lost = sum(1 for r in rows if r.status == "running" and _lost(r, now))
+    running = sum(1 for r in rows if r.status == "running") - lost
+    done = sum(1 for r in rows if r.status == "done")
+    failed_rows = [r for r in rows if r.status == "failed"]
+    by_reason: dict[str, int] = {}
+    for r in failed_rows:
+        key = reason_label(r.end_reason)
+        by_reason[key] = by_reason.get(key, 0) + 1
+    # most first; at the same count words ("OOM", "killed") before exit codes
+    reasons = sorted(by_reason.items(), key=lambda kv: (-kv[1], kv[0][-1:].isdigit(), kv[0]))
+    failed = len(failed_rows)
+    finished = running == 0
+    why = _counted(reasons)
+    if finished:
+        parts = [f"{done} done"] if done or not (failed or lost) else []
+        if failed:
+            parts.append(f"{failed} failed" + (f" ({why})" if why else ""))
+        if lost:
+            parts.append(f"{lost} lost")
+        text = "sweep finished: " + ", ".join(parts)
+    else:
+        text = f"{failed} failed" + (f": {why}" if why else "") if failed else ""
+        if lost:
+            text = f"{text}; {lost} lost" if text else f"{lost} lost"
+        text = f"{text}; {running} still running" if text else f"{running} still running"
+    return {
+        "name": group,
+        "text": text,
+        "finished": finished,
+        "runs": len(rows),
+        "done": done,
+        "failed": failed,
+        "lost": lost,
+        "running": running,
+        "reasons": [{"reason": k, "count": n} for k, n in reasons],
+    }
+
+
+def run_group_of_event(db: Session, ev: Event) -> str:
+    """The group of the run a run alert is about ("" when it has none or is not such an alert)."""
+    if ev.entity_type != "run" or ev.kind == "run.reproduced":
+        return ""
+    from cairn.models.log import Run
+
+    return db.scalar(select(Run.group).where(Run.id == ev.entity_id)) or ""
+
+
+def _fold_run_alert(db: Session, event: Event, user_id: str) -> bool:
+    """Fold a run alert into the user's open item of the same run group (True when folded)."""
+    group = run_group_of_event(db, event)
+    if not group:
+        return False
+    from cairn.models.log import Run
+
+    now = utcnow()
+    n = db.scalar(
+        select(Notification)
+        .join(Event, Event.id == Notification.event_id)
+        .join(Run, Run.id == Event.entity_id)
+        .where(
+            Notification.user_id == user_id,
+            Notification.project_id == event.project_id,
+            Notification.reason == "run",
+            Event.entity_type == "run",
+            Event.kind != "run.reproduced",
+            Run.project_id == event.project_id,
+            Run.group == group,
+            Notification.created_at >= now - FOLD_WINDOW,
+        )
+        .order_by(Notification.created_at.desc())
+        .limit(1)
+    )
+    if n is None:
+        return False
+    # the item now tells about the newest event: unread again, back from Done, on top.
+    # A snooze stays (the person asked for quiet until then); Saved stays.
+    n.event_id = event.id
+    n.event = event
+    n.created_at = now
+    n.read_at = None
+    n.done_at = None
+    return True

@@ -170,7 +170,7 @@ def test_sidebar_footer_visible_and_old_urls_redirect(server, browser):
     base = f"{BASE}/p/{server['slug']}"
     page.goto(base)
     _settle(page)
-    for label in ("Settings", "Agents"):
+    for label in ("Settings", "Agents & tokens"):
         link = page.locator(f'aside[aria-label="Project navigation"] a[aria-label="{label}"]')
         assert link.count() == 1
         box = link.bounding_box()

@@ -740,6 +740,26 @@ Tests: `tests/test_cli_outbox.py`, `test_cli_sweeps.py`, `test_cli_daily.py`, `t
 `test_agent_hooks.py`, `test_session_close.py`, `test_numbers_tex.py`, `test_importers_bibtex.py`,
 `test_night_gate.py` (cross-lane: rebuild keeps files, `rerun_of`, `tracker_url`, `source`).
 
+## Release 0.2.0: agents & tokens, handover, export with history, notebooks, primer, alerts, search filters
+
+Built in four lanes and merged by a gate. No migration: every new fact is in a field that
+already existed, in the event log (`.cairn/` in the project folder, so a rebuild keeps it) or is
+computed when read.
+
+| Part | Backend | Web (`web/src`) | MCP / CLI |
+|---|---|---|---|
+| Agents & tokens | (no API change; `GET /tokens` filtered in the browser) | `pages/agents/AgentsPage.tsx` (per project "Agents & tokens": sessions, agents, "Your tokens for this project", rules), account page "Agents and tokens (all projects)", `pages/agents/shared.tsx` (token owner words) | `cairn use` / `cairn whoami` warn when `CAIRN_PROJECT`, `CAIRN_URL` or `CAIRN_TOKEN` differs from the config file |
+| Newcomer primer | `primer.py` (`build_primer`, `is_new`: no earlier event of this person or agent; `member.*` events do not count); `GET /briefing?detail=primer` (`api/agent_loop.py`, Bearer or web login) | `pages/agents/NewHereCard.tsx` on Home (web login only, closes per browser) | `briefing(primer=None\|true\|false)` (added after `_fit`); `cairn brief --primer` |
+| Handover | `handover.py` (open work: tasks, issues, ideas, steps, datasets, unchecked results, agent tokens; `<type>.handed_over` and `member.handed_over` events; a "Handover: A to B" doc); `GET/POST /members/{user}/handover`; `DELETE /members/{user}` answers 409 when the person has open work (`?handover=skip`, `?handover_to=`) | `pages/settings/HandoverDrawer.tsx` (used by `pages/sharing/MembersSharingPage.tsx` for Remove and Leave) | `handover` (read only, `mcp_tools/handover.py`, set `meetings`); `cairn handover PERSON [--to --remove --stop-steps]` (`cli_export.py`) |
+| Export with history | `export_bundle.py` (streamed zip; `?history=1` adds `<slug>.bundle`, `tables/runs.csv`, `tables/results.csv`, `papers.bib`, `README.md`); `api/vault.py` export route | `pages/settings/slots/VaultCard.tsx` ("Download with history") | `cairn export [--history] [-o]` (`cli_export.py`) |
+| Run group alerts | `notify.py`: a run alert folds into the person's item of the same `Run.group` (updated within `FOLD_WINDOW`, 24 h); "sweep finished" when no run of the group is still running; `run_group_alert` makes the text when read (nothing stored); used by `api/social.py` (bell, Inbox), `api/home.py` (For you), `mail.py` | `components/NotificationsBell.tsx` (`RunGroupAlert`), `pages/talk/InboxPage.tsx` | `get_notifications` items have `group`; `register_run` sends the old status (`from`) |
+| Search filters | `search.parse_query` (`type: by: agent: is: since: until: on:`; `SearchQueryError` → 400 with the reason), used by `api/core.py` search routes | `pages/search/SearchPage.tsx`, `pages/search/filters.ts` | `search` (tool error with the reason); `cairn search WORDS FILTERS` |
+| Notebook client | `clients/python/` (package `cairn-client`, Python 3.9+, `httpx`; `cairn_client/_outbox.py` is a copy of the outbox format of `outbox.py`, checked by `tests/test_outbox_client_copy.py`) | (none) | `cairn.run(...)`, `%%cairn_run`, `python -m cairn_client sync\|status`; `make test-client`; [notebook.md](notebook.md) |
+
+Tests: `tests/test_v020_agents_primer.py`, `test_v020_agents_cli.py`, `test_ui_v020_agents.py`,
+`test_v020_handover.py`, `test_v020_export.py`, `test_v020_alerts.py`, `test_v020_search.py`,
+`test_v020_mail.py`, `test_outbox_client_copy.py`; `clients/python/tests/` (`make test-client`).
+
 ## Test layers
 
 | Layer | Where | Run with | What it covers |

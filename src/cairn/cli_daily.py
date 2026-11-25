@@ -2,7 +2,7 @@
 Slurm script or a shell-only agent, without MCP.
 
     cairn note "Clipped the masks" [--on dataset:snow] [--stage data]     a done step
-    cairn search "snow mask" [--type result,run]                           search the project
+    cairn search snow mask [type:run is:open by:me since:7d] [--type result,run]   search
     cairn task ls [--mine] [--state doing] | add "title" [--assign @tom] [--due DATE] [--link ref]
     cairn task claim N | cairn task done N [--note TEXT] | cairn task state N waiting -m why
     cairn result add "claim" --evidence run:ID [--group G --best val_rmse] [--outcome negative]
@@ -249,7 +249,12 @@ def note(
 
 
 def search(
-    words: Annotated[str, typer.Argument(help="Search words")],
+    words: Annotated[
+        list[str],
+        typer.Argument(
+            help="Search words and filters, e.g. snow mask type:run is:open by:me since:7d"
+        ),
+    ],
     types: Annotated[
         str | None, typer.Option("--type", help="Only these types, e.g. result,run,doc")
     ] = None,
@@ -257,14 +262,26 @@ def search(
     as_json: JsonOpt = False,
     project: c.ProjectOpt = None,
 ) -> None:
-    """Search the project (titles and text of every item)."""
+    """Search the project (titles and text of every item), with filters.
+
+    Filters (combine them with words; filters alone list the items, newest first):
+    type:run,result  by:ana | by:me  agent:claude-code | agent:any
+    is:open | mine | negative | checked | needs-check | unchecked | lost
+    since:2026-11-01 (or 7d)  until:2026-11-20  on:2026-11-20
+    """
     api, slug = c.connection(project)
-    params: dict[str, Any] = {"q": words, "limit": max(1, min(limit, 100))}
+    q = " ".join(words)
+    params: dict[str, Any] = {"q": q, "limit": max(1, min(limit, 100))}
     if types:
         params["types"] = ",".join(
             TYPE_ALIASES.get(t.strip(), t.strip()) for t in types.split(",") if t.strip()
         )
-    out = c.call(lambda: api.get(c.proj(slug, "/search"), params=params)) or {}
+    try:
+        out = api.get(c.proj(slug, "/search"), params=params) or {}
+    except c.CliError as e:
+        if e.status == 400:  # a filter that cannot be read: the server says why
+            c.fail(str(e).removeprefix("400: "))
+        c.fail(str(e))
     if as_json:
         _print_json(out)
         return

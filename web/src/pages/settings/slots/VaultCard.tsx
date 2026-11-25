@@ -62,6 +62,12 @@ function VaultBody({ slug, s }: { slug: string; s: VaultStatus }) {
             </span>
           )}
         </Row>
+        <Row label="Full copy">
+          <a href={`${exportZipUrl(slug)}?history=1`} download className="text-accent hover:underline">
+            Download with history
+          </a>
+          <span className="text-muted"> · the folder with every version, runs and results as CSV, papers as BibTeX, and how to restore it</span>
+        </Row>
       </dl>
       {s.can_manage && <RemoteForm slug={slug} s={s} />}
       {!s.can_manage && s.can_pull && <PullRow slug={slug} s={s} />}

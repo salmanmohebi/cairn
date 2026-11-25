@@ -21,9 +21,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-import smtplib
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -286,30 +284,15 @@ def accept_invite(db: Session, inv: Invite, user: User) -> tuple[Membership, boo
 def send_invite_email(
     to: str, project: Project, inviter: str, role: str, url: str
 ) -> tuple[bool, str | None]:
-    """Send the invite by email when CAIRN_SMTP_* is set. Returns (sent, error)."""
+    """Send the invite by e-mail when CAIRN_SMTP_* is set. Returns (sent, error). Waits at most
+    cairn.mail.INVITE_WAIT_SECONDS; on any failure the person copies the link instead."""
+    from cairn import mail
+
     s = get_settings()
     if not s.smtp_enabled:
         return False, None
-    msg = EmailMessage()
-    msg["Subject"] = f'{inviter} invited you to "{project.name}" on Cairn'
-    msg["From"] = s.smtp_from or s.smtp_user or f"cairn@{s.smtp_host}"
-    msg["To"] = to
-    msg.set_content(
-        f'Hello,\n\n{inviter} invited you to join the project "{project.name}" on Cairn '
-        f"as {role}.\n\nOpen this link to join (you can log in or create an account):\n{url}\n\n"
-        "If you did not expect this email, you can ignore it.\n"
-    )
-    try:
-        with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=15) as smtp:
-            if s.smtp_tls:
-                smtp.starttls()
-            if s.smtp_user:
-                smtp.login(s.smtp_user, s.smtp_password)
-            smtp.send_message(msg)
-    except (OSError, smtplib.SMTPException) as e:
-        log.warning("invite email failed: %s", e)
-        return False, "The email could not be sent. Copy the link and send it yourself."
-    return True, None
+    subject, text = mail.invite_text(inviter, project.name, role, url)
+    return mail.send_soon(to, subject, text, s)
 
 
 # --------------------------------------------------------------------------- project routes

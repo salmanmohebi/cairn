@@ -67,7 +67,7 @@ export const NAV: NavItem[] = [
 /** Icons at the bottom of the sidebar. */
 export const FOOTER_NAV: NavItem[] = [
   { label: "Settings", path: "settings", icon: Settings, members: true, keywords: ["members", "sharing", "project settings", "github"] },
-  { label: "Agents", path: "agents", icon: Bot, members: true, keywords: ["tokens", "mcp", "connect", "rules for agents"] },
+  { label: "Agents & tokens", path: "agents", icon: Bot, members: true, keywords: ["agents", "tokens", "personal token", "api token", "cli", "mcp", "connect", "rules for agents", "sessions"] },
 ];
 
 /** Pages that are not a row but are found in the command palette ("All runs"). */

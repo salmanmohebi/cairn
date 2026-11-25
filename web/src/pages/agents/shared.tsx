@@ -67,6 +67,28 @@ export function CodeBlock({ code, title, className }: { code: string; title?: Re
   );
 }
 
+// ---------------------------------------------------------------- names (0.2.0)
+
+/** The account page (/agents): every agent and token, across projects. */
+export const ACCOUNT_TITLE = "Agents and tokens (all projects)";
+/** The project page (/p/:slug/agents) and its sidebar footer entry. */
+export const PROJECT_TITLE = "Agents & tokens";
+
+/** Who a token acts as, in plain words: "Personal (acts as you)" or "<agent> (agent, for you)". */
+export function tokenWho(token: Pick<ApiToken, "agent">): string {
+  return token.agent ? `${token.agent.name} (agent, for you)` : "Personal (acts as you)";
+}
+
+export function TokenWho({ token, icon }: { token: Pick<ApiToken, "agent">; icon?: boolean }) {
+  if (!token.agent) return <span className="text-muted">{tokenWho(token)}</span>;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      {icon && <Bot size={14} className="shrink-0 text-violet" aria-hidden />}
+      <span className="truncate">{tokenWho(token)}</span>
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------- agent look
 
 export function AgentIcon({ size = 32 }: { size?: number }) {

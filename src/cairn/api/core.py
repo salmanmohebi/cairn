@@ -345,7 +345,9 @@ def _hits_out(
 @router.get("/projects/{slug}/search", response_model=Page[SearchHitOut])
 def search_project(
     slug: str,
-    q: str = Query("", description="search words"),
+    q: str = Query(
+        "", description="search words and filters: type: by: agent: is: since: until: on:"
+    ),
     types: str | None = Query(None, description="comma-separated entity types"),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -355,16 +357,37 @@ def search_project(
     project = require_project_role(db, slug, actor, "viewer", section="project")
     vis = visibility_for(db, project, actor)
     if not vis.full:
-        hits, _ = search.search(
-            db, project.id, q, entity_types=_split(types) or None, limit=500, offset=0
-        )
+        hits, _ = _search(db, project.id, q, types, 500, 0, actor)
         hits = [h for h in hits if vis.allows(h.entity_type, h.entity_id)]
         page_hits = hits[offset : offset + limit]
         return Page(items=_hits_out(db, {project.id: project}, page_hits), total=len(hits))
-    hits, total = search.search(
-        db, project.id, q, entity_types=_split(types) or None, limit=limit, offset=offset
-    )
+    hits, total = _search(db, project.id, q, types, limit, offset, actor)
     return Page(items=_hits_out(db, {project.id: project}, hits), total=total)
+
+
+def _search(
+    db: Session,
+    project_ids: str | list[str],
+    q: str,
+    types: str | None,
+    limit: int,
+    offset: int,
+    actor: Actor,
+) -> tuple[list[search.SearchHit], int]:
+    """search.search with the person (by:me, is:mine); a filter that cannot be read is a 400
+    with the reason and an example (0.2.0 search filters)."""
+    try:
+        return search.search(
+            db,
+            project_ids,
+            q,
+            entity_types=_split(types) or None,
+            limit=limit,
+            offset=offset,
+            user_id=actor.user_id,
+        )
+    except search.SearchQueryError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.get("/search", response_model=Page[SearchHitOut])
@@ -391,14 +414,10 @@ def search_all(
         projects = {pid: p for pid, p in projects.items() if actor.allows_project(pid)}
     views = {pid: visibility_for(db, p, actor) for pid, p in projects.items()}
     if all(v.full for v in views.values()):
-        hits, total = search.search(
-            db, list(projects), q, entity_types=_split(types) or None, limit=limit, offset=offset
-        )
+        hits, total = _search(db, list(projects), q, types, limit, offset, actor)
         return Page(items=_hits_out(db, projects, hits), total=total)
     # some projects are guest projects: filter (module L)
-    hits, _ = search.search(
-        db, list(projects), q, entity_types=_split(types) or None, limit=500, offset=0
-    )
+    hits, _ = _search(db, list(projects), q, types, 500, 0, actor)
     hits = [h for h in hits if views[h.project_id].allows(h.entity_type, h.entity_id)]
     return Page(items=_hits_out(db, projects, hits[offset : offset + limit]), total=len(hits))
 

@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
@@ -548,21 +549,208 @@ def unpin_project(
     return PinOut(pinned=False)
 
 
-@router.delete("/{slug}/members/{user_id}", status_code=204)
-def remove_member(
-    slug: str, user_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
-) -> None:
-    """Owners can remove anyone; any member can remove themselves (leave)."""
-    leaving = actor.user_id == user_id and actor.agent is None
-    project = require_project_role(
-        db, slug, actor, "viewer" if leaving else "owner", section="project"
+# --------------------------------------------------------------------------- handover
+# Release 0.2.0 (functional plan, Later item 1): a member who leaves hands over their open work.
+# The rules of what is open and what moves are in cairn/handover.py.
+
+
+class HandoverItemOut(BaseModel):
+    kind: str
+    type: str
+    id: str
+    ref: str
+    title: str
+    status: str = ""
+    url: str = ""
+    note: str = ""
+
+
+class HandoverOut(BaseModel):
+    """The open work of one member: what must be handed over before they leave."""
+
+    person: UserRef
+    handle: str | None = None
+    total: int
+    summary: str
+    counts: dict[str, int]
+    items: dict[str, list[HandoverItemOut]]
+    # members who can take over (owners and editors, not the person)
+    targets: list[UserRef]
+    # the caller may hand over and remove (owner, or the person leaving)
+    can_hand_over: bool = False
+    text: str = ""
+
+
+class HandoverIn(BaseModel):
+    to: str = Field(min_length=1, max_length=320, description="user id, handle or email")
+    stop_steps: bool = False  # mark their running steps abandoned (with a note)
+    remove: bool = False  # also remove the person from the project
+
+
+class HandoverResultOut(BaseModel):
+    moved: dict[str, int]
+    total: int
+    steps_stopped: int = 0
+    tokens_revoked: int = 0
+    tokens_narrowed: int = 0
+    doc: dict[str, str] | None = None
+    removed: bool = False
+    message: str
+
+
+def _member_by_key(db: Session, project: Project, key: str) -> Membership:
+    from cairn import handover as ho
+
+    m = ho.find_member(db, project, key)
+    if m is None:
+        raise HTTPException(404, "Member not found")
+    return m
+
+
+def _handover_out(
+    db: Session, project: Project, actor: Actor, m: Membership, can_hand_over: bool
+) -> HandoverOut:
+    from cairn import handover as ho
+
+    work = ho.open_work(db, project, m.user_id, with_tokens=can_hand_over)
+    targets = db.scalars(
+        select(Membership)
+        .join(User, User.id == Membership.user_id)
+        .where(
+            Membership.project_id == project.id,
+            Membership.role.in_(ho.TARGET_ROLES),
+            Membership.user_id != m.user_id,
+        )
+        .order_by(User.name)
     )
-    if leaving and not actor.can_write:
-        raise HTTPException(401 if actor.is_anonymous else 403, "Not allowed")
-    m = _membership_or_404(db, project.id, user_id)
-    if m.role == "owner" and _owner_count(db, project.id) <= 1:
+    return HandoverOut(
+        person=UserRef(id=m.user.id, name=m.user.name),
+        handle=m.handle,
+        total=work.total,
+        summary=work.summary(),
+        counts=work.counts,
+        items={
+            k: [HandoverItemOut(**i.as_dict()) for i in work.items.get(k, [])] for k in ho.KINDS
+        },
+        targets=[UserRef(id=t.user.id, name=t.user.name) for t in targets],
+        can_hand_over=can_hand_over,
+        text=ho.as_text(work),
+    )
+
+
+def _may_hand_over(db: Session, project: Project, actor: Actor, m: Membership) -> bool:
+    if actor.agent is not None or not actor.can_write:
+        return False
+    return actor.user_id == m.user_id or project_role(db, project, actor) == "owner"
+
+
+@router.get("/{slug}/members/{user_id}/handover", response_model=HandoverOut)
+def member_handover(
+    slug: str, user_id: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+) -> HandoverOut:
+    """The open work of a member (tasks, data issues, ideas, running steps, datasets, unchecked
+    results, agent tokens): what someone must take over before they leave. Members only; the
+    token names only for owners and the person. `user_id` may also be a handle or an email."""
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    if project_role(db, project, actor) in (None, "guest"):
+        raise HTTPException(403, "Only project members can see this")
+    m = _member_by_key(db, project, user_id)
+    return _handover_out(db, project, actor, m, _may_hand_over(db, project, actor, m))
+
+
+def _check_handover_rights(db: Session, project: Project, actor: Actor, m: Membership) -> None:
+    from cairn.permissions import agent_token_refused
+
+    if actor.agent is not None:
+        raise agent_token_refused("hand over work or remove members")
+    if actor.user_id != m.user_id and project_role(db, project, actor) != "owner":
+        raise HTTPException(403, "Only owners can hand over the work of another member")
+    if project.archived_at is not None and project_role(db, project, actor) != "owner":
+        from cairn.permissions import ARCHIVED_MESSAGE
+
+        raise HTTPException(409, ARCHIVED_MESSAGE)
+
+
+def _do_handover(
+    db: Session,
+    project: Project,
+    actor: Actor,
+    m: Membership,
+    to: str,
+    stop_steps: bool,
+) -> HandoverResultOut:
+    from cairn import handover as ho
+
+    target = ho.find_member(db, project, to)
+    if target is None:
+        raise HTTPException(422, f"{to} is not a member of this project")
+    try:
+        res = ho.hand_over(db, project, actor, m, target, stop_steps=stop_steps)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    counts = dict(res.moved)
+    if res.tokens_revoked or res.tokens_narrowed:
+        counts["tokens"] = res.tokens_revoked + res.tokens_narrowed
+    words = ho.summary_words(counts)
+    msg = (
+        f"Handed over {words} of {m.user.name} to {target.user.name}."
+        if counts
+        else f"{m.user.name} had nothing open."
+    )
+    return HandoverResultOut(
+        moved=res.moved,
+        total=res.total,
+        steps_stopped=res.steps_stopped,
+        tokens_revoked=res.tokens_revoked,
+        tokens_narrowed=res.tokens_narrowed,
+        doc=(
+            {"id": res.doc_id, "title": res.doc_title or "", "url": res.doc_url or ""}
+            if res.doc_id
+            else None
+        ),
+        message=msg,
+    )
+
+
+@router.post("/{slug}/members/{user_id}/handover", response_model=HandoverResultOut)
+def hand_over_member(
+    slug: str,
+    user_id: str,
+    body: HandoverIn,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> HandoverResultOut:
+    """Give the open work of a member to another member in one action (owners, or the person
+    themselves): tasks, data issues and ideas get the new assignee or owner; running steps,
+    datasets and unchecked results keep their author and the new person follows them
+    (`stop_steps` marks the steps abandoned); the person's agent tokens for this project are
+    revoked, never moved. Writes a "Handover" doc. With `remove`, the person also leaves."""
+    project = require_project_role(db, slug, actor, "viewer", section="project")
+    if actor.is_anonymous:
+        raise HTTPException(401, "Please log in to make changes")
+    if project_role(db, project, actor) in (None, "guest"):
+        raise HTTPException(403, "Only project members can do this")
+    m = _member_by_key(db, project, user_id)
+    _check_handover_rights(db, project, actor, m)
+    from cairn.permissions import require_token_write
+
+    require_token_write(db, project, actor)
+    if body.remove and m.role == "owner" and _owner_count(db, project.id) <= 1:
         raise HTTPException(400, "A project needs at least one owner")
-    name = m.user.name
+    out = _do_handover(db, project, actor, m, body.to, body.stop_steps)
+    if body.remove:
+        _delete_membership(db, project, actor, m)
+        out.removed = True
+        out.message += (
+            " You left the project." if actor.user_id == m.user_id else f" Removed {m.user.name}."
+        )
+    db.commit()
+    return out
+
+
+def _delete_membership(db: Session, project: Project, actor: Actor, m: Membership) -> None:
+    leaving = actor.user_id == m.user_id and actor.agent is None
+    name, user_id = m.user.name, m.user_id
     db.delete(m)
     record_event(
         db,
@@ -574,4 +762,59 @@ def remove_member(
         f"{name} left the project" if leaving else f"Removed {name}",
         {"user_id": user_id},
     )
+
+
+@router.delete("/{slug}/members/{user_id}", status_code=204, response_model=None)
+def remove_member(
+    slug: str,
+    user_id: str,
+    handover: str | None = Query(
+        None, pattern="^skip$", description="skip: remove even with open work"
+    ),
+    handover_to: str | None = Query(
+        None, max_length=320, description="hand the open work to this member first"
+    ),
+    stop_steps: bool = False,
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> Response | None:
+    """Owners can remove anyone; any member can remove themselves (leave).
+
+    A member with open work (cairn.handover) is not removed: the answer is 409 with the list
+    (`open_items`, `handover`), unless `handover_to=<member>` hands it over first, or
+    `handover=skip` removes the person anyway (their items stay as they are)."""
+    leaving = actor.user_id == user_id and actor.agent is None
+    project = require_project_role(
+        db, slug, actor, "viewer" if leaving else "owner", section="project"
+    )
+    if leaving and not actor.can_write:
+        raise HTTPException(401 if actor.is_anonymous else 403, "Not allowed")
+    m = _membership_or_404(db, project.id, user_id)
+    if m.role == "owner" and _owner_count(db, project.id) <= 1:
+        raise HTTPException(400, "A project needs at least one owner")
+    if handover_to:
+        _check_handover_rights(db, project, actor, m)
+        _do_handover(db, project, actor, m, handover_to, stop_steps)
+    elif handover != "skip":
+        from cairn import handover as ho
+
+        work = ho.open_work(db, project, m.user_id, limit=0)
+        if work.total:
+            who = "You have" if leaving else f"{m.user.name} has"
+            detail = (
+                f"{who} open work here: {work.summary()}. Hand it over to another member "
+                "first, or remove without a handover."
+            )
+            out = _handover_out(db, project, actor, m, _may_hand_over(db, project, actor, m))
+            db.rollback()
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": detail,
+                    "open_items": work.counts,
+                    "handover": out.model_dump(mode="json"),
+                },
+            )
+    _delete_membership(db, project, actor, m)
     db.commit()
+    return None

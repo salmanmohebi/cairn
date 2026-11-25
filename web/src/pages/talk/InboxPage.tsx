@@ -24,7 +24,7 @@ import { ErrorBox } from "@/components/ErrorBox";
 import { Input } from "@/components/Input";
 import { Menu } from "@/components/Menu";
 import { Modal } from "@/components/Modal";
-import { useOpenNotification } from "@/components/NotificationsBell";
+import { runGroupOf, runGroupWord, useOpenNotification } from "@/components/NotificationsBell";
 import { PageHeader } from "@/components/PageHeader";
 import { Select } from "@/components/Select";
 import { PageSpinner } from "@/components/Spinner";
@@ -50,6 +50,8 @@ const REASONS: Record<string, string> = {
  * your item is "commented on your item", a suggested edit is "suggested an edit", a marked
  * answer is "marked an answer". */
 function reasonWord(n: InboxItem): string {
+  const group = runGroupOf(n);
+  if (group) return runGroupWord(group); // 0.2.0: one item per run group
   const kind = n.event.kind ?? "";
   const payload = (n.event.payload ?? {}) as Record<string, unknown>;
   if (n.reason === "reply") {
@@ -63,6 +65,8 @@ function reasonWord(n: InboxItem): string {
 /** The row text for the person who reads it: a check request names the result ("asks you to
  * check" is the reason word), not "Asked <your own name> to check result …". */
 function rowText(n: InboxItem): string {
+  const group = runGroupOf(n);
+  if (group) return group.text; // "12 failed: OOM 9, killed 3"
   const text = n.event.summary ?? "";
   if (n.reason !== "review_requested") return text;
   const m = /^Asked .+? to check (?:result)?:?\s*(.+)$/.exec(text);

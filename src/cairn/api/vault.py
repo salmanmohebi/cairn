@@ -9,20 +9,20 @@ Routes (prefix /api/projects):
   POST /{slug}/vault/rebuild     rebuild the index of this project from its folder (owners)
   POST /{slug}/vault/export      write every file from the database again (owners)
   POST /{slug}/vault/migrate-format  move the folder to the frozen file format (owners; once)
-  GET  /{slug}/export.zip        the project folder as a .zip, without .git (members only)
+  GET  /{slug}/export.zip        the project folder as a .zip, without .git (members only);
+                                 ?history=1 adds a git bundle, tables/runs.csv,
+                                 tables/results.csv, papers.bib and a README (streamed)
   POST /import-folder            copy a folder on the server into the vault as a project (admins)
 """
 
 from __future__ import annotations
 
-import io
 import logging
 import re
-import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -519,34 +519,45 @@ def migrate_format(
 
 @router.get("/{slug}/export.zip")
 def export_zip(
-    slug: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
+    slug: str,
+    history: bool = Query(
+        False,
+        description="also the git history (a git bundle), tables/runs.csv, tables/results.csv, "
+        "papers.bib and a README with restore steps",
+    ),
+    actor: Actor = Depends(current_actor),
+    db: Session = Depends(get_db),
 ) -> StreamingResponse:
+    """The project folder as a .zip, sent while it is made (members only; guests get nothing).
+    `history=1` adds the history and the tables (cairn/export_bundle.py)."""
+    from cairn import export_bundle
+    from cairn.config import public_base_url
+    from cairn.db import SessionLocal
+
     project = require_project_role(db, slug, actor, "viewer", section="files")
     if project_role(db, project, actor) in (None, "guest"):
         raise HTTPException(403, "Only project members can download the folder.")
     pdir = engine.project_dir(project.slug)
     if not pdir.is_dir():
         raise HTTPException(404, "The project folder does not exist yet.")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for rel in _zip_files(pdir):
-            if rel.endswith(".md") and not rel.startswith(".cairn/"):
-                try:
-                    text = (pdir / rel).read_text("utf-8")
-                except (OSError, UnicodeDecodeError):
-                    text = None
-                if text is not None and "[[" in text:
-                    out = obsidian_links(db, project.id, text)
-                    if out != text:
-                        zf.writestr(f"{project.slug}/{rel}", out)
-                        continue
-            zf.write(pdir / rel, f"{project.slug}/{rel}")
-    buf.seek(0)
-    name = f"{project.slug}.zip"
+    plan = export_bundle.ExportPlan(
+        project_id=project.id,
+        slug=project.slug,
+        name=project.name,
+        pdir=pdir,
+        history=history,
+        base_url=public_base_url(),
+        by=actor.display,
+    )
+    db.close()  # the stream opens its own sessions; nothing waits on this one
+    name = f"{project.slug}-with-history.zip" if history else f"{project.slug}.zip"
     return StreamingResponse(
-        buf,
+        export_bundle.zip_stream(plan, SessionLocal, obsidian_links),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -571,29 +582,9 @@ def obsidian_links(db: Session, project_id: str, text: str) -> str:
 
 
 def _zip_files(pdir: Path) -> list[str]:
-    import os
+    from cairn.export_bundle import folder_files
 
-    out = []
-    root = pdir.resolve()
-    for base, dirs, files in os.walk(pdir):
-        dirs[:] = sorted(
-            d
-            for d in dirs
-            if d != ".git"
-            and not (Path(base) == pdir and d in reader.RESERVED_DIRS)
-            and not (Path(base) == pdir / ".cairn" and d == "cache")  # local notes of Cairn
-        )
-        for f in sorted(files):
-            full = Path(base) / f
-            if full.is_symlink():
-                continue
-            try:
-                if root not in full.resolve().parents:
-                    continue
-            except OSError:
-                continue
-            out.append(full.relative_to(pdir).as_posix())
-    return out
+    return folder_files(pdir)
 
 
 class ImportIn(BaseModel):

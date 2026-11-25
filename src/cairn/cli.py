@@ -524,7 +524,11 @@ def login(
     ] = None,
     project: ProjectOpt = None,
 ) -> None:
-    """Save the server URL and your API token (make a token in Cairn under Agents)."""
+    """Save the server URL and your API token in the config file.
+
+    Make a personal token in Cairn: open the project, then "Agents & tokens" in the sidebar,
+    then "New personal token". $CAIRN_URL and $CAIRN_TOKEN, when set, win over the saved ones.
+    """
     if not re.match(r"^https?://", url):
         fail("The URL must start with http:// or https://")
     if not token:
@@ -579,18 +583,49 @@ def whoami() -> None:
     typer.echo(f"server: {api.url}")
     typer.echo(f"scopes: {', '.join(me.get('scopes') or [])}")
     if slug:
-        typer.echo(f"project: {slug}")
+        source = " (from $CAIRN_PROJECT)" if os.environ.get("CAIRN_PROJECT") else ""
+        typer.echo(f"project: {slug}{source}")
+    for line in env_override_warnings():
+        typer.secho(line, fg=typer.colors.YELLOW, err=True)
 
 
 @app.command()
 def use(project: Annotated[str, typer.Argument(help="Project slug")]) -> None:
-    """Set the default project for other commands."""
+    """Set the default project for other commands (saved in the config file).
+
+    If $CAIRN_PROJECT is set, it wins over this: `cairn use` says so; `unset CAIRN_PROJECT`.
+    """
     api, _ = connection(need_project=False)
     p = call(lambda: api.get(proj(project)))
     cfg = load_config()
     cfg["project"] = project
     save_config(cfg)
     typer.echo(f"Using project {p.get('name', project)} ({project}).")
+    for line in env_override_warnings(cfg):
+        typer.secho(line, fg=typer.colors.YELLOW, err=True)
+
+
+# env var -> config key: what `connection()` reads first
+ENV_OVERRIDES = (("CAIRN_PROJECT", "project"), ("CAIRN_URL", "url"), ("CAIRN_TOKEN", "token"))
+
+
+def env_override_warnings(cfg: dict[str, Any] | None = None) -> list[str]:
+    """Warnings for the CAIRN_* env vars that are set and differ from the config file: the env
+    var wins, so `cairn use` (or `cairn login`) alone does not change what commands use."""
+    cfg = load_config() if cfg is None else cfg
+    out: list[str] = []
+    for var, key in ENV_OVERRIDES:
+        value = (os.environ.get(var) or "").strip()
+        saved = str(cfg.get(key) or "").strip()
+        if not value or value.rstrip("/") == saved.rstrip("/"):
+            continue
+        shown = "(a different token)" if key == "token" else f"{value!r}"
+        saved_shown = "" if key == "token" else f" (config: {saved or 'none'})"
+        out.append(
+            f"Warning: ${var} is set to {shown}{saved_shown}; it wins over the config file. "
+            f"Run `unset {var}` (and remove it from your shell profile or .env) to use the config."
+        )
+    return out
 
 
 # --------------------------------------------------------------------------- run & steps
@@ -3765,6 +3800,7 @@ for _mod, _name in (
     ("cairn.cli_runs", "runs"),
     ("cairn.cli_agent", "agent"),
     ("cairn.cli_paper", None),
+    ("cairn.cli_export", None),  # 0.2.0: `cairn export`, `cairn handover`
 ):
     _register_optional(app, _mod, _name)
 

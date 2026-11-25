@@ -168,7 +168,8 @@ cairn wrap-up -m "Swept lr; result shared as a draft" --next "Try lr 0.005"
 Other daily commands: `cairn note`, `cairn search`, `cairn task ls|add|claim|done|state`,
 `cairn decide`, `cairn runs --where`, `cairn open` ([cli.md](cli.md#daily-commands)). When Cairn
 cannot be reached, writes wait in a local outbox until `cairn sync`.
-REST: `GET /api/projects/{slug}/briefing?detail=short|concise|full&format=json|text`,
+REST: `GET /api/projects/{slug}/briefing?detail=short|concise|full|primer&format=json|text`
+(`detail=primer`: only the newcomer primer, at most 20 lines; it also takes the web login),
 `POST /api/projects/{slug}/agent-sessions/current/wrap-up` `{note, done?, open?, check?, next?,
 for_agent?, auto?}`, `GET /api/projects/{slug}/agent-sessions/current/check` and
 `/agent-sessions/{sid}/check` (`{items: [{kind, ref, why, fix, blocking}]}`).
@@ -192,7 +193,7 @@ MCP URL"). `briefing` says which sets you have. `GET /mcp/toolsets` lists them.
 | `review` | core + `compare_runs`, `get_rerun`, `report_reproduction`, `review_result`, `get_trust`, `amend_result`, `gaps`, `impact`, `whats_missing`, `set_stance`, `runs_now`, `read_log`, `waiting_for_you`, `list_sessions`, `get_session`, `draft_ai_statement` |
 | `data` | core + `add_dataset`, `add_pointer`, `update_issue`, `impact`, `add_link`, `get_upload_url`, `runs_now`, `compare_runs`, `read_log`, `whats_missing` |
 | `docs` | core + `read_doc`, `append_to_doc`, `list_comments`, `suggest_edit`, `resolve_comment`, `list_files`, `read_file`, `write_file`, `search_papers`, `add_paper`, `add_paper_note`, `list_submissions`, `get_submission`, `add_review_point`, `draft_response`, `update_review_point`, `check_doc_numbers`, `get_numbers` |
-| `meetings` | core + `create_meeting_notes`, `meeting_follow_up`, `mark_answer`, `start_thread`, `reply_thread`, `propose_idea`, `update_idea`, `vote_idea`, `list_ideas`, `list_members`, `get_notifications`, `read_log`, `waiting_for_you`, `read_doc`, `append_to_doc` |
+| `meetings` | core + `create_meeting_notes`, `meeting_follow_up`, `mark_answer`, `start_thread`, `reply_thread`, `propose_idea`, `update_idea`, `vote_idea`, `list_ideas`, `list_members`, `get_notifications`, `read_log`, `waiting_for_you`, `read_doc`, `append_to_doc`, `handover` |
 | `github` | core + `list_repos`, `list_github_issues`, `get_github_issue`, `create_github_issue`, `import_github_issue`, `list_commits`, `sync_repo`, `add_link` |
 | `all` | every tool (also `ping`, `whoami`, `freeze_doc_numbers`, `file_history`, `vault_status`) |
 
@@ -237,7 +238,10 @@ create a token on the Connect page you choose:
 The token stays in the `CAIRN_TOKEN` environment variable: put `export CAIRN_TOKEN="cairn_..."`
 in your shell profile with an editor, and the snippets read it from there. Never commit a token.
 
-On the **Agents** page you can **pause** an agent: its tokens can still read, but every write
+Each project has an **Agents & tokens** page (sessions, agents, "Your tokens for this project",
+rules for agents; **New personal token** makes a token that acts as you, for the CLI and
+scripts). The account menu has **Agents and tokens (all projects)**. Every token row says
+"Personal (acts as you)" or "<agent> (agent, for you)". There you can **pause** an agent: its tokens can still read, but every write
 answers "paused by its owner" until you resume it. Revoking a token stops it at once.
 
 ## Safety rules for agents
@@ -266,7 +270,7 @@ answers "paused by its owner" until you resume it. Revoking a token stops it at 
   `X-Cairn-Duplicate: true`). Without a key, the same step (or result,
   task, idea, decision, comment) with the same text within 10 minutes is also a duplicate.
 - The project's **Rules for agents** (owners and editors write them on the Connect page or the
-  project's Agents page) come first in `briefing`. Follow them.
+  project's Agents & tokens page) come first in `briefing`. Follow them.
 
 ## The rule: what, why, how, and what it used and made
 
@@ -301,8 +305,16 @@ are).
   `waiting_for_your_person`, `running_runs`, `runs_failed_or_lost`, `data_changed_runs`,
   `data_changed` (dataset changes), `trust` (results that need a new check), `last_meeting` with its open tasks,
   `answered_questions`, `missing_count`, `loose_ends` (one line, only when there are some), `your_last_session`; about 4,000 characters). `briefing(project, detail="full")` adds a long overview
-  and "Where we stand" (the same as the Home page). Then
-  `search` and `get_entity` before you write. If a task matches your work, `claim_task`.
+  and "Where we stand" (the same as the Home page). The first time you (this agent, or a
+  person) work in a project, `briefing` also has `primer` `{new_here, lines}`: at most 20 lines
+  with Start here, key decisions, data in use, the best run per group, open issues and the last
+  7 days. It is added after the size limit, so the rest is never cut. `briefing(primer=true)`
+  always adds it, `primer=false` never (REST `detail=primer`, `cairn brief --primer`). Then
+  `search` and `get_entity` before you write. `search` takes filters next to words:
+  `type:run,result`, `by:ana` or `by:me` (includes their agents), `agent:claude-code` or
+  `agent:any`, `is:open|mine|negative|checked|needs-check|unchecked|lost`, `since:7d` or
+  `since:2026-11-01`, `until:`, `on:`. Filters alone list items newest first; a bad filter is a
+  tool error with the reason and an example (the same parser as `cairn search` and the web box). If a task matches your work, `claim_task`.
 - Short work that is done: `log_step`.
 - Long jobs: `start_step` now, `finish_step` when it ends (status `done`, `failed` or
   `abandoned`, plus `outcome` and `outputs`). Log failed work too: it saves the next person from
@@ -355,7 +367,7 @@ are).
 - End of a session: `check_my_session` (what is still open, with the fix for each item), then
   `wrap_up_session(note, done?, open?, check?, next?, for_agent?)`: what you did, what is open,
   what to check, what comes next. The answer lists `still_open`. People review the session as one
-  card on the Agents page. `briefing` starts a new session; a client may name its session with
+  card on the Agents & tokens page. `briefing` starts a new session; a client may name its session with
   the header `X-Cairn-Session` (the `cairn` CLI sends one per call) or with
   `briefing(project, session=...)`.
 - Numbers for a paper: `get_numbers(doc=...)` (see [Numbers for the paper](#numbers-for-the-paper-numberstex-and-bibtex)).
@@ -378,7 +390,7 @@ are allowed for a **Log work** token (some only in a limited way, for example a 
 
 | Area | Tools | Use them to |
 |---|---|---|
-| Start and find | `list_projects`, `whoami`, `ping`, `briefing`, `search`, `get_entity`, `read_log`, `get_notifications` (*log*) | start a session, find items, read what happened |
+| Start and find | `list_projects`, `whoami`, `ping`, `briefing(primer?)`, `search` (words and filters), `get_entity`, `read_log`, `get_notifications` (*log*) | start a session, find items, read what happened. Failed runs of one group are one notification with `group` (counts, reasons, "sweep finished") |
 | Steps and runs | `log_step`, `start_step`, `finish_step`, `register_run` (all *log*) | record work: what, why, how, inputs and outputs |
 | Results | `share_result`, `request_check` (both *log*) | share a claim with evidence and ask a person to check it |
 | Data and issues | `add_dataset`, `add_pointer`, `report_issue`, `update_issue`, `add_link(..., stance?)` (all *log*), `impact` (= `trace` down) | datasets, where the files are, problems and what they affect |
@@ -391,7 +403,7 @@ are allowed for a **Log work** token (some only in a limited way, for example a 
 | Literature | `add_paper(..., suggest?)`, `add_paper_note` (both *log*), `search_papers` | add papers; `suggest=true` only suggests one (a person accepts it) |
 | Submissions | `list_submissions`, `get_submission`, `add_review_point`, `draft_response` (both *log*), `update_review_point` | track a paper and its reviews; draft answers for a person to check |
 | GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (with the token of the person you act for), or bring a GitHub issue into Cairn |
-| Members | `list_members` | see who is in the project. People invite and make share links in the web app |
+| Members | `list_members`, `handover(person="me")` | see who is in the project; the open work of a member (tasks, issues, ideas, running steps, datasets, unchecked results, agent tokens) before they leave. People invite, make share links and do the handover in the web app or with `cairn handover --to` |
 | Doing now and the record | `doing_now`, `runs_now`, `whats_missing(ref?)`, `waiting_for_you`, `similar_items(title, kind)` | what people and agents work on now (check it before you start), runs that run now, what the record lacks, which of your proposals wait for your person, whether something similar was tried |
 | Find runs | `find_runs(where, group?, status?, sort?, limit?)` | runs that match a query such as `lr<0.01 val_rmse<0.2 data:era5@v3` (the same query as `cairn runs --where` and the web runs box); compact rows, at most 100 |
 | Compare and rerun | `compare_runs(runs[2-8], baseline?, fold_seeds?, only_differences?)`, `get_rerun(run)` or `get_rerun(affected_by="issue:7", group?, status?)`, `report_reproduction(run, new_run)` (*log*) | one table of metrics, config and code (Markdown, best column per metric); the exact lines to run a run again, or the plan of runs to redo after a fix (one `cairn run --redo-of` line each, plus a Slurm array snippet); record whether a rerun reproduced the original (tolerance: 1 % or 2 std of the seed group) |

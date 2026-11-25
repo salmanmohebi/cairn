@@ -1,9 +1,11 @@
 """REST twins of the agent loop (functional plan items 5 and 6), for hooks and the CLI.
 
 Routes (prefix /api; included by cairn.api.agents, so app.py needs no change):
-  GET  /api/projects/{slug}/briefing?detail=short|concise|full&format=json|text&session=&tools=
+  GET  /api/projects/{slug}/briefing?detail=short|concise|full|primer&format=json|text&session=&tools=
        the MCP `briefing` (same function, same auth and scopes). `detail=short` with
        `format=text` is at most 15 lines (what the SessionStart hook puts in the agent's context).
+       `detail=primer` (0.2.0): only the newcomer primer, at most 20 lines (cairn.primer); it
+       also takes the web login, for the "New here?" card on Home.
   POST /api/projects/{slug}/agent-sessions/current/wrap-up
        {note, done?, open?, check?, next?, for_agent?, auto?, session?}: `wrap_up_session`.
        `auto: true` writes the automatic note from facts, only when the session has none.
@@ -33,7 +35,7 @@ from sqlalchemy.orm import Session
 
 from cairn import agent_sessions as sessions
 from cairn.auth import Actor, bearer_from_header, current_actor
-from cairn.db import get_db, write_gate
+from cairn.db import SessionLocal, get_db, write_gate
 from cairn.permissions import project_role, require_project_role
 
 router = APIRouter(tags=["agents"])
@@ -208,6 +210,15 @@ def briefing_text(out: dict[str, Any], *, short: bool) -> str:
         lines.append(
             "What people did with your proposals: " + _join([_item(w) for w in waiting], 3)
         )
+    # 0.2.0: the newcomer primer (first session in the project, or briefing(primer=true))
+    primer_lines = (out.get("primer") or {}).get("lines") or []
+    if primer_lines:
+        if short:  # one line, so the 15-line cap holds
+            joined = " ".join(str(x).strip() for x in primer_lines)
+            lines.append("New here? " + _short(joined, 1200))
+        else:
+            lines.append("New here? The project in short:")
+            lines += [str(x) for x in primer_lines]
     rules = (out.get("rules_for_agents") or "").strip()
     if rules and not rules.startswith("(none yet"):
         lines.append("Rules for agents: " + _short(rules, 300 if short else 2000))
@@ -242,14 +253,22 @@ def briefing_text(out: dict[str, Any], *, short: bool) -> str:
 async def rest_briefing(
     slug: str,
     request: Request,
-    detail: Literal["short", "concise", "full"] = "concise",
+    detail: Literal["short", "concise", "full", "primer"] = "concise",
     format: Literal["json", "text"] = "json",  # noqa: A002 - the query name of the contract
     session: str | None = Query(None, max_length=100),
     tools: str | None = Query(None, max_length=200),
 ) -> Any:
     """The MCP `briefing` over REST (for hooks and the CLI). `detail=short`: the concise
-    briefing; with `format=text` at most 15 lines."""
+    briefing; with `format=text` at most 15 lines. `detail=primer`: only the newcomer primer
+    (cairn.primer, at most 20 lines; read only, no session); it also works with the web login,
+    for the "New here?" card on Home."""
     from cairn import mcp_server
+
+    if detail == "primer":
+        out = await _primer(request, slug)
+        if format == "text":
+            return PlainTextResponse(out["text"] + "\n")
+        return out
 
     key = _session_key(request, session)
 
@@ -262,6 +281,34 @@ async def rest_briefing(
     if format == "text":
         return PlainTextResponse(briefing_text(out, short=detail == "short"))
     return out
+
+
+async def _primer(request: Request, slug: str) -> dict[str, Any]:
+    """The primer for the caller: a Bearer token goes through the tool checks (like the MCP
+    `briefing`); else the web login (session cookie). Anonymous visitors get 401."""
+    from cairn import primer
+
+    def build(db: Session, actor: Actor, project: str) -> dict[str, Any]:
+        from cairn import mcp_server
+
+        p = mcp_server._project(db, actor, project)  # noqa: SLF001 - same checks as briefing
+        return primer.build_primer(db, p, actor)
+
+    if bearer_from_header(request.headers.get("authorization")):
+        return await _run(request, "briefing", build, False, project=slug)
+
+    def by_cookie() -> dict[str, Any]:
+        db = SessionLocal()
+        try:
+            actor = current_actor(request, db)
+            if actor.is_anonymous:
+                raise HTTPException(401, "Please log in")
+            p = require_project_role(db, slug, actor, "viewer")
+            return primer.build_primer(db, p, actor)
+        finally:
+            db.close()
+
+    return await anyio.to_thread.run_sync(by_cookie)
 
 
 @router.post("/projects/{slug}/agent-sessions/current/wrap-up")

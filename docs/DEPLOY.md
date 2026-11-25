@@ -118,6 +118,49 @@ Sign-up is closed in production: nobody can create an account without an invite.
 open **Settings › Members and sharing** and create an invite. Send the link to the person; they create their
 account with it. Without SMTP, copy the link by hand.
 
+### 1.8 E-mail with Brevo (optional)
+
+Cairn sends invites, password resets and Inbox e-mails over SMTP. Any SMTP service works; these
+are the steps for [Brevo](https://www.brevo.com) (the free plan sends 300 e-mails a day).
+
+1. **Create a Brevo account.** A new account may need to be checked by Brevo before it can send.
+2. **Authenticate your domain** (for example `cairnlab.dev`): in Brevo, *Senders, Domains &
+   Dedicated IPs › Domains › Add a domain*. Brevo shows some DNS records (a `brevo-code` TXT,
+   DKIM, DMARC). Add each one in Cloudflare (*DNS › Records*) with the proxy status **DNS only**
+   (grey cloud), then click *Authenticate* in Brevo. A domain has only one SPF record: if it has
+   one already, add Brevo's `include:` to it.
+3. **Add the sender**: *Senders › Add a sender*, name `Cairn`, address `noreply@cairnlab.dev`.
+4. **Create an SMTP key**: *SMTP & API › SMTP › Generate a new SMTP key*. Copy it into your
+   password manager (Brevo shows it once). The same page shows your SMTP login
+   (`xxxxxxx@smtp-brevo.com`). The key is not your Brevo account password.
+5. **Put the six values into `.env` on the server** (never in git; no quotes):
+
+   ```sh
+   CAIRN_SMTP_HOST=smtp-relay.brevo.com
+   CAIRN_SMTP_PORT=587
+   CAIRN_SMTP_TLS=true
+   CAIRN_SMTP_USER=xxxxxxx@smtp-brevo.com
+   CAIRN_SMTP_PASSWORD=<the SMTP key>
+   CAIRN_SMTP_FROM=Cairn <noreply@cairnlab.dev>
+   ```
+
+   Port 587 uses STARTTLS; port 465 also works (TLS from the start). Links in e-mails use
+   `CAIRN_BASE_URL`; when `CAIRN_ADMIN_EMAIL` is set, replies go to it (`Reply-To`).
+6. **Restart and test:**
+
+   ```sh
+   docker compose up -d
+   docker compose exec cairn python -m cairn.manage test-mail you@example.org
+   ```
+
+   The command prints the settings it uses (never the password) and either `Sent: ...` or the
+   exact SMTP error. Common errors: `Login failed (535 ...)`: wrong login or SMTP key.
+   `The server refused the sender`: the sender or the domain is not verified in Brevo.
+   `No answer from ...`: the server cannot reach port 587 (a firewall); try port 465.
+
+If sending fails later, the app still works: an invite shows its link to copy, and the server
+log has one line with the reason (`docker compose logs cairn | grep "mail:"`).
+
 ## 2. How it runs
 
 **One worker, SQLite.** The image runs exactly one uvicorn worker. The write gate (it keeps
@@ -164,7 +207,7 @@ fixed by `docker-compose.yml`, so a value in `.env` cannot move the data off the
 | `CAIRN_VAULT_GIT` | `true` | Keep each project folder in git (History, Restore, Push now). |
 | `CAIRN_VAULT_GIT_COMMIT_SECONDS` | `3` | Wait this long after a change, then one commit for the burst (at most 60 s). |
 | `CAIRN_VAULT_WATCH` | `true` | Read edits made in the folders outside Cairn. |
-| `CAIRN_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM`, `_TLS` | empty | E-mail. |
+| `CAIRN_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM`, `_TLS` | empty | E-mail (see 1.8). |
 | `CAIRN_CORS` | empty | Extra browser origins that may call the API. Never `*`. |
 | `CAIRN_SECRET_KEY_PREVIOUS` | empty | The old key while you change `CAIRN_SECRET_KEY` (section 6). |
 | `CAIRN_PRIVACY_MD`, `CAIRN_TERMS_MD` | empty | Text of the privacy and terms pages (Markdown). |
@@ -446,5 +489,5 @@ is open). Fictional demo data: `docker compose exec cairn python -m cairn.demo`.
 - [ ] `./backups` gets a new backup every day, and it is copied off the server (restic or rsync)
 - [ ] one restore was tested (5.3) before people were invited
 - [ ] sign-up is closed (`CAIRN_SIGNUP_MODE` not set, or `closed`); people join with invite links
-- [ ] e-mail (`CAIRN_SMTP_*`) is set, or you know that invite links are copied by hand
+- [ ] e-mail (`CAIRN_SMTP_*`) is set and `manage test-mail` sends (1.8), or you know that invite links are copied by hand
 - [ ] agents connect with `https://cairn.example.org/mcp` (see the Connect page)

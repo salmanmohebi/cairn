@@ -96,10 +96,29 @@ GitHub issue drafts. Only a person who is not the author can mark a result check
   your answers, "Export rebuttal as Markdown"), **Log** (everything that happened, day by day)
   and **Code** (GitHub repos; connect one in Project settings › GitHub).
 - **Agent tokens with limits.** Log work (add only), Full access or Read only, for all projects
-  or only some; pause or revoke an agent at any time. Create calls (MCP and REST) take a
+  or only some; pause or revoke an agent at any time. Each project has one **Agents & tokens**
+  page (sessions, agents, your tokens for this project, rules for agents); the account menu has
+  **Agents and tokens (all projects)**. Create calls (MCP and REST) take a
   `client_key`, so a retry never makes a second item.
 - **Day one.** Start from a fictional example project (clearly labelled, deletable) when you make
   a new project.
+- **Search filters.** The search box, `cairn search` and the MCP `search` take filters next to
+  words: `type:run by:me is:open since:7d` (also `agent:`, `until:`, `on:`, `is:negative`,
+  `is:checked`, `is:needs-check`, `is:unchecked`, `is:lost`). A bad filter says why.
+- **One alert per run group.** Failed runs of a group fold into one bell item ("3 failed: OOM 2,
+  killed 1; 2 still running"), and you hear "sweep finished" when the last run of the group ends.
+- **New here?** A person or agent new to a project gets a short primer (Start here, key decisions,
+  data in use, best runs, open issues, the last 7 days): a card on Home, `briefing(primer=true)`
+  and `cairn brief --primer`.
+- **Handover.** When a member leaves, Cairn lists their open work (tasks, issues, ideas, running
+  steps, datasets, unchecked results, agent tokens) and hands it to another member in one step,
+  with a "Handover" doc. Also `cairn handover` and the MCP tool `handover` (read only).
+- **Export with history.** Project settings › Advanced › "Download with history" (or
+  `cairn export --history`): the folder, its git history as a bundle, runs and results as CSV,
+  the papers as BibTeX, and the restore steps.
+- **Notebooks.** `cairn-client` (`uv pip install ./clients/python`) records a run from a Python
+  script or notebook (`with cairn.run(...)`, or the `%%cairn_run` cell magic), offline too. See
+  [docs/notebook.md](docs/notebook.md).
 - Also: project and doc templates, a Weights & Biases link for runs, and project export as .zip.
 
 **Removed in the simplification (data kept).** Story (path, map, numbers), the Status page,
@@ -222,17 +241,21 @@ cairn import minutes notes/meetings.md       # also: papers, git, hydra, manifes
 cairn import papers refs.bib                 # BibTeX or CSL-JSON; keeps the citekeys
 cairn numbers --doc paper-numbers --tex -o numbers.tex --strict   # live numbers as LaTeX macros
 cairn brief --short                          # the agent briefing (also: cairn wrap-up, cairn agent check)
+cairn brief --primer                         # the project in short, for someone new
 cairn check                                  # check that data pointers still exist
 
 # the daily loop without the web app (also for agents that have only a shell)
 cairn note "Clipped the masks" --on dataset:snow-daily
 cairn search "cloud mask"
+cairn search snow type:run is:open since:7d   # filters: type: by: agent: is: since: until: on:
 cairn task ls --mine                         # also: task add, task claim, task done
 cairn decide "Use the 2020 split" -m "2021 has too many cloud gaps"
 cairn runs --where "lr<0.01 val_rmse<0.2"    # find runs; runs export -o runs.csv
 cairn result add "U-Net beats the baseline" --group unet --best val_rmse
 cairn sync                                   # send what waited in the local outbox (no network)
 cairn open result:<id>                       # the item's web address
+cairn export --history -o snow.zip           # the project folder, git history, CSV tables, BibTeX
+cairn handover lena --to tom --remove        # hand over Lena's open work, then remove her
 ```
 
 All commands: [docs/cli.md](docs/cli.md).
@@ -247,6 +270,8 @@ All commands: [docs/cli.md](docs/cli.md).
 - [docs/DEPLOY.md](docs/DEPLOY.md): run Cairn on a server with a domain, backups
 - [docs/AGENTS.md](docs/AGENTS.md): how agents should log their work, and the MCP tools
 - [docs/cli.md](docs/cli.md): the `cairn` CLI, importers and the data checker
+- Notebooks and Python scripts: [docs/notebook.md](docs/notebook.md) (`cairn-client`,
+  `uv pip install ./clients/python`)
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
 - [docs/CHECKLIST.md](docs/CHECKLIST.md): the 54 "must work" scenarios, their status, and `make e2e`
