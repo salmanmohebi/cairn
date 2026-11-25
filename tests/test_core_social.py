@@ -92,10 +92,20 @@ def test_attachments(client, anon_client, new_client, login, setup, settings):
         client.post(
             url,
             data={"target_type": "idea", "target_id": idea.id},
-            files={"file": ("x.html", b"<html>", "text/html")},
+            files={"file": ("x.exe", b"MZ", "application/octet-stream")},
         ).status_code
         == 415
     )
+    # html is a download-only type (night build item 8): kept, but never shown inline
+    h = client.post(
+        url,
+        data={"target_type": "idea", "target_id": idea.id},
+        files={"file": ("x.html", b"<html></html>", "text/html")},
+    )
+    assert h.status_code == 201, h.text
+    hd = anon_client.get(h.json()["url"])
+    assert hd.headers["content-disposition"].startswith("attachment;")
+    assert "sandbox" in hd.headers["content-security-policy"]
     assert (
         client.post(
             url,
@@ -124,7 +134,7 @@ def test_attachments(client, anon_client, new_client, login, setup, settings):
     )
     # list, patch, delete
     listed = client.get(f"{url}?target_type=idea&target_id={idea.id}").json()
-    assert listed["total"] == 2
+    assert listed["total"] == 3  # png, svg and the download-only html
     assert (
         client.patch(f"{url}/{att['id']}", json={"caption": "Fig. 1"}).json()["caption"] == "Fig. 1"
     )

@@ -13,6 +13,7 @@ does not commit. All are idempotent (re-import matches on natural keys) and reco
 |          |                                              | runs, issues, links              |
 | git      | JSON bundle from git_log.collect(repo)        | steps                            |
 | hydra    | JSON bundle from hydra.collect(runs_dir)      | runs + folder pointers           |
+| runs     | a CSV / TSV table, one run per row            | runs (config, metrics, status)   |
 
 `run_import(...)` runs one importer and records one summary event `import.completed`.
 """
@@ -26,7 +27,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from cairn.auth import Actor
-from cairn.importers import git_log, hydra, manifest, minutes, papers
+from cairn.importers import git_log, hydra, manifest, minutes, papers, runs_table
 from cairn.importers.common import ImportFormatError, ImportItem, ImportResult, record
 from cairn.models.core import Project
 
@@ -87,6 +88,15 @@ IMPORTERS: dict[str, Importer] = {
         "`cairn import hydra <runs-dir>` on your machine.",
         hydra.import_hydra,
         ("location",),
+    ),
+    "runs": Importer(
+        "runs",
+        "Runs table (CSV)",
+        "A spreadsheet of past runs as CSV or TSV, one run per row: name, group, status, date, "
+        "seed, commit, notes, config.<key> and metric.<name> columns (other number columns are "
+        "metrics). `cairn runs export` makes one; importing it again updates, never doubles.",
+        runs_table.import_runs_table,
+        ("filename",),
     ),
 }
 

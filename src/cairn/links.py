@@ -111,6 +111,7 @@ _REL_WORDS = {
     "relates": "relates to",
     "part_of": "is part of",
     "tracks": "tracks",
+    "reruns": "reruns",
 }
 
 

@@ -98,6 +98,13 @@ function ConnectSteps({ slug }: { slug: string | null }) {
 
   return (
     <div className="space-y-8">
+      <p className="text-sm text-muted">
+        Fastest: in your code repo run{" "}
+        <code className="break-all font-mono text-xs text-fg">
+          cairn login --url {info.data?.base_url ?? "<server>"} && cairn agent setup --project {slug ?? "<project-slug>"}
+        </code>
+        . It makes the agent token, adds Cairn with the core tools, installs the hooks (briefing at the start, wrap-up at the end) and adds the rules. Or follow the steps below.
+      </p>
       <StepSection n={1} title="Choose the agent and get a token" description="Use one agent for each tool or machine, so the log shows which one did what.">
         {agents.isLoading && <PageSpinner />}
         <ErrorBox error={agents.error} />

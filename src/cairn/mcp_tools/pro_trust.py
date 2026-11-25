@@ -124,6 +124,7 @@ def amend_result(
     outcome: Literal["positive", "negative", "inconclusive"] | None = None,
     evidence: list[str] | None = None,
     status: Literal["draft", "published", "retracted"] | None = None,
+    swap_redo: bool = False,
 ) -> dict[str, Any]:
     """Change a result: the claim, the interpretation text, the outcome, the evidence or the
     status. A published or retracted result changes only with a one-line `reason` (it is kept in
@@ -139,6 +140,9 @@ def amend_result(
         outcome: positive (it worked), negative (it did not work) or inconclusive.
         evidence: the new evidence refs (they replace the old ones), e.g. ["run:<id>"].
         status: draft, published or retracted.
+        swap_redo: replace each evidence run that has a newer finished redo by that redo
+            ("Use the new runs" on the result page). A published result needs a `reason`
+            (default "Use the new runs").
     """
     p = project_for(db, actor, project, "editor", section=SECTION)
     f = _finding(db, p, result)
@@ -152,6 +156,16 @@ def amend_result(
         )
     if log_only and status not in (None, "draft"):
         raise ToolFailed("This token can only log work: a person publishes or retracts a result.")
+    if swap_redo:
+        if evidence is not None:
+            raise ToolFailed("Give evidence or swap_redo, not both.")
+        from cairn.api.runs import evidence_reruns
+
+        swapped = evidence_reruns(db, p, f.id)
+        if not swapped.newer:
+            raise ToolFailed("No evidence run of this result has a newer finished redo.")
+        evidence = list(swapped.evidence_after_swap)
+        reason = reason.strip() or "Use the new runs"
     fields: dict[str, Any] = {
         k: v
         for k, v in {
@@ -164,7 +178,9 @@ def amend_result(
         if v is not None
     }
     if not fields:
-        raise ToolFailed("Nothing to change: give title, body, outcome, evidence or status.")
+        raise ToolFailed(
+            "Nothing to change: give title, body, outcome, evidence, status or swap_redo."
+        )
     if reason.strip():
         fields["amend_reason"] = reason.strip()[:300]
     patch = FindingPatch.model_validate(fields)

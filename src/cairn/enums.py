@@ -53,6 +53,9 @@ Rel = Literal[
     # v2: item -> chapter (M); Cairn entity -> github_issue (K)
     "part_of",
     "tracks",
+    # night build (item 9): run -> the run it redoes or reproduces (kept from runs.rerun_of_id;
+    # in files as `rerun_of:` / `rerun_kind:`, not as a relation list)
+    "reruns",
 ]
 # Role ladder (SPEC-V2 L): guest < viewer < commenter < editor < owner.
 # A guest reads (and maybe comments on) only the sections/refs in Membership.scopes.

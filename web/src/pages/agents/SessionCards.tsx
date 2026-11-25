@@ -15,7 +15,7 @@ import { Dot } from "@/components/Badge";
 import { useUndoToast } from "@/components/UndoToast";
 import { LiteEmpty, LiteSection, Segmented } from "@/layout/LiteParts";
 import { AgentIcon } from "./shared";
-import { sessionWhen, useAgentSession, useAgentSessions, useReviewSession, useSessionDiff, type AgentSession } from "./sessions";
+import { sessionWhen, useAgentSession, useAgentSessions, useReviewSession, useSessionCheck, useSessionDiff, type AgentSession } from "./sessions";
 
 export function SessionsSection({ slug }: { slug: string }) {
   const [filter, setFilter] = useState<"todo" | "all">("todo");
@@ -124,9 +124,11 @@ export function SessionCard({ slug, session: s, initiallyOpen = false }: { slug:
           <p className="mt-0.5 text-sm text-fg">{s.counts_text}</p>
           {s.note ? (
             <div className="mt-2 border-l-2 border-line pl-3 text-sm text-muted">
+              {s.note_auto && <p className="text-meta font-medium text-warn">Automatic note</p>}
               <Markdown projectSlug={slug} compact>
                 {s.note}
               </Markdown>
+              <WrapUpLists fields={s.wrap_up} />
             </div>
           ) : (
             !s.active && <p className="mt-1 text-meta text-muted">No wrap-up note.</p>
@@ -144,6 +146,54 @@ export function SessionCard({ slug, session: s, initiallyOpen = false }: { slug:
   );
 }
 
+/** The structured wrap-up: what the next session should do, what is open, what to check. */
+function WrapUpLists({ fields }: { fields: AgentSession["wrap_up"] }) {
+  if (!fields) return null;
+  const rows: [string, string[] | undefined][] = [
+    ["Next", fields.next],
+    ["Open", fields.open],
+    ["Check", fields.check],
+  ];
+  const shown = rows.filter(([, v]) => v && v.length);
+  if (!shown.length && !fields.for_agent) return null;
+  return (
+    <dl className="mt-1.5 space-y-0.5 text-meta">
+      {shown.map(([label, items]) => (
+        <div key={label} className="flex gap-2">
+          <dt className="w-12 shrink-0 font-medium">{label}</dt>
+          <dd className="min-w-0 break-words text-fg">{items!.join(" · ")}</dd>
+        </div>
+      ))}
+      {fields.for_agent && (
+        <div className="flex gap-2">
+          <dt className="w-12 shrink-0 font-medium">For</dt>
+          <dd className="text-fg">{fields.for_agent}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+/** "Left open": what the session leaves open (running steps, stale runs, results without evidence ...). */
+function LeftOpen({ slug, id }: { slug: string; id: string }) {
+  const check = useSessionCheck(slug, id, true);
+  const items = (check.data?.items ?? []).filter((x) => x.kind !== "no_wrap_up");
+  if (!items.length) return null;
+  return (
+    <div>
+      <p className="text-meta font-medium text-muted">Left open</p>
+      <ul className="mt-1 space-y-1">
+        {items.map((x) => (
+          <li key={`${x.kind}:${x.ref}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+            <Dot tone={x.blocking ? "warn" : "neutral"} />
+            <span className="min-w-0 break-words text-fg">{x.why}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function SessionDetails({ slug, id }: { slug: string; id: string }) {
   const one = useAgentSession(slug, id);
   const [showDiff, setShowDiff] = useState(false);
@@ -153,6 +203,7 @@ function SessionDetails({ slug, id }: { slug: string; id: string }) {
   const fileEdits = one.data.counts.file_edits;
   return (
     <div className="space-y-3">
+      <LeftOpen slug={slug} id={id} />
       {items.length === 0 ? (
         <p className="text-sm text-muted">No items.</p>
       ) : (

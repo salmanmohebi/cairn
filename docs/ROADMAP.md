@@ -12,6 +12,39 @@ bring the record to the person quietly (no project digest); new data also lands 
 files; Undo over "Are you sure?". The removed parts (story and chapters, map, number dashboards,
 digest page, boards, decks, reactions, presence, calendar, two layouts) do not come back.
 
+## Night build (2026-11-24): done
+
+Functionality first, from the functional plan (top 10). **Offline-safe CLI**: when Cairn cannot be
+reached, `cairn run` and the other CLI writes go to a local outbox (one JSON file per call) and
+`cairn sync` sends them later without doubles (`--status`, `--watch`, `--dry-run`). **`cairn run`
+for sweeps**: settings read from the command (argparse and Hydra), the group from the Slurm array,
+a requeued job joins its run, the W&B / MLflow link is found in the output, the same-run check uses
+settings and seed, and "Lost?" comes 30 minutes after the last heartbeat. **Find runs**: one query
+(`lr<0.01 val_rmse<0.2 data:era5@v3 by:lena since:7d`) for the web runs box, `cairn runs`, MCP
+`find_runs` and `GET /runs?where=`; varying settings as columns; CSV out and `cairn import runs`
+in. **Run files**: download-only types (csv, json, txt, log, md, yaml, ipynb, parquet, html,
+jsonl.gz), `cairn run --save`, a one-time upload URL for agents (`get_upload_url`), `![[run:ID#file:fig.png]]`
+in docs. **Reruns as evidence**: `rerun_of` (redo / reproduce), the rerun plan after a fix
+(`cairn rerun --affected-by issue:7`, Slurm array snippet), "Newer run available" with "Use the
+new runs", reproduction verdicts and `cairn rerun ID --exec`. **Agents**: MCP toolsets
+(`/mcp?tools=core`, 22 tools), `cairn agent setup` with hooks (session start briefing, Stop, pre-compact,
+session end), REST briefing / wrap-up / session check, one session per window, `check_my_session`
+and a structured wrap-up with handoff, an automatic note when a session ends without one. **CLI daily
+verbs**: `note`, `search`, `task`, `result add`, `decide`, `step start/finish`, `open`, `brief`,
+`wrap-up`. **Paper loop**: `numbers.tex` / `numbers.json` from live numbers (`cairn numbers`,
+`get_numbers`, "Download numbers.tex") and a BibTeX / CSL-JSON import that keeps citekeys.
+
+Open after the night build (see the plan's section 5 for the ranked Later list):
+- XLSX import of a runs table (save as CSV first).
+- The automatic session note is written lazily, on the next agent write in the project (no
+  background job); the session binding of `briefing(session=...)` lives in memory (lost on
+  restart, not shared between workers).
+- Two windows with one token: an MCP call without its own session key joins the window that
+  called `briefing` last.
+- The Codex and Cursor hook files follow their docs but were not tested against the real clients.
+- On the result page the "newer run available" sentence shows twice (trust line and the line with
+  "Use the new runs").
+
 ## Pro round (2026-11-24): done
 
 Compare 2-8 runs (seeds folded, baselines, copy as Markdown / LaTeX / CSV); runs you can rerun
@@ -84,8 +117,8 @@ round. Highest value first:
   are done.
 - **P10 Open exports**: "Export as .eln (RO-Crate)" next to the .zip, and "Download result with
   its evidence".
-- **P7 Quick capture from the CLI**: `cairn note "…"` with the git commit (the L key in the app is
-  done); turn a step into a result or decision from its "…" menu.
+- **P7 Quick capture from the CLI**: turn a step into a result or decision from its "…" menu
+  (`cairn note "…"` is done in the night build).
 - **Smaller parts**: "Pin for newcomers" for decisions and datasets (P1); "1 of 3 seeds" on a
   result that cites one seed (P8); "Duplicate of…" on To approve rows (D1); the guided create forms for results (metric, split, seeds, baseline) beyond
   the evidence hint (P4); a `used` relation next to `derived_from`, so that reading data is not
@@ -242,12 +275,11 @@ and a few research features. These come next, highest value first:
   checks in `cairn.yaml`, and a "Gotchas" tab on datasets.
 - **Review requests** for any item (a generic table, "Request review", "My reviews"), and a
   cross-project **My work** page.
-- **Agent extras**: smaller toolsets per scope (`/mcp?tools=log`; there are 76 tools now), undo of an
-  agent session (compensating events), an upload URL for figures instead of base64, a
-  `check_inputs` tool, a `cairn agent setup` command and a Claude Code plugin, and agent
-  attribution for edits made in files (commit trailer `Cairn-Agent:`). Done in the pro round:
-  `wrap_up_session` notes, `get_rerun`, and the session cards on the Agents page (the review
-  view).
+- **Agent extras**: undo of an agent session (compensating events), a `check_inputs` tool, and
+  agent attribution for edits made in files (commit trailer `Cairn-Agent:`). Done in the pro
+  round: `wrap_up_session` notes, `get_rerun`, and the session cards on the Agents page (the
+  review view). Done in the night build: toolsets (`/mcp?tools=core`), the upload URL for
+  figures, `cairn agent setup` and the Claude Code plugin.
 - Sign-up **approval mode**, e-mail verification, an admin page (users, background jobs),
   report content / block user, locking a discussion.
 - A session list per device; e-mails before API tokens expire.

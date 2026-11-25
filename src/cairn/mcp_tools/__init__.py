@@ -70,6 +70,7 @@ MODULES: tuple[str, ...] = (
 OPTIONAL_MODULES: tuple[str, ...] = (
     "cairn.mcp_tools.connections",  # Connections: trace, set_stance
     "cairn.mcp_tools.loose_ends",  # Loose ends: gaps
+    "cairn.mcp_tools.paper",  # functional plan item 10: get_numbers (numbers.tex)
 )
 
 

@@ -1,0 +1,7 @@
+{
+  "name": "cairn",
+  "version": "0.1.0",
+  "description": "Keep an honest record of your work in a Cairn project: the briefing at session start, a wrap-up at the end, the core Cairn MCP tools.",
+  "author": { "name": "Cairn" },
+  "license": "MIT"
+}

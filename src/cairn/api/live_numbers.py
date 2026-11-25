@@ -572,3 +572,478 @@ def unlinked_numbers(md: str, limit: int = 50) -> list[dict[str, Any]]:
 
 def has_live_parts(md: str) -> bool:
     return bool(EMBED.search(md or "") or VALUE.search(md or "") or BLOCK.search(md or ""))
+
+
+# --------------------------------------------------------------------------- numbers.tex (item 10)
+# LaTeX macros for every live number of a doc (or a submission, or a list of refs), with the
+# trust state, so a paper's numbers come from the record instead of being copied by hand:
+#
+#   GET /api/projects/{slug}/numbers.tex?doc=<doc>|submission=<id>|refs=run:x#rmse,result:3#acc
+#   GET /api/projects/{slug}/numbers.json?...  (the same list as JSON; MCP get_numbers; CLI
+#   `cairn numbers`)
+#
+# Macro name: \cairn + CamelCase(label, or run name, or "result" + number) + CamelCase(metric);
+# letters only (digits are spelled), so it is stable while the run name stays. A clash gets a
+# suffix letter and a comment. A run in a seed group gets a second macro ...Pm = mean \pm std.
+# A number whose trust is not "checked" (needs a new check, not checked, made by an agent and
+# not reviewed) or that an open data issue affects is still written, wrapped in \cairnStale{...},
+# and listed in a "% WARNING" block.
+
+from fastapi import APIRouter, Depends, HTTPException, Query  # noqa: E402
+from fastapi.responses import PlainTextResponse  # noqa: E402
+
+router = APIRouter(tags=["docs"])
+
+MAX_NUMBERS = 500
+_DIGITS = ("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine")
+_SUFFIXES = "BCDEFGHIJKLMNOPQRSTUVWXYZ"
+_REF_SPEC = re.compile(
+    r"^\s*(run|runs|result|results|finding):([^#|\s][^#|]*?)\s*(?:#\s*([^|]+?))?\s*(?:\|\s*(.+?))?\s*$"
+)
+
+
+@dataclass
+class NumberRef:
+    etype: str  # run | finding
+    key: str
+    metric: str = ""  # "" = every metric of the item (cards)
+    label: str = ""
+
+
+def camel(text: str) -> str:
+    """'unet-v3 baseline' -> 'UnetVThreeBaseline' (letters only; digits spelled)."""
+    out = []
+    for w in re.findall(r"[A-Za-z]+|\d", text or ""):
+        out.append(_DIGITS[int(w)] if w.isdigit() else w[0].upper() + w[1:].lower())
+    return "".join(out)
+
+
+def parse_number_refs(text: str) -> list[NumberRef]:
+    """`run:x#rmse, result:3#acc|Main` (comma separated) -> refs."""
+    out: list[NumberRef] = []
+    for part in (text or "").split(","):
+        m = _REF_SPEC.match(part)
+        if not m:
+            if part.strip():
+                raise ValueError(
+                    f"Bad ref {part.strip()!r}. Use run:<id>#<metric> or result:<number>#<metric>."
+                )
+            continue
+        etype = LIVE_TYPES.get(m.group(1), "run")
+        out.append(
+            NumberRef(
+                etype, m.group(2).strip(), (m.group(3) or "").strip(), (m.group(4) or "").strip()
+            )
+        )
+    return out
+
+
+def refs_in_markdown(md: str) -> list[NumberRef]:
+    """Every live number of a Markdown text: `[[run:x#metric|label]]` values, and the cards
+    `![[run:x]]` / `![[result:3]]` (all their metrics). Code and math are skipped."""
+    spans = _protected_spans(md or "")
+    out: list[NumberRef] = []
+    for m in VALUE.finditer(md or ""):
+        if _inside(spans, m.start()):
+            continue
+        label = ""
+        raw = m.group(0)
+        if "|" in raw:
+            label = raw.split("|", 1)[1].rstrip("]").strip()
+        out.append(NumberRef(LIVE_TYPES[m.group(1)], m.group(2).strip(), m.group(3).strip(), label))
+    for m in EMBED.finditer(md or ""):
+        if _inside(spans, m.start()):
+            continue
+        out.append(NumberRef(LIVE_TYPES[m.group(1)], m.group(2).strip()))
+    return out
+
+
+def _doc_row(db: Session, project: Project, key: str) -> Any:
+    from cairn.models import Doc
+
+    k = (key or "").strip()
+    if k.startswith("doc:"):
+        k = k[4:]
+    row = entities.get_entity(db, project.id, "doc", k)
+    return row if isinstance(row, Doc) else None
+
+
+def collect_refs(
+    db: Session,
+    project: Project,
+    *,
+    doc: str | None = None,
+    submission: str | None = None,
+    refs: str | None = None,
+) -> tuple[list[NumberRef], str]:
+    """(refs, source text) for one of doc / submission / refs."""
+    if sum(bool((x or "").strip()) for x in (doc, submission, refs)) != 1:
+        raise ValueError("Give exactly one of doc, submission or refs.")
+    if refs:
+        return parse_number_refs(refs), f"refs:{refs.strip()[:200]}"
+    if doc:
+        row = _doc_row(db, project, doc)
+        if row is None:
+            raise LookupError(f"No doc {doc!r} in this project.")
+        return refs_in_markdown(row.body or ""), f"doc:{row.slug}"
+    from cairn.api import submissions as sub_service
+    from cairn.models import Finding
+
+    try:
+        sub = sub_service.get_submission_or_404(db, project, submission or "")
+    except HTTPException:
+        raise LookupError(f"No submission {submission!r} in this project.") from None
+    out: list[NumberRef] = []
+    if sub.paper_doc_id:
+        from cairn.models import Doc
+
+        d = db.get(Doc, sub.paper_doc_id)
+        if d is not None:
+            out += refs_in_markdown(d.body or "")
+    linked: list[tuple[str, str]] = []
+    for row in db.execute(
+        select(Link.src_type, Link.src_id, Link.dst_type, Link.dst_id).where(
+            Link.project_id == project.id,
+            ((Link.src_type == "submission") & (Link.src_id == sub.id))
+            | ((Link.dst_type == "submission") & (Link.dst_id == sub.id)),
+        )
+    ):
+        other = (row[2], row[3]) if row[0] == "submission" else (row[0], row[1])
+        if other[0] in ("finding", "run") and other not in linked:
+            linked.append(other)
+    for etype, rid in linked:
+        if etype == "finding":
+            f = db.get(Finding, rid)
+            if f is not None:
+                out.append(NumberRef("finding", f.id))
+        else:
+            out.append(NumberRef("run", rid))
+    return out, f"submission:{sub.slug}"
+
+
+def _fmt_tex(v: float) -> str:
+    text = fmt(v)
+    m = re.match(r"^(-?[\d.]+)e([+-]?)0*(\d+)$", text)
+    if m:  # 1.2e-05 -> 1.2\times10^{-5}
+        sign = "-" if m.group(2) == "-" else ""
+        return f"{m.group(1)}\\times10^{{{sign}{m.group(3)}}}"
+    return text
+
+
+def data_text(run: Run | None) -> str:
+    """The data a run used, short (`dataset:era5@v3,...`): for numbers.tex comments and file
+    embeds."""
+    if run is None:
+        return ""
+    parts = []
+    for d in run.data_used or []:
+        if not isinstance(d, dict):
+            continue
+        name = d.get("slug") or d.get("name") or d.get("id") or ""
+        version = d.get("version") or ""
+        parts.append(
+            f"{d.get('type', 'data')}:{str(name)[:12]}{'@' + str(version) if version else ''}"
+        )
+    return ",".join(parts[:3])
+
+
+def build_numbers(
+    db: Session, project: Project, refs: list[NumberRef], allows: Any = None
+) -> list[dict[str, Any]]:
+    """One entry per (item, metric): value, text, macro name, trust, stale and why."""
+    from cairn.experiments import project_seed_groups
+
+    items: dict[tuple[str, str], dict[str, Any]] = {}
+    rows: dict[tuple[str, str], Any] = {}
+    member: dict[str, str] | None = None
+    groups: dict[str, Any] = {}
+    entries: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for ref in refs[:MAX_NUMBERS]:
+        row = find_row(db, project, ref.etype, ref.key)
+        if row is None:
+            entries.append(
+                {
+                    "ref": f"{'result' if ref.etype == 'finding' else 'run'}:{ref.key}",
+                    "base": ref.label or ref.key,
+                    "metric": ref.metric,
+                    "label": ref.label,
+                    "value": None,
+                    "stale": True,
+                    "reason": "not found",
+                    "trust": None,
+                }
+            )
+            continue
+        if allows is not None and not allows(ref.etype, row.id):
+            continue
+        k = (ref.etype, row.id)
+        if k not in items:
+            items[k] = live_item(db, project, ref.etype, row)
+            rows[k] = row
+        it = items[k]
+        metrics = it["metrics"] or {}
+        names = [ref.metric] if ref.metric else list(metrics)[:10]
+        for metric in names:
+            key3 = (ref.etype, row.id, metric)
+            if key3 in seen:
+                continue
+            seen.add(key3)
+            value = metrics.get(metric)
+            if value is None and ref.etype == "run":
+                value = _num((row.metrics or {}).get(metric))
+            trust = it.get("trust") or {}
+            state = trust.get("state") if isinstance(trust, dict) else None
+            label_t = trust.get("label") if isinstance(trust, dict) else None
+            reasons = []
+            if value is None:
+                reasons.append(f"no metric {metric!r}")
+            if state != "checked":
+                reasons.append(label_t or "Not checked")
+            if it.get("affected"):
+                nums = ", ".join(f"#{i['number']}" for i in it.get("issues", [])[:3])
+                reasons.append(f"open data issue {nums}")
+            run = row if ref.etype == "run" else None
+            if run is None and it.get("metrics_from"):
+                run = db.get(Run, it["metrics_from"]["id"])
+            # a run by its name; a result (no number, often edited) by the end of its id:
+            # give it a label in the doc, [[result:<id>#acc|Main]], for a readable name
+            base = ref.label or (row.name if ref.etype == "run" else f"result {row.id[-4:]}")
+            entry: dict[str, Any] = {
+                "ref": f"run:{row.id}" if ref.etype == "run" else f"result:{row.id}",
+                "title": it["title"],
+                "metric": metric,
+                "label": ref.label,
+                "base": base,
+                "value": value,
+                "text": fmt(value) if value is not None else "",
+                "trust": label_t,
+                "trust_state": state,
+                "stale": bool(reasons),
+                "reason": "; ".join(reasons),
+                "run": f"run:{run.id}" if run is not None else None,
+                "commit": ((run.code or {}).get("commit") or "")[:7]
+                if run is not None and isinstance(run.code, dict)
+                else "",
+                "data": data_text(run),
+                "url": it["url"],
+            }
+            if run is not None and value is not None:
+                if member is None:
+                    member, groups = project_seed_groups(db, project)
+                g = groups.get(member.get(run.id, ""))
+                st = g.metrics.get(metric) if g is not None else None
+                if st is not None and st.std is not None and st.n >= 2:
+                    entry["mean"] = st.mean
+                    entry["std"] = st.std
+                    entry["n"] = st.n
+                    entry["pm_text"] = f"{fmt(st.mean)} ± {fmt(st.std)}"
+            entries.append(entry)
+    _name_macros(entries)
+    return entries
+
+
+def _name_macros(entries: list[dict[str, Any]]) -> None:
+    """Give each entry its macro name; a clash gets a suffix letter (in a stable order)."""
+    used: dict[str, list[dict[str, Any]]] = {}
+    for e in entries:
+        if "base" not in e:
+            e["base"] = e["ref"]
+        name = "cairn" + (camel(e["base"]) or "Number") + camel(e.get("metric") or "value")
+        used.setdefault(name, []).append(e)
+    taken = set(used)
+    for name, group in used.items():
+        group.sort(key=lambda e: (e["ref"], e.get("metric") or ""))
+        for i, e in enumerate(group):
+            if i == 0:
+                e["macro"] = name
+                continue
+            for s in _SUFFIXES:
+                cand = name + s
+                if cand not in taken:
+                    taken.add(cand)
+                    e["macro"] = cand
+                    e["clash"] = f"\\{name} is {group[0]['ref']}#{group[0].get('metric')}"
+                    break
+        for e in group:
+            if "mean" in e:
+                e["pm_macro"] = e["macro"] + "Pm"
+
+
+def _tex_comment(text: str) -> str:
+    return " ".join(str(text or "").split()).replace("%", "\\%")
+
+
+def numbers_tex(entries: list[dict[str, Any]], project: Project, source: str) -> str:
+    made = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M UTC")
+    stale = [e for e in entries if e.get("stale")]
+    lines = [
+        "% numbers.tex, made by Cairn from the live record. Do not edit: download it again.",
+        f"% project: {_tex_comment(project.slug)}   source: {_tex_comment(source)}   made: {made}",
+        "% \\cairnStale{...} marks a number whose check does not hold (needs a new check, not",
+        "% checked, or an open data issue). Put \\def\\cairnshowstale{} before \\input{numbers}",
+        "% to show them in red (needs \\usepackage{xcolor}).",
+        "\\providecommand{\\cairnStale}[1]{#1}",
+        "\\ifdefined\\cairnshowstale\\renewcommand{\\cairnStale}[1]{\\textcolor{red}{#1}}\\fi",
+        "",
+    ]
+    if stale:
+        lines.append(f"% WARNING: {len(stale)} of {len(entries)} numbers are stale:")
+        for e in stale:
+            lines.append(
+                f"%   \\{e.get('macro', '?')}  {_tex_comment(e['ref'])}#{_tex_comment(e.get('metric'))}: "
+                f"{_tex_comment(e.get('reason'))}"
+            )
+        lines.append("")
+    if not entries:
+        lines.append("% No live numbers found. In the doc, write [[run:<id>#<metric>]] or")
+        lines.append("% [[result:<number>#<metric>]] (or embed ![[result:<number>]]).")
+    for e in entries:
+        if "macro" not in e:
+            continue
+        bits = [e["ref"]]
+        if e.get("run") and e["run"] != e["ref"]:
+            bits.append(f"via {e['run']}")
+        if e.get("commit"):
+            bits.append(f"commit:{e['commit']}")
+        bits.append(f"trust:{e.get('trust') or 'unknown'}")
+        if e.get("data"):
+            bits.append(f"data:{e['data']}")
+        if e.get("clash"):
+            bits.append(f"name clash: {e['clash']}")
+        lines.append("% " + _tex_comment(" ".join(bits)))
+        value = _fmt_tex(e["value"]) if e.get("value") is not None else "??"
+        body = f"\\cairnStale{{{value}}}" if e.get("stale") else value
+        lines.append(f"\\newcommand{{\\{e['macro']}}}{{{body}}}")
+        if e.get("pm_macro"):
+            pm = f"{_fmt_tex(e['mean'])} \\pm {_fmt_tex(e['std'])}"
+            pm_body = f"\\cairnStale{{{pm}}}" if e.get("stale") else pm
+            lines.append(f"% mean \\pm std over {e['n']} seeds")
+            lines.append(f"\\newcommand{{\\{e['pm_macro']}}}{{\\ensuremath{{{pm_body}}}}}")
+    return "\n".join(lines) + "\n"
+
+
+def numbers_json(entries: list[dict[str, Any]], project: Project, source: str) -> dict[str, Any]:
+    keep = (
+        "macro",
+        "pm_macro",
+        "ref",
+        "title",
+        "metric",
+        "label",
+        "value",
+        "text",
+        "mean",
+        "std",
+        "n",
+        "pm_text",
+        "trust",
+        "trust_state",
+        "stale",
+        "reason",
+        "run",
+        "commit",
+        "data",
+        "url",
+        "clash",
+    )
+    return {
+        "project": project.slug,
+        "source": source,
+        "made_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "count": len(entries),
+        "stale": sum(1 for e in entries if e.get("stale")),
+        "numbers": [{k: e[k] for k in keep if k in e and e[k] not in (None, "")} for e in entries],
+    }
+
+
+def numbers_md(entries: list[dict[str, Any]]) -> str:
+    lines = ["| Macro | Ref | Value | Trust |", "|---|---|---|---|"]
+    for e in entries:
+        value = e.get("text") or "??"
+        if e.get("pm_text"):
+            value += f" ({e['pm_text']})"
+        flag = f"stale: {e['reason']}" if e.get("stale") else (e.get("trust") or "")
+        lines.append(
+            f"| `\\{e.get('macro', '?')}` | {_cell(e['ref'])}#{_cell(e.get('metric') or '')} | "
+            f"{_cell(value)} | {_cell(flag)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def numbers_for(
+    db: Session,
+    project: Project,
+    *,
+    doc: str | None = None,
+    submission: str | None = None,
+    refs: str | None = None,
+    allows: Any = None,
+) -> tuple[list[dict[str, Any]], str]:
+    found, source = collect_refs(db, project, doc=doc, submission=submission, refs=refs)
+    return build_numbers(db, project, found, allows), source
+
+
+def _numbers_route(
+    slug: str, doc: str | None, submission: str | None, refs: str | None, actor: Any, db: Session
+):
+    from cairn.permissions import require_project_role, visibility_for
+
+    project = require_project_role(db, slug, actor, "viewer", section="docs" if doc else "project")
+    vis = visibility_for(db, project, actor)
+    allows = None if vis.full else vis.allows
+    try:
+        entries, source = numbers_for(
+            db, project, doc=doc, submission=submission, refs=refs, allows=allows
+        )
+    except LookupError as e:
+        raise HTTPException(404, str(e).strip("'\"")) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return project, entries, source
+
+
+def _deps() -> tuple[Any, Any]:
+    from cairn.auth import current_actor
+    from cairn.db import get_db
+
+    return current_actor, get_db
+
+
+_current_actor, _get_db = _deps()
+
+
+@router.get("/projects/{slug}/numbers.tex", response_class=PlainTextResponse)
+def get_numbers_tex(
+    slug: str,
+    doc: str | None = Query(None, max_length=300),
+    submission: str | None = Query(None, max_length=300),
+    refs: str | None = Query(None, max_length=4000),
+    actor: Any = Depends(_current_actor),
+    db: Session = Depends(_get_db),
+) -> PlainTextResponse:
+    """LaTeX macros for the live numbers of a doc, a submission or a list of refs."""
+    project, entries, source = _numbers_route(slug, doc, submission, refs, actor, db)
+    stale = sum(1 for e in entries if e.get("stale"))
+    return PlainTextResponse(
+        numbers_tex(entries, project, source),
+        media_type="application/x-tex; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="numbers.tex"',
+            "X-Cairn-Stale": str(stale),
+        },
+    )
+
+
+@router.get("/projects/{slug}/numbers.json")
+def get_numbers_json(
+    slug: str,
+    doc: str | None = Query(None, max_length=300),
+    submission: str | None = Query(None, max_length=300),
+    refs: str | None = Query(None, max_length=4000),
+    actor: Any = Depends(_current_actor),
+    db: Session = Depends(_get_db),
+) -> dict[str, Any]:
+    """The same numbers as JSON (value, macro, trust, stale and why)."""
+    project, entries, source = _numbers_route(slug, doc, submission, refs, actor, db)
+    return numbers_json(entries, project, source)

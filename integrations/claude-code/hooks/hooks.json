@@ -1,0 +1,17 @@
+{
+  "description": "Cairn: briefing at session start, keep open ids through compaction, ask for a wrap-up once before stopping, automatic note at session end. Every hook exits 0 and prints nothing when Cairn cannot be reached.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "cairn hook session-start", "timeout": 10 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "cairn hook pre-compact", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "cairn hook stop", "timeout": 10 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "cairn hook session-end", "timeout": 5 }] }
+    ]
+  }
+}

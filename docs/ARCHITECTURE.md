@@ -176,7 +176,11 @@ node id of a note made by hand; `app.LATE_COLUMNS` lets a create_all database ge
 `0011_hardening` (the final round: account, token, agent, trail, result-check, citekey and
 `client_key` columns, link indexes, and the `calendar_feeds` and `presentations` tables; the
 docstring lists them all), `0012_client_keys` (a nullable `client_key` column and a unique index
-on datasets, meetings, pointers and threads; nothing is dropped). A module that changes its own tables writes those ops by hand in
+on datasets, meetings, pointers and threads; nothing is dropped), then the pro and connections
+rounds (`pro_lane1_experiments` ... `conn_A_stance`) and the night build: `night_b3_run_source`
+(`runs.source`), `night_b8_run_files` (`attachments.produced_by_run_id`), `night_b9_reruns`
+(`runs.rerun_of_id`, `runs.rerun_kind`); all add-only, one linear chain, each listed in
+`app.LATE_COLUMNS`. A module that changes its own tables writes those ops by hand in
 its own slot. `tests/test_migrations.py` also upgrades a database made by the v1 migration (with
 content) to head and starts the app on it. Otherwise, when models change, add
 a migration: `uv run alembic revision --autogenerate -m "what changed"`. `tests/test_migrations.py`
@@ -193,7 +197,7 @@ Foundation registered every v2 module in the shared registries. Modules fill onl
 | routers | `api/files.py`, `api/vault.py` (S); `api/github.py` (K); `api/invites.py`, `api/shares.py`, `api/share_public.py` (L); `api/submissions.py`, `api/templates.py`, `api/wandb.py` (O) — prefixes in `app.py` `ROUTERS`. Removed in 2026-11: `api/story.py` (M), `api/presence.py` (N), `api/digest.py` (O) |
 | vault | `vault/registry.py` (serializer registry), `vault/engine.py` (`install_hooks`, `flush_commits`, `ingest_path`, `project_dir`, `lifespan`), `vault/serializers_{v1,k,l,m,o}.py` |
 | MCP | `mcp_tools/{vault,github,sharing,docs_v2,extras,connections,loose_ends}.py` and `mcp_tools/pro_*.py`; `mcp_tools.register_all(mcp)` is called by `build_mcp()` |
-| CLI | `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn import wandb`) |
+| CLI | `cli.py` (core commands; `_register_optional` loads `cli_daily`, `cli_runs`, `cli_agent`, `cli_paper` when present), `outbox.py` (offline outbox, `cairn sync`), `cli_daily.py` (`note`, `search`, `task`, `result add`, `decide`, `step start/finish`, `open`), `cli_runs.py` (`cairn runs`), `cli_agent.py` (`brief`, `wrap-up`, `agent setup/check/remove/headers`, `hook ...`), `cli_paper.py` (`cairn numbers`), `cli_vault.py` (`cairn vault ...`), `cli_extras.py` (`cairn import wandb`) |
 | secrets | `secrets.py`: `encrypt`, `decrypt`, `last4` (Fernet, key from `CAIRN_SECRET_KEY` via HKDF) |
 | background | app lifespan runs `vault.engine.lifespan` and `github.scheduler` |
 
@@ -692,3 +696,31 @@ garbage collector once (`_freeze_startup_objects`), which removed most of the sl
 Tests: `tests/test_conn_trace.py`, `test_conn_lane_b.py`, `test_conn_gate.py` (the demo with
 explicit stances and an ignored loose end rebuilt from files; graph.json never overwritten) and
 the opt-in browser test `test_ui_connections.py`.
+
+## Night build: offline CLI, sweeps, find runs, agent setup, reruns, paper loop (2026-11)
+
+The functional plan of 2026-11-24 (top 10), built in three lanes (CLI, experiments, agents) and
+merged by a gate. Every part has a web, MCP and CLI face; new run fields are written to the run
+file and read back by `cairn vault rebuild`.
+
+| Part | Backend | Web (`web/src`) | MCP / CLI |
+|---|---|---|---|
+| Offline outbox | (server: `runs.source = "sync"`, past `ended_at`/`heartbeat_at`; a synced run with an end is never "Lost?") | (none) | `outbox.py`; `cli.Api` queues POST/PATCH writes on a connect error or 502/503/504 (`client_key = cli:<id>`, placeholder ids `local:<id>`); `cairn sync [--status --watch --dry-run --skip-failed]`; `CAIRN_OUTBOX`, `CAIRN_OFFLINE` |
+| Sweeps | `experiments.is_lost` (30 min after the last heartbeat, else 48 h), `same_runs` (seed, and the config must match when one is given), W&B pull on a new `tracker_url` (`api/runs.py`) | (none) | `cli.config_from_command`, Slurm group and requeue key `slurm:<cluster>:<job>:<task>:<sha1(cmd)[:8]>`, tracker link scan |
+| Find runs | `experiments.parse_run_query` / `match_run` / `query_runs`; `GET /runs?where=&columns=varying&format=csv&fold=1`; `importers/runs_table.py` (kind `runs`) | `pages/log/RunsPage.tsx` (query box, varying columns, Download CSV), `pages/experiments/` | `find_runs`; `cairn runs [ls|export] [--wait]`, `cairn import runs` |
+| Run files | `attachments.py` (download-only types, sniffing), `attachments.produced_by_run_id`, `POST /runs/{id}/attachments`, signed `PUT /api/uploads/{token}` (`api/social.py`), `api/runs.resolve_run_file`, `GET /live/run/{id}?file=` | `RunPage` "Files (N)", `components/docview/LiveNumbers.tsx` `LiveFile` (`![[run:ID#file:fig.png]]`) | `get_upload_url`; `cairn run --save GLOB` |
+| Reruns | `runs.rerun_of_id`/`rerun_kind` (+ a `reruns` link for Connections), `GET /runs/rerun-plan`, `POST /runs/{id}/reproductions`, `experiments.reproduction_verdict`, `GET /runs/reruns-of-evidence`, trust reasons "newer run available" / "did not reproduce" | `RunPage`, `ResultPage` ("Use the new runs"), `IssuePage` ("N runs to redo") | `get_rerun(affected_by=)`, `report_reproduction`, `amend_result(swap_redo=true)`, `register_run(rerun_of, rerun_kind)`; `cairn run --redo-of/--reproduces`, `cairn rerun --affected-by`, `cairn rerun ID --exec` |
+| Toolsets | `mcp_server.TOOLSETS` (core 22; review, data, docs, meetings, github, all), `?tools=` / `X-Cairn-Tools`, `GET /mcp/toolsets`; a call outside the set runs and answers a `hint` | `pages/agents/ConnectPage.tsx` (snippets use `?tools=core`) | (all) |
+| Agent loop | `api/agent_loop.py` (`GET /briefing`, `POST /agent-sessions/current/wrap-up`, `GET /agent-sessions/{current|sid}/check`) through `mcp_server.run_as_tool` (same tokens, scopes, rate limits); `agent_sessions.bind_session` (one session per window, in memory), `session_loose_ends`, `sweep_auto_wrap_ups` (automatic note, lazily on the next agent write) | `pages/agents/SessionCards.tsx` ("Automatic note", Next/Open/Check, "Left open") | `check_my_session`, `wrap_up_session(done, open, check, next, for_agent)`, `briefing.handoff`; `cairn agent setup`, `cairn hook session-start|pre-compact|stop|session-end`, `cairn brief`, `cairn wrap-up`; plugin in `integrations/claude-code/` |
+| Paper loop | `api/live_numbers.py` (`numbers.tex`, `numbers.json`; `\cairnStale` and a `% WARNING` block), `importers/papers.py` (BibTeX and CSL-JSON, citekeys kept) | doc "…" and submission Export menus: "Download numbers.tex" | `get_numbers`; `cairn numbers [--strict]`, `cairn import papers refs.bib` |
+
+Permissions: a `log` token may also, over REST, propose a decision (forced to `proposed`), add a
+task (never as done), claim a task nobody else holds, request a check, add files to its own runs
+and report a reproduction (`permissions.LOG_ROUTES`, the same rules as the MCP log tools). The CLI
+in an agent's shell (`$CAIRN_AGENT` set by the SessionStart hook) uses that agent's token, so its
+writes join the agent's session. `body_limit.py` gives run file uploads the attachment limit.
+
+Tests: `tests/test_cli_outbox.py`, `test_cli_sweeps.py`, `test_cli_daily.py`, `test_runs_query.py`,
+`test_importers_runs.py`, `test_run_files.py`, `test_reruns.py`, `test_mcp_toolsets.py`,
+`test_agent_hooks.py`, `test_session_close.py`, `test_numbers_tex.py`, `test_importers_bibtex.py`,
+`test_night_gate.py` (cross-lane: rebuild keeps files, `rerun_of`, `tracker_url`, `source`).

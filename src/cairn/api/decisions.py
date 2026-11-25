@@ -42,6 +42,7 @@ from cairn.models.core import Project
 from cairn.models.docs import Comment, Meeting
 from cairn.models.tasks import Decision
 from cairn.permissions import (
+    LOG_ONLY_MESSAGE,
     ProjectContext,
     project_dep,
 )
@@ -449,6 +450,17 @@ def create_decision_route(
     old = existing_by_client_key(ctx.db, Decision, ctx.project, ctx.actor, data.client_key)
     if old is not None:  # a retry with the same client_key: no second decision
         return decision_detail(ctx.db, old)
+    if ctx.actor.log_only:  # like MCP record_decision: a log token only proposes
+        if data.supersedes:
+            raise HTTPException(
+                403, "With this token you cannot mark an older decision as superseded."
+            )
+        if data.status != "proposed":
+            raise HTTPException(
+                403,
+                f"{LOG_ONLY_MESSAGE} With this token you can only propose a decision "
+                "(status=proposed); a person accepts it.",
+            )
     d = create_decision(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return decision_detail(ctx.db, d)

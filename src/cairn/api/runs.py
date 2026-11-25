@@ -9,6 +9,8 @@ Routes:
   GET    "/now"             what runs now: runs and steps with status running (who, how long)
   GET    "/same?commit=&command=&config=&inputs="  earlier runs with the same code and data
   GET    "/data-changed"    runs whose data changed since they used it
+  GET    "/rerun-plan?affected_by=issue:7|dataset:x&group=&status="  runs to redo, one line each
+  GET    "/reruns-of-evidence?finding=<id>"  newer redos and verdicts for a result's evidence
   POST   ""                 register a run (`inputs` -> derived_from links, data versions pinned)
   GET    "/{run_id}"        run + inputs, upstream, steps, results, issues that affect it
   GET    "/{run_id}/rerun"  how to run it again: shell lines and what is missing
@@ -16,7 +18,14 @@ Routes:
   POST   "/{run_id}/baseline"  set (or clear) it as the baseline of its group (status.md)
   PATCH  "/{run_id}"        (also `heartbeat: true`: a sign of life of a running run)
   POST   "/{run_id}/metrics"  merge metrics
+  POST   "/{run_id}/attachments"  multipart file + caption (the relative path): a run file
+  GET    "/{run_id}/files"  the run's files (name, size, sha256, download URL)
+  POST   "/{run_id}/reproductions"  {new_run}: record whether new_run reproduces this run
   DELETE "/{run_id}"
+
+Night build (lane B): GET "" also takes `where=` (the run query of experiments.parse_run_query),
+`columns=varying` (adds `varying_config`) and `format=csv` (`fold=1` adds seed-group mean/std).
+POST and PATCH take `source`, past `ended_at` / `heartbeat_at`, `rerun_of` and `rerun_kind`.
 
 Lane 1 (pro: experiments) services live in cairn/experiments.py.
 """
@@ -28,8 +37,18 @@ import re
 from collections import deque
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -48,14 +67,14 @@ from cairn.api.steps import (
     split_csv,
     steps_out,
 )
-from cairn.db import PageParams, page_params, utcnow
+from cairn.auth import current_actor
+from cairn.db import PageParams, get_db, page_params, utcnow
 from cairn.events import record_event
 from cairn.links import Ref, remove_links_of
-from cairn.models.core import Link, Project
+from cairn.models.core import Attachment, Link, Project
 from cairn.models.log import Run, Step
 from cairn.permissions import ProjectContext, project_dep
 from cairn.redact import needs_redaction, redact_for
-from cairn.schemas.core import Page
 from cairn.schemas.experiments import (
     BaselineIn,
     DataChangedOut,
@@ -65,11 +84,18 @@ from cairn.schemas.experiments import (
 )
 from cairn.schemas.log import (
     CompareOut,
+    EvidenceRerunsOut,
     GroupCount,
     IssueHit,
     MetricsIn,
+    NewerRunOut,
+    ReproductionOut,
+    RerunLinkOut,
+    RerunPlanOut,
     RunDetailOut,
+    RunFileOut,
     RunIn,
+    RunListOut,
     RunOut,
     RunPatch,
 )
@@ -186,16 +212,22 @@ def _input_links(db: Session, run: Run) -> list[Link]:
 # --------------------------------------------------------------------------- list
 
 
-@router.get("", response_model=Page[RunOut])
+@router.get("", response_model=RunListOut)
 def list_runs(
     group: str | None = Query(None, description="comma-separated groups; '-' = no group"),
     status: str | None = Query(None, description="comma-separated statuses"),
     since: str | None = None,
     until: str | None = None,
-    sort: str = Query("new", description="new | old | name | metric:<name>"),
+    sort: str = Query("new", description="new | old | name | metric:<name> | -metric:<name>"),
+    where: str | None = Query(
+        None, max_length=2000, description='a run query, e.g. "lr<0.01 val_rmse<0.2 data:era5"'
+    ),
+    columns: str | None = Query(None, description="varying: add the config keys that differ"),
+    format: str | None = Query(None, pattern="^(json|csv)$"),
+    fold: bool = Query(False, description="format=csv: add mean/std per seed group"),
     page: PageParams = Depends(page_params),
     ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
-) -> Page[RunOut]:
+) -> Any:
     db, project = ctx.db, ctx.project
     stmt = select(Run).where(Run.project_id == project.id)
     if groups := split_csv(group):
@@ -216,33 +248,51 @@ def list_runs(
                 Run.model_summary.ilike(like),
             )
         )
-    if sort.startswith("metric:"):
-        # Metrics are JSON; sort in Python (fine for the size of a project's run list).
-        key = sort.split(":", 1)[1]
-        rows = list(db.scalars(stmt))
-        goal = xp.metric_goal(key, xp._status_models(project))
+    sorts = ("new", "old", "name")
+    if sort not in sorts and not sort.lstrip("-").startswith("metric:"):
+        raise HTTPException(422, "sort must be new, old, name or metric:<name>")
+    want_varying = (columns or "").strip().lower() == "varying"
+    if where or format == "csv" or want_varying or sort.startswith("-"):
+        # night build (item 4): the run query, CSV and varying settings (Python, capped)
+        try:
+            q = xp.parse_run_query(where)
+        except xp.QueryError as e:
+            raise HTTPException(400, str(e)) from None
+        rows, _truncated = xp.query_runs(db, project, q, stmt)
+        rows = xp.sort_runs(project, rows, sort)
+        if format == "csv":
+            from cairn.config import public_base_url
 
-        def sort_key(r: Run) -> tuple[int, float]:
-            v = xp.numeric_metrics(r).get(key)
-            if v is None:
-                return (1, 0.0)
-            return (0, -v if goal == "max" else abs(v) if goal == "zero" else v)
-
-        rows.sort(key=sort_key)
+            if needs_redaction(ctx.actor, role=ctx.role):
+                rows = [r for r in rows if entities.visible(db, project.id, "run", r.id)]
+            text = xp.runs_csv(db, project, rows, fold=fold, base_url=public_base_url())
+            return Response(
+                text,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{project.slug}-runs.csv"'},
+            )
         sliced = rows[page.offset : page.offset + page.limit]
         items = runs_out(db, project, sliced)
-        return Page(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=len(rows))
+        return RunListOut(
+            items=redact_for(ctx.actor, items, "run", role=ctx.role),
+            total=len(rows),
+            varying_config=xp.varying_keys(rows) if want_varying else [],
+        )
+    if sort.startswith("metric:"):
+        # Metrics are JSON; sort in Python (fine for the size of a project's run list).
+        rows = xp.sort_runs(project, list(db.scalars(stmt)), sort)
+        sliced = rows[page.offset : page.offset + page.limit]
+        items = runs_out(db, project, sliced)
+        return RunListOut(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=len(rows))
     order = {
         "new": (Run.created_at.desc(), Run.id.desc()),
         "old": (Run.created_at.asc(), Run.id.asc()),
         "name": (Run.name.asc(), Run.id.asc()),
-    }.get(sort)
-    if order is None:
-        raise HTTPException(422, "sort must be new, old, name or metric:<name>")
+    }[sort]
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = list(db.scalars(stmt.order_by(*order).limit(page.limit).offset(page.offset)))
     items = runs_out(db, project, rows)
-    return Page(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=total)
+    return RunListOut(items=redact_for(ctx.actor, items, "run", role=ctx.role), total=total)
 
 
 @router.get("/groups", response_model=list[GroupCount])
@@ -326,11 +376,20 @@ def same_runs(
     inputs: str = Query("", description="comma-separated refs, e.g. dataset:era5"),
     dirty: bool | None = None,
     diff_sha256: str | None = Query(None, max_length=64),
+    seed: str | None = Query(None, max_length=200, description="the run's seed (a number)"),
     ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
 ) -> list[SameRunOut]:
-    """Earlier runs with the same code (commit and diff), command or config, and data. `cairn
-    run` asks this before it starts a run ("A run with the same code and data exists")."""
+    """Earlier runs with the same code (commit and diff), command or config, data and seed.
+    `cairn run` asks this before it starts a run ("A run with the same code and data exists").
+    With `seed`, a run with another seed is a new repeat, not the same run."""
     from cairn.schemas.log import RefIn
+
+    seed_value: Any = None
+    if seed not in (None, ""):
+        try:
+            seed_value = json.loads(seed)
+        except ValueError:
+            seed_value = seed
 
     conf: dict[str, Any] | None = None
     if config.strip():
@@ -359,6 +418,7 @@ def same_runs(
         inputs=[(r.type, r.id) for r in refs],
         dirty=dirty,
         diff_sha256=diff_sha256,
+        seed=seed_value,
     )
 
 
@@ -367,6 +427,52 @@ def data_changed(ctx: ProjectContext = Depends(project_dep("viewer", "runs"))) -
     """Runs built on data that changed since they used it ("Data changed since this run")."""
     items = xp.data_changed_items(ctx.db, ctx.project)
     return DataChangedOut(items=items, total=len(items))
+
+
+@router.get("/rerun-plan", response_model=RerunPlanOut)
+def rerun_plan(
+    affected_by: str | None = Query(None, max_length=300, description="issue:<n> | dataset:<key>"),
+    group: str | None = Query(None, description="comma-separated groups"),
+    status: str | None = Query(None, description="comma-separated statuses, e.g. failed"),
+    format: str | None = Query(None, pattern="^(json|txt|sbatch)$"),
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
+) -> Any:
+    """The runs to run again after a fix (or the failed runs of a sweep), one `cairn run
+    --redo-of <id> ...` line each, as commands.txt and a Slurm array snippet. A fixed issue
+    lists only the runs made before the fix (runs started after it are skipped)."""
+    try:
+        plan = xp.rerun_plan(
+            ctx.db,
+            ctx.project,
+            affected_by=affected_by,
+            group=group,
+            status=status,
+            insider=not _outsider(ctx),
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    if format == "txt":
+        return PlainTextResponse(plan["commands_txt"], media_type="text/plain; charset=utf-8")
+    if format == "sbatch":
+        return PlainTextResponse(plan["sbatch_snippet"] + "\n", media_type="text/plain")
+    return RerunPlanOut(**plan)
+
+
+@router.get("/reruns-of-evidence", response_model=EvidenceRerunsOut)
+def reruns_of_evidence(
+    finding: str = Query(
+        ..., min_length=1, max_length=300, description="the result (id or number)"
+    ),
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
+) -> EvidenceRerunsOut:
+    """For a result's evidence runs: newer redos ("newer run available"), reproduction
+    verdicts, and the evidence list with each run replaced by its newest redo (what "Use the
+    new runs" sends to PATCH /findings/{id})."""
+    db, project = ctx.db, ctx.project
+    row = entities.get_entity(db, project.id, "finding", finding.removeprefix("result:"))
+    if row is None:
+        raise HTTPException(404, "Result not found")
+    return evidence_reruns(db, project, row.id)
 
 
 # --------------------------------------------------------------------------- detail
@@ -498,7 +604,269 @@ def run_detail(db: Session, project: Project, run: Run) -> RunDetailOut:
             detail.same_runs = xp.same_runs_for(db, project, run, command=command)
     except Exception:  # noqa: BLE001 - a hint, never a reason to fail the page
         detail.same_runs = []
+    # night build (items 8, 9): files, the run it reruns, the runs that rerun it, verdicts
+    detail.files = run_files(db, project, run)
+    if run.rerun_of_id:
+        detail.rerun_of = infos(db, project, [("run", run.rerun_of_id)]).get(
+            ("run", run.rerun_of_id)
+        )
+    verdicts = reproductions_out(db, project, run.id)
+    by_new = {v.new_run_id: v for v in verdicts}
+    others = xp.redos_of(db, [run.id]).get(run.id, [])
+    o_info = infos(db, project, [("run", r.id) for r in others])
+    detail.reruns = [
+        RerunLinkOut(run=i, kind=r.rerun_kind or "redo", status=r.status, verdict=by_new.get(r.id))
+        for r in others
+        if (i := o_info.get(("run", r.id))) is not None
+    ]
+    detail.reproductions = verdicts
     return detail
+
+
+# --------------------------------------------------------------------------- files, reruns
+
+
+def _file_out(project: Project, a: Attachment) -> RunFileOut:
+    from cairn.attachments import INLINE_TYPES
+
+    return RunFileOut(
+        id=a.id,
+        name=(a.caption or "").strip() or a.filename,
+        filename=a.filename,
+        content_type=a.content_type,
+        size=int(a.size_bytes),
+        sha256=a.sha256,
+        caption=a.caption or "",
+        url=f"/api/projects/{project.slug}/attachments/{a.id}/download",
+        preview=a.content_type in INLINE_TYPES and a.content_type.startswith("image/"),
+        produced_by_run_id=a.produced_by_run_id,
+    )
+
+
+def run_files(db: Session, project: Project, run: Run) -> list[RunFileOut]:
+    """The files of a run: its attachments and the files it produced (newest first)."""
+    rows = db.scalars(
+        select(Attachment)
+        .where(
+            Attachment.project_id == project.id,
+            or_(
+                (Attachment.target_type == "run") & (Attachment.target_id == run.id),
+                Attachment.produced_by_run_id == run.id,
+            ),
+        )
+        .order_by(Attachment.created_at.desc(), Attachment.id.desc())
+    )
+    return [_file_out(project, a) for a in rows]
+
+
+def resolve_run_file(db: Session, project: Project, run_id: str, name: str) -> Attachment | None:
+    """Contract for live embeds `![[run:ID#file:fig.png]]` (lane C calls it): the attachment
+    named `name` of the run (its relative path or file name), or None."""
+    return xp.resolve_run_file(db, project, run_id, name)
+
+
+def reproductions_out(db: Session, project: Project, run_id: str) -> list[ReproductionOut]:
+    """The reproduction verdicts recorded on a run, newest first (one per new run)."""
+    from cairn.schemas.core import ActorOut
+
+    items = xp.reproductions_of(db, project, run_id)
+    info = infos(db, project, [("run", str(i.get("new_run"))) for i in items])
+    out: list[ReproductionOut] = []
+    for i in items:
+        ev = i["event"]
+        nid = str(i.get("new_run"))
+        out.append(
+            ReproductionOut(
+                original_id=run_id,
+                new_run_id=nid,
+                new_run=info.get(("run", nid)),
+                kind=str(i.get("kind") or "reproduce"),
+                verdict=str(i.get("verdict") or ""),
+                text=str(i.get("text") or ""),
+                details=list(i.get("details") or [])[:20],
+                by=ActorOut.model_validate(ev.actor),
+                at=ev.ts,
+            )
+        )
+    return out
+
+
+def record_reproduction(
+    db: Session, project: Project, actor: Any, orig: Run, new: Run
+) -> ReproductionOut:
+    """Compare `new` with `orig` (reproduction_verdict), record `run.reproduced` on the
+    original run (its person gets a bell item) and return the verdict. No commit."""
+    if orig.id == new.id:
+        raise HTTPException(422, "A run cannot reproduce itself")
+    v = xp.reproduction_verdict(orig, new, seed_std=xp.seed_std_of(db, project, orig))
+    kind = new.rerun_kind if new.rerun_of_id == orig.id and new.rerun_kind else "reproduce"
+    word = {
+        "reproduced": "was reproduced by",
+        "differs": "did not reproduce in",
+        "could_not_run": "could not be rerun in",
+    }.get(v["verdict"], "was compared with")
+    record_event(
+        db,
+        project.id,
+        actor,
+        "run.reproduced",
+        "run",
+        orig.id,
+        f'Run "{orig.name}" {word} run "{new.name}"'
+        + (f" ({v['text']})" if v["verdict"] == "differs" else ""),
+        {
+            "stage": RUN_STAGE,
+            "new_run": new.id,
+            "kind": kind,
+            "verdict": v["verdict"],
+            "text": v["text"],
+            "details": v["details"][:20],
+        },
+    )
+    return reproductions_out(db, project, orig.id)[0]
+
+
+def evidence_reruns(db: Session, project: Project, finding_id: str) -> EvidenceRerunsOut:
+    """Newer redos and verdicts for the evidence runs of one result (see the route)."""
+    from cairn import trust
+
+    refs = trust.evidence_refs(db, [finding_id]).get(finding_id, [])
+    run_ids = [i for t, i in refs if t == "run"]
+    if not run_ids:
+        return EvidenceRerunsOut(evidence_after_swap=[f"{t}:{i}" for t, i in refs])
+    runs = {r.id: r for r in db.scalars(select(Run).where(Run.id.in_(run_ids)))}
+    redos = xp.newest_done_redos(db, run_ids)
+    in_evidence = set(run_ids)
+    info = infos(
+        db, project, [("run", i) for i in run_ids] + [("run", r.id) for r in redos.values()]
+    )
+    models = xp._status_models(project)
+    newer: list[NewerRunOut] = []
+    swap: dict[str, str] = {}
+    for rid in run_ids:
+        redo = redos.get(rid)
+        if redo is None or redo.id in in_evidence or rid not in runs:
+            continue
+        a, b = info.get(("run", rid)), info.get(("run", redo.id))
+        if a is None or b is None:
+            continue
+        text, metric, before, after = xp.newer_run_text(project, runs[rid], redo, models)
+        newer.append(
+            NewerRunOut(run=a, newer=b, text=text, metric=metric, before=before, after=after)
+        )
+        swap[rid] = redo.id
+    verdicts = [v for rid in run_ids for v in reproductions_out(db, project, rid)]
+    after: list[str] = []
+    for t, i in refs:
+        ref = f"run:{swap[i]}" if t == "run" and i in swap else f"{t}:{i}"
+        if ref not in after:
+            after.append(ref)
+    return EvidenceRerunsOut(newer=newer, reproductions=verdicts, evidence_after_swap=after)
+
+
+def _resolve_rerun_of(db: Session, project: Project, key: str | None, me: str | None) -> str | None:
+    k = (key or "").strip()
+    if not k:
+        return None
+    k = k.removeprefix("run:").strip()
+    row = entities.get_entity(db, project.id, "run", k)
+    if row is None:
+        raise HTTPException(422, f"rerun_of: run {key} was not found in this project")
+    if me is not None and row.id == me:
+        raise HTTPException(422, "rerun_of: a run cannot rerun itself")
+    return row.id
+
+
+def _sync_rerun_link(db: Session, project: Project, actor: Any, run: Run) -> None:
+    """Keep the one `reruns` link of a run equal to its rerun_of_id (for Connections)."""
+    from cairn.links import add_link
+
+    for link in db.scalars(
+        select(Link).where(Link.src_type == "run", Link.src_id == run.id, Link.rel == "reruns")
+    ):
+        if link.dst_id != run.rerun_of_id:
+            db.delete(link)
+    if run.rerun_of_id:
+        link = add_link(
+            db, project.id, actor, ("run", run.id), "reruns", ("run", run.rerun_of_id), record=False
+        )
+        link.note = run.rerun_kind or "redo"
+    db.flush()
+
+
+def _wandb_url(url: str | None) -> bool:
+    from cairn.wandb_client import parse_run_url
+
+    return bool(url) and parse_run_url(url or "") is not None
+
+
+def fetch_wandb_later(run_id: str) -> None:
+    """Background task (item 3g): pull W&B summary metrics and config into a run whose
+    tracker_url was just set, with the stored W&B key of the run's person. Cairn's own values
+    win on key clashes. Quiet on any failure (the run page has "Fetch from W&B")."""
+    import logging
+
+    from cairn.api.wandb import stored_key
+    from cairn.db import session_scope
+    from cairn.models.core import Agent, User
+    from cairn.wandb_client import WandbClient, WandbError, parse_run_url
+
+    log = logging.getLogger(__name__)
+    try:
+        with session_scope() as db:
+            run = db.get(Run, run_id)
+            if run is None or not run.tracker_url:
+                return
+            parsed = parse_run_url(run.tracker_url)
+            uid = run.created_by_user_id
+            if uid is None and run.created_by_agent_id:
+                uid = db.scalar(
+                    select(Agent.owner_user_id).where(Agent.id == run.created_by_agent_id)
+                )
+            key = stored_key(db, db.get(User, uid)) if uid else None
+            if parsed is None or key is None:
+                return
+        with WandbClient(key) as client:  # network: no database session open
+            wr = client.get_run(*parsed)
+        with session_scope(write=True) as db:
+            run = db.get(Run, run_id)
+            if run is None:
+                return
+            metrics = dict(run.metrics or {})
+            config = dict(run.config or {})
+            new_m = {k: v for k, v in (wr.summary or {}).items() if k not in metrics}
+            new_c = {k: v for k, v in (wr.config or {}).items() if k not in config}
+            if not new_m and not new_c:
+                return
+            run.metrics = {**metrics, **new_m}
+            run.config = {**config, **new_c}
+            from cairn.auth import Actor
+
+            user = db.get(User, uid) if uid else None
+            agent = db.get(Agent, run.created_by_agent_id) if run.created_by_agent_id else None
+            record_event(
+                db,
+                run.project_id,
+                Actor(user=user, agent=agent),
+                "run.wandb_fetched",
+                "run",
+                run.id,
+                f'Fetched run "{run.name}" from W&B ({len(new_m)} metrics, {len(new_c)} config '
+                "values)",
+                {
+                    "stage": RUN_STAGE,
+                    "source": "wandb",
+                    "wandb_url": run.tracker_url,
+                    "metrics_changed": sorted(new_m)[:50],
+                    "config_changed": sorted(new_c)[:50],
+                    "metrics": {k: new_m[k] for k in sorted(new_m)[:50]},
+                },
+            )
+            _index(db, run)
+    except WandbError as e:
+        log.info("W&B fetch for run %s failed: %s", run_id, e)
+    except Exception:  # noqa: BLE001 - a background nicety must never crash anything
+        log.exception("W&B fetch for run %s failed", run_id)
 
 
 def _for_reader(ctx: ProjectContext, out: RunDetailOut) -> RunDetailOut:
@@ -574,17 +942,30 @@ def set_baseline(
 
 @router.post("", response_model=RunDetailOut, status_code=201)
 def create_run(
-    body: RunIn, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
+    body: RunIn,
+    background: BackgroundTasks,
+    response: Response,
+    ctx: ProjectContext = Depends(project_dep("editor", "runs")),
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     if (old := existing_by_client_key(db, Run, project, actor, body.client_key)) is not None:
-        return _for_reader(ctx, run_detail(db, project, old))
+        response.headers["X-Cairn-Duplicate"] = "true"
+        dup = _for_reader(ctx, run_detail(db, project, old))
+        dup.duplicate = True
+        return dup
     inputs = resolve_refs(db, project, body.inputs, "Input")
-    fields = body.model_dump(exclude={"inputs", "compare_to"})
+    fields = body.model_dump(exclude={"inputs", "compare_to", "rerun_of", "source"})
     notes = _clean_run_text(fields)
+    rerun_of = _resolve_rerun_of(db, project, body.rerun_of, None)
+    if rerun_of is None:
+        fields["rerun_kind"] = None
+    elif not fields.get("rerun_kind"):
+        fields["rerun_kind"] = "redo"
     run = Run(
         project_id=project.id,
         **fields,
+        source=body.source or "",
+        rerun_of_id=rerun_of,
         compare_to=_check_compare_to(db, project, body.compare_to, None),
         **actor.creator_fields(),
     )
@@ -594,6 +975,8 @@ def create_run(
     db.flush()
     me = Ref("run", run.id)
     set_links(db, project, actor, [(me, "derived_from", r) for r in inputs])
+    if run.rerun_of_id:
+        _sync_rerun_link(db, project, actor, run)
     # lane 1 (pro M4): the version of each dataset and data file the run uses now
     run.data_used = xp.pin_data(db, project.id, [(r.type, r.id) for r in inputs])
     mentions = sync_mentions_safe(db, project.id, actor, me, run.intent)
@@ -613,24 +996,66 @@ def create_run(
             "intent": run.intent,
             "inputs": ref_strings(inputs),
             **({"notes": notes} if notes else {}),
+            **({"source": run.source} if run.source else {}),
+            **(
+                {"rerun_of": f"run:{run.rerun_of_id}", "rerun_kind": run.rerun_kind}
+                if run.rerun_of_id
+                else {}
+            ),
             **mentions,
         },
     )
     _index(db, run)
     same = xp.same_runs_for(db, project, run)
+    _after_finish(db, project, actor, run, None)
     db.commit()
+    if _wandb_url(run.tracker_url) and run.source == "sync":
+        background.add_task(fetch_wandb_later, run.id)  # the outbox sends the link with the run
     out = run_detail(db, project, run)
     out.same_runs = same
     return _for_reader(ctx, out)
 
 
+def _after_finish(
+    db: Session, project: Project, actor: Any, run: Run, old_status: str | None
+) -> None:
+    """A run that reproduces another one and just ended: record the verdict on the original."""
+    if run.rerun_kind != "reproduce" or not run.rerun_of_id:
+        return
+    if run.status not in ("done", "failed") or old_status == run.status:
+        return
+    orig = db.scalar(select(Run).where(Run.project_id == project.id, Run.id == run.rerun_of_id))
+    if orig is not None:
+        record_reproduction(db, project, actor, orig, run)
+
+
 @router.patch("/{run_id}", response_model=RunDetailOut)
 def update_run(
-    run_id: str, body: RunPatch, ctx: ProjectContext = Depends(project_dep("editor", "runs"))
+    run_id: str,
+    body: RunPatch,
+    background: BackgroundTasks,
+    ctx: ProjectContext = Depends(project_dep("editor", "runs")),
 ) -> RunDetailOut:
     db, project, actor = ctx.db, ctx.project, ctx.actor
     run = _get_run(db, project, run_id)
-    data = body.model_dump(exclude_unset=True, exclude={"inputs", "heartbeat"})
+    old_tracker = run.tracker_url
+    data = body.model_dump(
+        exclude_unset=True, exclude={"inputs", "heartbeat", "heartbeat_at", "rerun_of"}
+    )
+    if body.heartbeat_at is not None and (
+        run.heartbeat_at is None or xp._aware(body.heartbeat_at) > xp._aware(run.heartbeat_at)
+    ):
+        run.heartbeat_at = body.heartbeat_at  # a sign of life sent later (no event, no file)
+    if "rerun_of" in body.model_fields_set:
+        data["rerun_of_id"] = _resolve_rerun_of(db, project, body.rerun_of, run.id)
+        if data["rerun_of_id"] is None:
+            data["rerun_kind"] = None
+        elif not data.get("rerun_kind") and not run.rerun_kind:
+            data["rerun_kind"] = "redo"
+    if data.get("source") is None:
+        data.pop("source", None)
+    if "rerun_kind" in data and data["rerun_kind"] is None and "rerun_of_id" not in data:
+        data.pop("rerun_kind")
     for f in (
         "name",
         "group",
@@ -676,9 +1101,11 @@ def update_run(
                 db, project.id, [(r.type, r.id) for r in inputs], run.data_used
             )
     if not changed and not links_changed:
-        if body.heartbeat:
+        if body.heartbeat or body.heartbeat_at is not None:
             db.commit()
         return _for_reader(ctx, run_detail(db, project, run))
+    if "rerun_of_id" in changed or "rerun_kind" in changed:
+        _sync_rerun_link(db, project, actor, run)
     if run.status == "running" and run.started_at is None:
         run.started_at = utcnow()
     if run.status in ("done", "failed") and old_status != run.status and run.ended_at is None:
@@ -701,12 +1128,18 @@ def update_run(
     if "intent" in changed:
         payload["intent"] = run.intent
         payload.update(sync_mentions_safe(db, project.id, actor, ("run", run.id), run.intent))
+    if "rerun_of_id" in changed or "rerun_kind" in changed:
+        payload["rerun_of"] = f"run:{run.rerun_of_id}" if run.rerun_of_id else None
+        payload["rerun_kind"] = run.rerun_kind
     why = f": {run.end_reason}" if run.end_reason and "status" in changed else ""
     record_event(
         db, project.id, actor, kind, "run", run.id, f'{verb} run "{run.name}"{why}', payload
     )
     _index(db, run)
+    _after_finish(db, project, actor, run, old_status)
     db.commit()
+    if "tracker_url" in changed and _wandb_url(run.tracker_url) and run.tracker_url != old_tracker:
+        background.add_task(fetch_wandb_later, run.id)
     return _for_reader(ctx, run_detail(db, project, run))
 
 
@@ -734,6 +1167,130 @@ def log_metrics(
     return _for_reader(ctx, run_detail(db, project, run))
 
 
+@router.post("/{run_id}/attachments", status_code=201)
+async def upload_run_file(
+    slug: str,
+    run_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form("", max_length=500, description="the file's path relative to the run"),
+    actor: Any = Depends(current_actor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Keep a file the run made (a figure, a small table, a log): attached to the run, with
+    its sha256; `caption` is its relative path ("out/fig.png"). The same bytes under the same
+    name are not stored twice (a retried upload answers the first one, `duplicate: true`).
+    A "log" token may add files to its own runs."""
+    import hashlib
+    from contextlib import nullcontext
+
+    from cairn import attachments as att_service
+    from cairn.permissions import allow_log_writes, require_project_role
+
+    project = require_project_role(db, slug, actor, "viewer", section="runs")
+    run = _get_run(db, project, run_id)
+    own = run.created_by_user_id == actor.user_id and run.created_by_agent_id == actor.agent_id
+    with allow_log_writes() if own else nullcontext():
+        project = require_project_role(db, slug, actor, "editor", section="runs")
+    run = _get_run(db, project, run_id)
+    data = await file.read(att_service.max_bytes() + 1)
+    name = (caption or "").strip() or (file.filename or "file")
+    sha = hashlib.sha256(data).hexdigest()
+    old = db.scalar(
+        select(Attachment).where(
+            Attachment.project_id == project.id,
+            Attachment.target_type == "run",
+            Attachment.target_id == run.id,
+            Attachment.sha256 == sha,
+            Attachment.caption == name,
+        )
+    )
+    if old is not None:
+        return {**_upload_answer(project, old), "duplicate": True}
+    try:
+        a = att_service.save_attachment(
+            db,
+            project.id,
+            actor,
+            "run",
+            run.id,
+            file.filename or name.rsplit("/", 1)[-1],
+            data,
+            name,
+            produced_by_run_id=run.id,
+        )
+    except att_service.AttachmentError as e:
+        raise HTTPException(e.status, str(e)) from e
+    record_event(
+        db,
+        project.id,
+        actor,
+        "attachment.added",
+        "attachment",
+        a.id,
+        f'Saved file "{name}" of run "{run.name}"',
+        {
+            "stage": RUN_STAGE,
+            "target_type": "run",
+            "target_id": run.id,
+            "filename": a.filename,
+            "caption": name,
+            "size_bytes": a.size_bytes,
+            "sha256": a.sha256,
+        },
+    )
+    search.index_entity(db, project.id, "attachment", a.id, name, a.filename)
+    db.commit()
+    return _upload_answer(project, a)
+
+
+def _upload_answer(project: Project, a: Attachment) -> dict[str, Any]:
+    return {
+        "id": a.id,
+        "name": (a.caption or "").strip() or a.filename,
+        "filename": a.filename,
+        "sha256": a.sha256,
+        "size": int(a.size_bytes),
+        "content_type": a.content_type,
+        "url": f"/api/projects/{project.slug}/attachments/{a.id}/download",
+    }
+
+
+@router.get("/{run_id}/files", response_model=list[RunFileOut])
+def list_run_files(
+    run_id: str, ctx: ProjectContext = Depends(project_dep("viewer", "runs"))
+) -> list[RunFileOut]:
+    """The run's files (its attachments and the files it produced), newest first."""
+    return run_files(ctx.db, ctx.project, _get_run(ctx.db, ctx.project, run_id))
+
+
+class ReproductionIn(BaseModel):
+    new_run: str = Field(min_length=1, max_length=300, description="the rerun: run:<id> or id")
+
+
+@router.post("/{run_id}/reproductions", response_model=ReproductionOut, status_code=201)
+def report_reproduction(
+    run_id: str,
+    body: ReproductionIn,
+    ctx: ProjectContext = Depends(project_dep("viewer", "runs")),
+) -> ReproductionOut:
+    """Record whether `new_run` reproduces this run (the verdict uses the shared metrics with a
+    tolerance of 1 % or 2 standard deviations of the seed group). A "log" token may report.
+    The original run's person gets a bell item."""
+    from cairn.permissions import allow_log_writes, require_project_role
+
+    db, project, actor = ctx.db, ctx.project, ctx.actor
+    with allow_log_writes():
+        require_project_role(db, project.slug, actor, "editor", section="runs")
+    orig = _get_run(db, project, run_id)
+    new = _get_run(db, project, body.new_run.removeprefix("run:").strip())
+    if new.rerun_of_id is None and (actor.can_write or new.created_by_agent_id == actor.agent_id):
+        new.rerun_of_id, new.rerun_kind = orig.id, "reproduce"
+        _sync_rerun_link(db, project, actor, new)
+    out = record_reproduction(db, project, actor, orig, new)
+    db.commit()
+    return out
+
+
 @router.delete("/{run_id}", status_code=204)
 def delete_run(run_id: str, ctx: ProjectContext = Depends(project_dep("editor", "runs"))) -> None:
     db, project, actor = ctx.db, ctx.project, ctx.actor
@@ -753,6 +1310,9 @@ def delete_run(run_id: str, ctx: ProjectContext = Depends(project_dep("editor", 
     for other in db.scalars(select(Run).where(Run.project_id == project.id, Run.id != run.id)):
         if run.id in (other.compare_to or []):
             other.compare_to = [r for r in other.compare_to if r != run.id]
+        if other.rerun_of_id == run.id:
+            other.rerun_of_id = None
+            other.rerun_kind = None
     remove_links_of(db, ("run", run.id))
     search.remove_entity(db, "run", run.id)
     db.delete(run)

@@ -494,6 +494,8 @@ function ExportMenu({ slug, s, canWrite }: { slug: string; s: SubmissionDetail; 
     { label: "Download as Markdown", icon: <Download size={14} />, onClick: () => window.location.assign(rebuttalDownloadUrl(slug, s.id)) },
     { label: "Download only the done points", icon: <Check size={14} />, onClick: () => window.location.assign(rebuttalDownloadUrl(slug, s.id, true)) },
     { label: "Copy Markdown", icon: <ClipboardCopy size={14} />, onClick: copy },
+    // item 10: LaTeX macros of the paper's live numbers (its paper doc and linked results)
+    { label: "Download numbers.tex", icon: <Download size={14} />, onClick: () => window.location.assign(`/api/projects/${slug}/numbers.tex?submission=${encodeURIComponent(s.slug)}`) },
     ...(canWrite
       ? ([
           { divider: true },

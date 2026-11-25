@@ -1,4 +1,4 @@
-import { AlertTriangle, Bug, Columns3, ExternalLink, Pencil, Plus, Target, Trash } from "lucide-react";
+import { AlertTriangle, Bug, Check, Columns3, Download, ExternalLink, Pencil, Plus, Repeat, Target, Trash, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { errorMessage } from "@/api/client";
@@ -12,7 +12,7 @@ import {
   type RunDetail,
   type RunStatus,
 } from "@/api/log";
-import { compareUrl, useSetBaseline, type DataUse, type ProRunDetail } from "@/api/runs";
+import { compareUrl, useSetBaseline, type DataUse, type ProRunDetail, type Reproduction, type RunFile } from "@/api/runs";
 import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, formatDate, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import { TrustChip, useTrust, type Trust } from "@/components/TrustChip";
 import type { PropertiesPanelProps } from "@/components/PropertiesPanel";
@@ -146,6 +146,117 @@ function TrustNotes({ run }: { run: ProRunDetail }) {
         <p key={l.key} role="note" className="flex items-start gap-1.5 text-sm text-muted">
           <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
           <span>{l.text}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The files the run made or keeps (`cairn run --save`, upload URLs): name, size, short hash,
+ * Download. Images also show a small preview. */
+function RunFiles({ files }: { files: RunFile[] }) {
+  if (files.length === 0) return null;
+  const images = files.filter((f) => f.preview);
+  return (
+    <PlainSection title={`Files (${files.length})`}>
+      {images.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-3">
+          {images.slice(0, 6).map((f) => (
+            <a key={f.id} href={f.url} target="_blank" rel="noopener noreferrer" className="block" title={f.name}>
+              <img src={f.url} alt={f.name} loading="lazy" className="h-28 max-w-56 rounded border border-line object-contain" />
+            </a>
+          ))}
+        </div>
+      )}
+      <ul className="space-y-1">
+        {files.map((f) => (
+          <li key={f.id} className="flex flex-wrap items-baseline gap-x-3 text-sm">
+            <span className="min-w-0 truncate font-mono text-xs text-fg">{f.name}</span>
+            <span className="text-meta text-muted">{size(f.size)}</span>
+            <span className="font-mono text-meta text-muted" title={`sha256 ${f.sha256}`}>
+              {f.sha256.slice(0, 10)}
+            </span>
+            <a href={`${f.url}?download=1`} download className="inline-flex items-center gap-1 text-meta text-accent hover:underline">
+              <Download size={12} aria-hidden />
+              Download
+            </a>
+          </li>
+        ))}
+      </ul>
+    </PlainSection>
+  );
+}
+
+function day(at: string | null): string {
+  return at ? formatDate(at, "d MMM") : "";
+}
+
+function VerdictLine({ v }: { v: Reproduction }) {
+  const who = v.by?.user?.name ?? "someone";
+  const link = v.new_run ? (
+    <Link to={v.new_run.url} className="text-accent hover:underline">
+      {v.new_run.title}
+    </Link>
+  ) : null;
+  if (v.verdict === "reproduced")
+    return (
+      <>
+        <Check size={14} className="mt-0.5 shrink-0 text-ok" aria-hidden />
+        <span>
+          Reproduced by {who} ({day(v.at)}) in {link}
+        </span>
+      </>
+    );
+  return (
+    <>
+      <X size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+      <span>
+        {v.verdict === "differs" ? "Did not reproduce" : v.verdict === "could_not_run" ? "The rerun failed" : "Not comparable"} ({day(v.at)}): {link}
+        {v.verdict === "differs" && <span className="text-muted"> · {v.text.replace(/^differs: /, "")}</span>}
+      </span>
+    </>
+  );
+}
+
+/** Under "How to rerun": the run this one redoes or reproduces, the reruns of this run, and
+ * the reproduction verdicts. Quiet lines, no new section. */
+function RerunNotes({ run }: { run: ProRunDetail }) {
+  const verdicts = run.reproductions ?? [];
+  const judged = new Set(verdicts.map((v) => v.new_run_id));
+  const reruns = (run.reruns ?? []).filter((r) => !judged.has(r.run.id));
+  if (!run.rerun_of && verdicts.length === 0 && reruns.length === 0) return null;
+  return (
+    <div className="space-y-1 text-sm text-fg">
+      {run.rerun_of && (
+        <p className="flex items-start gap-1.5">
+          <Repeat size={14} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+          <span>
+            {run.rerun_kind === "reproduce" ? "Reproduces" : "Redoes"}{" "}
+            <Link to={run.rerun_of.url} className="text-accent hover:underline">
+              {run.rerun_of.title}
+            </Link>
+          </span>
+        </p>
+      )}
+      {verdicts.map((v) => (
+        <p key={v.new_run_id} className="flex items-start gap-1.5">
+          <VerdictLine v={v} />
+        </p>
+      ))}
+      {reruns.map((r) => (
+        <p key={r.run.id} className="flex items-start gap-1.5 text-muted">
+          <Repeat size={14} className="mt-0.5 shrink-0" aria-hidden />
+          <span>
+            {r.kind === "reproduce" ? "Reproduced in" : "Redone in"}{" "}
+            <Link to={r.run.url} className="text-accent hover:underline">
+              {r.run.title}
+            </Link>{" "}
+            ({r.status})
+          </span>
         </p>
       ))}
     </div>
@@ -306,6 +417,7 @@ export default function RunPage() {
         <PlainSection title="Metrics">
           <MetricsTable metrics={run.metrics} />
         </PlainSection>
+        <RunFiles files={run.files ?? []} />
         {run.model_summary && (
           <PlainSection title="Model">
             <p className="text-sm whitespace-pre-wrap text-fg">{run.model_summary}</p>
@@ -356,6 +468,7 @@ export default function RunPage() {
         </div>
         <div className="space-y-3">
           <RerunSection slug={slug} run={run} />
+          <RerunNotes run={run} />
           <OutputTail text={run.output_tail ?? ""} />
         </div>
       </div>

@@ -59,6 +59,9 @@ REASON_EDITED = "edited after check"
 REASON_EVIDENCE = "evidence changed after check"
 REASON_ISSUE = "data issue"
 REASON_DATA = "data changed"  # a run in the evidence used data that changed since (Lane 1 pins)
+# Night build (item 9): reruns as evidence
+REASON_NOT_REPRODUCED = "did not reproduce"  # a reproduction of an evidence run differs
+REASON_NEWER = "newer run available"  # an evidence run has a newer redo (the reason adds which)
 
 NO_EVIDENCE = (
     "A result without evidence stays a draft and cannot be checked. "
@@ -232,7 +235,82 @@ def stale_reasons(
         for r in rest:
             if any(t == "run" and i in changed for t, i in ev.get(r.id, [])):
                 out[r.id] = REASON_DATA
+        rest = [r for r in rest if r.id not in out]
+        if rest and run_ids:
+            facts = rerun_facts(db, project, run_ids)
+            for r in rest:
+                mine = [i for t, i in ev.get(r.id, []) if t == "run"]
+                if any(facts.verdicts.get(i, {}).get("verdict") == "differs" for i in mine):
+                    out[r.id] = REASON_NOT_REPRODUCED
+                    continue
+                for i in mine:
+                    redo = facts.redos.get(i)
+                    if redo is not None and redo.id not in mine:
+                        out[r.id] = facts.newer_text(i)
+                        break
     return out
+
+
+class RerunFacts:
+    """Night build (item 9): for evidence runs, the newest done redo and the newest
+    reproduction verdict (from the `run.reproduced` events)."""
+
+    def __init__(self, db: Session, project: Project, run_ids: set[str]):
+        from cairn import experiments as xp
+
+        self.project = project
+        self.redos: dict[str, Run] = xp.newest_done_redos(db, run_ids) if run_ids else {}
+        self.verdicts: dict[str, dict[str, Any]] = {}
+        self.runs: dict[str, Run] = {}
+        if run_ids:
+            for ev in db.scalars(
+                select(Event)
+                .where(
+                    Event.project_id == project.id,
+                    Event.entity_type == "run",
+                    Event.entity_id.in_(run_ids),
+                    Event.kind == "run.reproduced",
+                )
+                .order_by(Event.seq.desc())
+            ):
+                if ev.entity_id not in self.verdicts:
+                    self.verdicts[ev.entity_id] = {
+                        **(ev.payload or {}),
+                        "actor_user_id": ev.actor_user_id,
+                        "at": ev.ts,
+                    }
+            need = set(self.redos) | set(self.verdicts)
+            if need:
+                self.runs = {r.id: r for r in db.scalars(select(Run).where(Run.id.in_(need)))}
+        self._models: dict[str, Any] | None = None
+
+    def newer_text(self, run_id: str) -> str:
+        from cairn import experiments as xp
+
+        orig, redo = self.runs.get(run_id), self.redos.get(run_id)
+        if orig is None or redo is None:
+            return REASON_NEWER
+        if self._models is None:
+            self._models = xp._status_models(self.project)
+        return xp.newer_run_text(self.project, orig, redo, self._models)[0]
+
+    def reproduced_by(self, run_ids: Iterable[str]) -> list[str]:
+        """The user ids of people (not the run's own person) whose reproduction matched."""
+        out: list[str] = []
+        for i in run_ids:
+            v = self.verdicts.get(i)
+            run = self.runs.get(i)
+            if not v or v.get("verdict") != "reproduced" or not v.get("actor_user_id"):
+                continue
+            if run is not None and v["actor_user_id"] == run.created_by_user_id:
+                continue
+            if v["actor_user_id"] not in out:
+                out.append(v["actor_user_id"])
+        return out
+
+
+def rerun_facts(db: Session, project: Project, run_ids: set[str]) -> RerunFacts:
+    return RerunFacts(db, project, set(run_ids))
 
 
 def _runs_with_changed_data(db: Session, project: Project, run_ids: set[str]) -> set[str]:
@@ -283,7 +361,23 @@ def finding_trust_states(
     """Result id -> its trust chip. Pass `recheck` (needs_recheck ids) when you have it."""
     reasons = stale_reasons(db, project, rows, recheck)
     names = _names(db, {r.checked_by_user_id for r in rows if r.checked_by_user_id})
-    return {r.id: _from_finding(r, reasons.get(r.id), names) for r in rows}
+    out = {r.id: _from_finding(r, reasons.get(r.id), names) for r in rows}
+    # night build (item 9): "reproduced by Lena" in the chip of a checked result (no 2nd chip)
+    good = [r for r in rows if out[r.id].state == "checked"]
+    if good:
+        ev = evidence_refs(db, [r.id for r in good])
+        run_ids = {i for r in good for t, i in ev.get(r.id, []) if t == "run"}
+        if run_ids:
+            facts = rerun_facts(db, project, run_ids)
+            for r in good:
+                who = facts.reproduced_by([i for t, i in ev.get(r.id, []) if t == "run"])
+                if who:
+                    people = _names(db, set(who))
+                    words = ", ".join(people.get(u, "a teammate") for u in who[:2])
+                    out[r.id] = out[r.id].model_copy(
+                        update={"label": f"{out[r.id].label} · reproduced by {words}"}
+                    )
+    return out
 
 
 def run_trust_states(db: Session, project: Project, runs: list[Run]) -> dict[str, TrustOut]:

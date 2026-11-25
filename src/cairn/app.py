@@ -86,6 +86,10 @@ ROUTERS: list[tuple[str, str]] = [
     ("cairn.api.papers", "/api/projects/{slug}"),
     # F agents
     ("cairn.api.agents", "/api"),
+    # agent loop: REST briefing, wrap-up and session check (twins of the MCP tools)
+    ("cairn.api.agent_loop", "/api"),
+    # paper numbers: /projects/{slug}/numbers.tex and numbers.json
+    ("cairn.api.live_numbers", "/api"),
     # H imports
     ("cairn.api.imports", "/api/projects/{slug}/import"),
     # I ideas
@@ -151,6 +155,9 @@ LATE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("comments", "is_answer", "pro_lane3"),  # pro_lane4: the answer of a comment thread
     ("agent_sessions", "", "pro_lane4"),  # pro_lane5: a whole new table ("" = table check)
     ("links", "stance", "pro_lane5"),  # conn_A_stance: stance on evidence links
+    ("runs", "source", "conn_A_stance"),  # night_b3_run_source
+    ("attachments", "produced_by_run_id", "night_b3_run_source"),  # night_b8_run_files
+    ("runs", "rerun_of_id", "night_b8_run_files"),  # night_b9_reruns
 )
 
 

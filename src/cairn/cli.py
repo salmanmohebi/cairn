@@ -13,6 +13,9 @@
     cairn import minutes|papers|manifest <file>    cairn import git <repo>    cairn import hydra <dir>
     cairn pointers export -o pointers.json
     cairn check [--location NAME]     cairn check apply-report report.json    cairn check script
+    cairn sync [--status|--dry-run|--watch]   # send what waits in the local outbox (no network)
+    cairn rerun --affected-by issue:7 -o commands.txt | cairn rerun <run-id> --exec
+    cairn note | search | task | result add | decide | step start/finish | open  (cli_daily.py)
 
 The config lives in ~/.config/cairn/config.toml (or the file in $CAIRN_CONFIG). $CAIRN_URL,
 $CAIRN_TOKEN and $CAIRN_PROJECT override it. See docs/cli.md.
@@ -77,7 +80,7 @@ STAGES = (
     "release",
     "other",
 )
-IMPORT_KINDS = ("minutes", "papers", "manifest", "git", "hydra")
+IMPORT_KINDS = ("minutes", "papers", "manifest", "git", "hydra", "runs")
 ENTITY_TYPES = (
     "project location dataset pointer issue annotation step run finding decision task meeting doc "
     "comment paper suggestion idea board note thread post attachment"
@@ -85,6 +88,9 @@ ENTITY_TYPES = (
 SAFE_ENV = (
     "SLURM_JOB_ID",
     "SLURM_JOB_NAME",
+    "SLURM_ARRAY_JOB_ID",
+    "SLURM_ARRAY_TASK_ID",
+    "SLURM_RESTART_COUNT",
     "SLURM_CLUSTER_NAME",
     "SLURM_JOB_PARTITION",
     "SLURM_NNODES",
@@ -100,7 +106,9 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 
 # One work session per CLI process (D6): every call of this process sends the same header, so
 # the Agents page shows it as one session ("cairn CLI (Sara)", or the agent's own session).
-SESSION_ID = f"cli-{uuid.uuid4().hex[:16]}"
+# `$CAIRN_SESSION` (set by `cairn hook session-start` or by hand) joins one agent window's CLI
+# calls and MCP calls into one session.
+SESSION_ID = os.environ.get("CAIRN_SESSION") or f"cli-{uuid.uuid4().hex[:16]}"
 
 # Tests set this to route requests to the app: (base_url, headers) -> httpx.Client-like object.
 CLIENT_FACTORY: Callable[[str, dict[str, str]], httpx.Client] | None = None
@@ -154,10 +162,50 @@ def save_config(cfg: dict[str, Any]) -> Path:
     return path
 
 
-class Api:
-    """A small JSON client for the Cairn API."""
+# Writes that go to the local outbox when Cairn cannot be reached (paths after
+# /api/projects/<slug>). Any other write that uses a `local:<id>` waits there too.
+OUTBOX_PATHS = tuple(
+    re.compile(p)
+    for p in (
+        r"^/runs$",
+        r"^/runs/[^/]+$",
+        r"^/runs/[^/]+/metrics$",
+        r"^/runs/[^/]+/attachments$",
+        r"^/steps$",
+        r"^/steps/start$",
+        r"^/steps/[^/]+$",
+        r"^/steps/[^/]+/finish$",
+        r"^/findings$",
+        r"^/findings/[^/]+/evidence$",
+        r"^/findings/[^/]+/request-check$",
+        r"^/tasks$",
+        r"^/decisions$",
+        r"^/agent-sessions/current/wrap-up$",
+    )
+)
+_PROJECT_PATH = re.compile(r"^/api/projects/([^/]+)(/.*)?$")
+RETRY_LATER = (502, 503, 504)
 
-    def __init__(self, url: str, token: str):
+
+def offline_forced() -> bool:
+    return os.environ.get("CAIRN_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def new_client_key() -> str:
+    from cairn.ids import new_id
+
+    return f"cli:{new_id()}"
+
+
+class Api:
+    """A small JSON client for the Cairn API.
+
+    Writes (POST/PATCH) of runs, steps, metrics, results, tasks, decisions and wrap-ups go to the
+    local outbox (cairn.outbox) when Cairn cannot be reached, or always with `offline=True`
+    ($CAIRN_OFFLINE=1, `cairn run --offline`). They then answer `{"id": "local:<id>",
+    "offline": true}`. Reads still fail. `queued` counts the records this client wrote."""
+
+    def __init__(self, url: str, token: str, *, timeout: float = 120, offline: bool | None = None):
         self.url = url.rstrip("/")
         headers = {
             "Authorization": f"Bearer {token}",
@@ -168,7 +216,10 @@ class Api:
         if CLIENT_FACTORY is not None:
             self.client = CLIENT_FACTORY(self.url, headers)
         else:
-            self.client = httpx.Client(base_url=self.url, headers=headers, timeout=120)
+            self.client = httpx.Client(base_url=self.url, headers=headers, timeout=timeout)
+        self.offline = offline_forced() if offline is None else offline
+        self.queued = 0
+        self.use_outbox = True
 
     def text(self, path: str, **kw: Any) -> str:
         """GET a plain-text answer (a patch)."""
@@ -176,6 +227,8 @@ class Api:
         return r.text
 
     def _send(self, method: str, path: str, **kw: Any) -> Any:
+        if self.offline:
+            raise CliError(f"Offline mode: {self.url} was not called")
         try:
             r = self.client.request(method, path, **kw)
         except httpx.HTTPError as e:
@@ -194,17 +247,156 @@ class Api:
             raise CliError(f"{r.status_code}: {detail or r.reason_phrase}", r.status_code)
         return r
 
+    # ------------------------------------------------------------------ outbox
+
+    @staticmethod
+    def _outbox_target(path: str) -> tuple[str, bool] | None:
+        """(project slug, queueable path) for a project path, else None."""
+        m = _PROJECT_PATH.match(path.split("?", 1)[0])
+        if not m:
+            return None
+        tail = m.group(2) or ""
+        return m.group(1), any(p.match(tail) for p in OUTBOX_PATHS)
+
+    def _queue(self, slug: str, method: str, path: str, kw: dict[str, Any]) -> dict[str, Any]:
+        from cairn.outbox import Outbox, new_local_id
+
+        body = kw.get("json")
+        local_id = new_local_id() if method == "POST" else None
+        upload = kw.pop("_upload", None)
+        Outbox(slug).add(
+            method,
+            path,
+            body,
+            (body or {}).get("client_key") if isinstance(body, dict) else None,
+            server=self.url,
+            session=SESSION_ID,
+            local_id=local_id,
+            params=kw.get("params"),
+            upload=upload,
+        )
+        self.queued += 1
+        out: dict[str, Any] = {"offline": True, "queued": True}
+        if local_id:
+            out["id"] = local_id
+        return out
+
     def request(self, method: str, path: str, **kw: Any) -> Any:
+        method = method.upper()
+        body = kw.get("json")
+        if method == "POST" and isinstance(body, dict) and not body.get("client_key"):
+            # a retry or a replay from the outbox never makes a second row
+            body = kw["json"] = {**body, "client_key": new_client_key()}
+        target = self._outbox_target(path) if self.use_outbox else None
+        heartbeat = isinstance(body, dict) and set(body) == {"heartbeat"}
+        if method in ("POST", "PATCH", "PUT", "DELETE") and target and not heartbeat:
+            from cairn.outbox import uses_local_id
+
+            slug, queueable = target
+            if uses_local_id(path, body):
+                return self._queue(slug, method, path, kw)  # never before its create
+            if queueable and self.offline:
+                return self._queue(slug, method, path, kw)
+            if queueable:
+                upload = kw.pop("_upload", None)
+                try:
+                    r = self._send(method, path, **kw)
+                except CliError as e:
+                    if e.status is None or (
+                        e.status in RETRY_LATER and method in ("POST", "PATCH")
+                    ):
+                        if upload is not None:
+                            kw["_upload"] = upload
+                        return self._queue(slug, method, path, kw)
+                    raise
+                return None if r.status_code == 204 or not r.content else r.json()
+        elif method == "GET":
+            from cairn.outbox import uses_local_id
+
+            if uses_local_id(path, None):
+                raise CliError(f"{path}: this item waits in the local outbox (run: cairn sync)")
+        kw.pop("_upload", None)
         r = self._send(method, path, **kw)
         if r.status_code == 204 or not r.content:
             return None
         return r.json()
+
+    def upload(
+        self,
+        path: str,
+        name: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        form: dict[str, Any] | None = None,
+    ) -> Any:
+        """POST one file as multipart (field `file`); waits in the outbox like other writes."""
+        files = {"file": (name, data, content_type)}
+        upload = {"field": "file", "name": name, "data": data, "content_type": content_type,
+                  "form": form or {}}  # fmt: skip
+        return self.request("POST", path, files=files, data=form or {}, _upload=upload)
+
+    def send_record(self, rec: Any, body: Any, upload: dict[str, Any] | None) -> Any:
+        """Send one outbox record (no outbox on the way: a failure raises)."""
+        headers = {"X-Cairn-Session": rec.data["session"]} if rec.data.get("session") else None
+        kw: dict[str, Any] = {}
+        if headers:
+            kw["headers"] = headers
+        if rec.data.get("params"):
+            kw["params"] = rec.data["params"]
+        if upload is not None:
+            kw["files"] = {
+                upload.get("field", "file"): (
+                    upload["name"],
+                    upload["data"],
+                    upload.get("content_type"),
+                )
+            }
+            kw["data"] = upload.get("form") or {}
+        elif body is not None:
+            kw["json"] = body
+        r = self._send(rec.method, rec.path, **kw)
+        if r.status_code == 204 or not r.content:
+            return None
+        try:
+            return r.json()
+        except ValueError:
+            return None
 
     def get(self, path: str, **kw: Any) -> Any:
         return self.request("GET", path, **kw)
 
     def post(self, path: str, **kw: Any) -> Any:
         return self.request("POST", path, **kw)
+
+
+_QUIET_SYNC_DONE = False
+
+
+def quiet_sync(url: str, token: str, slug: str) -> None:
+    """Before a command: send what waits in the outbox, quietly, in about 2 seconds."""
+    global _QUIET_SYNC_DONE
+    if _QUIET_SYNC_DONE or not slug or offline_forced():
+        return
+    _QUIET_SYNC_DONE = True
+    from cairn.outbox import Outbox
+
+    box = Outbox(slug)
+    if not box.count():
+        return
+    try:
+        api = Api(url, token, timeout=2.0)
+        with box.lock(wait=False) as got:
+            if not got:
+                return
+            res = box.replay(api.send_record, server=api.url, budget_s=2.0)
+    except Exception:  # noqa: BLE001 - never break the command
+        return
+    if res.sent:
+        left = box.count()
+        more = f"; {left} still waiting (cairn sync)" if left else ""
+        typer.secho(f"Sent {res.sent} record(s) from the local outbox{more}.",
+                    fg=typer.colors.BLUE, err=True)  # fmt: skip
 
 
 def connection(project: str | None = None, need_project: bool = True) -> tuple[Api, str]:
@@ -216,6 +408,17 @@ def connection(project: str | None = None, need_project: bool = True) -> tuple[A
     slug = project or os.environ.get("CAIRN_PROJECT") or cfg.get("project") or ""
     if need_project and not slug:
         fail("No project. Pass --project SLUG or run: cairn use SLUG")
+    if os.environ.get("CAIRN_AGENT") and not os.environ.get("CAIRN_TOKEN"):
+        # in an agent's shell (the SessionStart hook sets CAIRN_AGENT): act as that agent, so
+        # `cairn step/run/note ...` join its session instead of being the person's writes
+        try:
+            from cairn.cli_agent import agent_token_for
+
+            token = agent_token_for(url, slug) or token
+        except ImportError:  # pragma: no cover
+            pass
+    if slug:
+        quiet_sync(url, token, slug)
     return Api(url, token), slug
 
 
@@ -237,6 +440,13 @@ def link(api: Api, path: str) -> str:
 ProjectOpt = Annotated[
     str | None, typer.Option("--project", "-p", help="Project slug (default: from config)")
 ]
+
+
+@app.callback()
+def _each_command() -> None:
+    # one quiet outbox sync per command (tests run many commands in one process)
+    global _QUIET_SYNC_DONE
+    _QUIET_SYNC_DONE = False
 
 
 # --------------------------------------------------------------------------- account
@@ -697,6 +907,290 @@ def parse_config(items: list[str]) -> dict[str, Any]:
     return out
 
 
+# --------------------------------------------------------------------------- sweeps (item 3)
+
+_SCRIPT_SUFFIXES = (".py", ".sh", ".jl", ".r", ".R", ".lua", ".ipynb")
+_SKIP_CONFIG_KEY = re.compile(r"^(config[-_]?name|config[-_]?path|output.*|out[-_]?dir|log.*|m|hydra\..*)$",
+                              re.I)  # fmt: skip
+_SEED_KEY = re.compile(r"^(random[-_]?)?seed$", re.I)
+_CONFIG_KEY = re.compile(r"^[A-Za-z_][\w.\-/@]*$")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+MAX_AUTO_CONFIG = 50
+
+
+def _script_start(tokens: list[str]) -> int:
+    """Index of the first argument of the experiment script (after `train.py` or `-m pkg`)."""
+    for i, tok in enumerate(tokens):
+        if tok.endswith(_SCRIPT_SUFFIXES) and not tok.startswith("-"):
+            return i + 1
+    for i, tok in enumerate(tokens[:-1]):
+        if tok == "-m":
+            return i + 2
+    for i, tok in enumerate(tokens):  # the program itself (after env assignments)
+        if not _ENV_ASSIGN.match(tok) and tok != "env":
+            return i + 1
+    return len(tokens)
+
+
+def _is_path(value: str) -> bool:
+    if not value or len(value) > 1000 or value.startswith("-"):
+        return False
+    if "/" not in value and "." not in value:
+        return False
+    try:
+        return Path(value).expanduser().exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_number(text: str) -> bool:
+    return bool(re.fullmatch(r"-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?", text))
+
+
+def config_from_command(command: list[str]) -> dict[str, Any]:
+    """The settings a command sets: `--lr 0.1`, `--lr=0.1`, `--fp16` (true) and Hydra
+    `model.lr=0.001`, `+x=1`, `++x=1`, after the script name. Values that are existing paths,
+    the seed (it has its own field) and keys like config-name, output*, log* are skipped.
+    At most 50 keys."""
+    tokens = _command_tokens(command)
+    start = _script_start(tokens)
+    out: dict[str, Any] = {}
+    i = start
+    while i < len(tokens) and len(out) < MAX_AUTO_CONFIG:
+        tok = tokens[i]
+        i += 1
+        key: str | None = None
+        raw: str | None = None
+        if tok.startswith("--") and len(tok) > 2:
+            body = tok[2:]
+            if "=" in body:
+                key, _, raw = body.partition("=")
+            else:
+                key = body
+                nxt = tokens[i] if i < len(tokens) else None
+                hydra_next = nxt is not None and re.match(r"^\+{0,2}[A-Za-z_][\w.\-/@]*=", nxt)
+                if (
+                    nxt is not None
+                    and not hydra_next
+                    and (not nxt.startswith("-") or _is_number(nxt))
+                ):
+                    raw = nxt
+                    i += 1
+                else:
+                    raw = None  # a flag
+        elif tok.startswith("-"):
+            continue  # short options are too ambiguous
+        elif "=" in tok:
+            key, _, raw = tok.lstrip("+").partition("=")
+        else:
+            continue
+        key = (key or "").strip()
+        if not key or not _CONFIG_KEY.match(key) or _SKIP_CONFIG_KEY.match(key):
+            continue
+        if _SEED_KEY.match(key) or SECRET_RE.search(key):
+            continue
+        if raw is None:
+            out[key] = True
+            continue
+        if _is_path(raw):
+            continue
+        out[key] = _value(raw)
+    return out
+
+
+def default_group(group: str) -> str:
+    """--group, else $CAIRN_GROUP, else <SLURM_JOB_NAME>-<SLURM_ARRAY_JOB_ID> in a Slurm array."""
+    if group:
+        return group
+    if os.environ.get("CAIRN_GROUP"):
+        return os.environ["CAIRN_GROUP"][:200]
+    array = os.environ.get("SLURM_ARRAY_JOB_ID")
+    if array:
+        name = os.environ.get("SLURM_JOB_NAME") or "array"
+        return f"{name}-{array}"[:200]
+    return ""
+
+
+def slurm_client_key() -> str | None:
+    """One key per Slurm job (and array task), so a requeued job joins its run."""
+    job = os.environ.get("SLURM_JOB_ID")
+    if not job:
+        return None
+    cluster = os.environ.get("SLURM_CLUSTER_NAME") or "-"
+    task = os.environ.get("SLURM_ARRAY_TASK_ID") or "-"
+    return f"slurm:{cluster}:{job}:{task}"[:100]
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+_WANDB_URL = re.compile(r"https?://[^\s]*wandb\.ai/[^/\s]+/[^/\s]+/runs/[A-Za-z0-9]+")
+_MLFLOW_URL = re.compile(r"View run .* at: (https?://\S+)")
+
+
+class _LinkScanner:
+    """Finds the first tracker link (a W&B or MLflow run URL) in the output, line by line."""
+
+    def __init__(self, on_found: Callable[[str], None] | None = None) -> None:
+        self.buf = b""
+        self.url: str | None = None
+        self.on_found = on_found
+        self.lock = threading.Lock()
+
+    def feed(self, data: bytes) -> None:
+        if self.url is not None:
+            return
+        with self.lock:
+            self.buf += data
+            *lines, self.buf = re.split(rb"\r\n|\r|\n", self.buf)
+            if len(self.buf) > 8192:
+                self.buf = self.buf[-8192:]
+        for raw in lines:
+            if self.url is None:
+                self._line(raw.decode("utf-8", errors="replace"))
+
+    def flush(self) -> None:
+        if self.buf and self.url is None:
+            self._line(self.buf.decode("utf-8", errors="replace"))
+        self.buf = b""
+
+    def _line(self, line: str) -> None:
+        line = _ANSI.sub("", line)
+        m = _WANDB_URL.search(line)
+        url = m.group(0) if m else None
+        if url is None and (m2 := _MLFLOW_URL.search(line)):
+            url = m2.group(1).rstrip(".,;")
+        if url and self.url is None:
+            self.url = url
+            if self.on_found is not None:
+                try:
+                    self.on_found(url)
+                except Exception:  # noqa: BLE001 - never break the output copy
+                    pass
+
+
+def wandb_url_from_files(cwd: Path, since: float) -> str | None:
+    """After the run: wandb/latest-run (made after `since`) + $WANDB_ENTITY/$WANDB_PROJECT."""
+    entity, wproject = os.environ.get("WANDB_ENTITY"), os.environ.get("WANDB_PROJECT")
+    if not entity or not wproject:
+        return None
+    base = Path(os.environ.get("WANDB_DIR") or cwd)
+    for root in (base / "wandb", base):
+        latest = root / "latest-run"
+        meta = latest / "files" / "wandb-metadata.json"
+        try:
+            if not meta.is_file() or meta.stat().st_mtime < since - 5:
+                continue
+            m = re.search(r"run-\d{8}_\d{6}-([A-Za-z0-9]+)$", latest.resolve().name)
+        except OSError:
+            continue
+        if m:
+            return f"https://wandb.ai/{entity}/{wproject}/runs/{m.group(1)}"
+    return None
+
+
+def tracker_env(env: dict[str, str], group: str, run_url: str | None) -> None:
+    """Tell W&B about the Cairn run (only what is not set already)."""
+    if group and not env.get("WANDB_RUN_GROUP"):
+        env["WANDB_RUN_GROUP"] = group
+    if run_url and not env.get("WANDB_NOTES"):
+        env["WANDB_NOTES"] = f"cairn: {run_url}"
+    tags = [t for t in (env.get("WANDB_TAGS") or "").split(",") if t.strip()]
+    if "cairn" not in tags:
+        env["WANDB_TAGS"] = ",".join([*tags, "cairn"])
+
+
+# --------------------------------------------------------------------------- run files (item 8)
+
+SAVE_MAX_FILES = 20
+SAVE_MAX_BYTES = 50 * 1024 * 1024
+SAVE_FILE_MAX_BYTES = 10 * 1024 * 1024
+_TEXT_SUFFIXES = {".csv", ".tsv", ".json", ".txt", ".log", ".md", ".yaml", ".yml", ".ipynb",
+                  ".html", ".jsonl", ".svg", ".tex", ".py", ".cfg", ".toml", ".ini"}  # fmt: skip
+
+
+def save_matches(cwd: Path, patterns: list[str]) -> list[Path]:
+    """The files the --save globs match (relative to cwd; absolute globs work too), in order."""
+    import glob
+
+    seen: set[Path] = set()
+    out: list[Path] = []
+    for pat in patterns:
+        full = pat if os.path.isabs(pat) else str(cwd / pat)
+        for hit in sorted(glob.glob(full, recursive=True)):
+            p = Path(hit)
+            if p.is_file() and p.resolve() not in seen:
+                seen.add(p.resolve())
+                out.append(p)
+    return out
+
+
+def _content_type(path: Path) -> str:
+    import mimetypes
+
+    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+def save_run_files(api: Api, slug: str, run_id: str, cwd: Path, patterns: list[str]) -> int:
+    """Upload the files the --save globs match to the run (caption = the path). Text files
+    with a secret in them are skipped. Returns how many were saved (or queued)."""
+    from cairn.vault.secretscan import has_secret
+
+    files = save_matches(cwd, patterns)
+    if not files:
+        typer.secho(f"--save matched no file ({', '.join(patterns)}).", fg=typer.colors.YELLOW,
+                    err=True)  # fmt: skip
+        return 0
+    saved, total, skipped = 0, 0, []
+    queued_before = api.queued
+    for path in files:
+        if saved >= SAVE_MAX_FILES:
+            skipped.append(f"{path.name} (more than {SAVE_MAX_FILES} files)")
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError as e:
+            skipped.append(f"{path.name} ({e})")
+            continue
+        if size > SAVE_FILE_MAX_BYTES:
+            skipped.append(f"{path.name} (over {SAVE_FILE_MAX_BYTES // (1024 * 1024)} MB)")
+            continue
+        if total + size > SAVE_MAX_BYTES:
+            skipped.append(f"{path.name} (over {SAVE_MAX_BYTES // (1024 * 1024)} MB per run)")
+            continue
+        data = path.read_bytes()
+        is_text = path.suffix.lower() in _TEXT_SUFFIXES or b"\x00" not in data[:8192]
+        if is_text and has_secret(data):
+            typer.secho(f"Not saved: {path.name} looks like it holds a secret.",
+                        fg=typer.colors.YELLOW, err=True)  # fmt: skip
+            continue
+        try:
+            rel = str(path.resolve().relative_to(cwd.resolve()))
+        except ValueError:
+            rel = path.name
+        try:
+            api.upload(
+                proj(slug, f"/runs/{run_id}/attachments"),
+                path.name,
+                data,
+                content_type=_content_type(path),
+                form={"caption": rel},
+            )
+        except CliError as e:
+            skipped.append(f"{path.name} ({e})")
+            continue
+        saved += 1
+        total += size
+    for why in skipped:
+        typer.secho(f"Not saved: {why}", fg=typer.colors.YELLOW, err=True)
+    if saved:
+        offline = api.queued > queued_before
+        word = "Kept" if offline else "Saved"
+        where = " in the local outbox" if offline else ""
+        typer.secho(f"{word} {saved} file{'s' if saved != 1 else ''}{where}",
+                    fg=typer.colors.BLUE, err=True)  # fmt: skip
+
+    return saved
+
+
 @app.command(
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
 )
@@ -704,13 +1198,22 @@ def run(
     command: Annotated[list[str], typer.Argument(help="The command, after --", metavar="-- CMD")],
     why: Annotated[str, typer.Option("--why", "-m", help="Why you run this")] = "",
     title: Annotated[
-        str, typer.Option(help="Name of the run and the step (default: the command)")
+        str,
+        typer.Option(
+            "--title", "--name", help="Name of the run and the step (default: the command)"
+        ),
     ] = "",
     stage: Annotated[
         str,
         typer.Option(help="Lifecycle stage of the step (default: train, or other with --no-run)"),
     ] = "",
-    group: Annotated[str, typer.Option(help="Group of the new run, e.g. a sweep name")] = "",
+    group: Annotated[
+        str,
+        typer.Option(
+            help="Group of the new run, e.g. a sweep name (default: $CAIRN_GROUP, or "
+            "<job name>-<array id> in a Slurm array)"
+        ),
+    ] = "",
     inputs: Annotated[
         list[str] | None, typer.Option("--in", help="Input: type:key or a path (repeat)")
     ] = None,
@@ -763,20 +1266,63 @@ def run(
         typer.Option(
             "--config",
             help="A setting of the run, KEY=VALUE (repeat), or a JSON file of settings. "
-            "Compare shows them side by side.",
+            "Compare shows them side by side. It wins over settings read from the command.",
         ),
     ] = None,
+    no_auto_config: Annotated[
+        bool,
+        typer.Option(
+            "--no-auto-config",
+            help="Do not read settings from the command (--lr 0.1, model.lr=0.001).",
+        ),
+    ] = False,
+    no_tracker_link: Annotated[
+        bool,
+        typer.Option(
+            "--no-tracker-link",
+            help="Do not look for a W&B or MLflow run link in the output, and do not set "
+            "WANDB_RUN_GROUP / WANDB_NOTES / WANDB_TAGS.",
+        ),
+    ] = False,
+    save: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--save",
+            help="After the command: keep these files on the run (a glob, repeat), e.g. "
+            '"out/*.png". At most 20 files, 50 MB.',
+        ),
+    ] = None,
+    redo_of: Annotated[
+        str | None,
+        typer.Option("--redo-of", help="This run redoes run ID (after a fix or a failure)."),
+    ] = None,
+    reproduces: Annotated[
+        str | None,
+        typer.Option("--reproduces", help="This run reproduces run ID (an independent rerun)."),
+    ] = None,
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help="Do not call Cairn: keep the run in the local outbox; send it with cairn sync.",
+        ),
+    ] = False,
     project: ProjectOpt = None,
 ) -> None:
     """Run a command and record it as a run in Experiments, with the step that ran it.
 
     The run gets the status (done or failed, from the exit code), the code (git commit and the
     uncommitted changes), the environment (the command's Python, lock file, container, GPU), the
-    wall time, the metrics the command writes and the last lines of its output. A run stopped
+    wall time, the settings from the command (--lr 0.1, model.lr=0.001), the metrics the command
+    writes, the last lines of its output and the W&B / MLflow run link it prints. A run stopped
     by SIGTERM (time limit, preemption) is marked failed: "killed (time limit or preempted)".
     Before a new run, Cairn looks for a run with the same code and data and asks first.
+    When Cairn cannot be reached, the run is kept in the local outbox: send it with cairn sync.
     Use --run ID to attach to an existing run, or --no-run to log only a step.
     """
+    global LAST_RUN_ID, _QUIET_SYNC_DONE
+    if offline:
+        _QUIET_SYNC_DONE = True  # --offline: no network try at all
     stage = stage or ("other" if no_run else "train")
     if stage not in STAGES:
         fail(f"Unknown stage {stage!r}. Use one of: {', '.join(STAGES)}")
@@ -784,7 +1330,15 @@ def run(
         fail("Give the command after --, for example: cairn run -m 'why' -- python train.py")
     if run_id and no_run:
         fail("Use either --run ID or --no-run, not both.")
+    if redo_of and reproduces:
+        fail("Use either --redo-of or --reproduces, not both.")
+    if (redo_of or reproduces) and (run_id or no_run):
+        fail("--redo-of and --reproduces make a new run: leave out --run and --no-run.")
+    if save and no_run:
+        fail("--save keeps files on a run: leave out --no-run.")
     api, slug = connection(project)
+    if offline:
+        api.offline = True
     if run_id:
         # fail before the command runs: a wrong id would lose the step
         try:
@@ -794,9 +1348,9 @@ def run(
                 fail(
                     f"Run {run_id} was not found in project {slug}. Check the id, or leave out --run."
                 )
-            typer.secho(
-                f"Could not check the run ({e}); running anyway.", fg=typer.colors.YELLOW, err=True
-            )
+            if not api.offline:
+                typer.secho(f"Could not check the run ({e}); running anyway.",
+                            fg=typer.colors.YELLOW, err=True)  # fmt: skip
     cwd = Path.cwd()
     git = git_info(cwd)
     python = experiment_python(cwd, command)
@@ -812,10 +1366,19 @@ def run(
     cmd_text = shlex.join(command)
     name = (title or " ".join(command))[:300]
     diff = git_diff(cwd) if git.get("dirty") else None
-    # --seed / --config make runs of one command differ: the same-run check knows only the
-    # command, so it is skipped then
-    if not run_id and not no_run and not force and seed is None and not config_items:
-        _ask_if_same_run(api, slug, git, cmd_text, in_refs, diff)
+    group = default_group(group)
+    run_config = parse_config(config_items or [])
+    if not no_auto_config and not no_run:
+        auto = config_from_command(command)
+        if auto:
+            run_config = {**auto, **run_config}  # --config wins
+    if run_config and not no_run and not run_id:
+        shown = ", ".join(f"{k}={v}" for k, v in list(run_config.items())[:12])
+        more = f" (+{len(run_config) - 12} more)" if len(run_config) > 12 else ""
+        typer.secho(f"Settings: {shown}{more}", fg=typer.colors.BLUE, err=True)
+    run_seed = seed if seed is not None else seed_from_command(command)
+    if not run_id and not no_run and not force and not api.offline:
+        _ask_if_same_run(api, slug, git, cmd_text, in_refs, diff, config=run_config, seed=run_seed)
     how_parts = []
     if in_paths:
         how_parts.append("Inputs (not in Cairn):\n" + "\n".join(f"- `{p}`" for p in in_paths))
@@ -831,14 +1394,19 @@ def run(
         )
     started = _now()
     made_run = False
-    run_config = parse_config(config_items or [])
-    run_seed = seed if seed is not None else seed_from_command(command)
     if not run_id and not no_run:
         made_run = True
-        run_id = _start_run(
+        rerun_ref, rerun_kind = (redo_of, "redo") if redo_of else (reproduces, "reproduce")
+        run_id, requeued = _start_run(
             api, slug, name, why, group, in_refs, started, git, diff,
-            config=run_config, seed=run_seed,
+            config=run_config, seed=run_seed, client_key=slurm_client_key_for(cmd_text),
+            rerun_of=rerun_ref, rerun_kind=rerun_kind if rerun_ref else None,
         )  # fmt: skip
+        if requeued:
+            restart = os.environ.get("SLURM_RESTART_COUNT") or "?"
+            how_parts.append(f"Requeued (restart {restart}): this attempt joins the same run.")
+    LAST_RUN_ID = run_id
+    local_run = bool(run_id and run_id.startswith("local:"))
     body: dict[str, Any] = {
         "stage": stage,
         "title": name[:500],
@@ -874,11 +1442,30 @@ def run(
         metrics_tmp = Path(tmp_name)
         child_env["CAIRN_METRICS_FILE"] = str(metrics_tmp)
         child_env["CAIRN_RUN_ID"] = run_id
+    if step_id:
+        child_env["CAIRN_STEP"] = str(step_id)
+    child_env["CAIRN_SESSION"] = SESSION_ID  # a `cairn note` inside joins this session
+    scanner: _LinkScanner | None = None
+    t_start = time.time()
+    if made_run and run_id and not no_tracker_link:
+        run_url = None if local_run else link(api, f"/p/{slug}/runs/{run_id}")
+        tracker_env(child_env, group, run_url)
+
+        def on_link(url: str) -> None:
+            if local_run:
+                return
+            path = proj(slug, f"/runs/{run_id}")
+            threading.Thread(target=_patch_quietly, args=(api, path, {"tracker_url": url}),
+                             daemon=True).start()  # fmt: skip
+
+        scanner = _LinkScanner(on_link)
     t0 = time.monotonic()
-    beat = _Heartbeat(api, slug, run_id) if made_run and run_id else None
+    beat = _Heartbeat(api, slug, run_id) if made_run and run_id and not local_run else None
     tail, killed = "", False
     try:
-        code, tail, killed = _run_child(command, env=child_env, capture=not no_output)
+        code, tail, killed = _run_child(
+            command, env=child_env, capture=not no_output, scanner=scanner
+        )
     except FileNotFoundError:
         code = 127
         typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
@@ -886,6 +1473,7 @@ def run(
         if beat is not None:
             beat.stop()
     duration = time.monotonic() - t0
+    ended = _now()
     status = "done" if code == 0 and not killed else "failed"
     outcome = note.strip()
     end_reason = ""
@@ -896,7 +1484,7 @@ def run(
         outcome = outcome or f"Stopped: {KILLED_REASON}. Metrics written so far are kept."
         typer.secho(f"The command was stopped by SIGTERM: {KILLED_REASON}.",
                     fg=typer.colors.YELLOW, err=True)  # fmt: skip
-    finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": _now()}
+    finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": ended}
     if outcome:
         finish["outcome"] = outcome
     try:
@@ -910,13 +1498,13 @@ def run(
                     "status": status,
                     "exit_code": code,
                     "started_at": started,
-                    "ended_at": _now(),
+                    "ended_at": ended,
                     **({"outcome": outcome} if outcome else {}),
                 },
             )
             step_id = step["id"]
             _warn_open_issues(api, step)
-        if not run_id:
+        if not run_id and not api.queued:
             typer.secho(
                 f"Step {status} in {duration:.1f}s (exit code {code}): "
                 f"{link(api, f'/p/{slug}/steps/{step_id}')}",
@@ -934,6 +1522,12 @@ def run(
         )
     elif run_id:
         metrics = _read_metrics([metrics_tmp, metrics_file])
+        tracker_url = None
+        if made_run and not no_tracker_link:
+            if scanner is not None:
+                scanner.flush()
+                tracker_url = scanner.url
+            tracker_url = tracker_url or wandb_url_from_files(cwd, t_start)
         # a run made here gets done/failed; an existing run (--run) keeps its status, because
         # it may have more steps
         _finish_run(
@@ -948,17 +1542,52 @@ def run(
             metrics,
             output_tail=tail if made_run else "",
             end_reason=end_reason if made_run else "",
+            ended_at=ended if made_run else None,
+            tracker_url=tracker_url,
         )
-        what = "Run" if made_run else "Step"
+        if save:
+            save_run_files(api, slug, run_id, cwd, save)
+        if not api.queued:
+            what = "Run" if made_run else "Step"
+            typer.secho(
+                f"{what} {status} in {duration:.1f}s (exit code {code}): "
+                f"{link(api, f'/p/{slug}/runs/{run_id}')}",
+                fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
+                err=True,
+            )
+    if api.queued:
+        what = "run" if made_run else "step"
         typer.secho(
-            f"{what} {status} in {duration:.1f}s (exit code {code}): "
-            f"{link(api, f'/p/{slug}/runs/{run_id}')}",
-            fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
+            f"Cairn not reachable: {what} saved locally ({api.queued} records). "
+            "Send it with: cairn sync",
+            fg=typer.colors.YELLOW,
             err=True,
         )
     if metrics_tmp is not None:
         metrics_tmp.unlink(missing_ok=True)
     raise typer.Exit(code)
+
+
+# the run id of the last `cairn run` in this process (cairn rerun --exec reads it)
+LAST_RUN_ID: str | None = None
+
+
+def slurm_client_key_for(command: str) -> str | None:
+    """The Slurm key of this job, plus a short hash of the command: a requeued job runs the same
+    command again and joins its run, while two different `cairn run` lines in one job stay two
+    runs."""
+    key = slurm_client_key()
+    if key is None:
+        return None
+    h = hashlib.sha1(command.encode()).hexdigest()[:8]
+    return f"{key}:{h}"[:100]
+
+
+def _patch_quietly(api: Api, path: str, body: dict[str, Any]) -> None:
+    try:
+        api.request("PATCH", path, json=body)
+    except CliError:
+        pass
 
 
 def _start_run(
@@ -974,9 +1603,14 @@ def _start_run(
     *,
     config: dict[str, Any] | None = None,
     seed: int | None = None,
-) -> str | None:
+    client_key: str | None = None,
+    rerun_of: str | None = None,
+    rerun_kind: str | None = None,
+) -> tuple[str | None, bool]:
     """Register a new run (status running) with its code and the uncommitted changes (so they
-    are kept even when the job is killed). None when Cairn cannot be reached."""
+    are kept even when the job is killed). Returns (run id, requeued): the id is None when the
+    run could not be made, `local:<id>` when it waits in the outbox; `requeued` is True when a
+    requeued Slurm job joined its earlier run."""
     body: dict[str, Any] = {
         "name": name,
         "intent": why,
@@ -985,10 +1619,15 @@ def _start_run(
         "started_at": started,
         "inputs": inputs,
     }
+    if client_key:
+        body["client_key"] = client_key
     if config:
         body["config"] = config
     if seed is not None:
         body["seed"] = seed
+    if rerun_of:
+        body["rerun_of"] = rerun_of
+        body["rerun_kind"] = rerun_kind or "redo"
     if git:
         code = {k: git[k] for k in ("repo", "commit", "branch", "dirty") if git.get(k) is not None}
         if diff is not None:
@@ -1010,14 +1649,37 @@ def _start_run(
             fg=typer.colors.YELLOW,
             err=True,
         )
-        return None
-    run_path = f"/p/{slug}/runs/{made['id']}"
+        return None, False
+    if made.get("offline"):
+        return str(made["id"]), False
+    rid = str(made["id"])
+    restart = os.environ.get("SLURM_RESTART_COUNT", "")
+    requeued = bool(client_key) and (
+        bool(made.get("duplicate"))
+        or (restart.isdigit() and int(restart) > 0)
+        or made.get("status") not in (None, "running")
+    )
+    if requeued:
+        # the same Slurm job again (requeue): the run is running again
+        try:
+            api.request(
+                "PATCH", proj(slug, f"/runs/{rid}"), json={"status": "running", "end_reason": ""}
+            )
+        except CliError as e:
+            typer.secho(f"Could not set the run running again: {e}", fg=typer.colors.YELLOW,
+                        err=True)  # fmt: skip
+        typer.secho(
+            f"Requeued job (restart {restart or '?'}): joins run {link(api, f'/p/{slug}/runs/{rid}')}",
+            fg=typer.colors.BLUE,
+            err=True,
+        )
+        return rid, True
     typer.secho(
-        f"Run started: {link(api, run_path)}",
+        f"Run started: {link(api, f'/p/{slug}/runs/{rid}')}",
         fg=typer.colors.BLUE,
         err=True,
     )
-    return str(made["id"])
+    return rid, False
 
 
 def _read_metrics(paths: list[Path | None]) -> dict[str, Any]:
@@ -1055,39 +1717,54 @@ def _finish_run(
     metrics: dict[str, Any],
     output_tail: str = "",
     end_reason: str = "",
+    ended_at: str | None = None,
+    tracker_url: str | None = None,
 ) -> None:
-    """PATCH the run: status (when given), code, environment and compute of this machine, the
-    end of the output and why it ended early; then the metrics."""
+    """PATCH the run: status (when given) with the real end time, code, environment and compute
+    of this machine, the end of the output, why it ended early and the tracker link; then the
+    metrics. Both wait in the outbox when Cairn cannot be reached."""
     trail = run_trail(cwd, git, duration, python=python)
     try:
         body = {**trail, **({"status": status} if status else {})}
+        if status and ended_at:
+            # the real end (also when the record is sent later by cairn sync); the last sign
+            # of life is the end, so a late sync is never "Lost?"
+            body["ended_at"] = ended_at
+            body["heartbeat_at"] = ended_at
         if output_tail.strip():
             from cairn.experiments import clean_output
 
             body["output_tail"] = clean_output(output_tail)
         if end_reason:
             body["end_reason"] = end_reason
-        api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=body)
+        if tracker_url:
+            body["tracker_url"] = tracker_url
+        out = api.request("PATCH", proj(slug, f"/runs/{run_id}"), json=body)
     except CliError as e:
         typer.secho(f"Could not save the status, code and environment on the run: {e}",
                     fg=typer.colors.YELLOW, err=True)  # fmt: skip
     else:
-        commit = (trail.get("code") or {}).get("commit", "")
-        typer.secho(
-            f"Run {run_id}: saved code {commit[:12] or '(no git)'} and environment "
-            f"({', '.join(sorted(trail['environment']))}).",
-            fg=typer.colors.BLUE,
-            err=True,
-        )
+        if not (out or {}).get("offline"):
+            commit = (trail.get("code") or {}).get("commit", "")
+            typer.secho(
+                f"Run {run_id}: saved code {commit[:12] or '(no git)'} and environment "
+                f"({', '.join(sorted(trail['environment']))}).",
+                fg=typer.colors.BLUE,
+                err=True,
+            )
+            if tracker_url:
+                typer.secho(f"Run {run_id}: tracker link {tracker_url}", fg=typer.colors.BLUE,
+                            err=True)  # fmt: skip
     if metrics:
         try:
-            api.post(proj(slug, f"/runs/{run_id}/metrics"), json={"metrics": metrics})
+            out = api.post(proj(slug, f"/runs/{run_id}/metrics"), json={"metrics": metrics})
         except CliError as e:
             typer.secho(f"Could not save the metrics on the run: {e}", fg=typer.colors.YELLOW,
                         err=True)  # fmt: skip
         else:
-            typer.secho(f"Run {run_id}: saved {len(metrics)} metric(s).", fg=typer.colors.BLUE,
-                        err=True)  # fmt: skip
+            if not (out or {}).get("offline"):
+                typer.secho(f"Run {run_id}: saved {len(metrics)} metric(s).",
+                            fg=typer.colors.BLUE, err=True)  # fmt: skip
 
 
 def _warn_open_issues(api: Api, step: dict[str, Any] | None) -> None:
@@ -1136,8 +1813,8 @@ def _write_out(stream: Any, data: bytes) -> None:
         pass
 
 
-def _pump(src: Any, stream: Any, tail: _Tail) -> None:
-    """Copy a pipe of the child to our stream and keep its end."""
+def _pump(src: Any, stream: Any, tail: _Tail, scanner: _LinkScanner | None = None) -> None:
+    """Copy a pipe of the child to our stream and keep its end (and look for a tracker link)."""
     while True:
         try:
             data = src.read1(65536) if hasattr(src, "read1") else src.read(65536)
@@ -1146,10 +1823,14 @@ def _pump(src: Any, stream: Any, tail: _Tail) -> None:
         if not data:
             break
         tail.add(data)
+        if scanner is not None:
+            scanner.feed(data)
         _write_out(stream, data)
 
 
-def _pty_pump(master: int, tail: _Tail, proc: subprocess.Popen) -> None:
+def _pty_pump(
+    master: int, tail: _Tail, proc: subprocess.Popen, scanner: _LinkScanner | None = None
+) -> None:
     """Copy the child's terminal to ours and keep its end (stops when the child closes it)."""
     import select
 
@@ -1178,6 +1859,8 @@ def _pty_pump(master: int, tail: _Tail, proc: subprocess.Popen) -> None:
         if not data:
             break
         tail.add(data)
+        if scanner is not None:
+            scanner.feed(data)
         _write_out(sys.stdout, data)
 
 
@@ -1200,7 +1883,10 @@ def _is_tty(stream: Any) -> bool:
 
 
 def _run_child(
-    command: list[str], env: dict[str, str] | None = None, capture: bool = True
+    command: list[str],
+    env: dict[str, str] | None = None,
+    capture: bool = True,
+    scanner: _LinkScanner | None = None,
 ) -> tuple[int, str, bool]:
     """Run the command; its output goes to our terminal as usual. Returns (exit code, the end of
     the output, killed). Ctrl-C goes to the child; we wait for it. SIGTERM (a time limit, a
@@ -1221,12 +1907,18 @@ def _run_child(
             proc = subprocess.Popen(command, env=env, stdout=slave, stderr=slave)
         finally:
             os.close(slave)
-        threads.append(threading.Thread(target=_pty_pump, args=(master, tail, proc), daemon=True))
+        threads.append(
+            threading.Thread(target=_pty_pump, args=(master, tail, proc, scanner), daemon=True)
+        )
     elif capture:
         proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threads += [
-            threading.Thread(target=_pump, args=(proc.stdout, sys.stdout, tail), daemon=True),
-            threading.Thread(target=_pump, args=(proc.stderr, sys.stderr, tail), daemon=True),
+            threading.Thread(
+                target=_pump, args=(proc.stdout, sys.stdout, tail, scanner), daemon=True
+            ),
+            threading.Thread(
+                target=_pump, args=(proc.stderr, sys.stderr, tail, scanner), daemon=True
+            ),
         ]
     else:
         proc = subprocess.Popen(command, env=env)
@@ -1301,9 +1993,12 @@ def _ask_if_same_run(
     command: str,
     inputs: list[dict[str, str]],
     diff: str | None,
+    *,
+    config: dict[str, Any] | None = None,
+    seed: int | None = None,
 ) -> None:
-    """Before a new run: is there a run with the same code, command and data? Then ask (in a
-    terminal) or warn (in a batch job, which goes on)."""
+    """Before a new run: is there a run with the same code, command (or settings and seed) and
+    data? Then ask (in a terminal) or warn (in a batch job, which goes on)."""
     if not git.get("commit"):
         return
     params: dict[str, Any] = {
@@ -1314,6 +2009,10 @@ def _ask_if_same_run(
     }
     if diff:
         params["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
+    if config:
+        params["config"] = json.dumps(config, sort_keys=True, default=str)
+    if seed is not None:
+        params["seed"] = seed
     try:
         same = api.get(proj(slug, "/runs/same"), params=params) or []
     except CliError:
@@ -1337,29 +2036,268 @@ def _ask_if_same_run(
 
 @app.command()
 def rerun(
-    run_id: Annotated[str, typer.Argument(help="The run id")],
+    run_id: Annotated[str | None, typer.Argument(help="The run id")] = None,
     patch: Annotated[
         bool,
         typer.Option(
             "--patch", help="Print only the saved uncommitted changes (pipe it to `git apply`)."
         ),
     ] = False,
+    affected_by: Annotated[
+        str | None,
+        typer.Option(
+            "--affected-by",
+            help="The runs to redo after a fix: issue:<n> or dataset:<slug> (runs made before "
+            "the fix)",
+        ),
+    ] = None,
+    group: Annotated[str | None, typer.Option(help="The runs to redo: this group")] = None,
+    status: Annotated[
+        str | None, typer.Option(help="The runs to redo: this status, e.g. failed")
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write the command lines to this file (commands.txt)"),
+    ] = None,
+    execute: Annotated[
+        bool,
+        typer.Option(
+            "--exec",
+            help="Reproduce the run here: a temporary git worktree at its commit, its saved "
+            "changes, its setup line and its command (as cairn run --reproduces ID).",
+        ),
+    ] = False,
+    workdir: Annotated[
+        Path | None,
+        typer.Option(help="With --exec: make the worktree in this folder (default: a temp folder)"),
+    ] = None,
+    repo: Annotated[
+        Path | None,
+        typer.Option(help="With --exec: the local git clone to use (default: this folder)"),
+    ] = None,
+    no_setup: Annotated[
+        bool, typer.Option("--no-setup", help="With --exec: skip the setup line (uv sync ...)")
+    ] = False,
+    keep: Annotated[bool, typer.Option("--keep", help="With --exec: keep the worktree")] = False,
     project: ProjectOpt = None,
 ) -> None:
     """Print how to run a run again: checkout, the saved uncommitted changes, the environment,
-    the folder and the command, and what the record still misses."""
+    the folder and the command, and what the record still misses.
+
+    Without a run id: the runs to redo (--affected-by issue:7, or --group G --status failed),
+    one `cairn run --redo-of ID ...` line each; -o writes them to a file for a Slurm array.
+    With --exec: reproduce the run on this machine and print the verdict."""
+    plan_mode = bool(affected_by or group or status)
+    if run_id and plan_mode:
+        fail("Give a run id, or --affected-by / --group / --status for a list; not both.")
+    if not run_id and not plan_mode:
+        fail("Give a run id, or --affected-by issue:<n> / --group G --status failed.")
     api, slug = connection(project)
+    if plan_mode:
+        _rerun_plan(api, slug, affected_by, group, status, output)
+        return
+    assert run_id is not None
     if patch:
         text = call(lambda: api.text(proj(slug, f"/runs/{run_id}/patch")))
         sys.stdout.write(text)
         sys.stdout.flush()
         return
     info = call(lambda: api.get(proj(slug, f"/runs/{run_id}/rerun")))
+    if execute:
+        _rerun_exec(api, slug, run_id, info, workdir, repo, no_setup, keep)
+        return
     typer.echo(info["script"])
     missing = [i for i in info.get("checklist", []) if i.get("ok") is False]
     for item in missing:
         typer.secho(f"Missing: {item['label']}. {item.get('fix', '')}".rstrip(),
                     fg=typer.colors.YELLOW, err=True)  # fmt: skip
+
+
+def _rerun_plan(
+    api: Api,
+    slug: str,
+    affected_by: str | None,
+    group: str | None,
+    status: str | None,
+    output: Path | None,
+) -> None:
+    params = {k: v for k, v in (("affected_by", affected_by), ("group", group),
+                                ("status", status)) if v}  # fmt: skip
+    plan = call(lambda: api.get(proj(slug, "/runs/rerun-plan"), params=params)) or {}
+    runs = plan.get("runs") or []
+    for s in plan.get("skipped") or []:
+        typer.secho(f"Skipped {s.get('name') or s.get('id')}: {s.get('why', '')}",
+                    fg=typer.colors.BLUE, err=True)  # fmt: skip
+    if not runs:
+        typer.echo("No runs to redo.")
+        return
+    lines = [r for r in runs if r.get("runnable", True)]
+    typer.secho(f"{len(runs)} run(s) to redo ({len(lines)} with a recorded command):",
+                bold=True, err=True)  # fmt: skip
+    for r in runs:
+        typer.secho(f"# {r.get('name')}  [{r.get('status')}]  {link(api, r.get('url') or '')}",
+                    err=True)  # fmt: skip
+        typer.echo(r.get("command_line", ""))
+    if output is not None:
+        text = plan.get("commands_txt") or "\n".join(
+            r["command_line"] for r in lines if r.get("command_line")
+        )
+        output.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        typer.secho(f"Wrote {len(lines)} line(s) to {output}. In an sbatch array:",
+                    fg=typer.colors.GREEN, err=True)  # fmt: skip
+        snippet = plan.get("sbatch_snippet") or (
+            f"#SBATCH --array=1-{len(lines)}\nsed -n ${{SLURM_ARRAY_TASK_ID}}p {output.name} | bash"
+        )
+        typer.echo(snippet, err=True)
+
+
+def _repo_top(path: Path) -> Path | None:
+    top = _git(path, "rev-parse", "--show-toplevel")
+    return Path(top) if top else None
+
+
+def _rerun_cwd(worktree: Path, original_cwd: str, repo_name: str) -> Path:
+    """The run's folder inside the worktree: the part of the old folder below the repo name."""
+    parts = Path(original_cwd).parts if original_cwd else ()
+    for i in range(len(parts) - 1, -1, -1):
+        if repo_name and parts[i] == repo_name:
+            cand = worktree.joinpath(*parts[i + 1 :]) if i + 1 < len(parts) else worktree
+            if cand.is_dir():
+                return cand
+    return worktree
+
+
+def _rerun_exec(
+    api: Api,
+    slug: str,
+    run_id: str,
+    info: dict[str, Any],
+    workdir: Path | None,
+    repo: Path | None,
+    no_setup: bool,
+    keep: bool,
+) -> None:
+    """cairn rerun ID --exec: worktree at the commit, saved changes, setup, command."""
+    commit = info.get("commit") or ""
+    command = (info.get("command") or "").strip()
+    if not command:
+        fail("This run has no recorded command, so it cannot be run again here.")
+    if not commit:
+        fail("This run has no recorded commit, so the code version is unknown.")
+    if shutil.which("git") is None:
+        fail("--exec needs git.")
+    top = _repo_top((repo or Path.cwd()).resolve())
+    if top is None:
+        fail("Run this inside a clone of the run's repository, or pass --repo PATH.")
+    if _git(top, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+        fail(f"Commit {commit[:12]} is not in {top}. Run `git fetch` there first.")
+    orig = call(lambda: api.get(proj(slug, f"/runs/{run_id}"))) or {}
+    base = Path(workdir).expanduser() if workdir else Path(tempfile.mkdtemp(prefix="cairn-rerun-"))
+    base.mkdir(parents=True, exist_ok=True)
+    tree = base / f"run-{run_id[:12]}"
+    if tree.exists():
+        fail(f"{tree} exists already; remove it or use another --workdir.")
+    r = subprocess.run(["git", "-C", str(top), "worktree", "add", "--detach", str(tree), commit],
+                       capture_output=True, text=True)  # fmt: skip
+    if r.returncode != 0:
+        fail(f"git worktree add failed: {r.stderr.strip()}")
+    typer.secho(f"Worktree at {commit[:12]}: {tree}", fg=typer.colors.BLUE, err=True)
+    code = 1
+    try:
+        if info.get("has_patch"):
+            text = call(lambda: api.text(proj(slug, f"/runs/{run_id}/patch")))
+            ap = subprocess.run(["git", "-C", str(tree), "apply", "--whitespace=nowarn", "-"],
+                                input=text, capture_output=True, text=True)  # fmt: skip
+            if ap.returncode != 0:
+                fail(f"The saved changes do not apply: {ap.stderr.strip()}")
+            typer.secho("Applied the saved uncommitted changes.", fg=typer.colors.BLUE, err=True)
+        cwd = _rerun_cwd(tree, info.get("cwd") or "", Path(str(top)).name)
+        setup = (info.get("setup") or "").strip()
+        if setup and not no_setup:
+            typer.secho(f"Setup: {setup}", fg=typer.colors.BLUE, err=True)
+            st = subprocess.run(["bash", "-c", setup], cwd=tree)
+            if st.returncode != 0:
+                fail(f"The setup line failed (exit {st.returncode}); use --no-setup to skip it.")
+        typer.secho(f"Running in {cwd}: {command}", fg=typer.colors.BLUE, err=True)
+        config = orig.get("config") or {}
+        seed = orig.get("seed")
+        old = Path.cwd()
+        os.chdir(cwd)
+        try:
+            run_cmd = shlex.split(command)
+            if "|" in command or "&&" in command or ";" in command:
+                run_cmd = ["bash", "-c", command]
+            run(
+                command=run_cmd,
+                why=f"Reproduce run:{run_id}",
+                title=f"reproduce {orig.get('name') or run_id}"[:300],
+                stage="train",
+                group=orig.get("group") or "",
+                inputs=[f"{i['type']}:{i['id']}" for i in orig.get("inputs") or []],
+                outputs=None,
+                run_id=None,
+                no_run=False,
+                metrics_file=None,
+                env_names=None,
+                note="",
+                no_output=False,
+                force=True,
+                seed=seed if isinstance(seed, int) else None,
+                config_items=[f"{k}={json.dumps(v)}" for k, v in config.items()],
+                no_auto_config=True,
+                no_tracker_link=False,
+                save=None,
+                redo_of=None,
+                reproduces=run_id,
+                offline=False,
+                project=slug,
+            )
+        except typer.Exit as e:
+            code = e.exit_code
+        finally:
+            os.chdir(old)
+        new_id = LAST_RUN_ID
+        if not new_id or new_id.startswith("local:"):
+            typer.secho("The new run was not saved in Cairn, so there is no verdict yet.",
+                        fg=typer.colors.YELLOW, err=True)  # fmt: skip
+        else:
+            _print_verdict(api, slug, run_id, new_id, orig)
+    finally:
+        if not keep:
+            subprocess.run(["git", "-C", str(top), "worktree", "remove", "--force", str(tree)],
+                           capture_output=True)  # fmt: skip
+    raise typer.Exit(code)
+
+
+def _local_verdict(orig: dict[str, Any], new: dict[str, Any], tol: float = 0.01) -> str:
+    if new.get("status") != "done":
+        return "could not run"
+    a, b = orig.get("metrics") or {}, new.get("metrics") or {}
+    shared = [k for k in a if isinstance(a[k], int | float) and isinstance(b.get(k), int | float)]
+    if not shared:
+        return "not comparable (no shared metric)"
+    for k in shared:
+        if abs(b[k] - a[k]) > max(tol * abs(a[k]), 1e-12):
+            return f"differs: {k} {a[k]:.4g} vs {b[k]:.4g}"
+    return "reproduced"
+
+
+def _print_verdict(api: Api, slug: str, orig_id: str, new_id: str, orig: dict[str, Any]) -> None:
+    try:
+        out = api.post(proj(slug, f"/runs/{orig_id}/reproductions"), json={"new_run": new_id})
+        text = (out or {}).get("text") or (out or {}).get("verdict")
+    except CliError as e:
+        text = None
+        if e.status not in (404, 405):
+            typer.secho(f"Could not record the verdict: {e}", fg=typer.colors.YELLOW, err=True)
+    if not text:
+        try:
+            new = api.get(proj(slug, f"/runs/{new_id}")) or {}
+        except CliError:
+            new = {}
+        text = _local_verdict(orig, new) + " (not recorded)"
+    color = typer.colors.GREEN if str(text).startswith("reproduced") else typer.colors.YELLOW
+    typer.secho(f"Verdict: {text}", fg=color, err=True)
 
 
 def _who(who: dict[str, Any] | None) -> str:
@@ -1375,6 +2313,7 @@ def doing(project: ProjectOpt = None) -> None:
     """What people and agents work on right now: running steps and runs, active agent sessions,
     tasks in Doing. Check it before you start something."""
     api, slug = connection(project)
+    _print_outbox_waiting(slug)
     out = call(lambda: api.get(proj(slug, "/doing")))
     items = out.get("items") or []
     if not items:
@@ -1388,6 +2327,119 @@ def doing(project: ProjectOpt = None) -> None:
     more = (out.get("total") or 0) - len(items)
     if more > 0:
         typer.echo(f"and {more} more")
+
+
+def _print_outbox_waiting(slug: str) -> None:
+    from cairn.outbox import Outbox
+
+    n = Outbox(slug).count()
+    if n:
+        host = socket.gethostname().split(".")[0]
+        typer.secho(f"{n} records waiting in the local outbox on {host}. Send them with: cairn sync",
+                    fg=typer.colors.YELLOW)  # fmt: skip
+
+
+@app.command()
+def sync(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would be sent; send nothing")
+    ] = False,
+    status: Annotated[
+        bool, typer.Option("--status", help="List the waiting records per project")
+    ] = False,
+    watch: Annotated[
+        bool, typer.Option("--watch", help="Keep sending, for a login node (Ctrl-C stops)")
+    ] = False,
+    every: Annotated[int, typer.Option(help="With --watch: seconds between rounds")] = 60,
+    all_projects: Annotated[
+        bool, typer.Option("--all", help="Every project in the outbox, not only the default one")
+    ] = False,
+    skip_failed: Annotated[
+        bool,
+        typer.Option(
+            "--skip-failed",
+            help="Move records that Cairn refuses (e.g. 404, 422) to failed/ and go on",
+        ),
+    ] = False,
+    project: ProjectOpt = None,
+) -> None:
+    """Send the records that wait in the local outbox (written when Cairn could not be reached).
+
+    Records go in time order; a create that already arrived is not made twice. A record that
+    fails (not a network error) stops the sync and stays, so nothing is lost.
+    The outbox is in $CAIRN_OUTBOX (default ~/.cache/cairn/outbox)."""
+    from cairn import outbox as ob
+
+    global _QUIET_SYNC_DONE
+    _QUIET_SYNC_DONE = True  # this command does the sync itself
+    if status:
+        waiting = ob.summary()
+        if project:
+            waiting = {k: v for k, v in waiting.items() if k == project}
+        if not waiting:
+            typer.echo(f"Nothing waits in the local outbox ({ob.outbox_root()}).")
+            return
+        typer.echo(f"Waiting in {ob.outbox_root()}:")
+        for slug_, n in waiting.items():
+            box = ob.Outbox(slug_)
+            recs = box.pending()
+            first = (recs[0].data.get("created") or "")[:16].replace("T", " ") if recs else ""
+            servers = sorted({str(r.data.get("server") or "?") for r in recs})
+            typer.echo(f"  {slug_}: {n} record(s) since {first} for {', '.join(servers)}")
+        return
+    api, slug = connection(project, need_project=not all_projects)
+    if api.offline:
+        fail("CAIRN_OFFLINE is set: unset it to send the outbox.")
+    slugs = list(ob.summary()) if all_projects else [slug]
+
+    def one_round() -> int:
+        """Returns 0 when all was sent, 1 when something stopped."""
+        code = 0
+        for s_ in slugs:
+            box = ob.Outbox(s_)
+            if not box.count():
+                continue
+            with box.lock(wait=True):
+                res = box.replay(
+                    api.send_record, server=api.url, dry_run=dry_run, skip_failed=skip_failed
+                )
+            for line in res.lines:
+                typer.echo(f"  {line}")
+            word = "Would send" if dry_run else "Sent"
+            msg = f"{s_}: {word} {res.sent} record(s)"
+            if res.duplicates:
+                msg += f", {res.duplicates} were already there"
+            if res.parked:
+                msg += f", {res.parked} refused (moved to {box.dir / 'failed'})"
+            left = box.count()
+            if not dry_run:
+                msg += f"; {left} waiting." if left else "; nothing waits."
+            typer.echo(msg)
+            if res.other_server:
+                typer.secho(f"  {res.other_server} record(s) were made for another server; "
+                            "log in to it to send them.", fg=typer.colors.YELLOW)  # fmt: skip
+            if res.error:
+                code = 1
+                typer.secho(f"  Stopped at {res.stopped_at}: {res.error}", fg=typer.colors.RED,
+                            err=True)  # fmt: skip
+                if res.error and not res.error.startswith("Cannot reach"):
+                    typer.secho("  Fix it and run cairn sync again, or use --skip-failed to move "
+                                "refused records aside.", err=True)  # fmt: skip
+        return code
+
+    if not watch:
+        if not any(ob.Outbox(s_).count() for s_ in slugs):
+            typer.echo("Nothing waits in the local outbox.")
+            return
+        raise typer.Exit(one_round())
+    typer.echo(f"Sending the outbox every {every}s (Ctrl-C stops).")
+    try:
+        while True:
+            if any(ob.Outbox(s_).count() for s_ in slugs):
+                one_round()
+            time.sleep(max(5, every))
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
 
 
 @app.command()
@@ -1649,7 +2701,9 @@ def _read_text_file(path: Path) -> str:
 
 @app.command("import")
 def import_(
-    kind: Annotated[str, typer.Argument(help="minutes, papers, manifest, git, hydra or wandb")],
+    kind: Annotated[
+        str, typer.Argument(help="minutes, papers, manifest, git, hydra, runs (CSV/TSV) or wandb")
+    ],
     path: Annotated[
         Path,
         typer.Argument(
@@ -1682,7 +2736,8 @@ def import_(
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only print the summary")] = False,
     project: ProjectOpt = None,
 ) -> None:
-    """Import meetings, a reading list, a manifest, git history, Hydra runs or W&B runs."""
+    """Import meetings, a reading list, a manifest, git history, Hydra runs, a table of runs
+    (CSV/TSV) or W&B runs."""
     from cairn.importers import ImportFormatError, git_log, hydra
 
     if kind == "wandb":  # v2, module O (cairn/cli_extras.py)
@@ -1709,10 +2764,14 @@ def import_(
             text = hydra.collect(path)
             if location:
                 options["location"] = location
+        elif kind == "runs" and path.suffix.lower() in (".xlsx", ".xlsm"):
+            fail("Save the sheet as CSV first (File > Save as > CSV), then import the .csv.")
         else:
             text = _read_text_file(path)
             if kind == "papers" and fetch:
                 options["fetch"] = True
+            if kind == "runs":
+                options["filename"] = path.name  # the importer keys rows by file name + run
     except ImportFormatError as e:
         fail(str(e))
     res = call(
@@ -1956,6 +3015,42 @@ def check_script(
         f"Wrote {output} (needs Python 3.6+). Copy it to the data machine and run: "
         f"python3 {output.name} --help"
     )
+
+
+# --------------------------------------------------------------------------- optional command modules
+
+
+def _register_optional(target: typer.Typer, module: str, name: str | None) -> None:
+    """Import `module` if it exists and let it add its commands: `module.register(app)`.
+
+    Lanes ship `cairn.cli_daily`, `cairn.cli_runs` (`cairn runs`), `cairn.cli_agent`
+    (`cairn agent`, `cairn brief`, `cairn wrap-up`, `cairn hook`) and `cairn.cli_paper`
+    (`cairn numbers`) as their own files. A missing module is skipped; a module that fails to import
+    is skipped too, so one broken module never breaks the whole CLI. `name` is only a label.
+    """
+    import importlib
+
+    try:
+        mod = importlib.import_module(module)
+    except ModuleNotFoundError as e:
+        if e.name != module:  # the module exists but one of its imports is missing
+            print(f"cairn: skipped {module}: {e}", file=sys.stderr)
+        return
+    except Exception as e:  # noqa: BLE001 - never break the whole CLI
+        print(f"cairn: skipped {module}: {e}", file=sys.stderr)
+        return
+    reg = getattr(mod, "register", None)
+    if callable(reg):
+        reg(target)
+
+
+for _mod, _name in (
+    ("cairn.cli_daily", None),
+    ("cairn.cli_runs", "runs"),
+    ("cairn.cli_agent", "agent"),
+    ("cairn.cli_paper", None),
+):
+    _register_optional(app, _mod, _name)
 
 
 if __name__ == "__main__":

@@ -211,6 +211,53 @@ export function LiveCard({ projectSlug, type, id }: { projectSlug: string; type:
   );
 }
 
+// ---------------------------------------------------------------- run file
+
+export type LiveFileItem = LiveItem & {
+  file: { id: string; name: string; url: string; content_type: string; size: number; sha256: string; image: boolean };
+  commit: string;
+  data: string;
+};
+
+/** ![[run:x#file:fig.png]]: a file the run saved (an image is shown), with "run · commit · data". */
+export function LiveFile({ projectSlug, id, name }: { projectSlug: string; id: string; name: string }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["live-file", projectSlug, id, name],
+    queryFn: ({ signal }) => api.get<LiveFileItem>(`/projects/${projectSlug}/live/run/${encodeURIComponent(id)}`, { file: name }, signal),
+    enabled: !!projectSlug && !!id && !!name,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const shell = "docview-live not-prose my-3 block text-sm";
+  if (isLoading) return <span className={clsx(shell, "text-muted")}>Loading {name}…</span>;
+  if (error || !data?.file) {
+    return (
+      <span className={clsx(shell, "rounded-card border border-line px-4 py-3 text-muted")} role="note">
+        File <code>{name}</code> of run <code>{id}</code> was not found.
+      </span>
+    );
+  }
+  const f = data.file;
+  const caption = [data.title, data.commit && `commit ${data.commit.slice(0, 7)}`, data.data].filter(Boolean).join(" · ");
+  return (
+    <span className={shell} role="figure" aria-label={`${f.name} from run ${data.title}`}>
+      {f.image ? (
+        <img src={f.url} alt={f.name} loading="lazy" className="max-w-full rounded-md border border-line" />
+      ) : (
+        <a href={f.url} className="underline">
+          {f.name}
+        </a>
+      )}
+      <span className="mt-1 block text-meta text-muted">
+        <Link to={data.url} className="underline">
+          {caption}
+        </Link>
+        {data.affected && <span className="ml-1 text-warn">· open data issue</span>}
+      </span>
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------- runs table
 
 /** ```cairn-runs: one table of runs with the metric and the delta to the baseline. */

@@ -552,6 +552,8 @@ def create_task_route(
     old = existing_by_client_key(ctx.db, Task, ctx.project, ctx.actor, data.client_key)
     if old is not None:  # a retry with the same client_key: no second task
         return task_out(ctx.db, old)
+    if ctx.actor.log_only and data.status == "done":  # like MCP create_task
+        raise HTTPException(403, "With this token you cannot create a task as done.")
     task = create_task(ctx.db, ctx.project, ctx.actor, data)
     ctx.db.commit()
     return task_out(ctx.db, task)
@@ -691,6 +693,15 @@ def claim_task_route(
     ctx: ProjectContext = Depends(project_dep("editor", "tasks")),
 ) -> TaskOut:
     task = get_or_404(ctx.db, Task, ctx.project.id, key, "Task")
+    if ctx.actor.log_only:  # like MCP claim_task without force: never take someone else's task
+        other_user = task.assignee_user_id not in (None, ctx.actor.user_id)
+        other_agent = (
+            task.assignee_agent_id is not None and task.assignee_agent_id != ctx.actor.agent_id
+        )
+        if other_user or other_agent:
+            raise HTTPException(
+                403, f"Task #{task.number} is assigned to someone else. Ask its owner first."
+            )
     claim_task(ctx.db, ctx.project, ctx.actor, task, data or TaskClaimIn())
     ctx.db.commit()
     return task_out(ctx.db, task)

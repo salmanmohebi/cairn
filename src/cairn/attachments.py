@@ -1,16 +1,20 @@
-"""Attachments: small figures and PDFs attached to any entity (SPEC intro, section 3).
+"""Attachments: small figures, PDFs and run files attached to any entity (SPEC intro, section 3).
 
 Bytes are stored on disk under CAIRN_ATTACHMENTS_DIR as <project_id>/<sha[:2]>/<id><ext>; the row
-keeps a relative `storage_path`. Allowed types: png, jpg, gif, webp, svg, pdf. The type is checked by
-file extension AND by the first bytes of the file. Size limit: CAIRN_MAX_ATTACHMENT_MB (default 10).
+keeps a relative `storage_path`. Allowed types: png, jpg, gif, webp, svg, pdf, and (night build,
+item 8: the files runs make) the download-only types in DOWNLOAD_ONLY: csv, tsv, json, txt, log,
+md, yaml, yml, ipynb, parquet, html, jsonl.gz. The type is checked by file extension AND by the
+content: images and PDF by their first bytes, text types must be UTF-8 without NUL bytes,
+parquet must start with `PAR1`, gzip with its magic bytes. Size limit: CAIRN_MAX_ATTACHMENT_MB
+(default 10). Every row keeps the sha256 of its bytes.
 
 Storage quotas (PLAN A6): CAIRN_MAX_PROJECT_STORAGE_MB (attachments + the project folder) and
 CAIRN_MAX_USER_STORAGE_MB (attachments a person uploaded in all projects); 0 = no limit. An
 upload over a quota is refused with 413. Other upload paths (the vault) call `check_quota`.
 
-Downloads: images (not SVG) and PDF are served inline; SVG is always served as a download
-(`Content-Disposition: attachment`) so scripts inside it never run on our origin. Every response
-has `X-Content-Type-Options: nosniff` and a strict CSP sandbox.
+Downloads: images (not SVG) and PDF are served inline; SVG and every download-only type are
+always served as a download (`Content-Disposition: attachment`) so scripts inside them never run
+on our origin. Every response has `X-Content-Type-Options: nosniff` and a strict CSP sandbox.
 """
 
 from __future__ import annotations
@@ -41,6 +45,32 @@ ALLOWED: dict[str, str] = {
     ".pdf": "application/pdf",
 }
 INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
+# Night build (item 8): files that runs make. Never shown inline, always downloaded.
+DOWNLOAD_ONLY: dict[str, str] = {
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".json": "application/json",
+    ".txt": "text/plain",
+    ".log": "text/plain",
+    ".md": "text/markdown",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".ipynb": "application/x-ipynb+json",
+    ".parquet": "application/vnd.apache.parquet",
+    ".html": "text/html",
+    ".jsonl.gz": "application/gzip",
+}
+TEXT_TYPES = {
+    "text/csv",
+    "text/tab-separated-values",
+    "application/json",
+    "text/plain",
+    "text/markdown",
+    "application/yaml",
+    "application/x-ipynb+json",
+    "text/html",
+}
+TYPE_WORDS = "png, jpg, gif, webp, svg, pdf, csv, tsv, json, txt, log, md, yaml, ipynb, parquet, html or jsonl.gz"
 
 
 class AttachmentError(ValueError):
@@ -82,17 +112,48 @@ def _sniff_ok(content_type: str, data: bytes) -> bool:
         case "image/svg+xml":
             text = data[:4096].decode("utf-8", errors="ignore").lstrip("﻿ \t\r\n").lower()
             return text.startswith("<") and "<svg" in text
+        case "application/vnd.apache.parquet":
+            return data[:4] == b"PAR1"
+        case "application/gzip":
+            return data[:2] == b"\x1f\x8b"
+    if content_type in TEXT_TYPES:
+        return is_utf8_text(data)
     return False
 
 
+def is_utf8_text(data: bytes) -> bool:
+    """Valid UTF-8 with no NUL bytes (a text file, not a binary renamed .txt)."""
+    if b"\x00" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def file_ext(filename: str) -> str:
+    """The extension that decides the type: ".jsonl.gz" for a gzipped JSON lines file."""
+    name = (filename or "").lower()
+    if name.endswith(".jsonl.gz"):
+        return ".jsonl.gz"
+    return Path(name).suffix
+
+
+def is_download_only(content_type: str) -> bool:
+    return content_type in DOWNLOAD_ONLY.values()
+
+
 def detect_type(filename: str, data: bytes) -> str:
-    ext = Path(filename).suffix.lower()
-    content_type = ALLOWED.get(ext)
+    ext = file_ext(filename)
+    content_type = ALLOWED.get(ext) or DOWNLOAD_ONLY.get(ext)
     if content_type is None:
-        raise AttachmentError(
-            "This file type is not allowed. Use png, jpg, gif, webp, svg or pdf.", 415
-        )
+        raise AttachmentError(f"This file type is not allowed. Use {TYPE_WORDS}.", 415)
     if not _sniff_ok(content_type, data):
+        if content_type in TEXT_TYPES:
+            raise AttachmentError(
+                "The file content does not match its extension: a text file must be UTF-8.", 415
+            )
         raise AttachmentError("The file content does not match its extension.", 415)
     return content_type
 
@@ -179,8 +240,13 @@ def save_attachment(
     filename: str,
     data: bytes,
     caption: str = "",
+    *,
+    att_id: str | None = None,
+    produced_by_run_id: str | None = None,
 ) -> Attachment:
-    """Validate, store the bytes and add the row (flushes, does not commit or record events)."""
+    """Validate, store the bytes and add the row (flushes, does not commit or record events).
+    `att_id`: a pre-made id (a signed upload URL holds it, so the URL works once);
+    `produced_by_run_id`: the run that made the file."""
     settings = get_settings()
     if not settings.attachments_enabled:
         raise AttachmentError("Attachments are turned off on this server.", 403)
@@ -194,8 +260,8 @@ def save_attachment(
     content_type = detect_type(filename, data)
     check_quota(db, project_id, actor.user_id, len(data))
     sha = hashlib.sha256(data).hexdigest()
-    att_id = new_id()
-    rel = Path(project_id) / sha[:2] / f"{att_id}{Path(filename).suffix.lower()}"
+    att_id = att_id or new_id()
+    rel = Path(project_id) / sha[:2] / f"{att_id}{file_ext(filename)}"
     path = storage_root() / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -210,6 +276,7 @@ def save_attachment(
         sha256=sha,
         storage_path=rel.as_posix(),
         caption=caption or "",
+        produced_by_run_id=produced_by_run_id,
         **actor.creator_fields(),
     )
     db.add(row)
@@ -248,3 +315,99 @@ def download_headers(att: Attachment, *, download: bool = False) -> dict[str, st
         "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
         "Cache-Control": "private, max-age=3600",
     }
+
+
+# --------------------------------------------------------------------------- upload URLs (item 8)
+#
+# An agent asks for a one-time upload URL (MCP get_upload_url) and sends the file with
+# `curl -T fig.png <url>` instead of base64 over MCP. The URL holds a signed token: project,
+# target, file name, who (the token's person and agent, checked when the URL is made), the
+# attachment id to create (so the URL works once: a second PUT finds the id taken), a size cap
+# and an end time (15 minutes). Signed with HMAC-SHA256 under a key derived from
+# CAIRN_SECRET_KEY.
+
+UPLOAD_URL_SECONDS = 15 * 60
+
+
+class UploadTokenError(AttachmentError):
+    pass
+
+
+def _upload_key() -> bytes:
+    import hmac
+
+    secret = (get_settings().secret_key or "").encode("utf-8")
+    return hmac.new(secret, b"cairn-upload-url-v1", hashlib.sha256).digest()
+
+
+def _b64(data: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    import base64
+
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def sign_upload(
+    *,
+    project_id: str,
+    target_type: str,
+    target_id: str,
+    filename: str,
+    user_id: str | None,
+    agent_id: str | None,
+    produced_by_run_id: str | None = None,
+    caption: str = "",
+    seconds: int = UPLOAD_URL_SECONDS,
+    now: float | None = None,
+) -> tuple[str, str, int]:
+    """(token, attachment id, expires at as a unix time) for one upload."""
+    import hmac
+    import json
+    import time
+
+    att_id = new_id()
+    exp = int((now if now is not None else time.time()) + seconds)
+    payload = {
+        "p": project_id,
+        "t": target_type,
+        "i": target_id,
+        "n": safe_filename(filename),
+        "a": att_id,
+        "u": user_id,
+        "g": agent_id,
+        "r": produced_by_run_id,
+        "c": (caption or "")[:500],
+        "m": max_bytes(),
+        "e": exp,
+    }
+    body = _b64(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    sig = _b64(hmac.new(_upload_key(), body.encode("ascii"), hashlib.sha256).digest())
+    return f"{body}.{sig}", att_id, exp
+
+
+def verify_upload(token: str, now: float | None = None) -> dict:
+    """The payload of a valid, unexpired upload token. Raises UploadTokenError (403/410)."""
+    import hmac
+    import json
+    import time
+
+    body, dot, sig = (token or "").partition(".")
+    if not dot or not body or not sig or len(token) > 4000:
+        raise UploadTokenError("This upload link is not valid.", 403)
+    want = _b64(hmac.new(_upload_key(), body.encode("ascii"), hashlib.sha256).digest())
+    if not hmac.compare_digest(want, sig):
+        raise UploadTokenError("This upload link is not valid.", 403)
+    try:
+        payload = json.loads(_unb64(body))
+    except (ValueError, UnicodeDecodeError):
+        raise UploadTokenError("This upload link is not valid.", 403) from None
+    if not isinstance(payload, dict) or int(payload.get("e") or 0) < (
+        now if now is not None else time.time()
+    ):
+        raise UploadTokenError("This upload link has expired. Ask for a new one.", 410)
+    return payload

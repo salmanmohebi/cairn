@@ -7,7 +7,8 @@ passed. The request then gets 413 and nothing more is read into memory.
 Limits:
 - import (POST /api/projects/{slug}/import/...): the importer text limit + 64 KB for the form
 - check reports and bulk pointers: the same (a big report is sent in parts of 1000 results)
-- attachment upload (POST /api/projects/{slug}/attachments): CAIRN_MAX_ATTACHMENT_MB + 64 KB
+- attachment upload (POST /api/projects/{slug}/attachments, POST .../runs/{id}/attachments,
+  PUT /api/uploads/{token}): CAIRN_MAX_ATTACHMENT_MB + 64 KB
 - everything else (also /mcp): CAIRN_MAX_BODY_MB (default 2 MB)
 """
 
@@ -27,7 +28,8 @@ FORM_OVERHEAD = 64 * 1024  # multipart headers, the options field, JSON quoting
 
 _IMPORT = re.compile(r"^/api/projects/[^/]+/import(/|$)")
 _BIG_DATA = re.compile(r"^/api/projects/[^/]+/pointers/(check|bulk)/?$")
-_ATTACHMENTS = re.compile(r"^/api/projects/[^/]+/attachments/?$")
+_ATTACHMENTS = re.compile(r"^/api/projects/[^/]+/(runs/[^/]+/)?attachments/?$")
+_UPLOAD = re.compile(r"^/api/uploads/[^/]+$")  # signed upload URL (MCP get_upload_url)
 
 
 class BodyTooLarge(HTTPException):
@@ -48,7 +50,7 @@ def body_limit(method: str, path: str, settings: Settings) -> int:
     """The largest body (in bytes) the server reads for this request."""
     if _IMPORT.match(path) or _BIG_DATA.match(path):
         return MAX_TEXT_BYTES + FORM_OVERHEAD
-    if method == "POST" and _ATTACHMENTS.match(path):
+    if (method == "POST" and _ATTACHMENTS.match(path)) or (method == "PUT" and _UPLOAD.match(path)):
         return int(settings.max_attachment_mb * MB) + FORM_OVERHEAD
     return int(settings.max_body_mb * MB)
 

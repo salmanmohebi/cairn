@@ -130,6 +130,9 @@ write until wrap_up_session(note) is one work session that a person reviews. Whi
   share_result, and propose ideas with propose_idea;
 - refer to things as "type:key", for example "dataset:<slug>", "issue:<number>", "run:<id>";
 - send a client_key (any unique string) with create calls, so a retry never makes a second row.
+At the end, check_my_session lists what is still open; then wrap_up_session(note, next=[...]).
+If a hook gave you a session key (claude-<id>), pass it: briefing(project, session=...).
+A tool you need may be outside your tool set (?tools=core): its answer says which set has it.
 {INJECTION_RULE}
 Read the cairn://guide resource for details.
 """
@@ -497,6 +500,207 @@ OPEN_WORLD_TOOLS: frozenset[str] = frozenset(
 )
 
 
+# --------------------------------------------------------------------------- toolsets (item 2)
+# Agents load a small set of tools: `/mcp?tools=core` (or the header `X-Cairn-Tools: core`).
+# Several sets: `?tools=core,review`. No value = `all` (old clients keep working). Every tool stays
+# registered, so one server serves every set; a call to a tool outside the active set still runs
+# and its answer says which set has it. Cursor sends only the first 40 tools, so every set except
+# `all` stays at 40 or fewer (tests/test_mcp_toolsets.py).
+CORE_TOOLS: tuple[str, ...] = (
+    "list_projects",
+    "briefing",
+    "search",
+    "get_entity",
+    "similar_items",
+    "doing_now",
+    "log_step",
+    "start_step",
+    "finish_step",
+    "register_run",
+    "find_runs",
+    "share_result",
+    "request_check",
+    "report_issue",
+    "record_decision",
+    "add_comment",
+    "create_task",
+    "update_task",
+    "claim_task",
+    "trace",
+    "check_my_session",
+    "wrap_up_session",
+)
+_TOOLSET_EXTRAS: dict[str, tuple[str, ...]] = {
+    "review": (
+        "compare_runs",
+        "get_rerun",
+        "report_reproduction",
+        "review_result",
+        "get_trust",
+        "amend_result",
+        "gaps",
+        "impact",
+        "whats_missing",
+        "set_stance",
+        "runs_now",
+        "read_log",
+        "waiting_for_you",
+        "list_sessions",
+        "get_session",
+        "draft_ai_statement",
+    ),
+    "data": (
+        "add_dataset",
+        "add_pointer",
+        "update_issue",
+        "impact",
+        "add_link",
+        "get_upload_url",
+        "runs_now",
+        "compare_runs",
+        "read_log",
+        "whats_missing",
+    ),
+    "docs": (
+        "read_doc",
+        "append_to_doc",
+        "list_comments",
+        "suggest_edit",
+        "resolve_comment",
+        "list_files",
+        "read_file",
+        "write_file",
+        "search_papers",
+        "add_paper",
+        "add_paper_note",
+        "list_submissions",
+        "get_submission",
+        "add_review_point",
+        "draft_response",
+        "update_review_point",
+        "check_doc_numbers",
+        "get_numbers",
+    ),
+    "meetings": (
+        "create_meeting_notes",
+        "meeting_follow_up",
+        "mark_answer",
+        "start_thread",
+        "reply_thread",
+        "propose_idea",
+        "update_idea",
+        "vote_idea",
+        "list_ideas",
+        "list_members",
+        "get_notifications",
+        "read_log",
+        "waiting_for_you",
+        "read_doc",
+        "append_to_doc",
+    ),
+    "github": (
+        "list_repos",
+        "list_github_issues",
+        "get_github_issue",
+        "create_github_issue",
+        "import_github_issue",
+        "list_commits",
+        "sync_repo",
+        "add_link",
+    ),
+}
+TOOLSETS: dict[str, frozenset[str]] = {"core": frozenset(CORE_TOOLS)} | {
+    name: frozenset(CORE_TOOLS) | frozenset(extra) for name, extra in _TOOLSET_EXTRAS.items()
+}
+TOOLSET_ORDER: tuple[str, ...] = ("core", "review", "data", "docs", "meetings", "github", "all")
+TOOLSETS_HEADER = "x-cairn-tools"
+# the tools of the active sets for this MCP request (None = all); set by the MCP wrapper
+_ACTIVE_TOOLSETS: ContextVar[tuple[str, ...] | None] = ContextVar(
+    "cairn_active_toolsets", default=None
+)
+
+
+def parse_toolsets(value: str | None) -> tuple[str, ...] | None:
+    """`"core,review"` -> ("core", "review"); None for all (empty, "all" or only unknown names)."""
+    names = [n.strip().lower() for n in re.split(r"[,\s]+", value or "") if n.strip()]
+    if not names or "all" in names:
+        return None
+    known = tuple(dict.fromkeys(n for n in names if n in TOOLSETS))
+    return known or None
+
+
+def toolsets_from_request(request: Any) -> tuple[str, ...] | None:
+    """The sets a request asks for: `?tools=` first, then the header `X-Cairn-Tools`."""
+    if request is None:
+        return None
+    try:
+        value = request.query_params.get("tools") or request.headers.get(TOOLSETS_HEADER)
+    except Exception:  # noqa: BLE001 - a strange request lists every tool
+        return None
+    return parse_toolsets(value)
+
+
+def tools_in(sets: tuple[str, ...] | None) -> frozenset[str] | None:
+    """The tool names of these sets (None = all tools)."""
+    if sets is None:
+        return None
+    out: frozenset[str] = frozenset()
+    for name in sets:
+        out |= TOOLSETS.get(name, frozenset())
+    return out
+
+
+def toolset_of(tool_name: str) -> str:
+    """The first set (in TOOLSET_ORDER) that has this tool ('all' when no smaller set has it)."""
+    for name in TOOLSET_ORDER:
+        if name in TOOLSETS and tool_name in TOOLSETS[name]:
+            return name
+    return "all"
+
+
+def toolset_hint(tool_name: str, active: tuple[str, ...] | None) -> str | None:
+    """The hint for a call to a tool outside the active sets, else None."""
+    allowed = tools_in(active)
+    if allowed is None or tool_name in allowed:
+        return None
+    home = toolset_of(tool_name)
+    wanted = "all" if home == "all" else ",".join(dict.fromkeys([*(active or ()), home]))
+    return f"{tool_name} is in the '{home}' set: add ?tools={wanted} to your MCP URL"
+
+
+def toolsets_info() -> dict[str, Any]:
+    """The sets and their tools (GET /mcp/toolsets, docs, `cairn agent setup`)."""
+    from cairn import mcp_tools
+
+    mcp_tools.load_all()
+    existing = set(TOOLS)
+    sets = {
+        name: sorted(n for n in TOOLSETS[name] if n in existing)
+        for name in TOOLSET_ORDER
+        if name in TOOLSETS
+    }
+    sets["all"] = sorted(existing)
+    return {
+        "default": "all",
+        "recommended": "core",
+        "how": "Add ?tools=core (or core,review ...) to the MCP URL, or send X-Cairn-Tools: core.",
+        "sets": sets,
+        "counts": {k: len(v) for k, v in sets.items()},
+    }
+
+
+def briefing_tools_line(active: tuple[str, ...] | None) -> str:
+    """'Tools: core (22). More: ?tools=core,review|data|docs|all'."""
+    allowed = tools_in(active)
+    if allowed is None:
+        return f"Tools: all ({len(TOOLS)}). Smaller sets: ?tools=core, core,review|data|docs"
+    n = len([t for t in allowed if t in TOOLS])
+    label = ",".join(active or ())
+    more = [s for s in TOOLSET_ORDER if s not in (active or ()) and s != "all"]
+    tail = f"?tools={label},{'|'.join(more)} or ?tools=all" if more else "?tools=all"
+    return f"Tools: {label} ({n}). More: {tail}"
+
+
 def _given(params: dict[str, Any], *names: str) -> list[str]:
     return [n for n in names if params.get(n) not in (None, "", [], False)]
 
@@ -626,6 +830,23 @@ def _add_warning(result: dict[str, Any], text: str) -> None:
         result["warning"] = f"{old} {text}"
 
 
+def sweep_sessions_quietly(db: Session, slug: Any) -> None:
+    """Item 6: write the automatic note of agent sessions that ended without a wrap-up (at most
+    every 5 minutes per project; agent writes and the agent REST routes call it). Never fails."""
+    if not isinstance(slug, str) or not slug.strip():
+        return
+    try:
+        from cairn.permissions import get_project_by_slug
+
+        p = get_project_by_slug(db, slug.strip())
+        if p is None:
+            return
+        with db.begin_nested():
+            agent_sessions.sweep_auto_wrap_ups(db, p)
+    except Exception:  # noqa: BLE001 - a sweep never breaks the write that ran it
+        log.exception("automatic wrap-up sweep failed")
+
+
 def run_tool(tool_name: str, raw_token: str | None, /, **params: Any) -> dict[str, Any]:
     """Run one tool synchronously with its own database session (used by the MCP wrapper and by
     tests). Raises CairnToolError with a clear message on any expected failure.
@@ -642,6 +863,20 @@ def run_tool(tool_name: str, raw_token: str | None, /, **params: Any) -> dict[st
     if spec is None:
         raise CairnToolError(removed_tool_message(tool_name) or f"Unknown tool: {tool_name}.")
     write = spec.write(**params) if callable(spec.write) else spec.write
+    return run_as_tool(tool_name, raw_token, spec.fn, bool(write), **params)
+
+
+def run_as_tool(
+    tool_name: str,
+    raw_token: str | None,
+    fn: Callable[..., dict[str, Any]],
+    write: bool,
+    /,
+    **params: Any,
+) -> dict[str, Any]:
+    """Run `fn(db, actor, **params)` with exactly the checks of the tool `tool_name` (token,
+    expiry, rate limit, project limit, paused agent, "log" scope rules). The REST twins of agent
+    tools (cairn.api.agent_loop) use it, so their auth and scopes are the MCP tool's."""
     if not raw_token:
         raise CairnToolError(
             "Missing API token. Send the header 'Authorization: Bearer cairn_...'."
@@ -669,7 +904,9 @@ def run_tool(tool_name: str, raw_token: str | None, /, **params: Any) -> dict[st
             log_only = "write" not in actor.scopes and "log" in actor.scopes
             actor = _write_actor(tool_name, actor, params)
         with _log_writes(log_only), agent_sessions.default_hint("mcp"):
-            result = spec.fn(db, actor, **params)
+            result = fn(db, actor, **params)
+        if write and actor.agent_id is not None:
+            sweep_sessions_quietly(db, params.get("project"))
         db.commit()
         if masked and isinstance(result, dict):
             _add_warning(result, safety.SECRET_WARNING)
@@ -849,23 +1086,31 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
                 "mcp-session-id"
             )
         hint = agent_sessions.hint_from_header(session_key, default="mcp")
+        active = toolsets_from_request(request)
         lookup = None
         if name == "add_paper":  # network: before the write gate (Lane 2 trust)
             lookup = await anyio.to_thread.run_sync(lambda: _prelookup_paper(raw, kwargs))
 
         def call() -> dict[str, Any]:
             token = _PAPER_LOOKUP.set(lookup)
+            sets_token = _ACTIVE_TOOLSETS.set(active)
             try:
                 with agent_sessions.use_hint(hint):
                     return run_tool(name, raw, **kwargs)
             finally:
+                _ACTIVE_TOOLSETS.reset(sets_token)
                 _PAPER_LOOKUP.reset(token)
 
         write = spec.write(**kwargs) if callable(spec.write) else spec.write
         if not write:
-            return await anyio.to_thread.run_sync(call)
-        async with write_gate():  # see cairn.db: wait for the write lock without a thread
-            return await anyio.to_thread.run_sync(call)
+            out = await anyio.to_thread.run_sync(call)
+        else:
+            async with write_gate():  # see cairn.db: wait for the write lock without a thread
+                out = await anyio.to_thread.run_sync(call)
+        tip = toolset_hint(name, active)
+        if tip and isinstance(out, dict):
+            out = {**out, "hint": f"{out['hint']} {tip}" if out.get("hint") else tip}
+        return out
 
     ctx_param = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)
     wrapper.__signature__ = sig.replace(  # type: ignore[attr-defined]
@@ -2998,10 +3243,13 @@ def register_run(
     output_tail: str | None = None,
     end_reason: str | None = None,
     client_key: str | None = None,
+    rerun_of: str | None = None,
+    rerun_kind: Literal["redo", "reproduce"] | None = None,
 ) -> dict[str, Any]:
     """Register a training/evaluation run, or update it: a run with the same name and group is
     updated (status, metrics, end time...) instead of created twice. Give code, environment and
-    seed so the run can be reproduced.
+    seed so the run can be reproduced, and always pass `config` (the settings) and `tracker_url`
+    (the W&B / MLflow link) when you have them: Compare, find_runs and the same-run check use them.
 
     Args:
         project: the project slug.
@@ -3024,6 +3272,9 @@ def register_run(
         output_tail: the last lines of the command's output (secrets are removed).
         end_reason: why the run ended early, e.g. "killed (time limit or preempted)".
         client_key: optional unique key; a retry with the same key returns the same run.
+        rerun_of: "run:<id>" of the run this one redoes (after a fix) or reproduces.
+        rerun_kind: "redo" (default with rerun_of) or "reproduce" (the verdict is recorded on
+            the original run when this run ends).
     """
     from cairn import experiments as xp
     from cairn import trust
@@ -3038,6 +3289,7 @@ def register_run(
         raise CairnToolError(f"tracker_url: {e}") from None
     ins = _resolve_many(db, p, inputs)
     cmp_ids = [_get(db, p, "run", r).id for r in compare_to or []]
+    rerun_id = _get(db, p, "run", rerun_of.strip()).id if rerun_of and rerun_of.strip() else None
     run = _existing(db, Run, p, actor, key) if key else None
     if run is not None:
         # a retry with the same client_key: the same run, no change and no second event (like
@@ -3057,6 +3309,7 @@ def register_run(
             select(Run).where(Run.project_id == p.id, Run.name == name, Run.group == (group or ""))
         )
     created = run is None
+    old_status = None if created else run.status
     if created:
         run = Run(
             project_id=p.id,
@@ -3072,6 +3325,9 @@ def register_run(
             compare_to=cmp_ids,
             tracker_url=tracker_url or "",
             client_key=key,
+            source="mcp",
+            rerun_of_id=rerun_id,
+            rerun_kind=(rerun_kind or "redo") if rerun_id else None,
             **trail,
             **actor.creator_fields(),
         )
@@ -3098,6 +3354,8 @@ def register_run(
             run.ended_at = utcnow()
         if cmp_ids:
             run.compare_to = sorted(set(run.compare_to or []) | set(cmp_ids))
+        if rerun_id:
+            run.rerun_of_id, run.rerun_kind = rerun_id, rerun_kind or run.rerun_kind or "redo"
         run.status = status
     patch_note = ""
     if patch is not None:
@@ -3110,6 +3368,14 @@ def register_run(
     for t, r in ins:
         _link(db, p, actor, ("run", run.id), "derived_from", (t, r.id))
     xp.pin_inputs(db, p.id, run)
+    if run.rerun_of_id == run.id:
+        raise CairnToolError("rerun_of: a run cannot rerun itself.")
+    if run.rerun_of_id:
+        from cairn.api.runs import _after_finish, _sync_rerun_link
+
+        if rerun_id:
+            _sync_rerun_link(db, p, actor, run)
+        _after_finish(db, p, actor, run, old_status)  # a reproduction that ended: its verdict
     mentioned = _mentions(db, p, actor, ("run", run.id), intent) if intent else []
     record_event(
         db,
@@ -5089,7 +5355,11 @@ def _briefing_extras(
 
 @tool(write=False, title="Briefing for a work session")
 def briefing(
-    db: Session, actor: Actor, project: str, detail: Literal["concise", "full"] = "concise"
+    db: Session,
+    actor: Actor,
+    project: str,
+    detail: Literal["concise", "full"] = "concise",
+    session: str | None = None,
 ) -> dict[str, Any]:
     """Start every work session with this: the project's rules for agents, the Start here text
     (short), your running steps (stale ones too), your claimed tasks, unread mentions, what
@@ -5101,6 +5371,9 @@ def briefing(
     Args:
         project: the project slug.
         detail: "concise" (default, short) or "full" (adds the overview and "Where we stand").
+        session: optional session key of your window (the value of $CAIRN_SESSION, e.g.
+            "claude-<id>"): your later calls without their own key and your `cairn` CLI calls
+            with that key are one session.
     """
     from cairn.models import User  # noqa: F401 - keeps the model registry loaded
 
@@ -5244,10 +5517,25 @@ def briefing(
         if actor.agent_id
         else None,
         "safety": INJECTION_RULE,
+        "tools": briefing_tools_line(_ACTIVE_TOOLSETS.get()),
         "next": "Read the rules, finish stale steps, then search and get_entity before you write.",
     }
     if out.get("session") is None:
         out.pop("session", None)
+    bound = agent_sessions.bind_session(pid, actor, session) if session else None
+    if bound:
+        out["session_key"] = bound
+        out["session"] = (
+            f"Your session key is {bound}: your writes join that session. At the end, call "
+            "wrap_up_session(note, next=[...]). check_my_session lists what is still open."
+        )
+    try:
+        with db.begin_nested():
+            hand = agent_sessions.handoff(db, p, actor)
+        if hand:
+            out["handoff"] = {k: _iso(v) if k == "at" else v for k, v in hand.items()}
+    except Exception:  # noqa: BLE001 - the handoff must never break the briefing
+        log.exception("briefing handoff failed")
     agent_sessions.mark_fresh(pid, actor)
     if start_cut:
         out["start_here_truncated"] = True
@@ -5413,6 +5701,58 @@ class _BearerGate:
             }
         )
         await send({"type": "http.response.body", "body": body})
+
+
+class _ToolsetsRoute:
+    """ASGI wrapper: `GET /mcp/toolsets` answers the toolsets as JSON (public, no token); all
+    other requests go on to the MCP app."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        path = str(scope.get("path") or "")
+        root = str(scope.get("root_path") or "")
+        if root and path.startswith(root):
+            path = path[len(root) :]
+        if (
+            scope["type"] == "http"
+            and scope.get("method") in ("GET", "HEAD")
+            and path.rstrip("/") in ("/toolsets", "/mcp/toolsets")
+        ):
+            body = json.dumps(toolsets_info()).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+def _install_toolset_filter(mcp: FastMCP) -> None:
+    """tools/list shows only the tools of the sets the request asks for (?tools=, header)."""
+    server = mcp._mcp_server  # noqa: SLF001 (FastMCP has no hook to filter the list)
+    full_list = mcp.list_tools
+
+    async def list_tools() -> list[Any]:
+        tools = await full_list()
+        try:
+            request = getattr(server.request_context, "request", None)
+        except LookupError:  # outside a request (tests, cache refresh): every tool
+            return tools
+        allowed = tools_in(toolsets_from_request(request))
+        if allowed is None:
+            return tools
+        return [t for t in tools if t.name in allowed]
+
+    server.list_tools()(list_tools)
 
 
 PERSONAL_TOKEN_REFUSED = (
@@ -5588,10 +5928,11 @@ def build_mcp() -> FastMCP:
     def explain_project(project: str) -> str:
         return EXPLAIN_PROJECT.format(project=project)
 
+    _install_toolset_filter(mcp)
     original = mcp.streamable_http_app
 
     def gated_app() -> Any:
-        return _BearerGate(original())
+        return _ToolsetsRoute(_BearerGate(original()))
 
     mcp.streamable_http_app = gated_app  # type: ignore[method-assign]
     return mcp

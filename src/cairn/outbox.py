@@ -1,0 +1,365 @@
+"""The local outbox of the `cairn` CLI: writes that could not reach Cairn wait here.
+
+When Cairn cannot be reached (no network on a compute node, a deploy, a 502/503/504), the CLI
+writes each write call (a run, a step, metrics, a note, a result, a wrap-up) to a file instead of
+losing it. `cairn sync` sends the files later, in time order, without doubles (every create has a
+`client_key`, so a replay of a call that did arrive returns the first row).
+
+    ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/<ts>-<id>.json     one file per call
+    ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/<ts>-<id>.blob     the file of an upload
+    ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/ids.json           local:<id> -> server id
+
+One file per call (not one JSONL file), so two jobs on a shared file system never write the same
+file. A create that waits gets a placeholder id `local:<id>`; later calls that use it (the step
+of the run, the finish PATCH, the metrics) wait too and are never sent before the create.
+Records keep the server URL: `cairn sync` sends only the records made for the server it is
+logged in to. Records never hold the token.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import socket
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from cairn.ids import new_id
+
+LOCAL_ID_RE = re.compile(r"local:[0-9A-HJKMNP-TV-Z]{26}")
+VERSION = 1
+
+
+def outbox_root() -> Path:
+    if os.environ.get("CAIRN_OUTBOX"):
+        return Path(os.environ["CAIRN_OUTBOX"]).expanduser()
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "cairn" / "outbox"
+
+
+def new_local_id() -> str:
+    return f"local:{new_id()}"
+
+
+def uses_local_id(path: str, body: Any) -> bool:
+    if LOCAL_ID_RE.search(path or ""):
+        return True
+    if body is None:
+        return False
+    try:
+        return bool(LOCAL_ID_RE.search(json.dumps(body, default=str)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _safe_name(project: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", project or "_") or "_"
+
+
+def _replace_ids(value: Any, ids: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        return LOCAL_ID_RE.sub(lambda m: ids.get(m.group(0), m.group(0)), value)
+    if isinstance(value, list):
+        return [_replace_ids(v, ids) for v in value]
+    if isinstance(value, dict):
+        return {k: _replace_ids(v, ids) for k, v in value.items()}
+    return value
+
+
+@dataclass
+class Record:
+    file: Path
+    data: dict[str, Any]
+
+    @property
+    def method(self) -> str:
+        return str(self.data.get("method", "POST"))
+
+    @property
+    def path(self) -> str:
+        return str(self.data.get("path", ""))
+
+    @property
+    def label(self) -> str:
+        return f"{self.method} {self.path}"
+
+
+@dataclass
+class SyncResult:
+    sent: int = 0
+    duplicates: int = 0
+    other_server: int = 0
+    parked: int = 0  # records moved to failed/ (with skip_failed)
+    error: str | None = None
+    stopped_at: str | None = None  # the record that failed
+    lines: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+class Outbox:
+    """The waiting records of one project."""
+
+    def __init__(self, project: str, root: Path | None = None):
+        self.project = project
+        self.root = root or outbox_root()
+        self.dir = self.root / _safe_name(project)
+
+    # ------------------------------------------------------------------ write
+
+    def add(
+        self,
+        method: str,
+        path: str,
+        json_body: Any = None,
+        client_key: str | None = None,
+        *,
+        server: str = "",
+        session: str | None = None,
+        local_id: str | None = None,
+        params: dict[str, Any] | None = None,
+        upload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Write one call to a new file. `upload` = {field, name, content_type, data(bytes),
+        form(dict)} for a multipart upload (the bytes go to a .blob file next to it)."""
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        name = f"{stamp}-{new_id()}"
+        rec: dict[str, Any] = {
+            "v": VERSION,
+            "method": method.upper(),
+            "path": path,
+            "json": json_body,
+            "client_key": client_key,
+            "local_id": local_id,
+            "server": server.rstrip("/"),
+            "session": session,
+            "project": self.project,
+            "host": socket.gethostname().split(".")[0],
+            "created": datetime.now(UTC).isoformat(),
+        }
+        if params:
+            rec["params"] = params
+        if upload is not None:
+            blob = self.dir / f"{name}.blob"
+            _write_atomic(blob, upload["data"])
+            rec["upload"] = {
+                "field": upload.get("field", "file"),
+                "name": upload["name"],
+                "content_type": upload.get("content_type") or "application/octet-stream",
+                "form": upload.get("form") or {},
+                "blob": blob.name,
+            }
+        _write_atomic(self.dir / f"{name}.json", json.dumps(rec, indent=1, default=str).encode())
+        return rec
+
+    # ------------------------------------------------------------------ read
+
+    def pending(self) -> list[Record]:
+        if not self.dir.is_dir():
+            return []
+        out: list[Record] = []
+        for f in sorted(self.dir.glob("*.json")):
+            if f.name == "ids.json":
+                continue
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {"broken": True, "method": "?", "path": f.name}
+            out.append(Record(f, data))
+        return out
+
+    def count(self) -> int:
+        if not self.dir.is_dir():
+            return 0
+        return sum(1 for f in self.dir.glob("*.json") if f.name != "ids.json")
+
+    def ids(self) -> dict[str, str]:
+        try:
+            data = json.loads((self.dir / "ids.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_ids(self, ids: dict[str, str]) -> None:
+        # keep the newest 5000 (a job may queue a call for a run after its create was sent)
+        items = list(ids.items())[-5000:]
+        _write_atomic(self.dir / "ids.json", json.dumps(dict(items), indent=1).encode())
+
+    def park(self, rec: Record, why: str) -> Path:
+        """Move a record that the server refuses to <dir>/failed/ (kept, never sent again)."""
+        dest = self.dir / "failed"
+        dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data = dict(rec.data)
+        data["failed"] = why
+        _write_atomic(dest / rec.file.name, json.dumps(data, indent=1, default=str).encode())
+        up = rec.data.get("upload") or {}
+        if up.get("blob") and (self.dir / up["blob"]).exists():
+            os.replace(self.dir / up["blob"], dest / up["blob"])
+        rec.file.unlink(missing_ok=True)
+        return dest / rec.file.name
+
+    def _remove(self, rec: Record) -> None:
+        rec.file.unlink(missing_ok=True)
+        up = rec.data.get("upload") or {}
+        if up.get("blob"):
+            (self.dir / up["blob"]).unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ replay
+
+    @contextlib.contextmanager
+    def lock(self, wait: bool) -> Iterator[bool]:
+        """A lock so two `cairn sync` on one machine do not send the same file at once (on
+        file systems without flock it is a no-op: client keys still prevent doubles)."""
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fh = open(self.dir / ".lock", "a")  # noqa: SIM115
+        got = True
+        try:
+            try:
+                import fcntl
+
+                fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                got = False
+            except (ImportError, OSError):
+                pass
+            yield got
+        finally:
+            fh.close()
+
+    def replay(
+        self,
+        send: Callable[[Record, dict[str, Any] | None, dict[str, Any] | None], Any],
+        *,
+        server: str,
+        dry_run: bool = False,
+        budget_s: float | None = None,
+        skip_failed: bool = False,
+    ) -> SyncResult:
+        """Send the waiting records in time order with `send(record, json, upload)`.
+
+        `send` returns the answer (a dict or None) or raises an exception with a `status`
+        attribute (None when Cairn cannot be reached). A 2xx or a 409 (already there) removes the
+        file; any other error keeps it and stops (with `skip_failed`, a record the server refuses
+        is moved to failed/ and the replay goes on; a network error always stops). Records for
+        another server are left alone."""
+        res = SyncResult()
+        server = server.rstrip("/")
+        t0 = time.monotonic()
+        ids = self.ids()
+        planned: dict[str, str] = {}  # dry run: local ids that this replay would create
+
+        def stop_or_park(rec: Record, why: str) -> bool:
+            """True = stop the replay."""
+            if skip_failed and not dry_run:
+                where = self.park(rec, why)
+                res.parked += 1
+                res.lines.append(f"moved to {where.parent.name}/: {rec.label} ({why})")
+                return False
+            res.error = why
+            res.stopped_at = rec.label
+            return True
+
+        for rec in self.pending():
+            if budget_s is not None and time.monotonic() - t0 > budget_s:
+                res.stopped_at = rec.label
+                break
+            data = rec.data
+            if data.get("broken"):
+                if stop_or_park(rec, f"{rec.file.name} cannot be read"):
+                    break
+                continue
+            if (data.get("server") or "") != server:
+                res.other_server += 1
+                continue
+            body = _replace_ids(data.get("json"), ids)
+            path = _replace_ids(data.get("path", ""), ids)
+            waiting = [m for m in LOCAL_ID_RE.findall(json.dumps([path, body], default=str))
+                       if m not in planned]  # fmt: skip
+            if waiting:
+                why = (
+                    f"{rec.label} needs {waiting[0]}, which was not sent yet "
+                    "(its record failed, is missing or is on another machine)"
+                )
+                if stop_or_park(rec, why):
+                    break
+                continue
+            if (
+                data.get("method") == "POST"
+                and re.search(r"/runs$", path)
+                and isinstance(body, dict)
+            ):
+                body = {**body, "source": "sync"}
+            if dry_run:
+                res.lines.append(f"would send {data.get('method')} {path}")
+                if data.get("local_id"):
+                    planned[data["local_id"]] = "?"
+                res.sent += 1
+                continue
+            upload = None
+            if data.get("upload"):
+                up = data["upload"]
+                try:
+                    blob = (self.dir / up["blob"]).read_bytes()
+                except OSError as e:
+                    if stop_or_park(rec, f"the saved file is missing ({e})"):
+                        break
+                    continue
+                upload = {**up, "data": blob}
+            out_rec = Record(rec.file, {**data, "path": path})
+            try:
+                answer = send(out_rec, body, upload)
+            except Exception as e:  # noqa: BLE001 - any failure keeps the file
+                status = getattr(e, "status", None)
+                if status == 409:
+                    res.duplicates += 1
+                    self._remove(rec)
+                    res.lines.append(f"already there: {data.get('method')} {path}")
+                    continue
+                if status is None:  # network: always stop, keep everything
+                    res.error = str(e)
+                    res.stopped_at = rec.label
+                    break
+                if stop_or_park(rec, str(e)):
+                    break
+                continue
+            if data.get("local_id") and isinstance(answer, dict) and answer.get("id"):
+                ids[data["local_id"]] = str(answer["id"])
+                self._save_ids(ids)
+            self._remove(rec)
+            res.sent += 1
+            res.lines.append(f"sent {data.get('method')} {path}")
+        return res
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        with contextlib.suppress(OSError):
+            os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def summary(root: Path | None = None) -> dict[str, int]:
+    """Waiting records per project folder."""
+    base = root or outbox_root()
+    out: dict[str, int] = {}
+    if not base.is_dir():
+        return out
+    for d in sorted(base.iterdir()):
+        if d.is_dir():
+            n = sum(1 for f in d.glob("*.json") if f.name != "ids.json")
+            if n:
+                out[d.name] = n
+    return out

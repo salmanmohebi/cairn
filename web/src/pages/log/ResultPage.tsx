@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, Pencil, Plus, Trash, Undo2, X } from "lucide-react";
+import { Bug, ChevronLeft, ChevronRight, FileText, Footprints, Pencil, Plus, Repeat, Trash, Undo2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ENTITY_LABELS, useAttachments, useCanWrite, useProjectSlug, type Attachment } from "@/api/core";
@@ -11,9 +11,12 @@ import {
   useRemoveEvidence,
   useResult,
   useUpdateResult,
+  type RefInput,
   type Result,
+  type ResultInput,
   type ResultStatus,
 } from "@/api/log";
+import { useEvidenceReruns } from "@/api/runs";
 import { ActorBadge, Button, DocumentView, EntityPageShell, ErrorBox, FixedIssuesAlert, Input, IssuesAlert, LinksPanel, Modal, PageSpinner, StatusBadge, TimeAgo, type MenuItem } from "@/components";
 import { HowDoWeKnow, TrustChip } from "@/components/TrustChip";
 import { openLogStep } from "@/layout/logStep";
@@ -147,6 +150,70 @@ function Evidence({ slug, result, canWrite, adding, setAdding }: { slug: string;
   );
 }
 
+/** "Newer run available": an evidence run has a redo that is done (after a fix or a failure).
+ * One action, "Use the new runs", swaps the evidence in one change (Undo as for any edit).
+ * Also the reproduction verdicts of the evidence runs. Quiet lines; nothing when there is none. */
+function NewerRuns({ slug, result, canWrite }: { slug: string; result: Result; canWrite: boolean }) {
+  const { data } = useEvidenceReruns(slug, result.id);
+  const update = useUpdateResult(slug, result.id);
+  const newer = data?.newer ?? [];
+  const verdicts = (data?.reproductions ?? []).filter((v) => v.verdict === "reproduced" || v.verdict === "differs");
+  if (newer.length === 0 && verdicts.length === 0) return null;
+  const locked = LOCKED.includes(result.status);
+  const swap = () => {
+    const evidence = (data?.evidence_after_swap ?? []).map((ref) => {
+      const at = ref.indexOf(":");
+      return { type: ref.slice(0, at), id: ref.slice(at + 1) } as RefInput;
+    });
+    // a published result changes only with a one-line reason (the same as "Amend…")
+    const body: Partial<ResultInput> & { amend_reason?: string } = { evidence, ...(locked ? { amend_reason: "Use the new runs (redo after a fix)" } : {}) };
+    update.mutate(body);
+  };
+  return (
+    <div role="note" className="space-y-1 text-sm">
+      {newer.map((n) => (
+        <p key={n.run.id} className="flex flex-wrap items-baseline gap-x-1.5 text-muted">
+          <Repeat size={14} className="translate-y-0.5 text-warn" aria-hidden />
+          Newer run available:
+          <Link to={n.newer.url} className="text-accent hover:underline">
+            {n.newer.title}
+          </Link>
+          redoes
+          <Link to={n.run.url} className="text-accent hover:underline">
+            {n.run.title}
+          </Link>
+          {n.metric && n.before !== null && n.after !== null && (
+            <span className="font-mono text-xs">
+              ({n.metric} {n.before} → {n.after})
+            </span>
+          )}
+        </p>
+      ))}
+      {newer.length > 0 && canWrite && (
+        <Button size="sm" loading={update.isPending} onClick={swap}>
+          Use the new runs
+        </Button>
+      )}
+      {verdicts.map((v) => (
+        <p key={`${v.original_id}:${v.new_run_id}`} className="text-muted">
+          {v.verdict === "reproduced" ? "Reproduced" : "Did not reproduce"} by {v.by?.user?.name ?? "someone"}
+          {v.new_run && (
+            <>
+              {" "}
+              in{" "}
+              <Link to={v.new_run.url} className="text-accent hover:underline">
+                {v.new_run.title}
+              </Link>
+            </>
+          )}
+          {v.verdict === "differs" && <span> · {v.text.replace(/^differs: /, "")}</span>}
+        </p>
+      ))}
+      {update.error && <ErrorBox error={update.error} />}
+    </div>
+  );
+}
+
 /** The header status of a result: the trust chip, plus "Draft" / "Published" (quiet). */
 function ResultHeaderStatus({ result }: { result: TrustResult }) {
   if (!result.trust) return <StatusBadge status={result.status} />;
@@ -268,6 +335,7 @@ export default function ResultPage() {
       <FixedIssuesAlert hits={result.fixed_issues} noun="result" />
       <Figures slug={slug} resultId={result.id} />
       <Evidence slug={slug} result={result} canWrite={canWrite} adding={addingEvidence} setAdding={setAddingEvidence} />
+      <NewerRuns slug={slug} result={result} canWrite={canWrite} />
       {/* "How we got here", right under the evidence it walks from */}
       <LinksPanel projectSlug={slug} targetType="finding" targetId={result.id} />
       <ResultBody slug={slug} result={result} canWrite={canWrite && !locked} />

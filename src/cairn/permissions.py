@@ -637,8 +637,14 @@ LOG_ROUTES: tuple[tuple[str, re.Pattern[str], str | None], ...] = tuple(
         ("POST", r"runs", None),
         ("PATCH", rf"runs/{_ID}", "run"),
         ("POST", rf"runs/{_ID}/metrics", "run"),
+        ("POST", rf"runs/{_ID}/attachments", "run"),  # files of its own runs
+        ("POST", rf"runs/{_ID}/reproductions", None),  # a reproduction verdict (MCP twin)
         ("POST", r"findings", None),  # draft results; checking is for people (PLAN D5)
         ("POST", rf"findings/{_ID}/evidence", "finding"),
+        ("POST", rf"findings/{_ID}/request-check", None),  # asking is fine (MCP request_check)
+        ("POST", r"decisions", None),  # proposed only (create_decision_route)
+        ("POST", r"tasks", None),  # never as done (create_task_route)
+        ("POST", r"tasks/[^/]+/claim", None),  # not a task of someone else (claim_task_route)
         ("POST", r"issues", None),
         ("POST", rf"issues/{_ID}/affects", "issue"),
         ("POST", r"ideas", None),

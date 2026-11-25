@@ -146,6 +146,8 @@ export type RunInput = {
   environment?: RunEnvironment | null;
   seed?: number | number[] | null;
   compute?: RunCompute | null;
+  /** where the record came from: web | cli | mcp | import | sync (set on create) */
+  source?: string;
 };
 
 export type GroupCount = { group: string; count: number };

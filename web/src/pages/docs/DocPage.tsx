@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowLeft, ArrowUpRight, FilePen, FileText, Hash, History, Link2, Pencil, Plus, RotateCcw, Snowflake, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Download, FilePen, FileText, Hash, History, Link2, Pencil, Plus, RotateCcw, Snowflake, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, errorMessage } from "@/api/client";
@@ -85,6 +85,16 @@ function DocView({ doc, slug, tab, setTab, canWrite }: { doc: Doc; slug: string;
     { label: "Copy a link to paste in other docs", icon: <Link2 size={14} />, onClick: () => copy(`[[${doc.title}]]`) },
     // D5: numbers in the text that no run or result backs; freeze live numbers for a paper
     { label: "Check this doc", icon: <Hash size={14} />, onClick: () => setChecking(true) },
+    // item 10: LaTeX macros of the live numbers, for the paper (stale ones are marked)
+    ...(HAS_LIVE.test(doc.body)
+      ? [
+          {
+            label: "Download numbers.tex",
+            icon: <Download size={14} />,
+            onClick: () => window.location.assign(`/api/projects/${slug}/numbers.tex?doc=${encodeURIComponent(doc.id)}`),
+          },
+        ]
+      : []),
     ...(canWrite && HAS_LIVE.test(doc.body)
       ? [
           {

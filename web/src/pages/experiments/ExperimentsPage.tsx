@@ -5,12 +5,12 @@
  * recent steps (from people, agents and `cairn run`).
  * "All results", "All runs" and "All steps" are the full lists.
  */
-import { AlertTriangle, Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
+import { AlertTriangle, Download, Footprints, MoreHorizontal, Play, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useCanWrite, useProjectSlug } from "@/api/core";
 import { useRunGroups, useResults, useRuns, useSteps } from "@/api/log";
-import { useRunsNow, type NowItem, type ProRun } from "@/api/runs";
+import { runsCsvUrl, useRunsNow, type NowItem, type ProRun } from "@/api/runs";
 import { ActorBadge, Button, ErrorBox, Menu, PageHeader, PageSpinner } from "@/components";
 import { LiteEmpty, LiteList, LiteSection, notShared } from "@/layout/LiteParts";
 import { openLogStep } from "@/layout/logStep";
@@ -58,6 +58,7 @@ export default function ExperimentsPage() {
                 items={[
                   { label: "Add a run", icon: <Play size={15} />, onClick: () => setRegistering(true) },
                   { label: "Log a step", icon: <Footprints size={15} />, onClick: () => openLogStep() },
+                  { label: "Download runs as CSV", icon: <Download size={15} />, onClick: () => window.open(runsCsvUrl(slug, {}), "_blank", "noopener") },
                 ]}
               />
             </>
@@ -125,7 +126,7 @@ function RunningNow({ slug }: { slug: string }) {
             <span className="text-meta text-muted">{i.type === "run" ? "run" : "step"}</span>
             <span className="text-meta text-muted">
               {i.lost ? (
-                <span className="inline-flex items-center gap-1 text-warn" title={`No sign of life for ${data?.lost_after_hours ?? 48} hours. It may have crashed or been killed.`}>
+                <span className="inline-flex items-center gap-1 text-warn" title="No sign of life (30 minutes after the last heartbeat, or 48 hours without heartbeats). It may have crashed or been killed.">
                   <AlertTriangle size={12} aria-hidden />
                   Lost?
                 </span>

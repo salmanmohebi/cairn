@@ -512,6 +512,8 @@ def links_fm(db: Session, project_id: str, etype: str, eid: str) -> dict[str, li
         else db.scalars(select(Link).where(Link.src_type == etype, Link.src_id == eid))
     )
     for link in rows:
+        if link.rel == "reruns":
+            continue  # kept from the run's `rerun_of:` / `rerun_kind:` keys (night build)
         text = vctx.ref_link(db, project_id, link.dst_type, link.dst_id)
         if link.rel == "mentions" and link.note == WIKILINK_NOTE:
             pass  # the usual case: a [[wikilink]] in the text (no note written)
@@ -982,6 +984,10 @@ register(
             F("seed", "seed", "json"),
             F("compute", "compute", "json"),
             F("end_reason", "end_reason"),  # lane 1 (pro M3): "killed (time limit or preempted)"
+            # night build (lane B): where the record came from; the run this run reruns
+            F("source", "source", "choice", choices=("web", "cli", "mcp", "import", "sync")),
+            F("rerun_of", "rerun_of_id", "ref", to=("run",)),
+            F("rerun_kind", "rerun_kind", "choice", choices=("redo", "reproduce")),
         ],
         body="intent",
         title_col="name",
@@ -2498,6 +2504,9 @@ def attachments_fm(
         e["type"] = a.content_type
         e["size"] = int(a.size_bytes)
         e["sha256"] = a.sha256
+        if getattr(a, "produced_by_run_id", None):
+            # night build (item 8): the run that made the file
+            e["produced_by"] = vctx.ref_link(db, project_id, "run", a.produced_by_run_id)
         e["created"] = _created(a)
         _put_by(e, db, a)
         e["id"] = a.id

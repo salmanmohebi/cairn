@@ -314,6 +314,9 @@ class Attachment(ProjectScopedMixin, Base):
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     storage_path: Mapped[str] = mapped_column(Text)  # relative to CAIRN_ATTACHMENTS_DIR
     caption: Mapped[str] = mapped_column(Text, default="")
+    # Night build, item 8: the run that made this file (`cairn run --save`, POST
+    # /runs/{id}/attachments, an upload URL for a run). In the file as `produced_by: run:<id>`.
+    produced_by_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
 class Notification(IdTimestampMixin, Base):

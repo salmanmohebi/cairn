@@ -52,6 +52,14 @@ class Run(ClientKeyMixin, ProjectScopedMixin, Base):
     # last sign of life of a running run (`cairn run` sends one every few minutes). Churn: it
     # stays in the database, like a pointer's last check (S.5.11).
     heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Night build, item 3: where the run record came from: web | cli | mcp | import | sync
+    # ("sync" = sent later from the CLI outbox; "" = not known, older runs). In the run file.
+    source: Mapped[str] = mapped_column(String(16), default="", server_default=text("''"))
+    # Night build, item 9: this run redoes (after a fix or a failure) or reproduces another run.
+    # In the run file as `rerun_of: "[[run]]"` and `rerun_kind: redo|reproduce`; a `reruns`
+    # link (run -> the run it reruns) is kept from these two columns for Connections.
+    rerun_of_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    rerun_kind: Mapped[str | None] = mapped_column(String(16))
 
 
 class Step(ClientKeyMixin, ProjectScopedMixin, Base):

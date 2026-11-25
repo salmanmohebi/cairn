@@ -14,7 +14,7 @@ import { ApiError } from "@/api/client";
 import { useEntity } from "@/api/core";
 import { typeLabel } from "./EntityLink";
 import { shareAttachmentUrl, shareRequest } from "./docview/api";
-import { LiveCard, LiveRunsTable, LiveValue, liveType } from "./docview/LiveNumbers";
+import { LiveCard, LiveFile, LiveRunsTable, LiveValue, liveType } from "./docview/LiveNumbers";
 import { toggleTask } from "./docview/markdownSource";
 import { GitHubIssueChip } from "./slots/GitHubChips";
 
@@ -78,7 +78,8 @@ function useLazyPlugins(text: string) {
  * With `projectSlug`, wikilinks become entity chips: [[issue:12]], [[dataset:era5]],
  * [[gh:owner/name#12]] (GitHub issue with its state), [[Doc title]]; "@Name" becomes a mention.
  * Live numbers (D5, docview/LiveNumbers): ![[run:x]] / ![[result:3]] render a card with the
- * trust chip, [[run:x#rmse]] the value inline, and a ```cairn-runs block a table of runs.
+ * trust chip, [[run:x#rmse]] the value inline, ![[run:x#file:fig.png]] a file the run saved, and
+ * a ```cairn-runs block a table of runs.
  * With `shareToken` (a share link, module L), refs resolve through the share API and items that
  * are not shared show as "private item" (no title leak).
  * With `onChange`, task-list checkboxes can be toggled: onChange gets the new Markdown.
@@ -255,6 +256,10 @@ export function Markdown({ children, projectSlug, className, compact, onChange, 
           const [type, ...rest] = url.slice(6).split("/");
           const id = decodeURIComponent(rest.join("/"));
           const live = liveType(type);
+          const fileAt = id.indexOf("#file:");
+          if (live === "run" && fileAt > 0 && projectSlug && !shareToken) {
+            return <LiveFile projectSlug={projectSlug} id={id.slice(0, fileAt)} name={id.slice(fileAt + 6)} />;
+          }
           if (live && projectSlug && !shareToken) return <LiveCard projectSlug={projectSlug} type={live} id={id.split("#")[0]} />;
           if (projectSlug) return <WikiChip projectSlug={projectSlug} shareToken={shareToken} type={type} id={id} label={alt || undefined} />;
           return <span className="text-muted">{alt}</span>;

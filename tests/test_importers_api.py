@@ -22,7 +22,14 @@ def test_list_importers_public_anonymous(anon_client, make_user, make_project):
     p = make_project(u, visibility="public")
     r = anon_client.get(f"/api/projects/{p.slug}/import")
     assert r.status_code == 200
-    assert [i["kind"] for i in r.json()] == ["minutes", "papers", "manifest", "git", "hydra"]
+    assert [i["kind"] for i in r.json()] == [
+        "minutes",
+        "papers",
+        "manifest",
+        "git",
+        "hydra",
+        "runs",
+    ]
 
 
 def test_import_json_body(client, login, make_user, make_project, db):

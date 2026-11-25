@@ -454,12 +454,17 @@ def live_entity(
     slug: str,
     entity_type: str,
     key: str,
+    file: str = Query(
+        "", max_length=500, description="a file of the run (![[run:x#file:fig.png]])"
+    ),
     actor: Actor = Depends(current_actor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """D5: what a live card (`![[run:x]]`, `![[result:3]]`) or value (`[[run:x#rmse]]`) shows:
-    title, status, the trust chip, metrics and the open issues that affect it."""
-    from cairn.api.live_numbers import LIVE_TYPES, find_row, live_item
+    title, status, the trust chip, metrics and the open issues that affect it. With `file`
+    (a run only), also that file of the run: `file: {id, name, url, content_type, size, sha256,
+    image}`, the run's commit and data (night build item 8: `![[run:ID#file:fig.png]]`)."""
+    from cairn.api.live_numbers import LIVE_TYPES, data_text, find_row, live_item
 
     project = require_project_role(db, slug, actor, "viewer", section="project")
     etype = LIVE_TYPES.get(entity_type.lower())
@@ -468,7 +473,29 @@ def live_entity(
     row = find_row(db, project, etype, key)
     if row is None or not visibility_for(db, project, actor).allows(etype, row.id):
         raise HTTPException(404, "Run or result not found")
-    return live_item(db, project, etype, row)
+    out = live_item(db, project, etype, row)
+    if file.strip():
+        from cairn.api.runs import resolve_run_file
+        from cairn.attachments import INLINE_TYPES
+
+        if etype != "run":
+            raise HTTPException(404, "Files are embedded from runs only: ![[run:ID#file:NAME]]")
+        att = resolve_run_file(db, project, row.id, file)
+        if att is None:
+            raise HTTPException(404, f"The run has no file {file.strip()!r}")
+        code = row.code if isinstance(row.code, dict) else {}
+        out["file"] = {
+            "id": att.id,
+            "name": (att.caption or "").strip() or att.filename,
+            "url": f"/api/projects/{project.slug}/attachments/{att.id}/download",
+            "content_type": att.content_type,
+            "size": att.size_bytes,
+            "sha256": att.sha256,
+            "image": att.content_type in INLINE_TYPES and att.content_type.startswith("image/"),
+        }
+        out["commit"] = str(code.get("commit") or "")[:12]
+        out["data"] = data_text(row)
+    return out
 
 
 @router.get("/projects/{slug}/live-runs")

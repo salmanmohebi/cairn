@@ -167,6 +167,7 @@ REL_LABEL = {
     "mentions": "mentions",
     "part_of": "part of",
     "tracks": "tracks",
+    "reruns": "reruns",  # a run that redoes or reproduces another run
 }
 STYLE = {
     "derived_from": "lineage",

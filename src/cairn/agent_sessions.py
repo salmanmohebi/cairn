@@ -93,6 +93,11 @@ class Hint:
 
 
 _HINT: ContextVar[Hint | None] = ContextVar("cairn_session_hint", default=None)
+# a write that must go to one known session (the automatic wrap-up note of an ended session)
+_FORCED: ContextVar[str | None] = ContextVar("cairn_forced_session", default=None)
+# (project_id, agent_id, user_id) -> (session key, until): `briefing(session=...)` binds the
+# agent's MCP calls without their own key to the key of its window (CAIRN_SESSION), for 24 h
+_BOUND: dict[tuple[str, str | None, str | None], tuple[str, datetime]] = {}
 # (project_id, agent_id, user_id) -> time of the last briefing: the next write starts a session
 _FRESH: dict[tuple[str, str | None, str | None], datetime] = {}
 _FRESH_LOCK = threading.Lock()
@@ -134,6 +139,39 @@ def default_hint(source: str) -> Iterator[None]:
 
 def current_hint() -> Hint | None:
     return _HINT.get()
+
+
+def bind_session(project_id: str, actor: Any, key: str | None) -> str | None:
+    """`briefing(session=key)`: the agent's later MCP calls in this project that send no session
+    key of their own join the session with this key (for 24 h), so one agent window's MCP calls
+    and its CLI calls (`$CAIRN_SESSION`) are one session. Returns the clean key."""
+    clean = clean_key(key)
+    if not clean or getattr(actor, "user_id", None) is None:
+        return None
+    with _FRESH_LOCK:
+        _BOUND[(project_id, actor.agent_id, actor.user_id)] = (clean, utcnow() + KEYED_SESSION_MAX)
+    return clean
+
+
+def bound_key(project_id: str, agent_id: str | None, user_id: str | None) -> str | None:
+    with _FRESH_LOCK:
+        hit = _BOUND.get((project_id, agent_id, user_id))
+        if hit is None:
+            return None
+        if hit[1] <= utcnow():
+            _BOUND.pop((project_id, agent_id, user_id), None)
+            return None
+        return hit[0]
+
+
+@contextmanager
+def use_session(sid: str | None) -> Iterator[None]:
+    """Events written in this block go to the session `sid` (when it exists)."""
+    token = _FORCED.set(sid)
+    try:
+        yield
+    finally:
+        _FORCED.reset(token)
 
 
 def mark_fresh(project_id: str, actor: Any) -> None:
@@ -183,10 +221,23 @@ def attach(
         return None
     hint = _HINT.get()
     agent_id = actor.agent_id
+    forced = _FORCED.get()
+    if forced and _has_table(db):
+        row = db.get(AgentSession, forced)
+        if row is not None and row.project_id == project_id:
+            return row, False
     if agent_id is None and (hint is None or hint.source != "cli"):
         return None
     if not _has_table(db):
         return None
+    if (
+        agent_id is not None
+        and (hint is None or not hint.key)
+        and (hint is None or hint.source == "mcp")
+    ):
+        key = bound_key(project_id, agent_id, actor.user_id)
+        if key:  # briefing(session=...) named this window's session
+            hint = Hint("mcp", key)
     source = hint.source if hint else "api"
     now = utcnow()
     q = select(AgentSession).where(
@@ -267,6 +318,16 @@ def touch(sess: AgentSession, ev: Any) -> None:
 
 def apply_event(sess: AgentSession, ev: Any) -> None:
     ts = _aware(ev.ts) or utcnow()
+    payload = ev.payload or {}
+    auto_note = ev.kind == "session.wrapped_up" and bool(payload.get("auto"))
+    if auto_note and sess.n_events:
+        # an automatic note is written after the session ended: it does not make the session
+        # longer, and it never replaces a note the agent wrote itself
+        sess.n_events = (sess.n_events or 0) + 1
+        if not (sess.note or "").strip() or sess.note_at is None:
+            sess.note = str(payload.get("note") or "")
+            sess.note_at = max(_aware(sess.last_at) or ts, _aware(sess.started_at) or ts)
+        return
     if sess.n_events == 0 or ts < _aware(sess.started_at):
         sess.started_at = ts
     if sess.n_events == 0 or ts >= _aware(sess.last_at):
@@ -274,7 +335,6 @@ def apply_event(sess: AgentSession, ev: Any) -> None:
         if ev.kind not in EVENT_KINDS:
             sess.last_summary = (ev.summary or "")[:300]
     sess.n_events = (sess.n_events or 0) + 1
-    payload = ev.payload or {}
     if ev.kind == "session.wrapped_up":
         sess.note = str(payload.get("note") or "")
         sess.note_at = ts
@@ -393,7 +453,20 @@ def session_events(db: Session, project_id: str, sess: AgentSession) -> list[Any
         .where(Event.project_id == project_id, Event.ts >= lo, Event.ts <= hi)
         .order_by(Event.seq)
     )
-    return [ev for ev in rows if session_of(ev) == sess.id]
+    out = [ev for ev in rows if session_of(ev) == sess.id]
+    # an automatic wrap-up note is written after the session ended (it does not move last_at)
+    late = db.scalars(
+        select(Event)
+        .where(
+            Event.project_id == project_id,
+            Event.kind == "session.wrapped_up",
+            Event.ts > hi,
+        )
+        .order_by(Event.seq)
+        .limit(500)
+    )
+    out += [ev for ev in late if session_of(ev) == sess.id]
+    return out
 
 
 FILE_KINDS = ("file.created", "file.edited", "file.restored", "doc.edited", "doc.created")
@@ -579,8 +652,11 @@ def list_sessions(
     people = people_names(db, {r.user_id for r in rows} | {r.reviewed_by_user_id for r in rows})
     items = []
     for r in rows:
-        c = counts(session_events(db, project_id, r)) if with_counts else None
+        evs = session_events(db, project_id, r) if with_counts else None
+        c = counts(evs) if evs is not None else None
         d = summary_dict(r, agents, people, c, now=now)
+        if evs is not None:
+            d.update(wrap_up_fields(evs))
         if r.id in ended:
             d["active"] = False
         items.append(d)
@@ -988,3 +1064,512 @@ def ai_use_statement(
         "sessions": all_sessions,
         "sessions_reviewed": reviewed_sessions,
     }
+
+
+# --------------------------------------------------------------------------- close-out (item 6)
+# What a session left open (`check_my_session`, the Stop hook, the session card), the structured
+# wrap-up (done / open / check / next / for_agent in the `session.wrapped_up` payload, so it is in
+# `.cairn/events` and survives a rebuild), the handoff the next briefing shows, and the automatic
+# note for a session that ended without one.
+
+WRAP_UP_FIELDS = ("done", "open", "check", "next")
+MAX_WRAP_UP_ITEMS = 20
+MAX_WRAP_UP_ITEM_CHARS = 300
+RUN_STALE = timedelta(minutes=15)
+AUTO_SWEEP_EVERY = timedelta(minutes=5)
+AUTO_SWEEP_LOOKBACK = timedelta(days=7)
+HANDOFF_MAX = 3
+_LAST_SWEEP: dict[str, datetime] = {}
+
+# kind -> (why, blocking)
+LOOSE_END_KINDS: dict[str, bool] = {
+    "step_running": True,
+    "run_running_stale": True,
+    "no_wrap_up": True,
+    "result_no_evidence": False,
+    "result_number_mismatch": False,
+    "decision_proposed_no_links": False,
+    "task_claimed_no_state": False,
+    "issue_no_affects": False,
+}
+
+
+def clean_list(value: Any) -> list[str]:
+    """A wrap-up field as a short list of strings (a string becomes one item)."""
+    if value is None:
+        return []
+    items = (
+        [value]
+        if isinstance(value, str)
+        else list(value)
+        if isinstance(value, (list, tuple))
+        else [value]
+    )
+    out: list[str] = []
+    for item in items:
+        text = " ".join(str(item or "").split())[:MAX_WRAP_UP_ITEM_CHARS]
+        if text and text not in out:
+            out.append(text)
+    return out[:MAX_WRAP_UP_ITEMS]
+
+
+def wrap_up_payload(
+    note: str,
+    *,
+    done: Any = None,
+    open: Any = None,  # noqa: A002 - the field name of the contract
+    check: Any = None,
+    next: Any = None,  # noqa: A002
+    for_agent: str | None = None,
+    auto: bool = False,
+    left_open: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The payload of a `session.wrapped_up` event (empty fields are left out)."""
+    out: dict[str, Any] = {"note": (note or "").strip()[:4000]}
+    for key, value in (("done", done), ("open", open), ("check", check), ("next", next)):
+        items = clean_list(value)
+        if items:
+            out[key] = items
+    agent = " ".join(str(for_agent or "").split())[:100]
+    if agent:
+        out["for_agent"] = agent
+    if auto:
+        out["auto"] = True
+    if left_open:
+        out["left_open"] = [
+            {k: v for k, v in item.items() if k in ("kind", "ref", "why", "blocking")}
+            for item in left_open[:20]
+        ]
+    return out
+
+
+def last_wrap_up(events: list[Any]) -> dict[str, Any] | None:
+    """The newest wrap-up of a session (a manual note wins over an automatic one)."""
+    manual = None
+    auto = None
+    for ev in events:
+        if ev.kind != "session.wrapped_up":
+            continue
+        payload = dict(ev.payload or {})
+        payload["at"] = _aware(ev.ts)
+        if payload.get("auto"):
+            auto = payload
+        else:
+            manual = payload
+    return manual or auto
+
+
+def _ref(db: Session, project: Any, etype: str, row: Any) -> str:
+    number = getattr(row, "number", None)
+    return f"{'result' if etype == 'finding' else etype}:{number if number is not None else row.id}"
+
+
+def _title(row: Any) -> str:
+    text = getattr(row, "title", None) or getattr(row, "name", None) or ""
+    text = " ".join(str(text).split())
+    return text if len(text) <= 80 else text[:79] + "…"
+
+
+def wrap_up_fields(events: list[Any]) -> dict[str, Any]:
+    """For the session card: `note_auto` (the note is the automatic one) and `wrap_up` (the
+    structured fields done/open/check/next/for_agent and, for an automatic note, left_open)."""
+    w = last_wrap_up(events)
+    if w is None:
+        return {"note_auto": False, "wrap_up": None}
+    fields = {
+        k: w[k] for k in ("done", "open", "check", "next", "for_agent", "left_open") if w.get(k)
+    }
+    return {"note_auto": bool(w.get("auto")), "wrap_up": fields or None}
+
+
+def session_loose_ends(db: Session, project: Any, sess: AgentSession) -> list[dict[str, Any]]:
+    """What the session left open: `[{kind, ref, why, fix, blocking}]` (a list, no score).
+
+    Blocking (the Stop hook asks the agent to close them): a step still running, a run it
+    registered that is still "running" with no update for 15 minutes, no wrap-up note. Not
+    blocking: a result without evidence, a number in a result that does not match its runs, a
+    proposed decision without links, a claimed task with no update after the claim, an issue
+    that does not say what it affects."""
+    from cairn.models import Decision, Finding, Issue, Link, Run, Step, Task
+
+    events = session_events(db, project.id, sess)
+    seen: dict[str, list[str]] = {}
+    claimed_at: dict[str, datetime] = {}
+    task_touched_after: dict[str, datetime] = {}
+    for ev in events:
+        ids = seen.setdefault(ev.entity_type, [])
+        if ev.entity_id not in ids:
+            ids.append(ev.entity_id)
+        if ev.entity_type == "task":
+            ts = _aware(ev.ts)
+            if (
+                ev.kind == "task.assigned"
+                and (ev.payload or {}).get("assignee_agent_id") == sess.agent_id
+            ):
+                claimed_at[ev.entity_id] = ts
+            elif ev.entity_id in claimed_at and ts > claimed_at[ev.entity_id]:
+                task_touched_after[ev.entity_id] = ts
+    out: list[dict[str, Any]] = []
+
+    def add(kind: str, ref: str, why: str, fix: str) -> None:
+        out.append(
+            {"kind": kind, "ref": ref, "why": why, "fix": fix, "blocking": LOOSE_END_KINDS[kind]}
+        )
+
+    now = utcnow()
+    step_ids = seen.get("step", [])
+    if step_ids:
+        for st in db.scalars(select(Step).where(Step.id.in_(step_ids), Step.status == "running")):
+            ref = _ref(db, project, "step", st)
+            add(
+                "step_running",
+                ref,
+                f"Step {_title(st)!r} is still running.",
+                f'finish_step(step="{ref}", status="done" or "failed", outcome="...")',
+            )
+    run_ids = seen.get("run", [])
+    if run_ids:
+        for r in db.scalars(select(Run).where(Run.id.in_(run_ids), Run.status == "running")):
+            last = max(
+                (t for t in (_aware(r.heartbeat_at), _aware(r.updated_at)) if t),
+                default=_aware(r.created_at),
+            )
+            if last is not None and now - last > RUN_STALE:
+                ref = f"run:{r.id}"
+                add(
+                    "run_running_stale",
+                    ref,
+                    f"Run {_title(r)!r} is still running with no update for "
+                    f"{int((now - last).total_seconds() // 60)} min.",
+                    f'register_run(project, name="{r.name}", group="{r.group or ""}", '
+                    'status="done" or "failed", metrics={...})',
+                )
+    finding_ids = seen.get("finding", [])
+    if finding_ids:
+        evidence: dict[str, list[str]] = {}
+        for src, dst_type, dst_id in db.execute(
+            select(Link.src_id, Link.dst_type, Link.dst_id).where(
+                Link.src_type == "finding", Link.src_id.in_(finding_ids), Link.rel == "evidence"
+            )
+        ):
+            evidence.setdefault(src, []).append(f"{dst_type}:{dst_id}")
+        for f in db.scalars(
+            select(Finding).where(Finding.id.in_(finding_ids), Finding.status != "retracted")
+        ):
+            ref = _ref(db, project, "finding", f)
+            if not evidence.get(f.id):
+                add(
+                    "result_no_evidence",
+                    ref,
+                    f"Result {_title(f)!r} has no evidence.",
+                    f'amend_result(result="{ref}", evidence=["run:<id>"])',
+                )
+                continue
+            run_ids_ev = [x.split(":", 1)[1] for x in evidence[f.id] if x.startswith("run:")]
+            if not run_ids_ev:
+                continue
+            try:
+                from cairn.trust import number_checks
+
+                runs = list(db.scalars(select(Run).where(Run.id.in_(run_ids_ev))))
+                bad = [n for n in number_checks(f.title or "", runs) if n.verdict == "mismatch"]
+            except Exception:  # noqa: BLE001 - a check never breaks the list
+                bad = []
+            if bad:
+                add(
+                    "result_number_mismatch",
+                    ref,
+                    f"Result {_title(f)!r}: {bad[0].text}.",
+                    f'review_result(result="{ref}"), then amend_result to fix the number',
+                )
+    decision_ids = seen.get("decision", [])
+    if decision_ids:
+        linked = set(
+            db.scalars(
+                select(Link.src_id).where(
+                    Link.src_type == "decision", Link.src_id.in_(decision_ids)
+                )
+            )
+        ) | set(
+            db.scalars(
+                select(Link.dst_id).where(
+                    Link.dst_type == "decision", Link.dst_id.in_(decision_ids)
+                )
+            )
+        )
+        for d in db.scalars(
+            select(Decision).where(Decision.id.in_(decision_ids), Decision.status == "proposed")
+        ):
+            if d.id in linked:
+                continue
+            ref = _ref(db, project, "decision", d)
+            add(
+                "decision_proposed_no_links",
+                ref,
+                f"Proposed decision {_title(d)!r} links to nothing it rests on.",
+                f'add_link(src="{ref}", rel="relates", dst="result:<id>" or "run:<id>")',
+            )
+    for tid in claimed_at:
+        if tid in task_touched_after:
+            continue
+        t = db.get(Task, tid)
+        if t is None or t.status == "done" or t.assignee_agent_id != sess.agent_id:
+            continue
+        ref = _ref(db, project, "task", t)
+        add(
+            "task_claimed_no_state",
+            ref,
+            f"Task {_title(t)!r} was claimed and has no update since (status {t.status}).",
+            f'update_task(task="{ref}", status="done") or update_task(task="{ref}", note="...")',
+        )
+    issue_ids = seen.get("issue", [])
+    if issue_ids:
+        affects = set(
+            db.scalars(
+                select(Link.src_id).where(
+                    Link.src_type == "issue", Link.src_id.in_(issue_ids), Link.rel == "affects"
+                )
+            )
+        )
+        for i in db.scalars(
+            select(Issue).where(Issue.id.in_(issue_ids), Issue.status.in_(("open", "confirmed")))
+        ):
+            if i.id in affects:
+                continue
+            ref = _ref(db, project, "issue", i)
+            add(
+                "issue_no_affects",
+                ref,
+                f"Issue {_title(i)!r} does not say what it affects.",
+                f'update_issue(issue="{ref}", add_affects=["dataset:<slug>"])',
+            )
+    if not (sess.note or "").strip():
+        add(
+            "no_wrap_up",
+            f"session:{sess.id}",
+            "The session has no wrap-up note.",
+            'wrap_up_session(project, note="...", next=[...])',
+        )
+    # blocking first, then the order above
+    out.sort(key=lambda x: not x["blocking"])
+    return out
+
+
+def current_session(
+    db: Session, project_id: str, actor: Any, key: str | None = None
+) -> AgentSession | None:
+    """The actor's session now: by key (X-Cairn-Session / briefing(session=)), else its newest
+    session in the project (CLI sessions of the person when there is no agent)."""
+    if not _has_table(db) or getattr(actor, "user_id", None) is None:
+        return None
+    ensure_index(db, project_id)
+    q = select(AgentSession).where(
+        AgentSession.project_id == project_id, AgentSession.user_id == actor.user_id
+    )
+    q = (
+        q.where(AgentSession.agent_id == actor.agent_id)
+        if actor.agent_id
+        else q.where(AgentSession.agent_id.is_(None))
+    )
+    clean = clean_key(key)
+    if not clean and actor.agent_id:
+        clean = bound_key(project_id, actor.agent_id, actor.user_id)
+    if clean and not clean.startswith("cli-"):
+        row = db.scalar(
+            q.where(AgentSession.client_key == clean).order_by(AgentSession.last_at.desc())
+        )
+        if row is not None:
+            return row
+        return None
+    return db.scalar(q.order_by(AgentSession.last_at.desc()).limit(1))
+
+
+def auto_note_text(
+    db: Session, project: Any, sess: AgentSession, left: list[dict[str, Any]]
+) -> str:
+    """'Ended without a wrap-up: 3 steps, 1 failed run; still open: step:abc' (facts only)."""
+    from cairn.models import Run
+
+    events = session_events(db, project.id, sess)
+    c = counts(events)
+    text = counts_text(c)
+    run_ids = list({ev.entity_id for ev in events if ev.entity_type == "run"})
+    failed = 0
+    if run_ids:
+        failed = len(
+            list(db.scalars(select(Run.id).where(Run.id.in_(run_ids), Run.status == "failed")))
+        )
+    if failed:
+        text += f" ({failed} failed run{'s' if failed != 1 else ''})"
+    still = [x["ref"] for x in left if x["kind"] != "no_wrap_up"][:5]
+    note = f"Ended without a wrap-up: {text}."
+    if still:
+        note += f" Still open: {', '.join(still)}."
+    return note
+
+
+def write_auto_wrap_up(
+    db: Session, project: Any, sess: AgentSession, reason: str = ""
+) -> Any | None:
+    """Write `session.wrapped_up` with `auto: true` for a session that has no note (else None).
+    The event is the session agent's (for its person), inside that session."""
+    from cairn.auth import Actor
+    from cairn.events import record_event
+    from cairn.models import Agent, User
+
+    if (sess.note or "").strip():
+        return None
+    user = db.get(User, sess.user_id) if sess.user_id else None
+    if user is None:
+        return None
+    agent = db.get(Agent, sess.agent_id) if sess.agent_id else None
+    left = session_loose_ends(db, project, sess)
+    note = auto_note_text(db, project, sess, left)
+    actor = Actor(user=user, agent=agent, scopes=frozenset({"read", "log"}))
+    payload = wrap_up_payload(
+        note, auto=True, left_open=[x for x in left if x["kind"] != "no_wrap_up"]
+    )
+    if reason:
+        payload["reason"] = reason[:100]
+    with use_session(sess.id):
+        return record_event(
+            db,
+            project.id,
+            actor,
+            "session.wrapped_up",
+            "project",
+            project.id,
+            "Automatic note for a session that ended without a wrap-up",
+            payload,
+        )
+
+
+def sweep_auto_wrap_ups(db: Session, project: Any, *, force: bool = False) -> int:
+    """Write the automatic note for every agent session of the project that ended (no work for
+    30 minutes) without a note, in the last 7 days. At most once per 5 minutes per project
+    unless `force`. Returns how many notes were written."""
+    if not _has_table(db):
+        return 0
+    now = utcnow()
+    with _FRESH_LOCK:
+        last = _LAST_SWEEP.get(project.id)
+        if not force and last is not None and now - last < AUTO_SWEEP_EVERY:
+            return 0
+        _LAST_SWEEP[project.id] = now
+    rows = list(
+        db.scalars(
+            select(AgentSession).where(
+                AgentSession.project_id == project.id,
+                AgentSession.agent_id.is_not(None),
+                AgentSession.note == "",
+                AgentSession.last_at < now - SESSION_GAP,
+                AgentSession.last_at >= now - AUTO_SWEEP_LOOKBACK,
+            )
+        )
+    )
+    n = 0
+    for sess in rows[:50]:
+        if write_auto_wrap_up(db, project, sess, reason="no work for 30 minutes") is not None:
+            n += 1
+    return n
+
+
+def handoff(db: Session, project: Any, actor: Any) -> dict[str, Any] | None:
+    """For the briefing: the newest wrap-up (from the same person's sessions, or one addressed
+    to this agent with `for_agent`) that has `next`, `open` or `check` items; at most 3 each,
+    with who and when, and the `check` refs whose trust chip changed since. A newer wrap-up
+    replaces it. None when there is nothing to hand over."""
+    from cairn.models import Agent, Event
+
+    if getattr(actor, "user_id", None) is None:
+        return None
+    agent_name = ""
+    if actor.agent_id:
+        a = db.get(Agent, actor.agent_id)
+        agent_name = (a.name if a else "").lower()
+    rows = db.scalars(
+        select(Event)
+        .where(Event.project_id == project.id, Event.kind == "session.wrapped_up")
+        .order_by(Event.seq.desc())
+        .limit(200)
+    )
+    for ev in rows:
+        payload = ev.payload or {}
+        to = str(payload.get("for_agent") or "").strip().lower()
+        same_person = ev.actor_user_id == actor.user_id
+        for_me = bool(to) and bool(agent_name) and to == agent_name
+        if not (same_person or for_me):
+            continue
+        if to and not for_me and same_person and agent_name and to != agent_name:
+            continue  # the person's other agent was meant
+        items = {
+            k: [
+                t if len(t) <= 160 else t[:159] + "…"
+                for t in clean_list(payload.get(k))[:HANDOFF_MAX]
+            ]
+            for k in ("next", "open", "check")
+        }
+        if not any(items.values()):
+            continue
+        people = people_names(db, {ev.actor_user_id})
+        agents = agents_by_id(db, {ev.actor_agent_id})
+        who_agent = agents.get(ev.actor_agent_id or "")
+        by = people.get(ev.actor_user_id or "", "someone")
+        out: dict[str, Any] = {
+            "from": f"{who_agent.name} (for {by})" if who_agent else by,
+            "at": _aware(ev.ts),
+            "session": payload.get("session"),
+            **{k: v for k, v in items.items() if v},
+        }
+        if payload.get("auto"):
+            out["automatic"] = True
+        if items["check"]:
+            changed = _trust_changed_since(db, project, items["check"], _aware(ev.ts))
+            if changed:
+                out["check_changed"] = changed
+        return out
+    return None
+
+
+def _trust_changed_since(
+    db: Session, project: Any, texts: list[str], since: datetime
+) -> list[dict[str, Any]]:
+    """`check` items that are refs and whose item changed since (an event on it), with its chip."""
+    from cairn.models import Event
+
+    out: list[dict[str, Any]] = []
+    for text in texts:
+        m = re.match(r"^\s*([a-z]+):([A-Za-z0-9_.-]+)", text)
+        if not m:
+            continue
+        etype = {"result": "finding"}.get(m.group(1), m.group(1))
+        try:
+            from cairn import entities
+
+            row = entities.get_entity(db, project.id, etype, m.group(2))
+        except Exception:  # noqa: BLE001
+            row = None
+        if row is None:
+            continue
+        changed = db.scalar(
+            select(Event.id)
+            .where(
+                Event.project_id == project.id,
+                Event.entity_type == etype,
+                Event.entity_id == row.id,
+                Event.ts > since,
+            )
+            .limit(1)
+        )
+        if not changed:
+            continue
+        chip = None
+        try:
+            from cairn.trust import trust_state
+
+            state = trust_state(db, project, etype, row)
+            chip = (state or {}).get("label") if isinstance(state, dict) else None
+        except Exception:  # noqa: BLE001
+            chip = None
+        out.append({"ref": f"{m.group(1)}:{m.group(2)}", "trust": chip or "changed"})
+    return out

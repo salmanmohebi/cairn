@@ -32,7 +32,22 @@ export type AgentSession = {
   counts: SessionCounts;
   /** "3 steps, 1 run, 1 result, 2 file edits" */
   counts_text: string;
+  /** the note is the automatic one ("Ended without a wrap-up: ...") */
+  note_auto?: boolean;
+  /** the structured wrap-up: done / open / check / next / for_agent (left_open for an automatic note) */
+  wrap_up?: WrapUpFields | null;
 };
+
+export type LooseEnd = { kind: string; ref: string; why: string; fix: string; blocking: boolean };
+export type WrapUpFields = {
+  done?: string[];
+  open?: string[];
+  check?: string[];
+  next?: string[];
+  for_agent?: string;
+  left_open?: Pick<LooseEnd, "kind" | "ref" | "why" | "blocking">[];
+};
+export type SessionCheck = { session: string | null; items: LooseEnd[]; blocking: number };
 
 export type SessionItem = {
   type: string;
@@ -95,6 +110,16 @@ export function useSessionDiff(slug: string, sid: string, enabled: boolean) {
     queryFn: () => api.get<SessionDiff>(`${base(slug)}/${sid}/diff`),
     enabled,
     staleTime: 60_000,
+  });
+}
+
+/** What a session leaves open ("Left open" on the card; the same list as check_my_session). */
+export function useSessionCheck(slug: string, sid: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...sessionKeys.all(slug), "check", sid],
+    queryFn: () => api.get<SessionCheck>(`${base(slug)}/${sid}/check`),
+    enabled,
+    staleTime: 30_000,
   });
 }
 

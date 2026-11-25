@@ -13,7 +13,8 @@ Who gets a notification for an event (one row per user and event, never the acto
 - **assigned**: `payload["assignee_user_id"]` (or the owner of `assignee_agent_id`) on
   created/opened/assigned/claimed/reported events.
 - **review_requested**: `payload["reviewer_user_id(s)"]` / `payload["review_requested_user_ids"]`.
-- **run** (pro round, M6): a run that failed or was lost tells the person it belongs to (its
+- **run** (pro round, M6): a run that failed or was lost (night build: or that someone else
+  reproduced, `run.reproduced`) tells the person it belongs to (its
   creator, or the person of the agent that made it), also when that person made the change
   (the run usually ends while nobody watches it: a cluster job, an agent).
 - **reply**: `payload["reply_to_user_id(s)"]`, and the author of the thing that got a new
@@ -207,9 +208,23 @@ def _target_author(db: Session, project_id: str, payload: dict[str, Any]) -> str
 
 
 def _run_alert_owner(db: Session, ev: Event, payload: dict[str, Any]) -> str | None:
-    """The person a failed or lost run belongs to (None when the event is not such a change)."""
+    """The person a failed or lost run belongs to (None when the event is not such a change).
+    Night build (item 9): also the person of a run that someone else reproduced (or tried to):
+    `run.reproduced` on the original run."""
     if ev.entity_type != "run" or not (ev.kind or "").startswith("run."):
         return None
+    if ev.kind == "run.reproduced":
+        from cairn.models.log import Run
+
+        run = db.get(Run, ev.entity_id)
+        if run is None:
+            return None
+        owner = run.created_by_user_id
+        if owner is None and run.created_by_agent_id:
+            owner = db.scalar(
+                select(Agent.owner_user_id).where(Agent.id == run.created_by_agent_id)
+            )
+        return None if owner == ev.actor_user_id else owner
     status = payload.get("status")
     if status not in RUN_ALERT_STATUSES and ev.kind not in ("run.failed", "run.lost"):
         return None

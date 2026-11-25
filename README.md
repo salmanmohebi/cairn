@@ -61,7 +61,10 @@ briefing  ->  start_step  ->  cairn run -- python train.py  ->  finish_step  -> 
  rules)        you start)       output; asks before a repeat)
 ```
 
-End with `wrap_up_session(note)`. Agents log steps, runs, comments, issues and draft results
+End with `check_my_session` (what is still open, with the fix for each item) and
+`wrap_up_session(note, next=[...])`: the next agent of the same person reads the `next` list in
+its briefing. With the hooks of `cairn agent setup` the briefing and the wrap-up happen by
+themselves. Agents log steps, runs, comments, issues and draft results
 freely. Only changes to the shared record wait for a person (**To approve**): proposed decisions,
 suggested edits of someone's text, suggested papers, draft results, drafted rebuttal answers and
 GitHub issue drafts. Only a person who is not the author can mark a result checked. Details:
@@ -140,6 +143,21 @@ To try the image on your laptop, see section 9 of DEPLOY.md ("Try it on your lap
 Agents are members of the team. Each agent has its own token and always acts for a person, and
 Cairn shows both ("claude-code (for Sara)").
 
+The quickest way, in your code repo (after `uv tool install .` in a clone of Cairn):
+
+```sh
+cairn login --url https://cairn.example.org      # your personal token, once
+cairn agent setup --client claude-code --project snow-demo   # or codex, cursor; --dry-run first
+```
+
+It makes an agent token with your login (kept in the OS keychain or `~/.config/cairn/`, never
+in the repo), adds the MCP server with the 22 core tools (`/mcp?tools=core`), installs hooks
+(briefing at session start, one reminder before stopping with open work, an automatic note at
+session end) and adds the agent rules to `CLAUDE.md`. Running it twice changes nothing;
+`cairn agent remove` undoes it. Details: [docs/AGENTS.md](docs/AGENTS.md).
+
+By hand:
+
 1. In Cairn, open **Agents**, create an agent (for example `claude-code`) and a token. Copy the
    token: it is shown only once. New agent tokens can only **log work** (steps, runs, draft
    results, issues, comments). Choose "Full" access only when the agent must change or close
@@ -148,12 +166,13 @@ Cairn shows both ("claude-code (for Sara)").
 
    ```sh
    export CAIRN_TOKEN=cairn_...     # keep the token out of your shell history
-   claude mcp add --transport http cairn https://cairn.example.org/mcp \
+   claude mcp add --transport http cairn "https://cairn.example.org/mcp?tools=core" \
      --header "Authorization: Bearer ${CAIRN_TOKEN}"
    ```
 
    The **Connect your agent** page in Cairn has ready-to-copy settings for Claude Code, Codex,
-   Cursor and other MCP clients.
+   Cursor and other MCP clients. `?tools=core` loads 22 tools; more sets are `review`, `data`,
+   `docs`, `meetings`, `github` (`?tools=core,review`); no `tools` = all tools.
 3. Tell the agent how to log its work: copy the snippet from [docs/AGENTS.md](docs/AGENTS.md)
    into your `CLAUDE.md` or `AGENTS.md`.
 
@@ -180,6 +199,9 @@ cairn result review <result-id>              # trust chip and number check befor
 cairn log                                    # read the log
 cairn issue report "Snow cover is 0 over glaciers in 2003" --affects dataset:snow-daily
 cairn import minutes notes/meetings.md       # also: papers, git, hydra, manifest
+cairn import papers refs.bib                 # BibTeX or CSL-JSON; keeps the citekeys
+cairn numbers --doc paper-numbers --tex -o numbers.tex --strict   # live numbers as LaTeX macros
+cairn brief --short                          # the agent briefing (also: cairn wrap-up, cairn agent check)
 cairn check                                  # check that data pointers still exist
 ```
 

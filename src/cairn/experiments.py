@@ -135,12 +135,29 @@ def last_seen(run: Run) -> datetime | None:
     return max(times) if times else None
 
 
+# Night build (item 3f): a run that sends heartbeats (`cairn run` every HEARTBEAT_SECONDS) is
+# "Lost?" after three missed heartbeats; a run without heartbeats after LOST_AFTER_HOURS.
+LOST_AFTER_MISSED_HEARTBEATS = 3
+
+
+def lost_after(run: Run) -> timedelta:
+    """How long a running run may stay silent before it is "Lost?"."""
+    if run.heartbeat_at is not None:
+        return timedelta(seconds=LOST_AFTER_MISSED_HEARTBEATS * HEARTBEAT_SECONDS)
+    return timedelta(hours=LOST_AFTER_HOURS)
+
+
 def is_lost(run: Run, now: datetime | None = None) -> bool:
-    """A running run with no sign of life (update or heartbeat) for LOST_AFTER_HOURS."""
+    """A running run with no sign of life: 30 minutes after its last heartbeat (or later
+    update) when it sends heartbeats, else LOST_AFTER_HOURS after its last update. A run sent
+    later from the CLI outbox (`source == "sync"`) with an end time is never lost: its times
+    are the real ones from the compute node."""
     if run.status != "running":
         return False
+    if getattr(run, "source", "") == "sync" and run.ended_at is not None:
+        return False
     seen = last_seen(run)
-    return seen is not None and (now or _now()) - seen > timedelta(hours=LOST_AFTER_HOURS)
+    return seen is not None and (now or _now()) - seen > lost_after(run)
 
 
 # =========================================================================== data pinned at use
@@ -1170,10 +1187,13 @@ def same_runs(
     diff_sha256: str | None = None,
     exclude: Iterable[str] = (),
     limit: int = 3,
+    seed: Any = None,
 ) -> list[SameRunOut]:
     """Earlier runs with the same code (commit and uncommitted diff), the same command or config,
     and the same data (the same inputs, and none of their data changed since). Newest first.
-    Without a commit, or without a command and a config, nothing is "the same"."""
+    Without a commit, or without a command and a config, nothing is "the same". With a `seed`
+    (night build, item 3e) only runs with that seed count: another seed is a new repeat. When a
+    config is given, it must match too: the same command with other settings is a new sweep point."""
     if not commit or (not _norm_cmd(command) and not config):
         return []
     skip = set(exclude)
@@ -1203,7 +1223,13 @@ def same_runs(
             continue
         same_cmd = bool(cmd) and any(_norm_cmd(s.command) == cmd for s in run_steps(db, project, r))
         same_conf = bool(config) and json.dumps(r.config or {}, sort_keys=True, default=str) == conf
+        if config and not same_conf:
+            continue  # other settings (a sweep): not the same run, even with the same command
         if not (same_cmd or same_conf):
+            continue
+        if seed not in (None, "") and json.dumps(run_seed(r), default=str) != json.dumps(
+            seed, default=str
+        ):
             continue
         r_inputs = {x for x in input_refs(db, "run", r.id) if x[0] in (*DATA_TYPES, "run")}
         if r_inputs != want_inputs:
@@ -1259,6 +1285,7 @@ def same_runs_for(
             dirty=code.get("dirty"),
             diff_sha256=code.get("diff_sha256"),
             exclude=[owner.id],
+            seed=run_seed(owner),
         )
     return same_runs(
         db,
@@ -1379,3 +1406,884 @@ def briefing_runs(db: Session, project: Project, actor: Any = None) -> dict[str,
             "to avoid repeating work. get_rerun(run) gives the exact lines to run one again."
         ),
     }
+
+
+# =========================================================================== find runs (item 4)
+#
+# One small query syntax over runs, used by GET /runs?where=, the MCP tool find_runs, `cairn
+# runs --where` and the web runs box. No eval: the text is split into terms joined by AND.
+#
+#   lr<0.01 val_rmse<0.2              a metric, else a config key (metric first)
+#   config.model=unet metric.acc>=0.9 only config / only metrics
+#   group=unet status!=failed seed=3 commit=1a2b branch=main host~daint outcome=negative
+#   name~baseline                     text fields: = != ~ (contains, any case)
+#   data:snow-daily data:snow-daily@v3  runs that used a dataset (and that version)
+#   by:lena agent:claude-code trust:checked|unchecked|needs-check|agent
+#   since:7d until:2026-11-20         date (YYYY-MM-DD) or 12h / 7d / 4w ago
+#   "free words"                      a word without an operator matches name, group, intent
+
+QUERY_OPS = ("!=", "<=", ">=", "=", "<", ">", "~", ":")
+QUERY_EXAMPLE = "lr<0.01 val_rmse<0.2 status=done data:snow-daily since:7d"
+QUERY_MAX_ROWS = 5000
+RUN_FIELDS = ("group", "status", "seed", "commit", "branch", "host", "outcome", "name", "intent")
+SPECIAL_FIELDS = ("data", "by", "agent", "trust", "since", "until")
+TRUST_WORDS = {
+    "checked": "checked",
+    "unchecked": "unchecked",
+    "not-checked": "unchecked",
+    "needs-check": "needs_check",
+    "needs_check": "needs_check",
+    "agent": "agent",
+    "retracted": "retracted",
+}
+_TERM = re.compile(
+    r"""(?P<field>[A-Za-z_@][\w.\-/@]*)\s*(?P<op>!=|<=|>=|=|<|>|~|:)\s*"""
+    r"""(?P<value>"[^"]*"|'[^']*'|[^\s"']+)"""
+)
+_WORD = re.compile(r"""("[^"]*"|'[^']*'|\S+)""")
+_REL_TIME = re.compile(r"^(\d+)\s*([hdw])$", re.I)
+
+
+class QueryError(ValueError):
+    """A run query that cannot be read. The message ends with an example."""
+
+    def __init__(self, message: str):
+        super().__init__(f"{message} Example: {QUERY_EXAMPLE}")
+
+
+class QueryTerm:
+    __slots__ = ("field", "op", "value", "num")
+
+    def __init__(self, field: str, op: str, value: str):
+        self.field = field
+        self.op = "=" if op == ":" else op
+        self.value = value
+        self.num = num_or_none(value)
+
+    def __repr__(self) -> str:
+        return f"{self.field}{self.op}{self.value}"
+
+
+class RunQuery:
+    """A parsed query: terms (all must match) and free words (each must appear in the name,
+    group or intent)."""
+
+    def __init__(self, terms: list[QueryTerm], words: list[str], text: str = ""):
+        self.terms = terms
+        self.words = words
+        self.text = text
+
+    def __bool__(self) -> bool:
+        return bool(self.terms or self.words)
+
+    def fields(self) -> set[str]:
+        return {t.field for t in self.terms}
+
+
+def num_or_none(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value) if math.isfinite(float(value)) else None
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v or v.lower() in ("nan", "inf", "-inf", "infinity", "-infinity"):
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+def _unquote(v: str) -> str:
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    return v
+
+
+def parse_run_query(text: str | None) -> RunQuery:
+    """Parse the run query text (see the comment above). Raises QueryError."""
+    raw = (text or "").strip()
+    if len(raw) > 2000:
+        raise QueryError("The query is too long (at most 2000 characters).")
+    terms: list[QueryTerm] = []
+    words: list[str] = []
+    pos = 0
+    while pos < len(raw):
+        if raw[pos].isspace():
+            pos += 1
+            continue
+        if raw[pos] == "," or raw.startswith("&&", pos):
+            pos += 2 if raw.startswith("&&", pos) else 1
+            continue
+        m = _TERM.match(raw, pos)
+        if m is not None:
+            field, op, value = m.group("field"), m.group("op"), _unquote(m.group("value"))
+            low = field.lower()
+            if low in SPECIAL_FIELDS or low in RUN_FIELDS:
+                field = low
+            if op == ":" and field not in SPECIAL_FIELDS:
+                op = "="
+            if field in SPECIAL_FIELDS and op not in (":", "="):
+                raise QueryError(f'Use "{field}:<value>" (got "{m.group(0)}").')
+            if field == "trust" and value.lower() not in TRUST_WORDS:
+                raise QueryError(
+                    f"trust:{value} is unknown: use trust:checked, trust:unchecked or "
+                    "trust:needs-check."
+                )
+            if field in ("since", "until") and _parse_when(value) is None:
+                raise QueryError(f"{field}:{value} is not a date: use YYYY-MM-DD or 7d, 12h, 4w.")
+            if (
+                op in ("<", "<=", ">", ">=")
+                and num_or_none(value) is None
+                and field
+                not in (
+                    "since",
+                    "until",
+                )
+            ):
+                raise QueryError(f'"{m.group(0)}": {op} needs a number.')
+            terms.append(QueryTerm(field, op, value))
+            pos = m.end()
+            continue
+        w = _WORD.match(raw, pos)
+        assert w is not None
+        word = w.group(0)
+        if word.lower() in ("and",):
+            pos = w.end()
+            continue
+        if word.lower() in ("or", "not"):
+            raise QueryError(f'"{word}" is not supported: all terms must match (AND).')
+        if any(op in word for op in ("<", ">", "=", "~")) or word.endswith(":"):
+            raise QueryError(f'Cannot read "{word}": give <field><op><value>.')
+        words.append(_unquote(word).lower())
+        pos = w.end()
+    if len(terms) + len(words) > 30:
+        raise QueryError("Too many terms (at most 30).")
+    return RunQuery(terms, words, raw)
+
+
+def _parse_when(value: str) -> datetime | None:
+    v = (value or "").strip()
+    m = _REL_TIME.match(v)
+    if m:
+        n, unit = int(m.group(1)), m.group(2).lower()
+        delta = {"h": timedelta(hours=n), "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+        return _now() - delta
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _text(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v)) if abs(v) < 1e15 else str(v)
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, sort_keys=True, default=str)
+    return str(v)
+
+
+def _compare(actual: Any, t: QueryTerm) -> bool:
+    """One value against one term. Numbers compare as numbers; text with = != ~ (any case)."""
+    if actual is None or actual == "":
+        return False
+    if isinstance(actual, list) and not isinstance(actual, str) and t.op in ("=", "~"):
+        return any(_compare(a, t) for a in actual)
+    a_num = num_or_none(actual) if not isinstance(actual, str) else num_or_none(actual)
+    if t.num is not None and a_num is not None:
+        a, b = a_num, t.num
+        return {
+            "=": math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12),
+            "!=": not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12),
+            "<": a < b,
+            "<=": a <= b,
+            ">": a > b,
+            ">=": a >= b,
+            "~": t.value.lower() in _text(actual).lower(),
+        }[t.op]
+    if t.op in ("<", "<=", ">", ">="):
+        return False
+    a_s, b_s = _text(actual).lower(), t.value.lower()
+    if t.op == "~":
+        return b_s in a_s
+    eq = a_s == b_s
+    return eq if t.op == "=" else not eq
+
+
+class _QueryCtx:
+    """What some terms need beyond the run row (loaded once for all candidate runs)."""
+
+    def __init__(self, db: Session, project: Project, q: RunQuery, runs: list[Run]):
+        self.db, self.project = db, project
+        fields = q.fields()
+        self.outcomes: dict[str, set[str]] = defaultdict(set)
+        if "outcome" in fields and runs:
+            from cairn.models.log import Finding
+
+            ids = [r.id for r in runs]
+            for i in range(0, len(ids), 500):
+                for rid, outcome in db.execute(
+                    select(Link.dst_id, Finding.outcome)
+                    .join(Finding, Finding.id == Link.src_id)
+                    .where(
+                        Link.src_type == "finding",
+                        Link.rel == "evidence",
+                        Link.dst_type == "run",
+                        Link.dst_id.in_(ids[i : i + 500]),
+                    )
+                ):
+                    self.outcomes[rid].add(outcome or "positive")
+        self.trust: dict[str, str] = {}
+        if "trust" in fields and runs:
+            from cairn import trust
+
+            self.trust = {k: v.state for k, v in trust.run_trust_states(db, project, runs).items()}
+        self.people: dict[str, set[str]] = {}
+        if "by" in fields:
+            from cairn.models.core import Membership, User
+
+            for uid, name, email, handle in db.execute(
+                select(User.id, User.name, User.email, Membership.handle)
+                .join(Membership, Membership.user_id == User.id)
+                .where(Membership.project_id == project.id)
+            ):
+                self.people[uid] = {
+                    x.lower()
+                    for x in (name, (email or "").split("@")[0], handle, name.split(" ")[0])
+                    if x
+                }
+        self.agents: dict[str, str] = {}
+        if "agent" in fields:
+            from cairn.models.core import Agent
+
+            aids = {r.created_by_agent_id for r in runs if r.created_by_agent_id}
+            if aids:
+                self.agents = dict(
+                    db.execute(select(Agent.id, Agent.name).where(Agent.id.in_(aids)))
+                )
+        self.datasets: dict[str, set[str]] = {}
+        self.inputs: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        if "data" in fields:
+            for t in q.terms:
+                if t.field != "data":
+                    continue
+                key = t.value.split("@", 1)[0].strip()
+                ids: set[str] = set()
+                for ds in db.scalars(
+                    select(Dataset).where(
+                        Dataset.project_id == project.id,
+                        or_(
+                            Dataset.slug == key,
+                            Dataset.id == key,
+                            func_lower(Dataset.name) == key.lower(),
+                        ),
+                    )
+                ):
+                    ids.add(ds.id)
+                self.datasets[t.value] = ids
+            run_ids = [r.id for r in runs]
+            for i in range(0, len(run_ids), 500):
+                for rid, dt, did in db.execute(
+                    select(Link.src_id, Link.dst_type, Link.dst_id).where(
+                        Link.src_type == "run",
+                        Link.src_id.in_(run_ids[i : i + 500]),
+                        Link.rel == "derived_from",
+                    )
+                ):
+                    self.inputs[rid].add((dt, did))
+            # a run that used a pointer of a dataset used the dataset
+            ptr_ids = {d for v in self.inputs.values() for t2, d in v if t2 == "pointer"}
+            ptr_ids |= {
+                str(p.get("id"))
+                for r in runs
+                for p in (r.data_used or [])
+                if isinstance(p, dict) and p.get("type") == "pointer"
+            }
+            self.ptr_owner: dict[str, str] = {}
+            if ptr_ids:
+                for pid, ot, oid in db.execute(
+                    select(Pointer.id, Pointer.owner_type, Pointer.owner_id).where(
+                        Pointer.id.in_(ptr_ids)
+                    )
+                ):
+                    if ot == "dataset":
+                        self.ptr_owner[pid] = oid
+
+    def used_dataset(self, run: Run, t: QueryTerm) -> bool:
+        ids = self.datasets.get(t.value) or set()
+        if not ids:
+            return False
+        version = t.value.split("@", 1)[1].strip().lower() if "@" in t.value else None
+        pins = [p for p in (run.data_used or []) if isinstance(p, dict)]
+        for p in pins:
+            did = (
+                p.get("id") if p.get("type") == "dataset" else self.ptr_owner.get(str(p.get("id")))
+            )
+            if did in ids and (version is None or str(p.get("version") or "").lower() == version):
+                return True
+        if version is not None:
+            return False
+        for dt, did in self.inputs.get(run.id, ()):
+            if (dt == "dataset" and did in ids) or (
+                dt == "pointer" and self.ptr_owner.get(did) in ids
+            ):
+                return True
+        return False
+
+
+def func_lower(col: Any) -> Any:
+    from sqlalchemy import func
+
+    return func.lower(col)
+
+
+def _run_field(run: Run, field: str, ctx: _QueryCtx | None) -> Any:
+    code = run.code if isinstance(run.code, dict) else {}
+    env = run.environment if isinstance(run.environment, dict) else {}
+    if field == "group":
+        return run.group or ""
+    if field == "status":
+        return "lost" if is_lost(run) else run.status
+    if field == "seed":
+        return run_seed(run)
+    if field == "commit":
+        return code.get("commit")
+    if field == "branch":
+        return code.get("branch")
+    if field == "host":
+        return env.get("host")
+    if field == "name":
+        return run.name
+    if field == "intent":
+        return run.intent
+    if field == "outcome":
+        return sorted(ctx.outcomes.get(run.id, set())) if ctx else []
+    return None
+
+
+def _match_term(run: Run, t: QueryTerm, ctx: _QueryCtx | None) -> bool:
+    f = t.field
+    if f == "commit":
+        commit = str(_run_field(run, f, ctx) or "").lower()
+        want = t.value.lower()
+        if t.op == "=":
+            return bool(commit) and len(want) >= 4 and commit.startswith(want)
+        if t.op == "!=":
+            return not (commit and commit.startswith(want))
+        return _compare(commit, t)
+    if f == "status" and t.op in ("=", "!=") and t.value.lower() == "lost":
+        return is_lost(run) if t.op == "=" else not is_lost(run)
+    if f in RUN_FIELDS:
+        return _compare(_run_field(run, f, ctx), t)
+    if f == "since" or f == "until":
+        when = _aware(run.started_at or run.created_at)
+        bound = _parse_when(t.value)
+        if when is None or bound is None:
+            return False
+        if f == "until" and _REL_TIME.match(t.value) is None and len(t.value.strip()) <= 10:
+            bound = bound + timedelta(days=1)  # until:2026-11-20 includes that day
+        return when >= bound if f == "since" else when < bound
+    if f == "data":
+        return ctx is not None and ctx.used_dataset(run, t)
+    if f == "by":
+        uid = run.created_by_user_id
+        names = ctx.people.get(uid or "", set()) if ctx else set()
+        return t.value.lower().lstrip("@") in names
+    if f == "agent":
+        name = ctx.agents.get(run.created_by_agent_id or "", "") if ctx else ""
+        return bool(name) and name.lower() == t.value.lower()
+    if f == "trust":
+        state = ctx.trust.get(run.id) if ctx else None
+        return state == TRUST_WORDS[t.value.lower()]
+    # a metric or a config key
+    metrics = numeric_metrics(run)
+    conf = flatten(run.config or {})
+    low = f.lower()
+    if low.startswith(("metric.", "metrics.")):
+        return _compare(metrics.get(f.split(".", 1)[1]), t)
+    if low.startswith(("config.", "param.", "params.")):
+        return _compare(conf.get(f.split(".", 1)[1]), t)
+    if f in metrics:
+        return _compare(metrics[f], t)
+    if f in conf:
+        return _compare(conf[f], t)
+    raw = (run.metrics or {}).get(f)
+    if raw is not None:
+        return _compare(raw, t)
+    return False
+
+
+def match_run(run: Run, q: RunQuery, ctx: _QueryCtx | None = None) -> bool:
+    """True when the run matches every term and word of the query."""
+    for w in q.words:
+        hay = " ".join(x for x in (run.name, run.group, run.intent) if x).lower()
+        if w not in hay:
+            return False
+    return all(_match_term(run, t, ctx) for t in q.terms)
+
+
+def query_runs(
+    db: Session, project: Project, q: RunQuery, stmt: Any = None
+) -> tuple[list[Run], bool]:
+    """(matching runs newest first, truncated). The SQL part narrows by group and status (and
+    since/until on created_at with a day of slack); the rest runs in Python on at most
+    QUERY_MAX_ROWS rows. `stmt` is a select(Run) the caller already narrowed."""
+    stmt = stmt if stmt is not None else select(Run).where(Run.project_id == project.id)
+    for t in q.terms:
+        if t.field == "group" and t.op == "=":
+            stmt = stmt.where(Run.group == t.value)
+        elif t.field == "status" and t.op == "=" and t.value.lower() != "lost":
+            stmt = stmt.where(Run.status == t.value.lower())
+        elif t.field == "since" and (when := _parse_when(t.value)) is not None:
+            # imported runs may have started before they were recorded: compare in Python too
+            stmt = stmt.where(
+                or_(Run.created_at >= when - timedelta(days=1), Run.started_at >= when)
+            )
+    rows = list(
+        db.scalars(stmt.order_by(Run.created_at.desc(), Run.id.desc()).limit(QUERY_MAX_ROWS + 1))
+    )
+    truncated = len(rows) > QUERY_MAX_ROWS
+    rows = rows[:QUERY_MAX_ROWS]
+    if not q:
+        return rows, truncated
+    ctx = _QueryCtx(db, project, q, rows)
+    return [r for r in rows if match_run(r, q, ctx)], truncated
+
+
+def varying_keys(runs: list[Run], limit: int = 50) -> list[str]:
+    """The config keys whose values differ between the runs (a key that some runs lack counts
+    as differing). Seed keys come last."""
+    if len(runs) < 2:
+        return []
+    flat = [flatten(r.config or {}) for r in runs]
+    keys: list[str] = []
+    for f in flat:
+        for k in f:
+            if k not in keys:
+                keys.append(k)
+    out = []
+    for k in keys:
+        vals = {json.dumps(f.get(k, "\0missing"), sort_keys=True, default=str) for f in flat}
+        if len(vals) > 1:
+            out.append(k)
+    out.sort(key=lambda k: (_is_seed_key(k), keys.index(k)))
+    return out[:limit]
+
+
+def runs_csv(
+    db: Session, project: Project, runs: list[Run], *, fold: bool = False, base_url: str = ""
+) -> str:
+    """One row per run: id, name, group, status, seed, created, commit, tracker_url, then one
+    `config.<key>` column per setting and one `metric.<name>` column per number. With `fold`,
+    also the seed group and mean / std of each metric over the group's seeds."""
+    confs = [flatten(r.config or {}) for r in runs]
+    mets = [numeric_metrics(r) for r in runs]
+    ckeys = sorted({k for c in confs for k in c})
+    mkeys = sorted({k for m in mets for k in m})
+    head = ["id", "name", "group", "status", "seed", "created", "commit", "tracker_url"]
+    head += [f"config.{k}" for k in ckeys] + [f"metric.{k}" for k in mkeys]
+    member: dict[str, str] = {}
+    groups: dict[str, SeedSummary] = {}
+    if fold:
+        member, groups = project_seed_groups(db, project)
+        head += ["seed_group", "seeds"]
+        for k in mkeys:
+            head += [f"metric.{k}.mean", f"metric.{k}.std"]
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(head)
+    for r, c, m in zip(runs, confs, mets, strict=True):
+        code = r.code if isinstance(r.code, dict) else {}
+        seed = run_seed(r)
+        row: list[Any] = [
+            r.id,
+            r.name,
+            r.group or "",
+            r.status,
+            "" if seed is None else _text(seed),
+            (_aware(r.started_at or r.created_at) or _now()).isoformat(timespec="seconds"),
+            code.get("commit") or "",
+            r.tracker_url or "",
+        ]
+        row += [_text(c[k]) if k in c else "" for k in ckeys]
+        row += [repr_num(m[k]) if k in m else "" for k in mkeys]
+        if fold:
+            g = member.get(r.id)
+            s = groups.get(g) if g else None
+            row += [g or "", s.count if s else ""]
+            for k in mkeys:
+                st = s.metrics.get(k) if s else None
+                row += [
+                    repr_num(st.mean) if st else "",
+                    repr_num(st.std) if st and st.std is not None else "",
+                ]
+        w.writerow(row)
+    return buf.getvalue()
+
+
+def repr_num(v: float | None) -> str:
+    if v is None:
+        return ""
+    if float(v).is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return repr(float(v))
+
+
+def run_row(r: Run, varying: list[str] | None = None, max_metrics: int = 6) -> dict[str, Any]:
+    """The compact row of find_runs: id, name, group, status, seed, the varying settings and
+    the first metrics."""
+    conf = flatten(r.config or {})
+    mets = numeric_metrics(r)
+    shown = {k: conf[k] for k in (varying if varying is not None else list(conf)) if k in conf}
+    return {
+        "id": f"run:{r.id}",
+        "name": r.name,
+        "group": r.group or "",
+        "status": "lost" if is_lost(r) else r.status,
+        "seed": run_seed(r),
+        "config": shown,
+        "metrics": {k: round(v, 6) for k, v in list(mets.items())[:max_metrics]},
+    }
+
+
+def sort_runs(project: Project, runs: list[Run], sort: str) -> list[Run]:
+    """new | old | name | metric:<m> (best first by the metric's goal) | -metric:<m> (reverse)."""
+    if sort in ("", "new"):
+        return sorted(runs, key=lambda r: (_aware(r.created_at) or _now(), r.id), reverse=True)
+    if sort == "old":
+        return sorted(runs, key=lambda r: (_aware(r.created_at) or _now(), r.id))
+    if sort == "name":
+        return sorted(runs, key=lambda r: (r.name.lower(), r.id))
+    rev = sort.startswith("-")
+    key = sort.lstrip("-")
+    if not key.startswith("metric:"):
+        # a bare metric name ("val_loss" / "-val_loss") reads as metric:<name>
+        key = f"metric:{key}"
+    m = key.split(":", 1)[1]
+    goal = metric_goal(m, _status_models(project))
+
+    def k(r: Run) -> tuple[int, float]:
+        v = numeric_metrics(r).get(m)
+        if v is None:
+            return (1, 0.0)
+        val = -v if goal == "max" else abs(v) if goal == "zero" else v
+        return (0, -val if rev else val)
+
+    return sorted(runs, key=k)
+
+
+# =========================================================================== reruns (item 9)
+
+RERUN_KINDS = ("redo", "reproduce")
+REPRO_TOL = 0.01
+MAX_RERUN_PLAN = 1000
+
+
+def reproduction_verdict(
+    orig: Run, new: Run, tol: float = REPRO_TOL, seed_std: dict[str, float] | None = None
+) -> dict[str, Any]:
+    """Does `new` reproduce `orig`? Shared metrics only. Tolerance per metric =
+    max(tol * |original value|, 2 * std of the original's seed group when one exists).
+    Returns {verdict: reproduced | differs | could_not_run | not_comparable, text, details}."""
+    if new.status == "failed":
+        return {"verdict": "could_not_run", "text": "could not run", "details": []}
+    a, b = numeric_metrics(orig), numeric_metrics(new)
+    shared = [k for k in a if k in b]
+    if not shared:
+        return {
+            "verdict": "not_comparable",
+            "text": "no shared metrics to compare",
+            "details": [],
+        }
+    details: list[dict[str, Any]] = []
+    for k in shared:
+        t = max(tol * abs(a[k]), 2 * (seed_std or {}).get(k, 0.0) or 0.0)
+        ok = abs(b[k] - a[k]) <= t + 1e-12
+        details.append({"metric": k, "original": a[k], "new": b[k], "tolerance": t, "ok": ok})
+    bad = [d for d in details if not d["ok"]]
+    if not bad:
+        return {"verdict": "reproduced", "text": "reproduced", "details": details}
+    words = ", ".join(
+        f"{d['metric']} {fmt_num(d['original'])} vs {fmt_num(d['new'])}" for d in bad[:3]
+    )
+    return {"verdict": "differs", "text": f"differs: {words}", "details": details}
+
+
+def seed_std_of(db: Session, project: Project, run: Run) -> dict[str, float]:
+    """{metric: std} of the run's seed group (empty when it has none)."""
+    member, groups = project_seed_groups(db, project)
+    g = groups.get(member.get(run.id, ""))
+    if g is None:
+        return {}
+    return {k: s.std for k, s in g.metrics.items() if s.std is not None}
+
+
+def _flag_value(v: Any) -> str:
+    return v if isinstance(v, str) else json.dumps(v, default=str)
+
+
+def rerun_command(
+    db: Session, project: Project, run: Run, *, insider: bool = True, kind: str = "redo"
+) -> tuple[str, bool]:
+    """(one shell line that runs `run` again as a linked run, runnable). The line is
+    `cairn run --redo-of <id> --group G --seed S --config k=v ... -- <the original command>`
+    (in its folder for team members). Without a recorded command: a "# ..." note, False."""
+    import shlex
+
+    step = command_step(run_steps(db, project, run))
+    command = (step.command or "").strip() if step else ""
+    if not command:
+        return f'# run:{run.id} "{run.name}": command not recorded', False
+    flag = "--redo-of" if kind == "redo" else "--reproduces"
+    parts = ["cairn", "run", flag, run.id]
+    if run.group:
+        parts += ["--group", run.group]
+    seed = run_seed(run)
+    if isinstance(seed, int) and not isinstance(seed, bool):
+        parts += ["--seed", str(seed)]
+    for k, v in flatten(run.config or {}).items():
+        if _is_seed_key(k) and seed is not None:
+            continue
+        parts += ["--config", f"{k}={_flag_value(v)}"]
+    line = " ".join(shlex.quote(p) for p in parts) + " -- " + command
+    cwd = (step.cwd or "").strip() if (step and insider) else ""
+    if cwd:
+        line = f"cd {shlex.quote(cwd)} && {line}"
+    return line, True
+
+
+def sbatch_snippet(n: int) -> str:
+    return "\n".join(
+        [
+            "#!/bin/bash",
+            "#SBATCH --job-name=cairn-redo",
+            f"#SBATCH --array=1-{max(n, 1)}",
+            "# commands.txt holds one run per line (GET /runs/rerun-plan, `cairn rerun -o`).",
+            "sed -n ${SLURM_ARRAY_TASK_ID}p commands.txt | bash",
+        ]
+    )
+
+
+def redos_of(
+    db: Session, run_ids: Iterable[str], kinds: tuple[str, ...] = RERUN_KINDS
+) -> dict[str, list[Run]]:
+    """{original run id: [runs that rerun it]} (newest first)."""
+    ids = list(set(run_ids))
+    out: dict[str, list[Run]] = defaultdict(list)
+    for i in range(0, len(ids), 500):
+        for r in db.scalars(
+            select(Run)
+            .where(Run.rerun_of_id.in_(ids[i : i + 500]), Run.rerun_kind.in_(kinds))
+            .order_by(Run.created_at.desc())
+        ):
+            out[r.rerun_of_id or ""].append(r)
+    return out
+
+
+def rerun_plan(
+    db: Session,
+    project: Project,
+    *,
+    affected_by: str | None = None,
+    group: str | None = None,
+    status: str | None = None,
+    insider: bool = True,
+) -> dict[str, Any]:
+    """The runs to run again, one command line each (see RerunPlanOut).
+
+    - `affected_by=issue:<n>`: the runs the issue affects (the impact walk). For a fixed issue
+      only runs made before the fix count; runs that fix it, and runs already redone after the
+      fix, are skipped.
+    - `affected_by=dataset:<key>` (or pointer): the runs that used it and whose data changed since.
+    - `group`, `status` (comma lists) narrow the list, or pick runs by themselves.
+    Raises ValueError with a sentence when the arguments cannot be used."""
+    from cairn.links import Ref, impact
+
+    if not (affected_by or group or status):
+        raise ValueError("Give affected_by (issue:<n> or dataset:<key>), group or status.")
+    skipped: list[dict[str, str]] = []
+    fixed_at: datetime | None = None
+    cand: list[Run]
+    if affected_by:
+        t, _, key = affected_by.partition(":")
+        t = t.strip().lower()
+        if t not in ("issue", "dataset", "pointer") or not key.strip():
+            raise ValueError("affected_by must be issue:<number> or dataset:<key>.")
+        row = entities.get_entity(db, project.id, t, key.strip())
+        if row is None:
+            raise ValueError(f"No {t} {key!r} in this project.")
+        items = impact(db, Ref(t, row.id), project)
+        run_ids = [i.ref.id for i in items if i.ref.type == "run"]
+        cand = (
+            list(db.scalars(select(Run).where(Run.project_id == project.id, Run.id.in_(run_ids))))
+            if run_ids
+            else []
+        )
+        if t == "issue":
+            if getattr(row, "status", "") == "fixed":
+                from cairn.api.steps import issue_fixed_times
+
+                fixed_at = _aware(issue_fixed_times(db, project.id, [row.id]).get(row.id))
+            fixers = set(
+                db.scalars(
+                    select(Link.src_id).where(
+                        Link.rel == "fixes",
+                        Link.dst_type == "issue",
+                        Link.dst_id == row.id,
+                        Link.src_type == "run",
+                    )
+                )
+            )
+            redos = redos_of(db, [r.id for r in cand], ("redo",))
+            keep: list[Run] = []
+            for r in cand:
+                made = _aware(r.started_at or r.created_at)
+                if r.id in fixers:
+                    skipped.append({"id": r.id, "name": r.name, "why": "fixes the issue"})
+                elif fixed_at is not None and made is not None and made >= fixed_at:
+                    skipped.append({"id": r.id, "name": r.name, "why": "started after the fix"})
+                elif fixed_at is not None and any(
+                    (_aware(x.started_at or x.created_at) or fixed_at) >= fixed_at
+                    and x.status != "failed"
+                    for x in redos.get(r.id, [])
+                ):
+                    skipped.append(
+                        {"id": r.id, "name": r.name, "why": "already redone after the fix"}
+                    )
+                else:
+                    keep.append(r)
+            cand = keep
+        else:
+            uses = data_use_out(db, project, cand)
+            keep = []
+            for r in cand:
+                mine = [u for u in uses.get(r.id, []) if u.changed]
+                if r.data_used and not mine:
+                    skipped.append({"id": r.id, "name": r.name, "why": "used the current version"})
+                else:
+                    keep.append(r)
+            cand = keep
+    else:
+        cand = list(db.scalars(select(Run).where(Run.project_id == project.id)))
+    groups = {g.strip() for g in (group or "").split(",") if g.strip()}
+    statuses = {s.strip() for s in (status or "").split(",") if s.strip()}
+    if groups:
+        cand = [r for r in cand if (r.group or "") in groups or ("-" in groups and not r.group)]
+    if statuses:
+        cand = [r for r in cand if r.status in statuses or ("lost" in statuses and is_lost(r))]
+    cand = [r for r in cand if r.status != "discarded"]
+    cand = [r for r in cand if entities.visible(db, project.id, "run", r.id)]
+    cand.sort(key=lambda r: (r.group or "", _aware(r.started_at or r.created_at) or _now(), r.id))
+    cand = cand[:MAX_RERUN_PLAN]
+    rows: list[dict[str, Any]] = []
+    lines: list[str] = []
+    for r in cand:
+        line, ok = rerun_command(db, project, r, insider=insider)
+        rows.append(
+            {
+                "id": r.id,
+                "name": r.name,
+                "group": r.group or "",
+                "status": r.status,
+                "url": entities.entity_url(db, project.slug, "run", r),
+                "command_line": line,
+                "runnable": ok,
+            }
+        )
+        if ok:
+            lines.append(line)
+    return {
+        "runs": rows,
+        "total": len(rows),
+        "runnable": len(lines),
+        "skipped": skipped[:200],
+        "commands_txt": "\n".join(lines) + ("\n" if lines else ""),
+        "sbatch_snippet": sbatch_snippet(len(lines)),
+        "affected_by": affected_by,
+        "fixed_at": fixed_at,
+    }
+
+
+def reproductions_of(db: Session, project: Project, run_id: str) -> list[dict[str, Any]]:
+    """The `run.reproduced` events on a run, newest first, one per new run (the newest)."""
+    from cairn.models.core import Event
+
+    out: dict[str, dict[str, Any]] = {}
+    for ev in db.scalars(
+        select(Event)
+        .where(
+            Event.project_id == project.id,
+            Event.entity_type == "run",
+            Event.entity_id == run_id,
+            Event.kind == "run.reproduced",
+        )
+        .order_by(Event.seq.desc())
+    ):
+        p = ev.payload or {}
+        nid = str(p.get("new_run") or "")
+        if nid and nid not in out:
+            out[nid] = {"event": ev, **p}
+    return list(out.values())
+
+
+def newest_done_redos(db: Session, run_ids: Iterable[str]) -> dict[str, Run]:
+    """{run id: its newest redo that is done} for the runs that have one."""
+    out: dict[str, Run] = {}
+    for orig, rs in redos_of(db, run_ids, ("redo",)).items():
+        done = [r for r in rs if r.status == "done"]
+        if done:
+            out[orig] = done[0]
+    return out
+
+
+def newer_run_text(
+    project: Project, orig: Run, redo: Run, models: dict[str, Any] | None = None
+) -> tuple[str, str | None, float | None, float | None]:
+    """('newer run available: "unet-redo" (0.81 → 0.79)', metric, before, after). The name
+    (not the id) because people read it on the trust chip; the result page links the run."""
+    metric, after = headline_metric(redo, models if models is not None else _status_models(project))
+    before = numeric_metrics(orig).get(metric) if metric else None
+    name = redo.name if len(redo.name) <= 40 else redo.name[:39] + "…"
+    text = f'newer run available: "{name}"'
+    if metric and before is not None and after is not None:
+        text += f" ({fmt_num(before)} → {fmt_num(after)})"
+    return text, metric, before, after
+
+
+def resolve_run_file(db: Session, project: Project, run_id: str, name: str) -> Any:
+    """The file `name` of a run (for `![[run:ID#file:fig.png]]`): an attachment of the run, or
+    one it produced, whose caption (the relative path) or file name is `name`; else one whose
+    base name is `name`. Newest first. None when there is none."""
+    from cairn.models.core import Attachment
+
+    want = (name or "").strip().lstrip("./")
+    if not want:
+        return None
+    rows = list(
+        db.scalars(
+            select(Attachment)
+            .where(
+                Attachment.project_id == project.id,
+                or_(
+                    (Attachment.target_type == "run") & (Attachment.target_id == run_id),
+                    Attachment.produced_by_run_id == run_id,
+                ),
+            )
+            .order_by(Attachment.created_at.desc(), Attachment.id.desc())
+        )
+    )
+    for a in rows:
+        if want in ((a.caption or "").strip(), a.filename):
+            return a
+    base = want.rsplit("/", 1)[-1]
+    for a in rows:
+        if (a.caption or "").rsplit("/", 1)[-1] == base or a.filename == base:
+            return a
+    return None

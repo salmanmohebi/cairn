@@ -56,7 +56,7 @@ export type RunPro = {
   trust?: Trust | null;
 };
 export type ProRun = Run & RunPro;
-export type ProRunDetail = RunDetail & RunPro & { output_tail?: string; same_runs?: SameRun[] };
+export type ProRunDetail = RunDetail & RunPro & RunExtras & { output_tail?: string; same_runs?: SameRun[] };
 export type ProStep = Step & { data_used?: DataUse[]; data_changed?: boolean; same_runs?: SameRun[] };
 
 export type CompareRowPro = {
@@ -173,4 +173,103 @@ export function useSetBaseline(slug: string) {
 /** The URL of the compare page for these runs. */
 export function compareUrl(slug: string, ids: string[]): string {
   return `/p/${slug}/experiments/compare?runs=${ids.map(encodeURIComponent).join(",")}`;
+}
+
+// ------------------------------------------------------------------ night build (lane B)
+
+/** A file a run made or keeps (`cairn run --save`, an upload URL), with its hash. */
+export type RunFile = {
+  id: string;
+  name: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  sha256: string;
+  caption: string;
+  url: string;
+  preview: boolean;
+  produced_by_run_id: string | null;
+};
+
+/** Whether a rerun reproduced the run it reruns. */
+export type Reproduction = {
+  original_id: string;
+  new_run_id: string;
+  new_run: { type: string; id: string; title: string; url: string; status?: string | null } | null;
+  kind: "redo" | "reproduce" | string;
+  verdict: "reproduced" | "differs" | "could_not_run" | "not_comparable" | string;
+  text: string;
+  details: { metric: string; original: number; new: number; tolerance: number; ok: boolean }[];
+  by: ActorRef | null;
+  at: string | null;
+};
+
+export type RerunLink = {
+  run: { type: string; id: string; title: string; url: string; status?: string | null };
+  kind: string;
+  status: string;
+  verdict: Reproduction | null;
+};
+
+/** The night-build fields of the run page. */
+export type RunExtras = {
+  source?: string;
+  rerun_of_id?: string | null;
+  rerun_kind?: string | null;
+  rerun_of?: { type: string; id: string; title: string; url: string } | null;
+  reruns?: RerunLink[];
+  reproductions?: Reproduction[];
+  files?: RunFile[];
+};
+
+export type RerunPlan = {
+  runs: { id: string; name: string; group: string; status: string; url: string; command_line: string; runnable: boolean }[];
+  total: number;
+  runnable: number;
+  skipped: { id: string; name: string; why: string }[];
+  commands_txt: string;
+  sbatch_snippet: string;
+  affected_by: string | null;
+  fixed_at: string | null;
+};
+
+export type NewerRun = {
+  run: { id: string; title: string; url: string };
+  newer: { id: string; title: string; url: string };
+  text: string;
+  metric: string | null;
+  before: number | null;
+  after: number | null;
+};
+export type EvidenceReruns = { newer: NewerRun[]; reproductions: Reproduction[]; evidence_after_swap: string[] };
+
+/** The runs to redo after a fix (an issue or a dataset), one command line each. */
+export function useRerunPlan(slug: string, affectedBy: string, enabled = true) {
+  return useQuery({
+    queryKey: ["project", slug, "log", "rerun-plan", affectedBy] as const,
+    queryFn: () => api.get<RerunPlan>(`/projects/${slug}/runs/rerun-plan`, { affected_by: affectedBy }),
+    enabled: !!slug && !!affectedBy && enabled,
+    retry: false,
+  });
+}
+
+/** Newer redos and reproduction verdicts for a result's evidence runs. */
+export function useEvidenceReruns(slug: string, findingId: string) {
+  return useQuery({
+    queryKey: ["project", slug, "log", "evidence-reruns", findingId] as const,
+    queryFn: () => api.get<EvidenceReruns>(`/projects/${slug}/runs/reruns-of-evidence`, { finding: findingId }),
+    enabled: !!slug && !!findingId,
+  });
+}
+
+/** True when the search text is a run query (has an operator), so it goes as `where`. */
+export function isRunQuery(text: string): boolean {
+  return /[<>=~]|(^|\s)(data|by|agent|trust|since|until):\S/.test(text);
+}
+
+/** The download URL of the runs table as CSV, for the current filter. */
+export function runsCsvUrl(slug: string, params: Record<string, string | undefined>): string {
+  const q = new URLSearchParams({ format: "csv" });
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  return `/api/projects/${slug}/runs?${q.toString()}`;
 }

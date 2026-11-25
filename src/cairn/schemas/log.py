@@ -7,7 +7,7 @@ Entity refs in request bodies can be given as {"type": "dataset", "id": "era5"} 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -35,6 +35,7 @@ from cairn.schemas.core import (
     EventOut,
     HttpUrlStr,
     IssueHit,
+    Page,
     UserRef,
 )
 from cairn.schemas.experiments import (
@@ -237,6 +238,12 @@ class RunCompute(BaseModel):
 
 # seed: one int, or a list of ints (one per repeat)
 RunSeed = int | list[int]
+# Night build (lane B): where the record came from ("sync" = sent later from the CLI outbox),
+# and how a run reruns another one
+RunSource = Literal["web", "cli", "mcp", "import", "sync"]
+RerunKind = Literal["redo", "reproduce"]
+RERUN_KINDS: tuple[str, ...] = ("redo", "reproduce")
+RUN_SOURCES: tuple[str, ...] = ("web", "cli", "mcp", "import", "sync")
 
 
 class _RunTrail(BaseModel):
@@ -270,6 +277,13 @@ class RunIn(_RunTrail):
     output_tail: str = Field("", max_length=50_000)
     end_reason: str = Field("", max_length=300)
     client_key: ClientKey = None
+    # Night build (lane B, items 1/3/9): the CLI outbox sends a run later with its real times
+    # (`source: "sync"`, past `ended_at` and `heartbeat_at`); a run can redo or reproduce
+    # another one (`rerun_of`: "run:<id>" or the id, `rerun_kind`: redo | reproduce).
+    source: RunSource | None = None
+    heartbeat_at: datetime | None = None
+    rerun_of: str | None = Field(None, max_length=300)
+    rerun_kind: RerunKind | None = None
 
 
 class RunPatch(_RunTrail):
@@ -296,6 +310,12 @@ class RunPatch(_RunTrail):
     end_reason: str | None = Field(None, max_length=300)
     # true: a sign of life of a running run (no event, no file change; see heartbeat_at)
     heartbeat: bool | None = None
+    # Night build (lane B): a past sign of life (the outbox sends it later), the source, and
+    # the run this one reruns ("" clears rerun_of)
+    heartbeat_at: datetime | None = None
+    source: RunSource | None = None
+    rerun_of: str | None = Field(None, max_length=300)
+    rerun_kind: RerunKind | None = None
 
 
 class MetricsIn(BaseModel):
@@ -342,6 +362,48 @@ class RunOut(EntityOut):
     deltas: dict[str, MetricDelta] = {}
     # Lane 2 trust: the one chip (through the checked results that use it as evidence)
     trust: TrustOut | None = None
+    # Night build (lane B): where the record came from, and the run this one reruns
+    source: str = ""
+    rerun_of_id: str | None = None
+    rerun_kind: str | None = None
+
+
+class RunFileOut(BaseModel):
+    """A file a run made or keeps (a figure, a small table, a log), with its hash."""
+
+    id: str
+    name: str  # the file name (a relative path for `cairn run --save`: the caption)
+    filename: str
+    content_type: str
+    size: int
+    sha256: str
+    caption: str = ""
+    url: str  # the download URL
+    preview: bool = False  # an image the page may show inline
+    produced_by_run_id: str | None = None
+
+
+class ReproductionOut(BaseModel):
+    """The verdict of a rerun against the run it reproduces or redoes."""
+
+    original_id: str
+    new_run_id: str
+    new_run: EntityInfoOut | None = None
+    kind: str  # redo | reproduce
+    verdict: str  # reproduced | differs | could_not_run | not_comparable
+    text: str  # "reproduced" / "differs: rmse 0.81 vs 0.86" / "could not run"
+    details: list[dict[str, Any]] = []  # [{metric, original, new, tolerance, ok}]
+    by: ActorOut | None = None
+    at: datetime | None = None
+
+
+class RerunLinkOut(BaseModel):
+    """A run that reruns this run (redo or reproduce), with its verdict when there is one."""
+
+    run: EntityInfoOut
+    kind: str
+    status: str
+    verdict: ReproductionOut | None = None
 
 
 class RunDetailOut(RunOut):
@@ -354,6 +416,64 @@ class RunDetailOut(RunOut):
     output_tail: str = ""  # the last lines of the output (members only)
     # on create only: earlier runs with the same code and data (pro D3)
     same_runs: list[SameRunOut] = []
+    # Night build (lane B, items 8/9): the run's files, the run it reruns, the runs that rerun
+    # it, and the newest reproduction verdict on it
+    files: list[RunFileOut] = []
+    rerun_of: EntityInfoOut | None = None
+    reruns: list[RerunLinkOut] = []
+    reproductions: list[ReproductionOut] = []
+    # POST /runs with a client_key this actor used before: the earlier run, duplicate = true
+    duplicate: bool = False
+
+
+class RunListOut(Page[RunOut]):
+    """GET /runs: a page of runs; with `columns=varying` also the config keys whose values
+    differ between the runs that match (the varying settings of a sweep)."""
+
+    varying_config: list[str] = []
+
+
+class RerunPlanRun(BaseModel):
+    id: str
+    name: str
+    group: str = ""
+    status: str
+    url: str = ""
+    command_line: str  # one `cairn run --redo-of <id> ...` line, or a "# ..." note
+    runnable: bool = True  # false: the command was not recorded
+
+
+class RerunPlanOut(BaseModel):
+    """GET /runs/rerun-plan: the runs to run again after a fix, one command line each."""
+
+    runs: list[RerunPlanRun]
+    total: int
+    runnable: int
+    skipped: list[dict[str, str]] = []  # [{id, name, why}] e.g. "started after the fix"
+    commands_txt: str
+    sbatch_snippet: str
+    affected_by: str | None = None
+    fixed_at: datetime | None = None
+
+
+class NewerRunOut(BaseModel):
+    """A result's evidence run that has a newer redo: "newer run available"."""
+
+    run: EntityInfoOut  # the evidence run
+    newer: EntityInfoOut  # the redo (done)
+    text: str  # "newer run available: run:R2 (0.81 -> 0.79)"
+    metric: str | None = None
+    before: float | None = None
+    after: float | None = None
+
+
+class EvidenceRerunsOut(BaseModel):
+    """GET /runs/reruns-of-evidence?finding=<id>: newer runs and reproduction verdicts for a
+    result's evidence (the ResultPage "Use the new runs" action)."""
+
+    newer: list[NewerRunOut] = []
+    reproductions: list[ReproductionOut] = []
+    evidence_after_swap: list[str] = []  # the evidence refs with each run replaced by its redo
 
 
 class GroupCount(BaseModel):

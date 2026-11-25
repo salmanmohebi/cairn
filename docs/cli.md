@@ -92,7 +92,8 @@ path that matches a pointer in Cairn is linked; other paths are listed in the st
 `--stage` sets the step's stage (default `train`, or `other` with `--no-run`).
 
 `cairn run` exits with the same code as your command, so it works in scripts and Slurm jobs. If
-the server cannot be reached, the command still runs.
+the server cannot be reached, the command still runs and the run is kept in the local outbox
+(see [No network on the compute node](#no-network-on-the-compute-node)).
 
 If an open issue (for example a confirmed data bug) affects one of the inputs, or data they were
 made from, `cairn run` and `cairn step log` print a warning with the issue number and link.
@@ -110,8 +111,13 @@ made from, `cairn run` and `cairn step log` print a warning with the issue numbe
   passes it on to the command, and marks the run **failed** with the reason "killed (time limit
   or preempted)". The metrics the command wrote so far are kept.
 - **Lost runs.** While the command runs, `cairn run` tells Cairn every 10 minutes that the run is
-  alive. A run that is still "running" with no sign of life for 48 hours shows **Lost?** (the
-  status is not changed; set it when you know what happened).
+  alive. A run that is still "running" and missed three of these signs (30 minutes; for example
+  after SIGKILL or a node crash) shows **Lost?**; a run that never sent one shows it after 48
+  hours. The status is not changed; set it when you know what happened.
+- **Files.** `--save GLOB` (repeat) keeps the files the command made on the run, with their
+  SHA-256: `--save "out/*.png" --save metrics.csv`. At most 20 files and 50 MB per run, 10 MB per
+  file. A text file that looks like it holds a secret (a token, a private key) is not uploaded and
+  `cairn run` says so. It prints `Saved 3 files`.
 - **Data versions.** Each dataset or data file in `--in` is pinned with the version it has now
   (dataset version, file checksum, size, change time). When it changes later, the run shows
   "Data changed since this run".
@@ -126,24 +132,106 @@ Run again? [y/N]
 ```
 
 In a terminal it asks; "no" stops (exit code 1). In a batch job (no terminal) it only warns and
-runs. `--force` skips the check (and so do `--seed` and `--config`: they make runs of one
-command differ).
+runs. `--force` skips the check. The check also compares the settings and the seed: a run with
+the same settings but another seed is a new repeat, not "the same run".
 
 Seeds and settings: `--seed N` (or the seed the command sets: `SEED=1`, `--seed 1`, `seed=1`)
 and `--config KEY=VALUE` (repeat) or `--config settings.json`. Runs of one `--group` that differ
 only by seed fold into one row in Experiments and one column in Compare.
+
+**Settings from the command.** `cairn run` reads the settings in the command itself, after the
+script name: `--lr 0.1`, `--lr=0.1`, a bare flag (`--fp16` is `true`) and Hydra overrides
+(`model.lr=0.001`, `+x=1`, `++x=1`). It skips values that are existing paths, the seed (it has its
+own field), names that look like secrets and keys like `config-name`, `config-path`, `output*`,
+`log*` and `hydra.*`; at most 50 keys. `--config` wins on a clash. It prints them once:
+`Settings: lr=0.1, wd=0.01`. `--no-auto-config` turns this off.
+
+### Sweeps and Slurm arrays
+
+```sh
+#SBATCH --array=1-20
+cairn run -m "lr sweep" --in dataset:snow-daily -- python train.py --lr ${LR[$SLURM_ARRAY_TASK_ID]} seed=3
+```
+
+- **Group.** Without `--group`, the group is `$CAIRN_GROUP`, or `<job name>-<array job id>` in a
+  Slurm array (`SLURM_JOB_NAME=sw`, `SLURM_ARRAY_JOB_ID=9` gives `sw-9`). The array ids and
+  `SLURM_RESTART_COUNT` are kept in the step's environment.
+- **Requeue.** In a Slurm job the run gets the key
+  `slurm:<cluster>:<job id>:<array task>:<hash of the command>`. A requeued job (same job, same
+  command) joins its run: the run becomes running again and the new step says
+  "Requeued (restart N)". Two different `cairn run` lines in one job stay two runs.
+- **Tracker link.** `cairn run` looks at every output line for a W&B run URL
+  (`https://wandb.ai/<entity>/<project>/runs/<id>`) or an MLflow `View run ... at: <url>` line, and
+  saves the first one as the run's tracker link. Without one, it reads `wandb/latest-run` when
+  `WANDB_ENTITY` and `WANDB_PROJECT` are set. Before the command starts it sets
+  `WANDB_RUN_GROUP` (the group) and `WANDB_NOTES` (`cairn: <run link>`) when they are not set,
+  and adds the tag `cairn` to `WANDB_TAGS`. `--no-tracker-link` turns all of this off.
+- **Redo and reproduce.** `--redo-of ID` says the new run redoes run ID (after a fix or a
+  failure); `--reproduces ID` says it is an independent rerun of run ID. Results backed by the old
+  run then show "newer run available".
 
 ### `cairn rerun`: how to run a run again
 
 ```sh
 cairn rerun <run-id>                    # the shell lines, and what the record misses
 cairn rerun <run-id> --patch | git apply   # the saved uncommitted changes
+cairn rerun --affected-by issue:7 -o commands.txt   # the runs to redo after a fix
+cairn rerun --group sw-9 --status failed            # ... or the failed runs of a sweep
+cairn rerun <run-id> --exec             # reproduce it here and print the verdict
 ```
+
+**After a fix.** `--affected-by issue:<n>` (or `dataset:<slug>`) lists the runs that used the
+broken data and were made before the fix; `--group` and `--status` narrow it. Each run gets one
+`cairn run --redo-of <id> ...` line with its group, settings and seed. `-o commands.txt` writes
+the lines to a file and prints an sbatch array snippet
+(`sed -n ${SLURM_ARRAY_TASK_ID}p commands.txt | bash`).
+
+**Reproduce.** `--exec` makes a temporary git worktree at the run's commit (run it inside a clone,
+or pass `--repo PATH`; `git fetch` first when the commit is missing), applies the saved
+uncommitted changes, runs the setup line (`uv sync --frozen`, ...; `--no-setup` skips it) and the
+command as `cairn run --reproduces <id> --force` with the same group, settings and seed. It then
+prints the verdict: `reproduced`, `differs: rmse 0.81 vs 0.86` or `could not run`, and Cairn
+records it on the original run. `--workdir DIR` puts the worktree there; `--keep` keeps it.
 
 It prints `git clone` and `git checkout <commit>`, the line that applies the saved changes, the
 set-up for the lock file (`uv sync --frozen`, `pip install -r …`, …), the folder and the exact
 command. The run page shows the same lines under "How to rerun", with Copy. Agents use the MCP
 tool `get_rerun`.
+
+### `cairn runs`: find runs, export them, wait for a sweep
+
+```sh
+cairn runs --where "lr<0.01 val_rmse<0.2 status=done"   # a table of the matching runs
+cairn runs --group sw-9 --sort -val_acc --limit 20
+cairn runs --where "data:era5@v3 by:lena since:7d" --json
+cairn runs export -o runs.csv --group sw-9 [--fold]      # one row per run (config.*, metric.*)
+cairn runs --group sw-9 --wait --timeout 12h --every 60  # block until the sweep has ended
+```
+
+The query is the same as in the web runs box (All runs) and the MCP tool `find_runs`, so the
+three give the same rows. A bare key is a metric when a run has that metric, else a setting;
+`config.x` and `metric.x` say it exactly. Operators: `= != < <= > >= ~` (contains). Also
+`group= status= seed= commit= branch= host~ name~ outcome=`, `data:slug[@version]`, `by:name`,
+`agent:name`, `trust:checked|needs-check`, `since:`/`until:` (a date or `7d`, `12h`, `4w`) and
+free words. A bad query prints one sentence with an example.
+
+`--wait` polls until no run of the group is planned or running and prints the table. Exit codes:
+`0` all runs done, `1` a run failed or is "Lost?", `2` the timeout passed (handy for an agent
+that waits in a background shell, or for a Makefile).
+
+### `cairn numbers`: numbers for the paper
+
+```sh
+cairn numbers --doc paper-numbers --tex -o numbers.tex [--strict]
+cairn numbers --submission neurips-2026 --json
+```
+
+Writes one LaTeX macro per live number of a doc or submission (`\cairnUnetVThreeValRmse`, and a
+`...Pm` macro with mean ± std for a seed group), with a comment line naming the run, commit, trust
+and data. A number that is not checked, needs a new check, or is hit by an open data issue is
+wrapped in `\cairnStale{}` and listed in a `% WARNING` block. `--strict` exits 2 when any number is
+stale (for a Makefile). The doc's "…" menu has the same file (**Download numbers.tex**); agents use
+`get_numbers`.
 
 ### `cairn doing`, `cairn missing`, `cairn result review`
 
@@ -158,7 +246,8 @@ The same as Home "Doing now", the "Missing: ..." line of an item page and the ch
 result. Agents use `doing_now`, `whats_missing` and `review_result`.
 
 **Work sessions.** Every call of one `cairn` process sends the same `X-Cairn-Session: cli-<id>`
-header. A `cairn` call joins the newest session of the same agent and person that is still going
+header (or `$CAIRN_SESSION` when it is set: the Claude Code hook sets it, so the CLI and MCP calls
+of one agent window are one session; `cairn run` passes it on to the command). A `cairn` call joins the newest session of the same agent and person that is still going
 (MCP or CLI, at most 30 minutes since its last write), so an agent that runs `cairn run` six
 times has one session card to review on the Agents page, not six.
 
@@ -183,6 +272,73 @@ cairn step log --title "Picked the 2020 split for validation" --stage design \
 
 Options: `--how`, `--command`, `--status planned|running|done|failed|abandoned`, `--run`,
 `--no-git`.
+
+## Daily commands
+
+The daily loop from a terminal, a Slurm script or an agent that has only a shell. Every command
+takes `--json`, sends a `client_key` (a retry makes no second item) and the session header, and
+writes to the local outbox when Cairn cannot be reached.
+
+| Command | What it does | MCP twin |
+|---|---|---|
+| `cairn note "Clipped the masks" [--on dataset:x] [--stage data] [-m why]` | a done step; first line = title, the rest = how; git repo and commit of this folder; linked to `$CAIRN_RUN_ID` inside `cairn run` | `log_step` |
+| `cairn search "snow mask" [--type result,run] [--limit 20]` | search titles and text | `search` |
+| `cairn task ls [--mine] [--state doing] [--all]` | open tasks | `list` in `briefing` |
+| `cairn task add "Rerun the baseline" [--assign @tom] [--due 2026-12-01] [--link issue:3]` | a task on the board (`--assign me` for you) | `create_task` |
+| `cairn task claim 12` / `cairn task done 12 [--note "..."]` | take a task (moves it to doing) / finish it (the note is a comment) | `claim_task`, `update_task` |
+| `cairn result add "claim" --evidence run:<id> [--group G --best val_rmse] [--outcome negative] [--request-check @tom]` | a draft result with its evidence; `--group/--best` picks the best done run of the group (`--best -acc` for higher is better) | `share_result`, `request_check` |
+| `cairn decide "Use the 2020 split" -m "why" [--decision text] [--link issue:3]` | a decision: accepted from a person, proposed (To approve) from an agent token or with `--proposed` | `record_decision` |
+| `cairn step start "Train unet" -m why [--in dataset:x] [--env-file F]` | a running step; prints its id; `--env-file` appends `export CAIRN_STEP=<id>` | `start_step` |
+| `cairn step finish [ID\|--last] --status done\|failed --outcome "..." [--out ref]` | finish it (default: `$CAIRN_STEP`, else the last step started here) | `finish_step` |
+| `cairn open run:<id> [--browser]` | the item's web address | `get_entity` |
+
+A shell-only agent does the whole loop like this:
+
+```sh
+cairn brief --short                        # what is going on (lane C: cairn agent)
+export CAIRN_STEP=$(cairn step start "Sweep lr" -m "find a stable lr")   # prints only the id
+cairn run --group lr-sweep -- python train.py --lr 0.01
+cairn step finish --outcome "lr 0.01 is best" --out run:<id>
+cairn result add "lr 0.01 gives the lowest RMSE" --group lr-sweep --best val_rmse
+cairn wrap-up -m "Swept lr; result shared as a draft"
+```
+
+## No network on the compute node
+
+Compute nodes often cannot reach the internet, and Cairn may be down for a deploy. `cairn run`
+never loses the record then:
+
+- Every write that cannot reach Cairn (a connection error, a timeout, or 502/503/504) goes to the
+  local **outbox**: one JSON file per call in `$CAIRN_OUTBOX` (default `~/.cache/cairn/outbox`),
+  `<project>/<time>-<id>.json`. One file per call, so jobs on a shared file system never write the
+  same file. Runs, steps, metrics, run files, notes, results, tasks, decisions and wrap-ups wait
+  there; reads (GET) and heartbeats do not.
+- The run keeps its real start and end times, status, exit code, metrics, output, uncommitted
+  changes and data versions. `cairn run` exits with the command's exit code and prints
+  `Cairn not reachable: run saved locally (4 records). Send it with: cairn sync`.
+- `CAIRN_OFFLINE=1` (or `cairn run --offline`) skips the network try and writes to the outbox
+  at once.
+- `cairn sync` sends the waiting records in time order. A create that already arrived is not made
+  twice (each has a `client_key`). A record that fails for another reason (for example a 422)
+  stops the sync and stays, with the error printed. Run it again after the fix, or use
+  `cairn sync --skip-failed` to move the refused records (and the records that need them) to
+  `<outbox>/<project>/failed/` and send the rest. A network error always stops and keeps
+  everything.
+- `cairn sync --status` lists what waits per project; `cairn sync --dry-run` shows what would be
+  sent; `cairn sync --watch --every 60` keeps sending (run it on a login node that shares the
+  file system with the compute nodes); `cairn sync --all` sends every project.
+- Any other `cairn` command first tries a quiet sync (about 2 seconds) when the outbox is not
+  empty, and `cairn doing` says `N records waiting in the local outbox on <host>`.
+- Records keep the server address, never the token. `cairn sync` sends only the records made for
+  the server you are logged in to.
+
+```sh
+# in the sbatch script (no network on the node)
+export CAIRN_OUTBOX=/scratch/$USER/cairn-outbox
+cairn run --offline -m "baseline" -- python train.py
+# later, on the login node (same file system)
+CAIRN_OUTBOX=/scratch/$USER/cairn-outbox cairn sync
+```
 
 ### `cairn log`: read the timeline
 
@@ -223,6 +379,7 @@ the project log with source `import`.
 | `git` | a local git repository | steps |
 | `hydra` | a folder with Hydra runs | runs and folder pointers |
 | `wandb` | `<entity>/<project>` on Weights & Biases | runs (with config and metrics) |
+| `runs` | a CSV or TSV table of runs (save a sheet as CSV first) | runs with group, settings, metrics and tracker link |
 
 ### Meeting minutes
 
@@ -304,6 +461,19 @@ the overrides, the job name or sweep as group, and numbers from a `metrics.json`
 if there is one. A `dir` pointer to the folder is added; with `--location`, folders under that
 location's root are stored relative to it. Names and intents you edit in Cairn are kept on
 re-import.
+
+### A table of runs (CSV/TSV)
+
+```sh
+cairn import runs past-runs.csv --dry-run    # the column mapping, the first rows, warnings
+cairn import runs past-runs.csv
+```
+
+For teams that kept runs in a spreadsheet: one row per run. Columns such as `name`, `group`,
+`status`, `date`, `seed`, `commit`, `notes`, `config.<key>` / `param_<key>`, `metric.<key>` (or
+other number columns) and `wandb`/`url` are mapped; the dry run shows the mapping. Rows are
+matched by group, name and seed, so an export from `cairn runs export`, edited and imported
+again, makes no doubles. Save an Excel sheet as CSV first.
 
 ### Weights & Biases runs
 

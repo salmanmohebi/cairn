@@ -434,11 +434,15 @@ def sync_attachments(
                 created = None
             if created:
                 row.created_at = created
+            row.produced_by_run_id = _produced_by(db, project, e, problems)
             db.add(row)
             continue
         caption = str(e.get("caption") or "")
         if row.caption != caption:
             row.caption = caption
+        produced = _produced_by(db, project, e, problems)
+        if row.produced_by_run_id != produced:
+            row.produced_by_run_id = produced
         if not atts.file_path(row).exists():
             rel = str(e.get("file") or "")
             src = (
@@ -449,6 +453,22 @@ def sync_attachments(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(src.read_bytes())
     return seen
+
+
+def _produced_by(db: Session, project: Any, e: dict, problems: list) -> str | None:
+    """Night build (item 8): the run of an attachment's `produced_by: "[[run]]"` (or None)."""
+    raw = e.get("produced_by")
+    if raw in (None, ""):
+        return None
+    hit = vctx.parse_ref(db, project.id, raw, ("run",))
+    if hit is None:
+        # in a rebuild the run may come later in the folder: keep the id of a "run:<id>" ref
+        text = str(raw).strip().strip("[]")
+        if text.startswith("run:") and len(text) > 4:
+            return text[4:]
+        problems.append(("attachments", f"produced_by {raw} points to nothing"))
+        return None
+    return hit[1]
 
 
 _BAD: Any = object()
@@ -618,9 +638,12 @@ def apply_entity(
     from cairn.vault.serializers_v1 import FILE_RELS
 
     link_raw = {key: fm[key] for key in (*RELS, *FILE_RELS) if key in fm}
-    sync_links(
-        db, project, (ser.entity_type, row.id), _desired_links(db, project, link_raw, problems)
-    )
+    desired = _desired_links(db, project, link_raw, problems)
+    if ser.entity_type == "run" and getattr(row, "rerun_of_id", None):
+        # night build (item 9): the `reruns` link is kept from `rerun_of:` / `rerun_kind:`
+        desired = {d for d in desired if d[0] != "reruns"}
+        desired.add(("reruns", "run", row.rerun_of_id, row.rerun_kind or "redo", None))
+    sync_links(db, project, (ser.entity_type, row.id), desired)
     sync_reactions(db, project, (ser.entity_type, row.id), reactions_of(fm), problems)
     for (ct, cid), (links, reactions) in (db.info.pop(engine.CHILD_SOCIAL_KEY, None) or {}).items():
         sync_links(db, project, (ct, cid), _desired_links(db, project, links or {}, problems))

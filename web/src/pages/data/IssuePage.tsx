@@ -8,6 +8,7 @@ import type { RefInput } from "@/api/data";
 import { ISSUE_KIND_LABELS, ISSUE_STATUS_LABELS, ISSUE_STATUSES, SEVERITIES, useAddAffects, useDeleteIssue, useImpact, useIssue, useRemoveAffects, useUpdateIssue, type Issue, type IssueKind, type IssueStatus, type Severity } from "@/api/data";
 import { ActorBadge, Badge, Button, ButtonLink, buttonClass, ConfirmDialog, DocumentView, EmptyState, EntityPageShell, ErrorBox, Modal, PageSpinner, StatusBadge, Textarea, TimeAgo, typeLabel } from "@/components";
 import { ConnectionsButton } from "@/components/connections";
+import { useRerunPlan } from "@/api/runs";
 import { EntityPicker, type PickedEntity } from "./EntityPicker";
 import { IssueFormModal, issueKindOptions } from "./IssueForm";
 import { countWords, SeverityBadge } from "./IssuesPage";
@@ -106,6 +107,7 @@ function AffectsSection({ slug, issue, canWrite, impactTotal }: { slug: string; 
           </div>
         </details>
       )}
+      {impactTotal > 0 && <RunsToRedo slug={slug} issue={issue} />}
       <Modal open={picking} onClose={() => setPicking(false)} title="What does this issue affect?" size="lg">
         <div className="space-y-3">
           <EntityPicker
@@ -118,6 +120,46 @@ function AffectsSection({ slug, issue, canWrite, impactTotal }: { slug: string; 
         </div>
       </Modal>
     </Section>
+  );
+}
+
+/** "N runs to redo · Copy commands": the runs this issue touched that were made before the fix
+ * (all of them while it is open), one `cairn run --redo-of` line each (GET /runs/rerun-plan,
+ * the same as `cairn rerun --affected-by issue:N` and the MCP tool get_rerun). */
+function RunsToRedo({ slug, issue }: { slug: string; issue: Issue }) {
+  const plan = useRerunPlan(slug, `issue:${issue.number}`);
+  const [copied, setCopied] = useState("");
+  const data = plan.data;
+  if (!data || data.total === 0) return null;
+  const copy = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+    } catch {
+      setCopied("");
+    }
+  };
+  return (
+    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+      <RotateCcw size={14} aria-hidden />
+      <span>
+        <span className="font-medium text-fg">{data.total}</span> {data.total === 1 ? "run" : "runs"} to redo
+        {issue.status === "fixed" ? " (made before the fix)" : ""}
+        {data.runnable < data.total && ` · ${data.total - data.runnable} without a recorded command`}
+      </span>
+      {data.runnable > 0 && (
+        <>
+          <span aria-hidden>·</span>
+          <button type="button" className="text-accent hover:underline" onClick={() => copy(data.commands_txt, "commands")}>
+            {copied === "commands" ? "Copied" : "Copy commands"}
+          </button>
+          <span aria-hidden>·</span>
+          <button type="button" className="text-accent hover:underline" onClick={() => copy(data.sbatch_snippet + "\n", "sbatch")} title="A Slurm array job that runs one line of commands.txt per task">
+            {copied === "sbatch" ? "Copied" : "Copy Slurm array"}
+          </button>
+        </>
+      )}
+    </p>
   );
 }
 

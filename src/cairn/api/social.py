@@ -12,6 +12,8 @@ Routes:
   PATCH  /api/projects/{slug}/attachments/{id}  {caption}
   DELETE /api/projects/{slug}/attachments/{id}
   GET    /api/projects/{slug}/attachments/{id}/download[?download=1]
+  PUT    /api/uploads/{token}              raw file bytes: a one-time signed upload URL (MCP
+                                           get_upload_url; `curl -T fig.png <url>`), 15 minutes
   GET    /api/notifications?unread=true&project=slug&view=needs|other|saved|done
   GET    /api/notifications/unread_count
   GET    /api/notifications/counts         unread per Inbox tab (+ "to_approve")
@@ -333,6 +335,100 @@ def download_attachment(
     return FileResponse(
         path, media_type=a.content_type, headers=att_service.download_headers(a, download=download)
     )
+
+
+async def _upload_body(request: Request) -> bytes:
+    """The raw body of an upload, read before the write gate is taken (see ARCHITECTURE)."""
+    limit = att_service.max_bytes()
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(
+                413,
+                f"The file is too large (max {att_service.get_settings().max_attachment_mb:g} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.put("/uploads/{token}", status_code=201)
+def put_upload(
+    token: str, data: bytes = Depends(_upload_body), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """One file through a signed upload URL (night build, item 8). No other auth: the token
+    holds who asked for it (checked when it was made) and works once, for 15 minutes."""
+    from cairn.models.core import Agent, User
+
+    try:
+        claim = att_service.verify_upload(token)
+    except att_service.AttachmentError as e:
+        raise HTTPException(e.status, str(e)) from None
+    if db.get(Attachment, str(claim.get("a"))) is not None:
+        raise HTTPException(410, "This upload link was used already. Ask for a new one.")
+    project = db.get(Project, str(claim.get("p")))
+    user = db.get(User, str(claim.get("u"))) if claim.get("u") else None
+    agent = db.get(Agent, str(claim.get("g"))) if claim.get("g") else None
+    if project is None or user is None or user.disabled_at is not None:
+        raise HTTPException(403, "This upload link is not valid any more.")
+    if agent is not None and (agent.archived_at is not None or agent.paused_at is not None):
+        raise HTTPException(403, "This agent is paused or removed; the upload link does not work.")
+    role = db.scalar(
+        select(Membership.role).where(
+            Membership.project_id == project.id, Membership.user_id == user.id
+        )
+    )
+    from cairn.enums import ROLE_RANK
+
+    if role is None or ROLE_RANK.get(role, 0) < ROLE_RANK["editor"] or project.archived_at:
+        raise HTTPException(403, "You may not add files to this project any more.")
+    if len(data) > int(claim.get("m") or att_service.max_bytes()):
+        raise HTTPException(413, "The file is larger than this upload link allows.")
+    target_type, target_id = str(claim.get("t")), str(claim.get("i"))
+    row = _target_or_404(db, project, target_type, target_id)
+    actor = Actor(user=user, agent=agent, scopes=frozenset({"write"}))
+    try:
+        a = att_service.save_attachment(
+            db,
+            project.id,
+            actor,
+            target_type,
+            row.id,
+            str(claim.get("n") or "file"),
+            data,
+            str(claim.get("c") or ""),
+            att_id=str(claim.get("a")),
+            produced_by_run_id=claim.get("r") or None,
+        )
+    except att_service.AttachmentError as e:
+        raise HTTPException(e.status, str(e)) from e
+    record_event(
+        db,
+        project.id,
+        actor,
+        "attachment.added",
+        "attachment",
+        a.id,
+        f'Attached "{a.filename}" to {entities.entity_title(target_type, row)}',
+        {
+            "target_type": target_type,
+            "target_id": row.id,
+            "filename": a.filename,
+            "size_bytes": a.size_bytes,
+            "sha256": a.sha256,
+            "via": "upload_url",
+        },
+    )
+    search.index_entity(db, project.id, "attachment", a.id, a.caption or a.filename, a.filename)
+    db.commit()
+    return {
+        "id": a.id,
+        "name": a.filename,
+        "sha256": a.sha256,
+        "size": a.size_bytes,
+        "url": f"/api/projects/{project.slug}/attachments/{a.id}/download",
+    }
 
 
 # --------------------------------------------------------------------------- notifications

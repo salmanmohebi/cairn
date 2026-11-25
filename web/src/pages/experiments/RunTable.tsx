@@ -5,6 +5,8 @@
  */
 import clsx from "clsx";
 import { AlertTriangle, Columns3 } from "lucide-react";
+import type { ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { MAX_COMPARE, compareUrl, type ProRun } from "@/api/runs";
 import { ActorBadge, Button, Table, TimeAgo, type Column } from "@/components";
@@ -19,11 +21,12 @@ export function sharedMetricKeys(runs: ProRun[], n = 3): string[] {
   return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n).map(([k]) => k);
 }
 
-/** Status, or "Lost?" for a running run without a sign of life for 48 hours. */
+/** Status, or "Lost?" for a running run without a sign of life (30 minutes after its last
+ * heartbeat, or 48 hours for a run without heartbeats). */
 export function RunState({ run }: { run: ProRun }) {
   if (run.lost) {
     return (
-      <span className="inline-flex items-center gap-1 text-meta whitespace-nowrap text-warn" title="Still running? No sign of life for 48 hours. It may have crashed or been killed.">
+      <span className="inline-flex items-center gap-1 text-meta whitespace-nowrap text-warn" title={run.heartbeat_at ? "Still running? No heartbeat for 30 minutes. It may have crashed or been killed." : "Still running? No sign of life for 48 hours. It may have crashed or been killed."}>
         <AlertTriangle size={12} aria-hidden />
         Lost?
       </span>
@@ -61,6 +64,33 @@ function MetricCell({ item, k }: { item: RunRowItem; k: string }) {
   );
 }
 
+/** A config value in a cell: numbers as numbers, the rest as short text. */
+function configText(v: unknown): string {
+  if (v === undefined || v === null) return "–";
+  if (typeof v === "number") return fmtNum(v);
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+
+/** The value of a dotted config key ("model.lr") in a nested config. */
+function configValue(config: Record<string, unknown> | undefined, key: string): unknown {
+  if (!config) return undefined;
+  if (key in config) return config[key];
+  let node: unknown = config;
+  for (const part of key.split(".")) {
+    if (node && typeof node === "object" && part in (node as Record<string, unknown>)) node = (node as Record<string, unknown>)[part];
+    else return undefined;
+  }
+  return node;
+}
+
+function compareValues(a: unknown, b: unknown): number {
+  if (a === undefined || a === null) return b === undefined || b === null ? 0 : 1;
+  if (b === undefined || b === null) return -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+}
+
 export function RunTable({
   slug,
   runs,
@@ -68,6 +98,7 @@ export function RunTable({
   onToggle,
   metricKeys,
   showGroup = true,
+  configKeys = [],
 }: {
   slug: string;
   runs: ProRun[];
@@ -75,9 +106,33 @@ export function RunTable({
   onToggle?: (ids: string[]) => void;
   metricKeys?: string[];
   showGroup?: boolean;
+  /** settings that vary between the runs (GET /runs?columns=varying): up to 6 columns */
+  configKeys?: string[];
 }) {
   const navigate = useNavigate();
-  const rows = foldSeeds(runs);
+  // a click on a setting or metric header sorts the shown rows (again: the other way)
+  const [sortBy, setSortBy] = useState<{ key: string; dir: 1 | -1 } | null>(null);
+  const sorted = useMemo(() => {
+    if (!sortBy) return runs;
+    const [kind, key] = [sortBy.key.slice(0, 2), sortBy.key.slice(2)];
+    const value = (r: ProRun) => (kind === "c:" ? configValue(r.config, key) : r.metrics?.[key]);
+    return [...runs].sort((a, b) => sortBy.dir * compareValues(value(a), value(b)));
+  }, [runs, sortBy]);
+  const sortHeader = (key: string, label: ReactNode) => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        setSortBy((s) => (s?.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: 1 }));
+      }}
+      className="inline-flex items-center gap-0.5 font-mono normal-case hover:text-fg"
+      title="Sort by this column"
+    >
+      {label}
+      {sortBy?.key === key && <span aria-hidden>{sortBy.dir === 1 ? "↑" : "↓"}</span>}
+    </button>
+  );
+  const rows = foldSeeds(sorted);
   const keys = metricKeys ?? sharedMetricKeys(runs, 2);
   const folded = (item: RunRowItem) => item.ids.length > 1;
   const open = (item: RunRowItem) => navigate(folded(item) ? compareUrl(slug, item.ids) : `/p/${slug}/runs/${item.head.id}`);
@@ -146,9 +201,15 @@ export function RunTable({
       },
     },
     { key: "status", header: "Status", hideOnMobile: true, render: (item) => <RunState run={item.head} /> },
+    ...configKeys.slice(0, 6).map<Column<RunRowItem>>((k) => ({
+      key: `c:${k}`,
+      header: sortHeader(`c:${k}`, k),
+      hideOnMobile: true,
+      render: (item) => <span className="font-mono text-xs whitespace-nowrap text-fg">{configText(configValue(item.head.config, k))}</span>,
+    })),
     ...keys.map<Column<RunRowItem>>((k) => ({
       key: `m:${k}`,
-      header: <span className="font-mono normal-case">{k}</span>,
+      header: sortHeader(`m:${k}`, k),
       hideOnMobile: true,
       className: "text-right",
       render: (item) => <MetricCell item={item} k={k} />,

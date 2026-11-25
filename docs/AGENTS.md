@@ -5,8 +5,19 @@ has its own token and always acts **for** a person; Cairn shows both, for exampl
 "claude-code (for Sara)". This page says how an agent should record its work so that the team,
 and the next agent, can follow it.
 
-Connect the agent first: **Agents** page in Cairn, then **Connect your agent** (MCP URL
-`https://<your server>/mcp`, header `Authorization: Bearer ${CAIRN_TOKEN}`). The server also
+Connect the agent first. The quickest way, in your code repo:
+
+```sh
+cairn login --url https://<your server>          # once, with your personal token
+cairn agent setup --client claude-code --project <project>   # or --client codex | cursor
+```
+
+It makes an agent token with your login (no copy-paste; the token is kept in the OS keychain or
+in `~/.config/cairn/`, never in a repo file), adds the MCP server with the core tools, installs
+the hooks (the briefing at session start, a wrap-up at the end) and adds the agent rules to
+`CLAUDE.md` / `AGENTS.md`. See [Set up in one command](#set-up-in-one-command-cairn-agent-setup-and-hooks).
+By hand: **Agents** page in Cairn, then **Connect your agent** (MCP URL
+`https://<your server>/mcp?tools=core`, header `Authorization: Bearer ${CAIRN_TOKEN}`). The server also
 gives agents this guide as the MCP resource `cairn://guide`, and the prompts `start-session`,
 `wrap-up`, `log-my-work`, `review-result` and `explain-project`.
 
@@ -27,7 +38,17 @@ briefing -> start_step -> cairn run -- <command> -> finish_step -> share_result 
 4. `finish_step(step, status, outcome, outputs)`: also when it failed.
 5. `share_result(title, evidence, outcome)`: the claim with its evidence refs. Then
    `review_result` (fix number mismatches) and `request_check(people=[...])`.
-6. `wrap_up_session(note)`: what you did, what is open, what a person should check.
+6. `check_my_session`: what your session leaves open (running steps, stale runs, results
+   without evidence ...), each with the call that fixes it. Close them.
+7. `wrap_up_session(note, done=[...], open=[...], check=["result:<id>"], next=[...])`: what you
+   did, what is open, what a person should check, and what the next session should do first.
+   The next agent of your person (or the agent named in `for_agent`) reads `next`, `open` and
+   `check` in its briefing (key `handoff`).
+
+With the hooks of `cairn agent setup`, steps 1 and 6-7 happen by themselves: the briefing is in
+the first turn, the agent is asked once to close blocking items before it stops, and a session
+that ends without a note gets an **Automatic note** from the facts ("Ended without a wrap-up:
+3 steps, 1 failed run; still open: step:abc").
 
 ### What waits for a person
 
@@ -47,6 +68,110 @@ Inbox) with Accept / Decline:
 Also: only a person other than the author can mark a result **checked**, and a person marks an
 agent work session **reviewed**. `briefing` key `waiting_for_you` tells you what people did with
 your proposals (accepted, declined, checked); `waiting_for_your_person` says how many still wait.
+
+## Set up in one command: `cairn agent setup` and hooks
+
+`cairn agent setup [--client claude-code|codex|cursor] [--project slug] [--scope repo|user]
+[--name NAME] [--dry-run]` does five things, and running it twice changes nothing:
+
+1. **Token.** It creates the agent (or reuses the one with that name) and a **Log work** token
+   for the project, with your CLI login. The token goes to the OS keychain (when the optional
+   `keyring` package is installed) or to `~/.config/cairn/agent-<project>-<name>.token` (mode
+   0600). It is never written into the repo.
+2. **MCP server** with `?tools=core`. Claude Code: `.mcp.json` in the repo gets a `cairn` server
+   whose token comes from a `headersHelper` (`cairn agent headers`), so no config file and no
+   environment variable holds the token. `--scope user` uses `claude mcp add-json --scope user`
+   instead. Codex: `~/.codex/config.toml` (`bearer_token_env_var = "CAIRN_AGENT_TOKEN"`).
+   Cursor: `.cursor/mcp.json` (`${env:CAIRN_AGENT_TOKEN}`). For Codex and Cursor put
+   `export CAIRN_AGENT_TOKEN="$(cairn agent headers --raw --project <project>)"` in your shell
+   profile (the line has no token in it).
+3. **Hooks**, merged into `.claude/settings.json` (Codex: `.codex/hooks.json`; Cursor:
+   `.cursor/hooks.json`; `--scope user`: the files in your home folder). Your own hooks stay.
+4. **Rules**: the agent rules between `<!-- cairn -->` markers in `CLAUDE.md` (Codex, Cursor:
+   `AGENTS.md`), only when the marker is not there yet.
+5. **Check**: `whoami` with the new token and an MCP `ping`.
+
+`--dry-run` prints the file changes as a diff and writes nothing (it does not create the agent
+either). `cairn agent remove [--client ...]` takes the hooks, the MCP entry and the rules block
+out again (the token stays; revoke it on the Agents page).
+
+The hooks run `cairn hook <event>`. Each one reads the hook JSON on stdin, always exits 0 within
+about 3 seconds, and prints nothing when Cairn cannot be reached:
+
+| Event | What it does |
+|---|---|
+| `SessionStart` | puts a short briefing (at most 15 lines: open steps, your tasks, To approve, data issues, the handoff, failed runs) into the agent's context, and writes `export CAIRN_SESSION=claude-<session id>` to `$CLAUDE_ENV_FILE` |
+| `PreCompact` | prints the ids of this session's open steps and runs, so they stay in the summary |
+| `Stop` | when the session has blocking items (a running step, a stale run, no wrap-up) it asks the agent **once** to finish them (`decision: block`); never when `stop_hook_active` is true |
+| `SessionEnd` | writes the automatic note when the session has no note |
+
+**One session per window.** All `cairn` commands of one agent window send `$CAIRN_SESSION` as
+`X-Cairn-Session`. Pass the same key to MCP: `briefing(project, session="claude-<id>")` (the
+SessionStart text says the key). Then the window's MCP calls without a key of their own and its
+`cairn` calls are one session card; two windows with the same token are two cards. Limit: when
+two windows share one token, an MCP call without a key joins the window that called `briefing`
+last.
+
+**Automatic notes without hooks.** A session that has had no work for 30 minutes and has no
+note gets the automatic note the next time any agent writes in the project. A note the agent
+writes later replaces it; an automatic note never replaces one the agent wrote.
+
+**Without MCP (shell-only agents, Slurm, cron)**: the same loop from the command line:
+`cairn brief [--short|--full] [--json]`, `cairn agent check` (exit 1 when something blocks),
+`cairn wrap-up -m "..." [--done ...] [--open ...] [--check ref] [--next ...] [--for-agent NAME]`.
+REST: `GET /api/projects/{slug}/briefing?detail=short|concise|full&format=json|text`,
+`POST /api/projects/{slug}/agent-sessions/current/wrap-up` `{note, done?, open?, check?, next?,
+for_agent?, auto?}`, `GET /api/projects/{slug}/agent-sessions/current/check` and
+`/agent-sessions/{sid}/check` (`{items: [{kind, ref, why, fix, blocking}]}`).
+
+A Claude Code plugin with the same hooks, the MCP server, a `cairn` skill and `/cairn:cairn-log`
+is in `integrations/claude-code/` (try it with `claude --plugin-dir integrations/claude-code`;
+see its README). It reads `$CAIRN_URL` and your `cairn login`.
+
+## Toolsets: `?tools=core`
+
+Cairn has about 80 tools. Cursor sends only the first 40 of them, and every tool definition
+costs context, so agents load a small set. Add the set to the MCP URL (`/mcp?tools=core`) or
+send the header `X-Cairn-Tools: core`. Several sets: `?tools=core,review`. No value = all tools
+(old setups keep working). A call to a tool outside your sets still works; its answer has a
+`hint` that names the set ("compare_runs is in the 'review' set: add ?tools=core,review to your
+MCP URL"). `briefing` says which sets you have. `GET /mcp/toolsets` lists them.
+
+| Set | Tools |
+|---|---|
+| `core` (22) | `list_projects`, `briefing`, `search`, `get_entity`, `similar_items`, `doing_now`, `log_step`, `start_step`, `finish_step`, `register_run`, `find_runs`, `share_result`, `request_check`, `report_issue`, `record_decision`, `add_comment`, `create_task`, `update_task`, `claim_task`, `trace`, `check_my_session`, `wrap_up_session` |
+| `review` | core + `compare_runs`, `get_rerun`, `report_reproduction`, `review_result`, `get_trust`, `amend_result`, `gaps`, `impact`, `whats_missing`, `set_stance`, `runs_now`, `read_log`, `waiting_for_you`, `list_sessions`, `get_session`, `draft_ai_statement` |
+| `data` | core + `add_dataset`, `add_pointer`, `update_issue`, `impact`, `add_link`, `get_upload_url`, `runs_now`, `compare_runs`, `read_log`, `whats_missing` |
+| `docs` | core + `read_doc`, `append_to_doc`, `list_comments`, `suggest_edit`, `resolve_comment`, `list_files`, `read_file`, `write_file`, `search_papers`, `add_paper`, `add_paper_note`, `list_submissions`, `get_submission`, `add_review_point`, `draft_response`, `update_review_point`, `check_doc_numbers`, `get_numbers` |
+| `meetings` | core + `create_meeting_notes`, `meeting_follow_up`, `mark_answer`, `start_thread`, `reply_thread`, `propose_idea`, `update_idea`, `vote_idea`, `list_ideas`, `list_members`, `get_notifications`, `read_log`, `waiting_for_you`, `read_doc`, `append_to_doc` |
+| `github` | core + `list_repos`, `list_github_issues`, `get_github_issue`, `create_github_issue`, `import_github_issue`, `list_commits`, `sync_repo`, `add_link` |
+| `all` | every tool (also `ping`, `whoami`, `freeze_doc_numbers`, `file_history`, `vault_status`) |
+
+Every set except `all` has at most 40 tools.
+
+## Numbers for the paper: `numbers.tex` and BibTeX
+
+Write numbers in a doc as live numbers (`[[run:<name>#<metric>]]`, `[[result:<id>#<metric>|Main]]`;
+the label after `|` names the macro). Then get them as LaTeX macros with their trust state:
+
+- `get_numbers(project, doc=... | submission=..., format="tex"|"json"|"md")` (MCP),
+  `cairn numbers --doc paper-numbers --tex -o numbers.tex [--strict]` (CLI), the doc's "…" menu
+  **Download numbers.tex**, or `GET /api/projects/{slug}/numbers.tex?doc=...|submission=...|refs=...`
+  (and `numbers.json`).
+- Macro names: `\cairn` + the label (or the run name, or `Result` + the end of the result id) +
+  the metric, letters only (digits are spelled: `unet-v3` gives `\cairnUnetVThreeValRmse`). A
+  run with seeds also gets `...Pm` = `0.812 \pm 0.004`. Each macro has a comment with the run,
+  commit, trust and data version.
+- A number that is not checked, needs a new check, or that an open data issue affects is still
+  written, wrapped in `\cairnStale{...}` and listed in a `% WARNING` block. Put
+  `\def\cairnshowstale{}` before `\input{numbers}` to see them in red. `--strict` exits with 2
+  when any number is stale, so `make` stops before it builds the PDF.
+
+`cairn import papers refs.bib` reads BibTeX (Zotero, Better BibTeX, Mendeley, JabRef) and
+CSL-JSON as well as plain link lists. The entry key becomes the paper's citekey (a clash gets
+the suffix `a` and a warning), `keywords` and `groups` become tags, `note`/`annote` becomes the
+paper's notes, `file` is ignored. A broken entry is reported and the others are imported.
+Importing the file again updates the same papers. `GET /papers/export.bib` gives the same keys.
 
 ## Tokens: access, projects, expiry
 
@@ -171,9 +296,13 @@ are).
 - Docs can show live numbers: `![[result:<id>]]`, `![[run:<name>]]` (a card),
   `[[run:<name>#<metric>]]` (one value) and a fenced `cairn-runs` block (`group:` or `runs:`,
   `metric:`, `columns:`, `baseline:`, `limit:`).
-- End of a session: `wrap_up_session(note)`: what you did, what is open, what to check. People
-  review the session as one card on the Agents page. `briefing` starts a new session; a client
-  may name its session with the header `X-Cairn-Session` (the `cairn` CLI sends one per call).
+- End of a session: `check_my_session` (what is still open, with the fix for each item), then
+  `wrap_up_session(note, done?, open?, check?, next?, for_agent?)`: what you did, what is open,
+  what to check, what comes next. The answer lists `still_open`. People review the session as one
+  card on the Agents page. `briefing` starts a new session; a client may name its session with
+  the header `X-Cairn-Session` (the `cairn` CLI sends one per call) or with
+  `briefing(project, session=...)`.
+- Numbers for a paper: `get_numbers(doc=...)` (see [Numbers for the paper](#numbers-for-the-paper-numberstex-and-bibtex)).
 - A choice others should know: `record_decision` (`links` relates it to issues, runs, results).
 - Ideas and open questions: `propose_idea`, `vote_idea`, `start_thread` (an open question is a
   discussion of category `question`), `reply_thread`. To critique an idea, use `add_comment` on
@@ -184,7 +313,7 @@ are).
 - `request_check(people=[...])`: name a member by handle (`tom` or
   `@tom`), full name or e-mail.
 
-## All tools (79)
+## All tools
 
 Every project tool takes `project` (the project's short name). Read tools never change
 anything. A guest's agent sees only the parts that are shared with that guest. Tools marked *log*
@@ -208,11 +337,13 @@ are allowed for a **Log work** token (some only in a limited way, for example a 
 | GitHub | `list_repos`, `list_github_issues(repo, state?, q?)`, `get_github_issue`, `create_github_issue(repo, title, body, link_to?)`, `import_github_issue`, `list_commits(repo)`, `sync_repo` | see the connected repos, open a GitHub issue for a Cairn item (with the token of the person you act for), or bring a GitHub issue into Cairn |
 | Members | `list_members` | see who is in the project. People invite and make share links in the web app |
 | Doing now and the record | `doing_now`, `runs_now`, `whats_missing(ref?)`, `waiting_for_you`, `similar_items(title, kind)` | what people and agents work on now (check it before you start), runs that run now, what the record lacks, which of your proposals wait for your person, whether something similar was tried |
-| Compare and rerun | `compare_runs(runs[2-8], baseline?, fold_seeds?, only_differences?)`, `get_rerun(run)` | one table of metrics, config and code (Markdown, best column per metric); the exact lines to run a run again |
-| Trust | `get_trust(refs)`, `review_result(result)`, `amend_result(result, reason, ...)` (*log*: own drafts only) | the one trust chip of results and runs; the check card (number mismatches, changes since the check); change a published result with a one-line reason |
+| Find runs | `find_runs(where, group?, status?, sort?, limit?)` | runs that match a query such as `lr<0.01 val_rmse<0.2 data:era5@v3` (the same query as `cairn runs --where` and the web runs box); compact rows, at most 100 |
+| Compare and rerun | `compare_runs(runs[2-8], baseline?, fold_seeds?, only_differences?)`, `get_rerun(run)` or `get_rerun(affected_by="issue:7", group?, status?)`, `report_reproduction(run, new_run)` (*log*) | one table of metrics, config and code (Markdown, best column per metric); the exact lines to run a run again, or the plan of runs to redo after a fix (one `cairn run --redo-of` line each, plus a Slurm array snippet); record whether a rerun reproduced the original (tolerance: 1 % or 2 std of the seed group) |
+| Run files | `get_upload_url(target_ref, filename, caption?)` | a one-time upload URL (15 minutes) for a figure or table: `curl -T fig.png '<url>'`, no base64. For a run, `caption` is the path relative to the run. Embed it in a doc with `![[run:<id>#file:fig.png]]` |
+| Trust | `get_trust(refs)`, `review_result(result)`, `amend_result(result, reason, ..., swap_redo?)` (*log*: own drafts only) | the one trust chip of results and runs; the check card (number mismatches, changes since the check); change a published result with a one-line reason. `swap_redo=true` replaces each evidence run by its newer finished redo ("Use the new runs") |
 | Meetings and answers | `meeting_follow_up(of, title)`, `mark_answer(reply, record_decision?)` | preview a follow-up meeting (open items, since last time); mark the reply that answers a question |
-| Docs with numbers | `check_doc_numbers(doc)`, `freeze_doc_numbers(doc)` | find numbers in a doc that no run backs; turn live numbers into plain text |
-| Work sessions | `wrap_up_session(note)` (*log*), `list_sessions`, `get_session(id)`, `draft_ai_statement(submission?)` | close your session with a note people read when they review it; a draft AI-use statement |
+| Docs with numbers | `check_doc_numbers(doc)`, `freeze_doc_numbers(doc)`, `get_numbers(doc \| submission, format)` | find numbers in a doc that no run backs; turn live numbers into plain text; the numbers as LaTeX macros (numbers.tex) with their trust |
+| Work sessions | `check_my_session(session?)`, `wrap_up_session(note, done?, open?, check?, next?, for_agent?, session?)` (*log*), `list_sessions`, `get_session(id)`, `draft_ai_statement(submission?)` | what your session leaves open; close your session with a note people read when they review it (and a handoff for the next session); a draft AI-use statement |
 
 Resources: `cairn://guide`, `cairn://<project>/briefing`, `cairn://<project>/doc/<slug>`,
 `cairn://<project>/<type>/<key>`. Prompts: `start-session`, `wrap-up`, `log-my-work`,
@@ -302,5 +433,9 @@ This repository logs its work in the Cairn project `my-project` (MCP server `cai
   (negative results too), then `review_result` and `request_check`.
 - A choice the team should know about: `record_decision` (it waits for a person to accept).
 - Never log secrets or personal data. Never upload data; add pointers instead.
-- At the end, call `wrap_up_session(note)` and give me a short summary with links.
+- At the end, call `check_my_session`, close what it lists, then
+  `wrap_up_session(note, next=[...])` and give me a short summary with links.
 ```
+
+`cairn agent setup` adds an up-to-date version of this snippet for you (between
+`<!-- cairn -->` markers).

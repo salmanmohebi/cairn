@@ -57,6 +57,7 @@ export function RunFormModal({ projectSlug, open, onClose, run, groups = [] }: {
         config: cfg ?? {},
         metrics: met ?? {},
         inputs: toRefs(inputs),
+        ...(run ? {} : { source: "web" }),
       },
       {
         onSuccess: (r) => {

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cairn": {
+      "type": "http",
+      "url": "${CAIRN_URL}/mcp?tools=core",
+      "headersHelper": "cairn agent headers"
+    }
+  }
+}
