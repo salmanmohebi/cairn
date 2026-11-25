@@ -424,6 +424,9 @@ def quiet_sync(url: str, token: str, slug: str) -> None:
     from cairn.outbox import Outbox
 
     box = Outbox(slug)
+    with contextlib.suppress(Exception):
+        # a `cairn run` killed before it wrote its end: its running file becomes the end
+        box.close_dead_guards()
     if not box.count():
         return
     try:
@@ -846,6 +849,10 @@ def run_trail(
     nodes = os.environ.get("SLURM_NNODES") or os.environ.get("SLURM_JOB_NUM_NODES")
     if nodes and nodes.isdigit():
         compute["nodes"] = int(nodes)
+    if _slurm_restart() > 0:
+        # a requeued job: wall_s is the time of this (last) attempt; the run's duration is
+        # then wall_s, not the time from the first start (queue waits, earlier attempts)
+        compute["attempts"] = _slurm_restart() + 1
     out: dict[str, Any] = {"environment": env}
     if code:
         out["code"] = code
@@ -1416,7 +1423,9 @@ def run(
     uncommitted changes), the environment (the command's Python, lock file, container, GPU), the
     wall time, the settings from the command (--lr 0.1, model.lr=0.001), the metrics the command
     writes, the last lines of its output and the W&B / MLflow run link it prints. A run stopped
-    by SIGTERM (time limit, preemption) is marked failed: "killed (time limit or preempted)".
+    by SIGTERM (time limit, preemption, requeue, scancel) is marked failed: "killed (time limit
+    or preempted)"; the record is written before the signal goes on to the command. The command
+    gets $CAIRN_RUN_ID, $CAIRN_SEED, $CAIRN_CONFIG_JSON and $CAIRN_METRICS_FILE.
     Before a new run, Cairn looks for a run with the same code and data and asks first.
     When Cairn cannot be reached, the run is kept in the local outbox: send it with cairn sync.
     Use --run ID to attach to an existing run, or --no-run to log only a step.
@@ -1493,6 +1502,7 @@ def run(
             fg=typer.colors.YELLOW,
             err=True,
         )
+    _close_earlier_attempts(api, slug)
     started = _now()
     made_run = False
     if not run_id and not no_run:
@@ -1545,6 +1555,13 @@ def run(
         metrics_tmp = Path(tmp_name)
         child_env["CAIRN_METRICS_FILE"] = str(metrics_tmp)
         child_env["CAIRN_RUN_ID"] = run_id
+    # the seed and the settings of this run, for the command (never those of an outer run)
+    child_env.pop("CAIRN_SEED", None)
+    child_env.pop("CAIRN_CONFIG_JSON", None)
+    if run_seed is not None and not no_run:
+        child_env["CAIRN_SEED"] = str(run_seed)
+    if run_config and not no_run:
+        child_env["CAIRN_CONFIG_JSON"] = json.dumps(run_config, default=str)
     # Not $CAIRN_STEP: `cairn step finish` inside the command would finish this run's step (or
     # an outer step of the shell) instead of the step the command started itself.
     child_env.pop("CAIRN_STEP", None)
@@ -1565,38 +1582,86 @@ def run(
                              daemon=True).start()  # fmt: skip
 
         scanner = _LinkScanner(on_link)
+    # what the end of the run needs, known now: the end can be written in a signal handler
+    trail = run_trail(cwd, git, None, python=python) if run_id else {}
+    live_tail = _Tail()
+    guard = _RunGuard(
+        api, slug, run_id=run_id, made_run=made_run, step_id=step_id,
+        step_body=body, started=started, trail=trail, tail=live_tail,
+        metrics_paths=[metrics_tmp, metrics_file],
+    )  # fmt: skip
+    guard.start()
     t0 = time.monotonic()
     beat = _Heartbeat(api, slug, run_id) if made_run and run_id and not local_run else None
-    tail, killed = "", False
+    tail, sig = "", None
     try:
-        code, tail, killed = _run_child(
-            command, env=child_env, capture=not no_output, scanner=scanner
-        )
+        code, tail, sig = _run_child(
+            command, env=child_env, capture=not no_output, scanner=scanner, tail=live_tail,
+            on_signal=guard.on_signal,
+        )  # fmt: skip
     except FileNotFoundError:
         code = 127
         typer.secho(f"Command not found: {command[0]}", fg=typer.colors.RED, err=True)
     finally:
+        guard.stop()
         if beat is not None:
             beat.stop()
     duration = time.monotonic() - t0
     ended = _now()
+    # a stop signal always ends the run as killed; a warning signal only when the command failed
+    killed = sig is not None and (sig not in WARN_SIGNALS or code != 0)
     status = "done" if code == 0 and not killed else "failed"
     outcome = note.strip()
     end_reason = ""
-    if killed:
-        from cairn.experiments import KILLED_REASON
-
-        # SIGKILL follows in ~30 s: short timeouts, the outbox after one failure, and a second
-        # SIGTERM does not stop the saving of the finish
+    ignored: dict[int, Any] = {}
+    if sig is not None:
+        # SIGKILL may follow: short timeouts, the outbox after one failure, and another
+        # signal does not stop the saving of the end
         api.hurry()
-        with contextlib.suppress(ValueError, OSError):
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        end_reason = KILLED_REASON
-        outcome = outcome or f"Stopped: {KILLED_REASON}. Metrics written so far are kept."
-        typer.secho(f"The command was stopped by SIGTERM: {KILLED_REASON}.",
+        for s_ in (*STOP_SIGNALS, *WARN_SIGNALS):
+            if s_ != getattr(signal, "SIGINT", None):
+                with contextlib.suppress(ValueError, OSError):
+                    ignored[s_] = signal.signal(s_, signal.SIG_IGN)
+    if killed:
+        end_reason = stop_reason(sig)
+        outcome = outcome or f"Stopped: {end_reason}. Metrics written so far are kept."
+        typer.secho(f"The command was stopped by {signal.Signals(sig).name}: {end_reason}.",
                     fg=typer.colors.YELLOW, err=True)  # fmt: skip
     elif code != 0:
         end_reason = f"exit code {code}"  # the run keeps why it failed (the step keeps the code)
+    metrics = _read_metrics([metrics_tmp, metrics_file]) if run_id else {}
+    tracker_url = None
+    if run_id and made_run and not no_tracker_link:
+        if scanner is not None:
+            scanner.flush()
+            tracker_url = scanner.url
+        tracker_url = tracker_url or wandb_url_from_files(cwd, t_start, command)
+    if guard.records:
+        # the end was written to the outbox at the signal: replace it with the real end, then
+        # send it (online) in a few seconds
+        guard.finalize(ended_at=ended, status=status, exit_code=code, end_reason=end_reason,
+                       outcome=outcome, wall_s=duration, metrics=metrics, tail=tail,
+                       tracker_url=tracker_url)  # fmt: skip
+        sent = _flush_outbox(api, slug, budget_s=10.0)
+        if save and run_id:
+            save_run_files(api, slug, run_id, cwd, save)
+        what = "Run" if made_run else "Step"
+        if sent and not any((guard.box.dir / f"{n}.json").exists() for _m, _p, n in guard.records):
+            where = link(api, f"/p/{slug}/runs/{run_id}") if run_id else "sent"
+            typer.secho(f"{what} {status} in {duration:.1f}s (exit code {code}): {where}",
+                        fg=typer.colors.RED if status == "failed" else typer.colors.GREEN,
+                        err=True)  # fmt: skip
+        else:
+            typer.secho(f"{what} {status} in {duration:.1f}s (exit code {code}); its end is "
+                        "saved in the local outbox. Send it with: cairn sync",
+                        fg=typer.colors.YELLOW, err=True)  # fmt: skip
+        if metrics_tmp is not None:
+            metrics_tmp.unlink(missing_ok=True)
+        _restore_signals(ignored)
+        raise typer.Exit(code)
+    guard.update(metrics=metrics, tail=guard.clean(tail) if tail.strip() else "")
+    guard.ended(ended_at=ended, status=status, exit_code=code, end_reason=end_reason,
+                outcome=outcome, wall_s=duration)  # fmt: skip
     finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": ended}
     if outcome:
         finish["outcome"] = outcome
@@ -1634,13 +1699,6 @@ def run(
             err=True,
         )
     elif run_id:
-        metrics = _read_metrics([metrics_tmp, metrics_file])
-        tracker_url = None
-        if made_run and not no_tracker_link:
-            if scanner is not None:
-                scanner.flush()
-                tracker_url = scanner.url
-            tracker_url = tracker_url or wandb_url_from_files(cwd, t_start, command)
         # a run made here gets done/failed; an existing run (--run) keeps its status, because
         # it may have more steps
         _finish_run(
@@ -1659,6 +1717,7 @@ def run(
             end_reason=end_reason if made_run else None,
             ended_at=ended if made_run else None,
             tracker_url=tracker_url,
+            trail=trail,
         )
         if save:
             save_run_files(api, slug, run_id, cwd, save)
@@ -1670,6 +1729,7 @@ def run(
                 fg=typer.colors.GREEN if code == 0 else typer.colors.RED,
                 err=True,
             )
+    guard.close()
     if api.queued:
         what = "run" if made_run else "step"
         typer.secho(
@@ -1680,7 +1740,14 @@ def run(
         )
     if metrics_tmp is not None:
         metrics_tmp.unlink(missing_ok=True)
+    _restore_signals(ignored)
     raise typer.Exit(code)
+
+
+def _restore_signals(old: dict[int, Any]) -> None:
+    for s_, handler in old.items():
+        with contextlib.suppress(ValueError, OSError, TypeError):
+            signal.signal(s_, handler)
 
 
 # the run id of the last `cairn run` in this process (cairn rerun --exec reads it)
@@ -1824,8 +1891,24 @@ def _start_run(
             err=True,
         )
         return None, False
+    restart = os.environ.get("SLURM_RESTART_COUNT", "")
     if made.get("offline"):
-        return str(made["id"]), False
+        rid = str(made["id"])
+        if not (client_key and _slurm_restart() > 0):
+            return rid, False
+        # a requeued attempt that waits offline: like online, the run (found by its key when
+        # cairn sync sends the create) becomes running again, without the end of the attempt
+        # before; this PATCH waits for the create
+        try:
+            api.request("PATCH", proj(slug, f"/runs/{rid}"), json={
+                "status": "running", "end_reason": "", "ended_at": None, "heartbeat_at": started,
+            })  # fmt: skip
+        except CliError as e:
+            typer.secho(f"Could not set the run running again: {e}", fg=typer.colors.YELLOW,
+                        err=True)  # fmt: skip
+        typer.secho(f"Requeued job (restart {restart}): joins the run of the earlier attempt "
+                    "(when cairn sync sends it).", fg=typer.colors.BLUE, err=True)  # fmt: skip
+        return rid, True
     if client_key and made.get("duplicate") and _slurm_restart() == 0:
         # the first attempt of the job (not a requeue) found a run with this key: another
         # `cairn run` of this attempt made it (e.g. the call counter is not shared between the
@@ -1841,7 +1924,6 @@ def _start_run(
             return str(made["id"]), False
         client_key = None  # a new run, not a requeue
     rid = str(made["id"])
-    restart = os.environ.get("SLURM_RESTART_COUNT", "")
     requeued = bool(client_key) and (
         bool(made.get("duplicate"))
         or (restart.isdigit() and int(restart) > 0)
@@ -1850,9 +1932,8 @@ def _start_run(
     if requeued:
         # the same Slurm job again (requeue): the run is running again
         try:
-            api.request(
-                "PATCH", proj(slug, f"/runs/{rid}"), json={"status": "running", "end_reason": ""}
-            )
+            api.request("PATCH", proj(slug, f"/runs/{rid}"),
+                        json={"status": "running", "end_reason": "", "ended_at": None})  # fmt: skip
         except CliError as e:
             typer.secho(f"Could not set the run running again: {e}", fg=typer.colors.YELLOW,
                         err=True)  # fmt: skip
@@ -1870,8 +1951,9 @@ def _start_run(
     return rid, False
 
 
-def _read_metrics(paths: list[Path | None]) -> dict[str, Any]:
-    """Metrics from JSON files the command wrote (a JSON object; later files win)."""
+def _read_metrics(paths: list[Path | None], quiet: bool = False) -> dict[str, Any]:
+    """Metrics from JSON files the command wrote (a JSON object; later files win). `quiet`:
+    no warnings (a read while the command runs may see a half-written file)."""
     out: dict[str, Any] = {}
     for path in paths:
         if path is None or not path.is_file():
@@ -1882,17 +1964,20 @@ def _read_metrics(paths: list[Path | None]) -> dict[str, Any]:
                 continue
             data = json.loads(text)
         except (OSError, ValueError) as e:
-            typer.secho(f"Could not read metrics from {path}: {e}", fg=typer.colors.YELLOW,
-                        err=True)  # fmt: skip
+            if not quiet:
+                typer.secho(f"Could not read metrics from {path}: {e}", fg=typer.colors.YELLOW,
+                            err=True)  # fmt: skip
             continue
         if isinstance(data, dict):
             out.update(data)
-        else:
+        elif not quiet:
             typer.secho(f"Metrics in {path} must be a JSON object; skipped.",
                         fg=typer.colors.YELLOW, err=True)  # fmt: skip
     from cairn.outbox import has_non_finite, json_safe
 
     bad = [k for k, v in out.items() if has_non_finite(v)]
+    if bad and quiet:
+        return json_safe(out)
     if bad:
         typer.secho(f"Metric(s) {', '.join(bad[:5])} are NaN or Infinity; saved as text "
                     "(nan / inf).", fg=typer.colors.YELLOW, err=True)  # fmt: skip
@@ -1914,11 +1999,16 @@ def _finish_run(
     end_reason: str | None = None,
     ended_at: str | None = None,
     tracker_url: str | None = None,
+    trail: dict[str, Any] | None = None,
 ) -> None:
     """PATCH the run: status (when given) with the real end time, code, environment and compute
     of this machine, the end of the output, why it ended early and the tracker link; then the
-    metrics. Both wait in the outbox when Cairn cannot be reached."""
-    trail = run_trail(cwd, git, duration, python=python)
+    metrics. Both wait in the outbox when Cairn cannot be reached. `trail` = run_trail(...)
+    made before the command started (then only the wall time is set here)."""
+    if trail is None:
+        trail = run_trail(cwd, git, duration, python=python)
+    else:
+        trail = {**trail, "compute": {**(trail.get("compute") or {}), "wall_s": round(duration, 1)}}
     try:
         body = {**trail, **({"status": status} if status else {})}
         if status and ended_at:
@@ -2077,18 +2167,50 @@ def _is_tty(stream: Any) -> bool:
         return False
 
 
+# Signals that stop a run. At the first one, `cairn run` writes the "killed" end of the run to
+# the outbox at once (a local file, no network), then passes the signal on to the command.
+STOP_SIGNALS: tuple[int, ...] = tuple(
+    getattr(signal, n) for n in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, n)
+)
+# Warnings (`sbatch --signal=USR1@120`): recorded the same way first, but the run is still done
+# when the command then ends with exit code 0.
+WARN_SIGNALS: tuple[int, ...] = tuple(
+    getattr(signal, n) for n in ("SIGUSR1", "SIGUSR2") if hasattr(signal, n)
+)
+
+
+def stop_reason(signum: int) -> str:
+    """Why a run ended early, for its end_reason."""
+    from cairn.experiments import KILLED_REASON
+
+    if signum == signal.SIGTERM:
+        return KILLED_REASON
+    try:
+        name = signal.Signals(signum).name
+    except ValueError:
+        name = f"signal {signum}"
+    if name == "SIGINT":
+        return "stopped by SIGINT (Ctrl-C)"
+    if name == "SIGHUP":
+        return "stopped by SIGHUP (the terminal or session closed)"
+    return f"killed after {name} (a warning signal, e.g. sbatch --signal)"
+
+
 def _run_child(
     command: list[str],
     env: dict[str, str] | None = None,
     capture: bool = True,
     scanner: _LinkScanner | None = None,
-) -> tuple[int, str, bool]:
+    tail: _Tail | None = None,
+    on_signal: Callable[[int], None] | None = None,
+) -> tuple[int, str, int | None]:
     """Run the command; its output goes to our terminal as usual. Returns (exit code, the end of
-    the output, killed). Ctrl-C goes to the child; we wait for it. SIGTERM (a time limit, a
-    preemption) is passed on to the child and reported as `killed`, so the run is marked
-    failed with the reason, and the metrics written so far are kept."""
-    killed = False
-    tail = _Tail()
+    the output, the signal that stopped it or None). SIGTERM (a time limit, a preemption, a
+    requeue, scancel), SIGINT, SIGHUP, SIGUSR1 and SIGUSR2: first `on_signal(signum)` (it writes
+    the record, at once), then the signal goes on to the command, and we wait for it to end. A
+    signal that was ignored when we started (nohup) stays ignored."""
+    sig: int | None = None
+    tail = tail if tail is not None else _Tail()
     proc: subprocess.Popen | None = None
     master = -1
     threads: list[threading.Thread] = []
@@ -2118,19 +2240,28 @@ def _run_child(
     else:
         proc = subprocess.Popen(command, env=env)
 
-    def on_term(signum: int, _frame: Any) -> None:
-        nonlocal killed
-        killed = True
+    def on_sig(signum: int, _frame: Any) -> None:
+        nonlocal sig
+        if sig is None or (sig in WARN_SIGNALS and signum not in WARN_SIGNALS):
+            sig = signum
+        if on_signal is not None:
+            try:
+                on_signal(signum)  # the record first: SIGKILL may follow in milliseconds
+            except Exception:  # noqa: BLE001 - the signal must still reach the command
+                pass
         try:
             proc.send_signal(signum)
         except OSError:
             pass
 
-    old_term: Any = None
-    try:
-        old_term = signal.signal(signal.SIGTERM, on_term)
-    except ValueError:  # not the main thread
-        old_term = None
+    old: dict[int, Any] = {}
+    for s_ in (*STOP_SIGNALS, *WARN_SIGNALS):
+        try:
+            if signal.getsignal(s_) == signal.SIG_IGN:
+                continue  # nohup, or a background job of a shell: keep ignoring it
+            old[s_] = signal.signal(s_, on_sig)
+        except (ValueError, OSError):  # not the main thread
+            pass
     for t in threads:
         t.start()
     try:
@@ -2138,7 +2269,7 @@ def _run_child(
             try:
                 code = proc.wait()
                 break
-            except KeyboardInterrupt:
+            except KeyboardInterrupt:  # SIGINT without our handler
                 try:
                     proc.send_signal(signal.SIGINT)
                 except OSError:
@@ -2146,16 +2277,231 @@ def _run_child(
         for t in threads:
             t.join(timeout=5)
     finally:
-        if old_term is not None:
-            signal.signal(signal.SIGTERM, old_term)
+        for s_, handler in old.items():
+            with contextlib.suppress(ValueError, OSError, TypeError):
+                signal.signal(s_, handler)
         if master >= 0:
             try:
                 os.close(master)
             except OSError:
                 pass
-    if code == -signal.SIGTERM:
-        killed = True
-    return (128 + -code if code < 0 else code), tail.text() if capture else "", killed
+    if sig is None and code < 0 and -code in STOP_SIGNALS:
+        sig = -code  # the command got the signal directly (e.g. Slurm signals every process)
+    return (128 + -code if code < 0 else code), tail.text() if capture else "", sig
+
+
+class _RunGuard:
+    """The "running" file of this `cairn run` (see cairn.outbox) and the record of a signal.
+
+    Slurm (time limit, scancel, requeue, preemption) sends SIGTERM to every process of the job.
+    In a plain bash batch script, bash dies at once, and Slurm then SIGKILLs the rest of the
+    batch step within milliseconds. So at the first signal the end records ("killed": the run,
+    the step, the metrics so far, the end of the output) are written to the outbox first, as a
+    plain local file write without network, and only then the signal goes on to the command.
+    When the process is killed before even that, the running file stays, and `cairn sync` (or the
+    requeued attempt of the job) turns it into the end records."""
+
+    def __init__(
+        self,
+        api: Api,
+        slug: str,
+        *,
+        run_id: str | None,
+        made_run: bool,
+        step_id: str | None,
+        step_body: dict[str, Any] | None,
+        started: str,
+        trail: dict[str, Any],
+        tail: _Tail,
+        metrics_paths: list[Path | None],
+        every: float | None = None,
+    ) -> None:
+        from cairn import outbox as ob
+        from cairn.experiments import clean_output
+        from cairn.ids import new_id
+
+        # import and compile now: a signal handler has no time to spare
+        stop_reason(signal.SIGTERM)
+        clean_output("warm up: token=x\r")
+        self.ob, self.clean = ob, clean_output
+        self.box = ob.Outbox(slug)
+        self.gid = new_id()
+        self.state: dict[str, Any] = {
+            "v": 1,
+            "id": self.gid,
+            "key": f"cli:{self.gid}",
+            "base": proj(slug),
+            "server": api.url,
+            "who": api.who,
+            "session": SESSION_ID,
+            "host": socket.gethostname().split(".")[0],
+            "pid": os.getpid(),
+            "started": started,
+            "last_seen": started,
+            "run_id": run_id,
+            "made_run": made_run,
+            "step_id": step_id,
+            "step_body": None if step_id else step_body,
+            "trail": trail,
+            "tail": "",
+            "metrics": {},
+            "slurm_job": slurm_client_key(),
+            "restart": _slurm_restart(),
+        }
+        self.tail, self.metrics_paths = tail, metrics_paths
+        self.t0 = time.monotonic()
+        self.every = every if every is not None else ob.GUARD_EVERY
+        # (method, path, outbox file name) of the records written at the signal
+        self.records: list[tuple[str, str, str]] = []
+        self.closed = False
+        self.lock = threading.RLock()  # RLock: the signal handler runs in the main thread
+        self.done = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        try:
+            self.box.write_guard(self.gid, self.state)
+        except OSError:
+            self.closed = True  # no writable outbox: the run works as before
+            return
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _refresh(self) -> None:
+        metrics = _read_metrics(self.metrics_paths, quiet=True)
+        text = self.tail.text()[-16384:]  # enough for the last 40 lines, and fast
+        with self.lock:
+            self.state["last_seen"] = _now()
+            self.state["metrics"] = metrics
+            self.state["tail"] = self.clean(text) if text.strip() else ""
+
+    def _loop(self) -> None:
+        while not self.done.wait(self.every):
+            try:
+                self._refresh()
+                with self.lock:
+                    if self.closed or self.records:
+                        return
+                    self.box.write_guard(self.gid, self.state)
+            except Exception:  # noqa: BLE001 - a sign of life must never break the run
+                continue
+
+    def on_signal(self, signum: int) -> None:
+        """The first signal: write the "killed" end records to the outbox now (no network, no
+        fsync), then remove the running file."""
+        with self.lock:
+            if self.closed or self.records:
+                return
+            with contextlib.suppress(Exception):
+                self._refresh()
+            reason = stop_reason(signum)
+            recs = self.ob.end_records(
+                self.state, ended_at=_now(), status="failed", exit_code=128 + signum,
+                end_reason=reason, outcome=f"Stopped: {reason}. Metrics written so far are kept.",
+                wall_s=time.monotonic() - self.t0,
+            )  # fmt: skip
+            names = self.box.add_end_records(self.state, recs, fsync=False)
+            self.records = [(m, p, n) for (m, p, _b), n in zip(recs, names, strict=True)]
+            self.box.drop_guard(self.gid)
+        with contextlib.suppress(Exception):
+            sys.stderr.write(f"cairn: got {signal.Signals(signum).name}: the end of the run is "
+                             f"saved ({reason}); passing it on to the command.\n")  # fmt: skip
+            sys.stderr.flush()
+
+    def ended(self, **end: Any) -> None:
+        """The command ended: keep its real end in the running file before the end is sent,
+        so a kill during the sending still gives the right end."""
+        with self.lock:
+            if self.closed or self.records:
+                return
+            self.state["end"] = end
+            self.state["last_seen"] = end.get("ended_at") or _now()
+            with contextlib.suppress(OSError):
+                self.box.write_guard(self.gid, self.state)
+
+    def update(self, **fields: Any) -> None:
+        with self.lock:
+            self.state.update(fields)
+
+    def finalize(
+        self, *, ended_at: str, status: str, exit_code: int, end_reason: str, outcome: str,
+        wall_s: float, metrics: dict[str, Any], tail: str, tracker_url: str | None,
+    ) -> None:  # fmt: skip
+        """After a signal, once the command ended: replace the records written at the signal
+        with the real end (exit code, final metrics and output) in place, so they keep their
+        place in the outbox and nothing is sent twice."""
+        with self.lock:
+            self.state["metrics"] = metrics
+            self.state["tail"] = self.clean(tail) if tail.strip() else ""
+            if tracker_url:
+                self.state["trail"] = {**(self.state.get("trail") or {}),
+                                       "tracker_url": tracker_url}  # fmt: skip
+            recs = self.ob.end_records(
+                self.state, ended_at=ended_at, status=status, exit_code=exit_code,
+                end_reason=end_reason, outcome=outcome, wall_s=wall_s,
+            )  # fmt: skip
+            earlier = {(m, p): n for m, p, n in self.records}
+            for method, path, body in recs:
+                name = earlier.get((method, path))
+                if name and not (self.box.dir / f"{name}.json").exists():
+                    name = None  # already sent (cairn sync --watch): send the end again
+                self.box.add(method, path, body, body.get("client_key"),
+                             server=str(self.state["server"]), session=self.state["session"],
+                             who=self.state["who"], file_name=name)  # fmt: skip
+            self.closed = True
+
+    def close(self) -> None:
+        """The end is recorded (sent, or in the outbox): remove the running file."""
+        self.done.set()
+        with self.lock:
+            self.closed = True
+            self.box.drop_guard(self.gid)
+
+    def stop(self) -> None:
+        self.done.set()
+
+
+def _flush_outbox(api: Api, slug: str, budget_s: float) -> int:
+    """Send this token's waiting records now (a short try). Returns how many were sent."""
+    from cairn.outbox import Outbox
+
+    box = Outbox(slug)
+    if api.offline or not box.count():
+        return 0
+    try:
+        with box.lock(wait=False) as got:
+            if not got:
+                return 0
+            res = box.replay(api.send_record, server=api.url, budget_s=budget_s, who=api.who)
+    except Exception:  # noqa: BLE001 - never break the command
+        return 0
+    return res.sent
+
+
+def _close_earlier_attempts(api: Api, slug: str) -> int:
+    """A requeued Slurm job (SLURM_RESTART_COUNT > 0): the `cairn run` of an earlier attempt
+    that Slurm killed before it could write its end left its running file. Finish its step
+    ("killed: the Slurm job was requeued"); the run goes on in this attempt."""
+    from cairn.outbox import Outbox
+
+    key, restart = slurm_client_key(), _slurm_restart()
+    if not key or restart <= 0:
+        return 0
+
+    def earlier(g: dict[str, Any]) -> bool:
+        r = g.get("restart")
+        return g.get("slurm_job") == key and isinstance(r, int) and r < restart
+
+    try:
+        closed = Outbox(slug).close_dead_guards(match=earlier, requeued=str(restart))
+    except OSError:
+        return 0
+    if closed:
+        typer.secho(f"Requeued job: recorded the end of {len(closed)} step(s) of the earlier "
+                    "attempt (killed by Slurm).", fg=typer.colors.BLUE, err=True)  # fmt: skip
+        if not api.offline:
+            _flush_outbox(api, slug, budget_s=5.0)
+    return len(closed)
 
 
 class _Heartbeat:
@@ -2577,6 +2923,29 @@ def _sync_senders(api: Api, slug: str) -> list[Api]:
     return out
 
 
+def _send_live_heartbeats(box: Any, senders: list[Api]) -> int:
+    """A `cairn run` that runs now without network (its running file is fresh): send its last
+    sign of life, so a run that was sent while it runs is not "Lost?". Returns how many."""
+    ids = box.ids()
+    by_who = {a.who: a for a in senders}
+    n = 0
+    for g in box.guards():
+        run_id, sender = g.get("run_id"), by_who.get(str(g.get("who") or ""))
+        if not (run_id and g.get("made_run") and g.get("last_seen") and sender is not None):
+            continue
+        if str(g.get("server") or "") != sender.url:
+            continue
+        rid = ids.get(run_id, run_id) if str(run_id).startswith("local:") else run_id
+        if str(rid).startswith("local:"):
+            continue  # its create was not sent yet
+        try:
+            sender._send("PATCH", f"{g['base']}/runs/{rid}", json={"heartbeat_at": g["last_seen"]})
+            n += 1
+        except CliError:
+            continue
+    return n
+
+
 def _add_result(total: Any, part: Any, *, first: bool) -> None:
     total.sent += part.sent
     total.duplicates += part.duplicates
@@ -2647,14 +3016,23 @@ def sync(
     api, slug = connection(project, need_project=not all_projects)
     if api.offline:
         fail("CAIRN_OFFLINE is set: unset it to send the outbox.")
-    slugs = list(ob.summary()) if all_projects else [slug]
+    slugs = sorted({*ob.summary(), *ob.with_running()}) if all_projects else [slug]
 
     def one_round() -> int:
         """Returns 0 when all was sent, 1 when something stopped."""
         code = 0
         for s_ in slugs:
             box = ob.Outbox(s_)
+            if not dry_run:
+                closed = box.close_dead_guards()
+                for g in closed:
+                    what = "run" if g.get("run_id") and g.get("made_run") else "step"
+                    typer.echo(f"  {s_}: a {what} that stopped without its end (no sign of life "
+                               f"after {str(g.get('last_seen'))[:16]}, host "
+                               f"{g.get('host')}): recorded as failed.")  # fmt: skip
             if not box.count():
+                if not dry_run:
+                    _send_live_heartbeats(box, _sync_senders(api, s_))
                 continue
             senders = _sync_senders(api, s_)
             with box.lock(wait=True):
@@ -2686,6 +3064,8 @@ def sync(
                                       skip_failed=skip_failed, who=None)  # fmt: skip
                     _add_result(res, part, first=False)
                     res.other_who = 0
+            if not dry_run:
+                _send_live_heartbeats(box, senders)
             for line in res.lines:
                 typer.echo(f"  {line}")
             word = "Would send" if dry_run else "Sent"
@@ -2716,14 +3096,14 @@ def sync(
         return code
 
     if not watch:
-        if not any(ob.Outbox(s_).count() for s_ in slugs):
+        if not any(ob.Outbox(s_).count() or ob.Outbox(s_).guards() for s_ in slugs):
             typer.echo("Nothing waits in the local outbox.")
             return
         raise typer.Exit(one_round())
     typer.echo(f"Sending the outbox every {every}s (Ctrl-C stops).")
     try:
         while True:
-            if any(ob.Outbox(s_).count() for s_ in slugs):
+            if any(ob.Outbox(s_).count() or ob.Outbox(s_).guards() for s_ in slugs):
                 one_round()
             time.sleep(max(5, every))
     except KeyboardInterrupt:

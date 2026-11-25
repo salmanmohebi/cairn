@@ -63,6 +63,11 @@ Everything after `--` is the command. By default `cairn run` makes a **run** tha
   (for example `{"rmse": 0.81}`), or you pass `--metrics metrics.json` for a file it writes. The
   metrics are saved on the run. `$CAIRN_RUN_ID` holds the run id. A NaN or Infinity value is
   saved as the text `nan`, `inf` or `-inf`.
+- **Seed and settings for the command.** `$CAIRN_SEED` holds the run's seed (from `--seed N`, or
+  the one read from the command), and `$CAIRN_CONFIG_JSON` the run's settings as a JSON object.
+  `cairn run --seed 3` only sets `$CAIRN_SEED`: your code reads it, for example
+  `seed = int(os.environ.get("CAIRN_SEED", 0))`. They are not set with `--no-run`, nor when the
+  run has no seed or no settings.
 - **Inside `cairn run`** the command gets `$CAIRN_PARENT_STEP` (the step of this run), not
   `$CAIRN_STEP`, so a `cairn step finish` in the command never finishes the outer step by mistake.
 
@@ -110,13 +115,30 @@ made from, `cairn run` and `cairn step log` print a warning with the issue numbe
 - **The end of the output.** The last 40 lines of what the command printed (secrets removed)
   show on the run page under "Output (end)". Your terminal still shows everything, and the
   command still sees a terminal. `--no-output` keeps nothing.
-- **Killed runs.** When the job gets SIGTERM (a Slurm time limit, a preemption), `cairn run`
-  passes it on to the command, and marks the run **failed** with the reason "killed (time limit
-  or preempted)". The metrics the command wrote so far are kept.
+- **Killed runs.** When `cairn run` gets SIGTERM (a Slurm time limit, `scancel`, a requeue, a
+  preemption), SIGINT (Ctrl-C) or SIGHUP, it **first** writes the end of the run to the local
+  outbox (a plain file write, no network; about a millisecond): the run and the step **failed**
+  with the reason, for SIGTERM "killed (time limit or preempted)", the metrics written so far and
+  the end of the output. Only then it passes the signal on to the command and waits for it. When
+  the command ends in time, that record is replaced by the real end (exit code, last metrics and
+  output) and, online, sent at once. SIGUSR1 / SIGUSR2 (`sbatch --signal`) are recorded the same
+  way first, but the run is still **done** when the command then ends with exit code 0. A signal
+  that was ignored when `cairn run` started (`nohup`) stays ignored.
+- **Killed without any warning.** While the command runs, `cairn run` keeps a small file in
+  `<outbox>/<project>/running/` with its last sign of life (updated every minute), the metrics
+  and the end of the output so far, and removes it once the end is recorded. When the process is
+  killed with SIGKILL before it could write anything (out of memory, a node failure, or Slurm,
+  see [Slurm: how a job is stopped](#slurm-how-a-job-is-stopped)), the file stays. `cairn sync`
+  (and the quiet sync before any `cairn` command) then records the run and its step as
+  **failed**, "lost (no sign of life after <time>)", with the metrics and output of the last
+  update. It does this when the process is gone (same machine) or after 15 minutes without a
+  sign of life (another machine). So a run never stays "running" for ever.
 - **Lost runs.** While the command runs, `cairn run` tells Cairn every 10 minutes that the run is
   alive. A run that is still "running" and missed three of these signs (30 minutes; for example
-  after SIGKILL or a node crash) shows **Lost?**; a run that never sent one shows it after 48
-  hours. The status is not changed; set it when you know what happened.
+  after a node crash, when nobody runs `cairn sync`) shows **Lost?**; a run that never sent one
+  shows it after 48 hours. The status is not changed; set it when you know what happened.
+  Offline, `cairn sync` sends the last sign of life of a run that still runs, so it is not
+  **Lost?** either.
 - **Files.** `--save GLOB` (repeat) keeps the files the command made on the run, with their
   SHA-256: `--save "out/*.png" --save metrics.csv`. At most 20 files and 50 MB per run, 10 MB per
   file. A text file that looks like it holds a secret (a token, a private key) is not uploaded and
@@ -162,7 +184,14 @@ cairn run -m "lr sweep" --in dataset:snow-daily -- python train.py --lr ${LR[$SL
 - **Requeue.** In a Slurm job the run gets the key
   `slurm:<cluster>:<job id>:<array task>:<hash of the command>`. A requeued job (same job, same
   command) joins its run: the run becomes running again and the new step says
-  "Requeued (restart N)". Two different `cairn run` lines in one job stay two runs.
+  "Requeued (restart N)", online and offline (offline, `cairn sync` joins them). Two different
+  `cairn run` lines in one job stay two runs. When the earlier attempt was killed before it
+  could write its end, the new attempt finishes that step ("killed: the Slurm job was
+  requeued").
+- **Duration of a requeued run.** The run's **Duration** is the compute time of its last
+  attempt (`compute.wall_s`; `compute.attempts` counts the attempts), not the time since the
+  first attempt started, which also holds the queue wait and the killed attempts. That total is
+  `elapsed_s` in the API. For other runs both are end minus start.
 - **Tracker link.** `cairn run` looks at every output line for a W&B run URL
   (`https://wandb.ai/<entity>/<project>/runs/<id>`) or an MLflow `View run ... at: <url>` line, and
   saves the first one as the run's tracker link. Without one, it reads `wandb/latest-run` when
@@ -395,6 +424,35 @@ cairn run --offline -m "baseline" -- python train.py
 # later, on the login node (same file system)
 CAIRN_OUTBOX=/scratch/$USER/cairn-outbox cairn sync
 ```
+
+Put the outbox on a file system that the login node and all compute nodes share (`$SCRATCH`):
+the running files of killed runs are found there by `cairn sync` and by a requeued attempt.
+
+### Slurm: how a job is stopped
+
+At a time limit, `scancel`, `scontrol requeue` or a preemption, Slurm sends SIGTERM to every
+process of the job, waits `KillWait` (often 30 s) and then sends SIGKILL. In a plain bash batch
+script there is a catch: bash itself dies at once on SIGTERM, the batch step then ends, and Slurm
+SIGKILLs the processes left in it (your `cairn run` and your command) within milliseconds, not
+after `KillWait`. `cairn run` writes its record before anything else, so it usually gets saved
+even then; if not, the running file is turned into the record later (see "Killed without any
+warning" above). Either way the run never stays "running".
+
+To give the command (and `cairn run`) the full `KillWait` to save a checkpoint and record the
+real end, start it as its own job step with `srun`, or replace the shell with `exec`:
+
+```sh
+#!/bin/bash
+#SBATCH --requeue
+export CAIRN_OFFLINE=1 CAIRN_OUTBOX=$SCRATCH/cairn-outbox
+for s in 0 1 2; do
+  srun --ntasks=1 cairn run --seed $s -- python train.py --lr 0.1   # reads $CAIRN_SEED
+done
+# or, for one command:  exec cairn run -- python train.py
+```
+
+With `sbatch --signal=B:USR1@120` only the batch shell gets the warning; without `B:` every job
+step gets it. `cairn run` records it and passes it on (see "Killed runs").
 
 ### `cairn log`: read the timeline
 

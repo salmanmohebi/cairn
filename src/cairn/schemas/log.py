@@ -341,7 +341,11 @@ class RunOut(EntityOut):
     seed: int | list[int] | None = None
     compute: dict[str, Any] | None = None
     client_key: str | None = None
+    # the run's duration: end - start, or for a requeued Slurm job (compute.attempts > 1) the
+    # compute time of its last attempt (compute.wall_s)
     duration_s: float | None = None
+    # end - first start (with queue waits and earlier attempts of a requeued job)
+    elapsed_s: float | None = None
     # unresolved issues that may affect it (directly or through its inputs/evidence)
     open_issues: list[IssueHit] = []
     # issues that affected it and were fixed after it was made: it may need a re-run

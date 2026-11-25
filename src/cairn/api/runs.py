@@ -130,9 +130,27 @@ def lower_is_better(metric: str) -> bool:
     return any(tok in name for tok in _LOWER_IS_BETTER)
 
 
+def run_duration(row: Run) -> tuple[float | None, float | None]:
+    """(duration_s, elapsed_s) of an ended run. elapsed = end - first start. A requeued Slurm
+    job (compute.attempts > 1) started long before its last attempt (queue waits, the killed
+    attempts): its duration is the compute time of the last attempt (compute.wall_s)."""
+    elapsed = duration_s(row.started_at, row.ended_at)
+    compute = row.compute if isinstance(row.compute, dict) else {}
+    wall, attempts = compute.get("wall_s"), compute.get("attempts")
+    if (
+        elapsed is not None
+        and isinstance(wall, int | float)
+        and not isinstance(wall, bool)
+        and isinstance(attempts, int)
+        and attempts > 1
+    ):
+        return max(0.0, float(wall)), elapsed
+    return elapsed, elapsed
+
+
 def run_out(row: Run) -> RunOut:
     out = RunOut.model_validate(row)
-    out.duration_s = duration_s(row.started_at, row.ended_at)
+    out.duration_s, out.elapsed_s = run_duration(row)
     return out
 
 

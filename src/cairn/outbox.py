@@ -8,6 +8,14 @@ losing it. `cairn sync` sends the files later, in time order, without doubles (e
     ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/<ts>-<id>.json     one file per call
     ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/<ts>-<id>.blob     the file of an upload
     ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/ids.json           local:<id> -> server id
+    ${CAIRN_OUTBOX:-~/.cache/cairn/outbox}/<project>/running/<id>.json  a `cairn run` that runs now
+
+A `cairn run` keeps a small "running" file while its command runs (see RunGuard below): the
+records to write when it ends, its last sign of life, the metrics and the end of the output so
+far. It updates the file every GUARD_EVERY seconds and removes it once its end is recorded. When
+Slurm kills the job with SIGKILL before `cairn run` could write anything, the file stays:
+`cairn sync` (and a requeued attempt of the same Slurm job) turns it into the end records, so a
+run never stays "running" for ever.
 
 One file per call (not one JSONL file), so two jobs on a shared file system never write the same
 file. A create that waits gets a placeholder id `local:<id>`; later calls that use it (the step
@@ -27,6 +35,7 @@ import math
 import os
 import re
 import socket
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -169,13 +178,20 @@ class Outbox:
         params: dict[str, Any] | None = None,
         upload: dict[str, Any] | None = None,
         who: str | None = None,
+        file_name: str | None = None,
+        fsync: bool = True,
     ) -> dict[str, Any]:
         """Write one call to a new file. `upload` = {field, name, content_type, data(bytes),
         form(dict)} for a multipart upload (the bytes go to a .blob file next to it). `who` =
-        token_who(token) of the writer: only that token sends the record."""
+        token_who(token) of the writer: only that token sends the record. `file_name` (the
+        name of an earlier record, without .json) replaces that record in place, so it keeps
+        its place in the order. The answer has the file in "file" (not in the record)."""
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        name = f"{stamp}-{new_id()}"
+        if file_name:
+            name = file_name
+        else:
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            name = f"{stamp}-{new_id()}"
         rec: dict[str, Any] = {
             "v": VERSION,
             "method": method.upper(),
@@ -202,8 +218,121 @@ class Outbox:
                 "form": upload.get("form") or {},
                 "blob": blob.name,
             }
-        _write_atomic(self.dir / f"{name}.json", json.dumps(rec, indent=1, default=str).encode())
-        return rec
+        path = self.dir / f"{name}.json"
+        _write_atomic(path, json.dumps(rec, indent=1, default=str).encode(), fsync=fsync)
+        return {**rec, "file": str(path)}
+
+    # ------------------------------------------------------------------ running runs
+
+    @property
+    def guard_dir(self) -> Path:
+        return self.dir / GUARD_DIR
+
+    def write_guard(self, gid: str, data: dict[str, Any]) -> None:
+        self.guard_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_atomic(self.guard_dir / f"{gid}.json",
+                      json.dumps(data, default=str).encode(), fsync=False)  # fmt: skip
+
+    def drop_guard(self, gid: str) -> None:
+        with contextlib.suppress(OSError):
+            (self.guard_dir / f"{gid}.json").unlink()
+
+    def guards(self) -> list[dict[str, Any]]:
+        """The "running" files (a broken one is skipped: it may be half written)."""
+        try:
+            names = sorted(os.listdir(self.guard_dir))
+        except OSError:
+            return []
+        out = []
+        for name in names:
+            if name.startswith(".") or not name.endswith(".json"):
+                continue
+            try:
+                data = json.loads((self.guard_dir / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("id") == name[:-5]:
+                out.append(data)
+        return out
+
+    def add_end_records(
+        self, guard: dict[str, Any], records: list[tuple[str, str, dict[str, Any]]],
+        *, fsync: bool = True,
+    ) -> list[str]:  # fmt: skip
+        """Write the end records of a guard (as its writer: same server, token and session).
+        Returns the file names (without .json)."""
+        names = []
+        for method, path, body in records:
+            rec = self.add(method, path, body, body.get("client_key"),
+                           server=str(guard.get("server") or ""), session=guard.get("session"),
+                           who=guard.get("who"), fsync=fsync)  # fmt: skip
+            names.append(Path(rec["file"]).stem)
+        return names
+
+    def close_dead_guards(
+        self,
+        *,
+        now: datetime | None = None,
+        stale_s: float | None = None,
+        match: Callable[[dict[str, Any]], bool] | None = None,
+        requeued: str = "",
+    ) -> list[dict[str, Any]]:
+        """Turn the "running" files of dead `cairn run` processes into end records: failed,
+        "lost (no sign of life after <time>)", with the metrics and output saved so far.
+
+        Dead = its process is gone (same host), or no sign of life for `stale_s` seconds
+        (default GUARD_STALE). With `match`, only the files it accepts are closed, whatever
+        their age: a requeued Slurm job closes the files of its earlier attempt (`requeued` =
+        the restart number). That only finishes the step, because the new attempt joins the run
+        and sets it running again."""
+        now = now or datetime.now(UTC)
+        stale = GUARD_STALE if stale_s is None else stale_s
+        here = socket.gethostname().split(".")[0]
+        closed = []
+        for g in self.guards():
+            if g.get("host") == here and g.get("pid") == os.getpid():
+                continue  # this process
+            if match is not None:
+                if not match(g):
+                    continue
+            else:
+                seen = _parse_time(g.get("last_seen")) or _parse_time(g.get("started"))
+                gone = g.get("host") == here and not _pid_alive(g.get("pid"))
+                old = seen is None or (now - seen).total_seconds() > stale
+                if not (gone or old):
+                    continue
+            last = str(g.get("last_seen") or g.get("started") or now.isoformat())
+            when = last[:16].replace("T", " ")
+            end = g.get("end") if isinstance(g.get("end"), dict) else None
+            if end:
+                # the command had ended; the process died while it sent the end: send it again
+                records = end_records(
+                    g, ended_at=str(end.get("ended_at") or last), status=end.get("status", "failed"),
+                    exit_code=end.get("exit_code"), end_reason=str(end.get("end_reason") or ""),
+                    outcome=str(end.get("outcome") or ""), wall_s=end.get("wall_s"),
+                    run_status=not requeued, metrics=not requeued,
+                )  # fmt: skip
+                self.add_end_records(g, records)
+                self.drop_guard(str(g["id"]))
+                closed.append(g)
+                continue
+            if requeued:
+                reason = f"killed: the Slurm job was requeued (restart {requeued})"
+                outcome = (f"Stopped: {reason}. The run goes on in the new attempt. Last sign "
+                           f"of life: {when} UTC.")  # fmt: skip
+            else:
+                reason = f"lost (no sign of life after {when} UTC)"
+                outcome = (f"Stopped without a record: {reason}. The process was killed "
+                           "without warning (SIGKILL, out of memory, node failure, or the "
+                           "Slurm job ended before `cairn run` could write its end).")  # fmt: skip
+            records = end_records(
+                g, ended_at=last, status="failed", exit_code=None, end_reason=reason,
+                outcome=outcome, run_status=not requeued, metrics=not requeued,
+            )  # fmt: skip
+            self.add_end_records(g, records)
+            self.drop_guard(str(g["id"]))
+            closed.append(g)
+        return closed
 
     # ------------------------------------------------------------------ read
 
@@ -445,15 +574,108 @@ class Outbox:
         return res
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+def _write_atomic(path: Path, data: bytes, fsync: bool = True) -> None:
+    """Write a file whole or not at all. Without `fsync` (a signal handler, where every
+    millisecond counts) the data is still safe when the process is killed: the kernel keeps it."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
         fh.flush()
-        with contextlib.suppress(OSError):
-            os.fsync(fh.fileno())
+        if fsync:
+            with contextlib.suppress(OSError):
+                os.fsync(fh.fileno())
     os.replace(tmp, path)
+
+
+# =========================================================================== running runs
+
+GUARD_DIR = "running"
+GUARD_EVERY = 60.0  # seconds between two updates of a "running" file
+GUARD_STALE = 15 * 60.0  # a "running" file not updated for this long belongs to a dead process
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # EPERM: it runs, as another user
+        return True
+    return True
+
+
+def end_records(
+    guard: dict[str, Any],
+    *,
+    ended_at: str,
+    status: str,
+    exit_code: int | None,
+    end_reason: str,
+    outcome: str,
+    wall_s: float | None = None,
+    run_status: bool = True,
+    metrics: bool = True,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """The calls that record the end of a `cairn run` from its "running" file: the run (status,
+    end, reason, code, environment, compute, end of the output), the step, then the metrics.
+    The run comes first: when SIGKILL follows at once, the run is what matters most.
+
+    `guard` keys: base (/api/projects/<slug>), key (a stable prefix for client keys), run_id,
+    made_run, step_id or step_body, started, trail, tail, metrics."""
+    base = str(guard["base"])
+    key = str(guard.get("key") or guard.get("id") or "")
+    out: list[tuple[str, str, dict[str, Any]]] = []
+    run_id = guard.get("run_id")
+    if wall_s is None:
+        start, end = _parse_time(guard.get("started")), _parse_time(ended_at)
+        if start and end:
+            wall_s = max(0.0, (end - start).total_seconds())
+    if run_id and run_status:
+        body: dict[str, Any] = json.loads(json.dumps(guard.get("trail") or {}))
+        if wall_s is not None and guard.get("made_run"):
+            body.setdefault("compute", {})["wall_s"] = round(wall_s, 1)
+        if guard.get("made_run"):
+            body.update(status=status, ended_at=ended_at, heartbeat_at=ended_at,
+                        end_reason=end_reason)  # fmt: skip
+            if str(guard.get("tail") or "").strip():
+                body["output_tail"] = guard["tail"]
+        if body:
+            out.append(("PATCH", f"{base}/runs/{run_id}", body))
+    finish: dict[str, Any] = {"exit_code": exit_code, "status": status, "ended_at": ended_at}
+    if outcome:
+        finish["outcome"] = outcome
+    if guard.get("step_id"):
+        out.append(("POST", f"{base}/steps/{guard['step_id']}/finish",
+                    {**finish, "client_key": f"{key}:finish"}))  # fmt: skip
+    elif guard.get("step_body"):
+        out.append(("POST", f"{base}/steps", {**guard["step_body"], **finish,
+                    "started_at": guard.get("started"), "client_key": f"{key}:step"}))  # fmt: skip
+    if run_id and metrics and guard.get("metrics"):
+        out.append(("POST", f"{base}/runs/{run_id}/metrics",
+                    {"metrics": guard["metrics"], "client_key": f"{key}:metrics"}))  # fmt: skip
+    return out
+
+
+def with_running(root: Path | None = None) -> list[str]:
+    """Project folders with "running" files (`cairn run` now, or killed without its end)."""
+    base = root or outbox_root()
+    if not base.is_dir():
+        return []
+    return sorted(d.name for d in base.iterdir() if (d / GUARD_DIR).is_dir()
+                  and any(f.suffix == ".json" for f in (d / GUARD_DIR).iterdir()))  # fmt: skip
 
 
 def summary(root: Path | None = None) -> dict[str, int]:

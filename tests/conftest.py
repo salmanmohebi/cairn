@@ -46,6 +46,15 @@ from cairn.models.core import Agent, Membership, Project, User
 collect_ignore = ["e2e"]
 
 DEFAULT_PASSWORD = "password123"
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path_factory, monkeypatch) -> None:
+    """The CLI's default outbox, Slurm counters and "running" files live in $XDG_CACHE_HOME:
+    a temp folder in every test, never the real ~/.cache."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
+
+
 _HASH_CACHE: dict[str, str] = {}
 
 
