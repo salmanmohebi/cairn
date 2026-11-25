@@ -102,14 +102,17 @@ def test_r2b_21_offline_sigkill_then_sync(owner: Person, tmp_path: Path, home: P
     print("runs after sync:", [(r["name"], r["status"], r.get("lost")) for r in runs])
     assert queued, "a SIGKILLed offline run leaves nothing in the outbox: the run is lost silently"
     assert s.returncode == 0, s.stdout + s.stderr
-    assert len(runs) == 1 and runs[0]["status"] == "running", runs
+    # Since d067d6f: the run's "running" file shows the process is gone (same host), so the
+    # sync records the end at once: failed, "lost (no sign of life after ...)", with the last
+    # sign of life as its end. It no longer waits for the "Lost?" heartbeat rule.
+    assert len(runs) == 1 and runs[0]["status"] == "failed", runs
     rid = runs[0]["id"]
-    con = _db()
-    hb = con.execute("select heartbeat_at from runs where id=?", (rid,)).fetchone()[0]
-    con.close()
-    assert hb is not None, "synced running run has no heartbeat_at: 'Lost?' only after 48 h"
-    _shift_all(rid, 35)
-    assert owner.api.get(P(slug, f"/runs/{rid}")).json()["lost"] is True
+    run = owner.api.get(P(slug, f"/runs/{rid}")).json()
+    assert "lost" in (run.get("end_reason") or ""), run.get("end_reason")
+    assert run.get("ended_at"), "a lost run must have an end time"
+    assert owner.api.get(P(slug, "/runs/now")).json().get("runs", []) == [] or all(
+        r["id"] != rid for r in owner.api.get(P(slug, "/runs/now")).json().get("runs", [])
+    ), "the lost run still shows as running now"
 
 
 # ------------------------------------------------------------------------------------------ 29
