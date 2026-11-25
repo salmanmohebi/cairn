@@ -526,3 +526,25 @@ def test_test_mail_command_without_smtp(settings):
     set_settings(settings)
     res = _run("test-mail", "me@example.org")
     assert res.exit_code == 1 and "CAIRN_SMTP_HOST is empty" in res.output
+
+
+def test_health_says_only_whether_mail_is_set_up(client, settings) -> None:
+    """/api/health is public: it tells whether e-mail is set up and how it connects, never the
+    host, login, sender or password, and a mail problem never makes the server unhealthy."""
+    r = client.get("/api/health").json()
+    assert r["status"] == "ok"
+    assert r["smtp"] == {"configured": False, "security": None}
+    assert "smtp" not in r["checks"]
+
+    settings.smtp_host = "smtp-relay.example.org"
+    settings.smtp_port = 587
+    settings.smtp_user = "login@smtp.example.org"
+    settings.smtp_password = "very-secret-key"
+    settings.smtp_from = "not an address"  # a bad sender must not make health fail
+    r = client.get("/api/health")
+    body = r.text
+    assert r.status_code == 200 and r.json()["status"] == "ok"
+    assert r.json()["smtp"]["configured"] is True
+    assert r.json()["smtp"]["security"]
+    for leaked in ("smtp-relay.example.org", "login@smtp.example.org", "very-secret-key"):
+        assert leaked not in body

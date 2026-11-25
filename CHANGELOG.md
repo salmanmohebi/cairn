@@ -12,7 +12,7 @@ Each release is a git tag `vX.Y.Z` on the commit that is deployed. How to make o
 
 ## [Unreleased]
 
-Release 0.2.0 (MINOR: new features).
+## [0.2.0] - 2026-11-25
 
 ### Added
 - **Handover.** Remove (or Leave) in Settings › Members and sharing lists the person's open work:
@@ -54,11 +54,16 @@ Release 0.2.0 (MINOR: new features).
 - `cairn use` and `cairn whoami` warn when `CAIRN_PROJECT`, `CAIRN_URL` or `CAIRN_TOKEN` is set
   and differs from the config file (the variable wins). A token is never printed.
 - `cairn search` takes words and filters as arguments (`cairn search snow type:run`).
+- `/api/health` also says whether e-mail is set up (`"smtp": {"configured", "security"}`),
+  never the host, login or password. E-mail is not part of `checks`, so a mail problem never
+  makes the server unhealthy.
 
 ### Fixed
 - An invite waits at most 15 s in total for a slow mail server; the invite link is shown either
   way. Invites now use the same mail code as the other e-mails (port 465, From with a name,
   clear errors). Every e-mail has Date and Message-ID headers.
+- The link picker (when you link items) shows the hint for an incomplete search filter
+  ("`agent:` needs a value…") instead of "Search failed".
 
 ### Upgrade notes
 - **No database migration** in this release: the new facts live in existing fields, in the
@@ -126,6 +131,7 @@ First tagged release. Deployed to cairnlab.dev (commit `3813ab1`).
   `CAIRN_WINDOW`.
 - Agent token files from before `cairn agent setup` 0.1.0 are not read: run `cairn agent setup` again.
 
-[Unreleased]: https://github.com/salmanmohebi/cairn/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/salmanmohebi/cairn/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/salmanmohebi/cairn/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/salmanmohebi/cairn/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/salmanmohebi/cairn/releases/tag/v0.1.0

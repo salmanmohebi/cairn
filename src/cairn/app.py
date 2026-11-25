@@ -446,7 +446,22 @@ def health_check(settings: Settings) -> tuple[bool, dict[str, Any]]:
     checks["attachments"] = _writable(settings.attachments_dir)
     checks["files"] = _writable(settings.vault_dir)
     ok = all(checks.values())
-    return ok, {"status": "ok" if ok else "error", "version": __version__, "checks": checks}
+    # E-mail is optional, so it is never part of `checks` (a mail problem must not make the
+    # server unhealthy). The public answer only says whether it is set up and how it connects:
+    # no host, login or sender.
+    try:
+        from cairn import mail
+
+        st = mail.smtp_status(settings)
+        smtp = {"configured": bool(st.get("configured")), "security": st.get("security")}
+    except Exception:  # noqa: BLE001 - health must answer even if the mail module fails
+        smtp = {"configured": False, "security": None}
+    return ok, {
+        "status": "ok" if ok else "error",
+        "version": __version__,
+        "checks": checks,
+        "smtp": smtp,
+    }
 
 
 # --------------------------------------------------------------------------- sessions

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api } from "@/api/client";
+import { ApiError, api } from "@/api/client";
 import type { EntityType, Page, SearchHit } from "@/api/core";
 import { Button, Input, Select, Spinner, typeLabel } from "@/components";
 
@@ -45,7 +45,7 @@ export function EntityPicker({
   const [manualType, setManualType] = useState<EntityType>(manualTypes?.[0] ?? "dataset");
   const [manualId, setManualId] = useState("");
   const dq = useDebounced(q.trim());
-  const { data, isFetching, isError } = useQuery({
+  const { data, isFetching, isError, error } = useQuery({
     queryKey: ["project", projectSlug, "picker", dq, type],
     queryFn: () => api.get<Page<SearchHit>>(`/projects/${projectSlug}/search`, { q: dq, types: type || types.join(","), limit: 12 }),
     enabled: !!projectSlug && dq.length > 0,
@@ -91,6 +91,10 @@ export function EntityPicker({
             <div className="p-3">
               <Spinner label="Searching…" />
             </div>
+          ) : isError && error instanceof ApiError && error.status === 400 ? (
+            // A search filter without a value or with an unknown value ("agent:", "type:nope"):
+            // not a failure, so show the server's hint quietly.
+            <p className="p-3 text-sm text-muted">{error.detail}</p>
           ) : isError ? (
             <p className="p-3 text-sm text-danger">Search failed. Try again.</p>
           ) : hits.length === 0 ? (
