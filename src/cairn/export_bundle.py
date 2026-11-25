@@ -11,7 +11,7 @@ like `[[issue:12]]` become links Obsidian can open). With `?history=1` the .zip 
     README.md                   what is in the .zip and how to restore it
 
 It answers "can we leave?": the bundle restores the folder with every version
-(`git clone <slug>.bundle <slug>`), and `cairn vault rebuild` (or opening the folder as a project,
+(`git clone <slug>.bundle <slug>-git`), and `cairn vault rebuild` (or opening the folder as a project,
 `POST /import-folder`) makes the database again from it.
 
 The .zip is never held in memory: `zip_stream` writes it to a small buffer that is sent and
@@ -27,6 +27,7 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable, Iterator
@@ -60,6 +61,16 @@ class ExportPlan:
     def tables_dir(self) -> str:
         # a project called "tables" keeps its own folder name free
         return "tables" if self.slug != "tables" else "tables-export"
+
+    @property
+    def git_dir(self) -> str:
+        """The folder `git clone <slug>.bundle` makes in the README: never `<slug>/` (the .zip
+        has that folder already, so git would refuse) and never a name of the .zip itself."""
+        name = f"{self.slug}-git"
+        taken = {self.slug, self.tables_dir}
+        while name in taken:
+            name += "-1"
+        return name
 
 
 # --------------------------------------------------------------------------- the zip stream
@@ -216,9 +227,25 @@ def zip_stream(
 # --------------------------------------------------------------------------- git bundle
 
 
+_bundle_locks: dict[str, threading.Lock] = {}
+_bundle_locks_guard = threading.Lock()
+
+
+def _bundle_lock(pdir: Path) -> threading.Lock:
+    """One `git bundle` at a time for each project (parallel downloads wait for each other, not
+    for the project's commits)."""
+    key = str(pdir)
+    with _bundle_locks_guard:
+        return _bundle_locks.setdefault(key, threading.Lock())
+
+
 def make_bundle(pdir: Path, dest: Path) -> tuple[Path | None, str]:
     """`git bundle create` of the folder: every branch and tag with all their history. Pending
-    commits of Cairn are made first. Returns (path, "") or (None, why there is none)."""
+    commits of Cairn are made first. Returns (path, "") or (None, why there is none).
+
+    The project's git lock (gitops.lock) is NOT held while git writes the bundle: that can take
+    minutes, and every commit of the project takes that lock. git reads the refs once and then
+    only objects, which never change, so commits made meanwhile are simply not in the bundle."""
     from cairn.vault import gitops
 
     if not gitops.available():
@@ -227,9 +254,9 @@ def make_bundle(pdir: Path, dest: Path) -> tuple[Path | None, str]:
         return None, "the project folder has no git history on this server (git is off)."
     gitops.flush(pdir)
     try:
-        with gitops.lock(pdir):
-            if gitops.resolve(pdir, "HEAD") is None:
-                return None, "the project folder has no commit yet."
+        if gitops.resolve(pdir, "HEAD") is None:  # takes the git lock for a moment only
+            return None, "the project folder has no commit yet."
+        with _bundle_lock(pdir):
             gitops.run(
                 pdir, "bundle", "create", str(dest), "HEAD", "--branches", "--tags", timeout=900
             )
@@ -423,7 +450,7 @@ def _n(n: int, word: str) -> str:
 def readme_text(
     plan: ExportPlan, has_bundle: bool, notes: dict[str, str], counts: dict[str, int]
 ) -> str:
-    s, t = plan.slug, plan.tables_dir
+    s, t, g = plan.slug, plan.tables_dir, plan.git_dir
     day = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"# {plan.name}: export with history",
@@ -454,14 +481,15 @@ def readme_text(
     ]
     if has_bundle:
         lines += [
-            "1. Get the folder with its history back from the bundle:",
+            "1. Get the folder with its history back from the bundle (in the folder where you "
+            "unzipped this .zip):",
             "",
             "   ```sh",
-            f"   git clone {s}.bundle {s}",
-            f"   git -C {s} log --oneline | head",
+            f"   git clone {s}.bundle {g}",
+            f"   git -C {g} log --oneline | head",
             "   ```",
             "",
-            "   The clone has the same files and the same history as the project folder had. "
+            f"   `{g}/` has the same files and the same history as the project folder had. "
             f"(The copy in `{s}/` of this .zip has the same files, with Obsidian-style links "
             "and without the history.)",
             "",
@@ -472,7 +500,8 @@ def readme_text(
         "2. To use it in a Cairn server again (as a server admin, on the server):",
         "",
         "   ```sh",
-        f"   cairn vault import ./{s}        # copies the folder with its git history",
+        f"   cairn vault import ./{g if has_bundle else s}        # copies the folder"
+        + (" with its git history" if has_bundle else ""),
         "   ```",
         "",
         "   Cairn reads the files and makes its database again (the slug must be free; "

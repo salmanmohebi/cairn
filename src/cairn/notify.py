@@ -21,13 +21,16 @@ Who gets a notification for an event (one row per user and event, never the acto
   ONE notification while it was updated in the last FOLD_WINDOW: the row is pointed at the
   newest event, comes back unread (and out of Done; a snooze stays) and moves to the top. When
   the last running run of a group (2 runs or more) ends, its person hears "sweep finished"
-  through the same item. `run_group_alert` gives the text people read ("12 failed: OOM 9,
-  killed 3"; "sweep finished: 48 done, 12 failed"), computed from the runs when it is read, so
-  nothing new is stored. Runs without a group behave as before.
+  through the same item (also by e-mail: a folded item is mailed again only when its group
+  has finished, not for each later failure). A Saved item never folds. `run_group_alert` gives
+  the text people read ("12 failed: OOM 9, killed 3"; "sweep finished: 48 done, 12 failed"),
+  computed from the runs when it is read, so nothing new is stored. Runs without a group
+  behave as before.
 - **reply**: `payload["reply_to_user_id(s)"]`, and the author of the thing that got a new
   comment (`comment.added`).
 - **follow**: followers of the entity, of its parent (`payload["target_type"/"target_id"]`,
-  `payload["thread_id"]`) and of the whole project. Noisy kinds (reactions, links) are skipped.
+  `payload["thread_id"]`) and of the whole project. Noisy kinds (reactions, links) and the
+  per-item events of a handover (`<type>.handed_over`) are skipped.
 
 If a user matches several rules, the strongest reason wins
 (mention > assigned > review_requested > reply > follow). In a private project only members are
@@ -88,6 +91,20 @@ ASSIGN_VERBS = {"created", "opened", "assigned", "claimed", "reported", "logged"
 
 # kinds that never notify followers (too noisy)
 QUIET_FOR_FOLLOWERS = ("reaction.", "link.", "follow.", "notification.")
+# 0.2.0 handover: each moved item gets a `<type>.handed_over` event (and a stopped step a
+# `step.finished` with payload["handover"]); followers do not get one item each. The one
+# `member.handed_over` event tells the new person (a mention) and the project's followers.
+HANDOVER_SUMMARY_KIND = "member.handed_over"
+
+
+def _quiet_for_followers(kind: str, payload: dict[str, Any]) -> bool:
+    if kind.startswith(QUIET_FOR_FOLLOWERS):
+        return True
+    if kind.endswith(".handed_over") and kind != HANDOVER_SUMMARY_KIND:
+        return True
+    return payload.get("handover") is True and kind != HANDOVER_SUMMARY_KIND
+
+
 # kinds that do not notify followers of the whole project (only followers of the entity)
 QUIET_FOR_PROJECT = ("attachment.updated", "attachment.removed", "pointer.", "annotation.updated")
 
@@ -326,7 +343,7 @@ def recipients(db: Session, ev: Event) -> dict[str, str]:
     give([run_owner], "run")
 
     # followers
-    if not kind.startswith(QUIET_FOR_FOLLOWERS):
+    if not _quiet_for_followers(kind, payload):
         conds = [
             and_(Follow.target_type == t, Follow.target_id == i)
             for t, i in _follow_targets(ev, payload)
@@ -489,8 +506,10 @@ def group_finished(db: Session, project_id: str, group: str) -> bool:
 
 
 def reason_label(end_reason: str | None) -> str:
-    """A short word for why a run ended: "OOM", "killed", "stopped", "exit 1", or the reason."""
-    r = " ".join((end_reason or "").split()).lower()
+    """A short word for why a run ended: "OOM", "killed", "stopped", "exit 1", or the reason
+    (as it was written: "ValueError: bad batch", matched without case)."""
+    text = " ".join((end_reason or "").split())
+    r = text.lower()
     if not r:
         return "no reason given"
     if "out of memory" in r or re.search(r"\boom\b", r) or "memoryerror" in r:
@@ -503,7 +522,7 @@ def reason_label(end_reason: str | None) -> str:
     if m:
         # 137 / 143: SIGKILL / SIGTERM (the cluster or the kernel's OOM killer stopped it)
         return "killed" if m.group(1) in ("137", "143") else f"exit {m.group(1)}"
-    return r if len(r) <= 40 else r[:39] + "…"
+    return text if len(text) <= 40 else text[:39] + "…"
 
 
 def _counted(pairs: list[tuple[str, int]], top: int = 3) -> str:
@@ -538,7 +557,11 @@ def run_group_alert(db: Session, project_id: str, group: str) -> dict[str, Any] 
         key = reason_label(r.end_reason)
         by_reason[key] = by_reason.get(key, 0) + 1
     # most first; at the same count words ("OOM", "killed") before exit codes
-    reasons = sorted(by_reason.items(), key=lambda kv: (-kv[1], kv[0][-1:].isdigit(), kv[0]))
+    # (free text sorts by its lower case, so "Segfault" and "segfault" sort the same)
+    reasons = sorted(
+        by_reason.items(),
+        key=lambda kv: (-kv[1], kv[0][-1:].isdigit(), kv[0] if kv[0] == "OOM" else kv[0].lower()),
+    )
     failed = len(failed_rows)
     finished = running == 0
     why = _counted(reasons)
@@ -597,6 +620,8 @@ def _fold_run_alert(db: Session, event: Event, user_id: str) -> bool:
             Run.project_id == event.project_id,
             Run.group == group,
             Notification.created_at >= now - FOLD_WINDOW,
+            # a Saved item keeps what the person saved (that run); a new item starts
+            Notification.saved_at.is_(None),
         )
         .order_by(Notification.created_at.desc())
         .limit(1)
@@ -604,10 +629,15 @@ def _fold_run_alert(db: Session, event: Event, user_id: str) -> bool:
     if n is None:
         return False
     # the item now tells about the newest event: unread again, back from Done, on top.
-    # A snooze stays (the person asked for quiet until then); Saved stays.
+    # A snooze stays (the person asked for quiet until then).
     n.event_id = event.id
     n.event = event
     n.created_at = now
     n.read_at = None
     n.done_at = None
+    # E-mail (cairn.mail): the first alert of a group is mailed; later failures only fold, so
+    # a long sweep does not send one e-mail per failure. When the group has finished, the item
+    # may be mailed again ("sweep finished: 48 done, 12 failed").
+    if n.emailed_at is not None and group_finished(db, event.project_id, group):
+        n.emailed_at = None
     return True

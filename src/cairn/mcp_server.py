@@ -802,7 +802,7 @@ def _token_problem(actor: Actor) -> str | None:
     tok = actor.token
     expires = getattr(tok, "expires_at", None) if tok is not None else None
     if expires is not None and _aware(expires) <= utcnow():
-        return "This token has expired. Create a new one on the Connect page in Cairn."
+        return "This token has expired. Make a new one in Cairn: in the project, Agents & tokens."
     if actor.user is not None and getattr(actor.user, "disabled_at", None) is not None:
         return "Invalid or revoked API token."
     return None
@@ -816,7 +816,7 @@ def _refused_token_message(db: Session, raw: str) -> str:
     tok = db.scalar(select(ApiToken).where(ApiToken.token_hash == sha256_hex(raw)))
     expires = getattr(tok, "expires_at", None) if tok is not None else None
     if tok is not None and tok.revoked_at is None and expires and _aware(expires) <= utcnow():
-        return "This token has expired. Create a new one on the Connect page in Cairn."
+        return "This token has expired. Make a new one in Cairn: in the project, Agents & tokens."
     return "Invalid or revoked API token."
 
 
@@ -3513,7 +3513,8 @@ def register_run(
             "stage": stage,
             "status": run.status,
             # the old status, so notify can tell that the run ended now (0.2.0 sweep finished)
-            **({"from": old_status} if not created and old_status != run.status else {}),
+            # and that an update of an already failed run (new metrics) is not a new alert
+            **({} if created else {"from": old_status}),
             "group": run.group,
             "metrics": metrics or {},
             **_texts(db, p, intent=intent),
@@ -5914,7 +5915,7 @@ def _install_toolset_filter(mcp: FastMCP) -> None:
 
 PERSONAL_TOKEN_REFUSED = (
     "This is a personal token. The MCP server needs an agent token, so the log shows which "
-    "agent did what. Create an agent token on the Connect page in Cairn (Agents > Connect)."
+    "agent did what. Make one in Cairn: in the project, Agents & tokens → Connect your agent."
 )
 
 

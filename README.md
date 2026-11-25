@@ -25,7 +25,7 @@ A cairn is a pile of stones that hikers leave to mark the trail for the next peo
 | **Data** | Datasets with lineage and locations, and their issues. The version each run used is pinned, so a later change shows "Data changed since this run". A dataset page shows its chain: the runs that used it (and which version) and the results built on them. An issue lists every run, result and dataset it affects. | `add_dataset`, `add_pointer`, `report_issue`, `impact`; `cairn check` |
 | **Meetings, Decisions, Tasks, Ideas** | Meeting notes that follow up the last meeting ("Open from last time", "Since last time"); extract tasks and decisions; decisions with their reason; one task board; ideas with votes and open questions. A reply can be marked as the answer to a question. | `create_meeting_notes(follow_up_of="last")`, `record_decision`, `update_task(state=…)`, `mark_answer` |
 | **Docs** | Docs with **live numbers**: `![[run:<name>]]`, `[[run:<name>#metric]]` and a `cairn-runs` table, with the trust chip. "Freeze numbers" makes them plain text. Every file of the project folder, with History. | `read_doc`, `append_to_doc`, `check_doc_numbers`, `freeze_doc_numbers` |
-| **Agents** (sidebar footer) | Connect an agent, set its token limits and the project's Rules for agents. Each **work session** of an agent is one card (steps, runs, results, file changes, wrap-up note) that a person marks reviewed. Draft an AI-use statement for a paper. | `wrap_up_session`, `list_sessions`, `draft_ai_statement` |
+| **Agents & tokens** (sidebar footer) | Connect an agent, make a personal token, set its token limits and the project's Rules for agents. Each **work session** of an agent is one card (steps, runs, results, file changes, wrap-up note) that a person marks reviewed. Draft an AI-use statement for a paper. | `wrap_up_session`, `list_sessions`, `draft_ai_statement` |
 | **Inbox** (the bell) | Needs you / To approve / Everything else / Saved / Done. Every row: Done, Snooze, Save, with Undo. Optional e-mail of your own unread items (Account › E-mail me: off, daily, right away). | `get_notifications` |
 
 Small things on every page: one quiet line "Missing: license, location" under the title when the
@@ -140,7 +140,8 @@ database tables stay, and old URLs open the page that holds them now (for exampl
    role (owner, editor, commenter, viewer, guest). Each link is for one person; they sign up with
    it and join with that role.
 4. **Each person installs the CLI** (`uv tool install .` in a clone of this repo), creates a
-   personal token on the **Agents** page and runs `cairn login --url <server> --project <slug>`.
+   personal token (in the project: **Agents & tokens** › **New personal token**) and runs
+   `cairn login --url <server> --project <slug>`.
 5. **Each person connects their agent** in their code repo: `cairn agent setup` (see below).
 6. **Work.** Run jobs with `cairn run -m "why" -- python train.py`; share results, write meeting
    notes and review agent work in the web app. Every item is also a Markdown file in the
@@ -197,10 +198,10 @@ session end) and adds the agent rules to `CLAUDE.md`. Running it twice changes n
 
 By hand:
 
-1. In Cairn, open **Agents**, create an agent (for example `claude-code`) and a token. Copy the
-   token: it is shown only once. New agent tokens can only **log work** (steps, runs, draft
-   results, issues, comments). Choose "Full" access only when the agent must change or close
-   things.
+1. In Cairn, open **Agents & tokens** › **Connect your agent**, create an agent (for example
+   `claude-code`) and a token. Copy the token: it is shown only once. New agent tokens can only
+   **log work** (steps, runs, draft results, issues, comments). Choose "Full" access only when
+   the agent must change or close things.
 2. Add the MCP server. For Claude Code:
 
    ```sh

@@ -793,10 +793,27 @@ def _sub_app(app: typer.Typer, name: str, fallback: typer.Typer) -> typer.Typer:
     return fallback
 
 
+# a search word that looks like a negated filter or a word with a colon ("-is:open", "-run:x")
+_DASH_WORD = re.compile(r"^-[A-Za-z][\w-]*:")
+
+
+class _SearchCommand(typer.core.TyperCommand):
+    """`cairn search`: "-is:open" is a search word, not an unknown option. Such words go after
+    "--", so the server answers them like the web box and MCP do (a filter cannot be negated)."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        cut = args.index("--") if "--" in args else len(args)
+        head, tail = args[:cut], args[cut + 1 :]
+        dashed = [a for a in head if _DASH_WORD.match(a)]
+        if dashed:
+            args = [*(a for a in head if not _DASH_WORD.match(a)), "--", *dashed, *tail]
+        return super().parse_args(ctx, args)
+
+
 def register(app: typer.Typer) -> None:
     """Add the daily commands to the `cairn` app (called by cli._register_optional)."""
     app.command("note")(note)
-    app.command("search")(search)
+    app.command("search", cls=_SearchCommand)(search)
     app.add_typer(task_app, name="task")
     result_app = _sub_app(app, "result", c.result_app)
     step_app = _sub_app(app, "step", c.step_app)

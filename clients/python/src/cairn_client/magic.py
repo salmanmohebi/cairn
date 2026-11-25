@@ -6,8 +6,9 @@
     model = train(lr=0.1)
     print(f"rmse={rmse(model):.3f}")
 
-The cell runs as usual. The run is done when the cell ends well, failed when it raises (the
-exception still shows). Inside the cell, `cairn_run` is the run: `cairn_run.log(rmse=0.12)`,
+The cell runs as usual. The run is done when the cell ends well, failed when it raises. A
+failing cell still fails: the exception shows once and is raised again, so "Run All", `jupyter
+execute`, nbclient and papermill stop there as they would without the magic. Inside the cell, `cairn_run` is the run: `cairn_run.log(rmse=0.12)`,
 `cairn_run.save("fig.png")`. The end of the output is kept on the run (`--no-output`: not).
 With `--log-printed`, printed lines made only of `name=value` (or `name: value`) pairs, e.g.
 "rmse=0.12" or "epoch=3 loss=0.41", are logged as metrics (a later value wins).
@@ -16,12 +17,17 @@ With `--log-printed`, printed lines made only of `name=value` (or `name: value`)
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import re
 import shlex
 import sys
+import traceback
+from collections.abc import Iterator
 from typing import Any
 
+import IPython
 from IPython.core.error import UsageError
 from IPython.core.magic import Magics, cell_magic, magics_class
 
@@ -132,6 +138,44 @@ class _Tee:
         return getattr(self.stream, name)
 
 
+_IPYTHON_DIR = os.path.dirname(os.path.abspath(IPython.__file__)) + os.sep
+
+
+@contextlib.contextmanager
+def _quiet_tracebacks(shell: Any) -> Iterator[None]:
+    """The inner run_cell does not show the cell's exception: the magic raises it again and the
+    shell shows it then, once (with the cell's own lines)."""
+    names = ("showtraceback", "showsyntaxerror")
+    saved = {n: shell.__dict__[n] for n in names if n in shell.__dict__}
+
+    def quiet(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    for n in names:
+        setattr(shell, n, quiet)
+    try:
+        yield
+    finally:
+        for n in names:
+            if n in saved:
+                setattr(shell, n, saved[n])
+            else:
+                with contextlib.suppress(AttributeError):
+                    delattr(shell, n)
+
+
+def _error_text(err: BaseException) -> str:
+    """The traceback as plain text for the run's output (without IPython's own frames)."""
+    try:
+        te = traceback.TracebackException.from_exception(err)
+        te.stack = traceback.StackSummary.from_list(
+            [f for f in te.stack if not os.path.abspath(f.filename).startswith(_IPYTHON_DIR)]
+        )
+        return "".join(te.format())
+    except Exception:  # noqa: BLE001 - never hide the real error behind this one
+        return f"{type(err).__name__}: {err}\n"
+
+
 def _cell_title(cell: str) -> str:
     for line in cell.splitlines():
         s = line.strip()
@@ -149,7 +193,9 @@ class CairnMagics(Magics):
     def cairn_run(self, line: str, cell: str) -> None:
         """Record this cell as a run in Cairn. Options: --name, --group, --why, --config
         KEY=VALUE, --seed, --in REF, --save GLOB, --stage, --log-printed, --no-output,
-        --project, --offline."""
+        --project, --offline. When the cell raises, the run is failed and the exception is
+        raised again (the cell fails, as without the magic)."""
+        __tracebackhide__ = True  # IPython: show the cell's frames, not this one
         a = _parser().parse_args(shlex.split(line))
         name = a.name or _cell_title(cell) or f"notebook cell {self.shell.execution_count}"
         r = Run(
@@ -169,24 +215,38 @@ class CairnMagics(Magics):
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = _Tee(old_out, sink), _Tee(old_err, sink)
         try:
-            result = self.shell.run_cell(cell, store_history=False)
+            with _quiet_tracebacks(self.shell):
+                result = self.shell.run_cell(cell, store_history=False)
         finally:
             sys.stdout, sys.stderr = old_out, old_err
-        output = "".join(sink)[-OUTPUT_KEEP:]
-        if a.log_printed:
-            found = metrics_from_text(output)
-            if found:
-                r.log(found)
-        for pattern in a.save:
-            r.save(pattern)
         err = result.error_before_exec or result.error_in_exec
-        tail = "" if a.no_output else output
-        if err is None:
-            r.finish("done", exit_code=0, output=tail)
-        elif isinstance(err, KeyboardInterrupt):
-            r.finish("failed", reason="interrupted (KeyboardInterrupt)", exit_code=130, output=tail)
-        else:
-            r.finish("failed", reason=f"{type(err).__name__}: {err}", exit_code=1, output=tail)
+        try:
+            output = "".join(sink)[-OUTPUT_KEEP:]
+            if a.log_printed:
+                found = metrics_from_text(output)
+                if found:
+                    r.log(found)
+            for pattern in a.save:
+                r.save(pattern)
+            if err is not None:
+                output = output + ("\n" if output and not output.endswith("\n") else "")
+                output = (output + _error_text(err))[-OUTPUT_KEEP:]
+            tail = "" if a.no_output else output
+            if err is None:
+                r.finish("done", exit_code=0, output=tail)
+            elif isinstance(err, KeyboardInterrupt):
+                r.finish(
+                    "failed", reason="interrupted (KeyboardInterrupt)", exit_code=130, output=tail
+                )
+            else:
+                r.finish("failed", reason=f"{type(err).__name__}: {err}", exit_code=1, output=tail)
+        finally:
+            if err is not None:
+                # the cell failed: so does this one (Run All, nbclient and papermill stop here).
+                # A syntax error has no frames worth showing; a runtime error keeps its own.
+                if result.error_before_exec is not None:
+                    raise err.with_traceback(None)
+                raise err
 
 
 def load_ipython_extension(ipython: Any) -> None:

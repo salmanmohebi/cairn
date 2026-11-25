@@ -145,6 +145,40 @@ def _join(items: list[Any], n: int = 3) -> str:
     return "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
 
 
+def _short_primer(primer_lines: list[Any], room: int) -> list[str]:
+    """The primer for the short (hook) briefing: a head line, then one line per part
+    ("Key decisions: a; b"), in at most `room` lines (at least one: all parts on the head)."""
+    parts: list[str] = []
+    items: list[str] = []
+
+    def close() -> None:
+        if parts and items:
+            parts[-1] += " " + "; ".join(items)
+        items.clear()
+
+    for raw in primer_lines:
+        line = str(raw).strip()
+        if not line:
+            continue
+        if line.startswith("- "):
+            items.append(line[2:].strip())
+            continue
+        close()
+        parts.append(line)
+    close()
+    parts = [_short(x, 400) for x in parts]
+    if room - 1 >= len(parts):
+        return ["New here? The project in short:", *(f"  {x}" for x in parts)]
+    if room >= 2:  # the last line takes the parts that do not fit
+        keep = parts[: room - 2]
+        return [
+            "New here? The project in short:",
+            *(f"  {x}" for x in keep),
+            "  " + _short(" | ".join(parts[len(keep) :]), 600),
+        ]
+    return ["New here? " + _short(" | ".join(parts), 1200)]
+
+
 def briefing_text(out: dict[str, Any], *, short: bool) -> str:
     """The briefing as plain lines. `short`: at most 15 lines (open steps, your tasks, To
     approve, data issues, the handoff, failed runs, the tools line, how to end)."""
@@ -212,15 +246,16 @@ def briefing_text(out: dict[str, Any], *, short: bool) -> str:
         )
     # 0.2.0: the newcomer primer (first session in the project, or briefing(primer=true))
     primer_lines = (out.get("primer") or {}).get("lines") or []
+    rules = (out.get("rules_for_agents") or "").strip()
+    show_rules = bool(rules) and not rules.startswith("(none yet")
     if primer_lines:
-        if short:  # one line, so the 15-line cap holds
-            joined = " ".join(str(x).strip() for x in primer_lines)
-            lines.append("New here? " + _short(joined, 1200))
+        if short:  # one line per part (decisions, datasets, ...), so the 15-line cap holds
+            room = SHORT_MAX_LINES - len(lines) - 1 - show_rules - bool(out.get("tools"))
+            lines += _short_primer(primer_lines, room)
         else:
             lines.append("New here? The project in short:")
             lines += [str(x) for x in primer_lines]
-    rules = (out.get("rules_for_agents") or "").strip()
-    if rules and not rules.startswith("(none yet"):
+    if show_rules:
         lines.append("Rules for agents: " + _short(rules, 300 if short else 2000))
     if not short:
         for key, label in (

@@ -11,11 +11,13 @@ match):
     type:run,result        only these types (the words people see: result, question, data, ...)
     by:ana  by:me          made by this person (also through their agents)
     agent:claude-code      made by this agent (name or kind); agent:any = by any agent
+                           (by: and agent: also find people who left and their agents)
     is:open is:mine is:negative is:checked is:needs-check is:unchecked is:lost
     since:2026-11-01 until:2026-11-20 on:2026-11-20   (since/until also take 7d, 12h, 4w)
 
 A bad filter raises `SearchQueryError` (a ValueError; the API answers 400, MCP a tool error).
 Words with a colon that are not filters ("run:abc", "http://...") stay search words.
+A filter without a value ("agent:") is ignored next to other words; alone it is an error.
 """
 
 from __future__ import annotations
@@ -155,6 +157,11 @@ def search(
     if isinstance(project_ids, str):
         project_ids = [project_ids]
     sq = parse_query(q)
+    if sq.empty and not sq.has_filters and not sq.text.strip():
+        key = sq.empty[0]
+        raise SearchQueryError(
+            f'"{key}:" needs a value, for example {key}:{_EMPTY_EXAMPLE.get(key, "...")}.'
+        )
     if not sq.has_filters:
         return _search_text(
             db, project_ids, sq.text, entity_types=entity_types, limit=limit, offset=offset
@@ -298,8 +305,19 @@ OPEN_STATUSES: dict[str, tuple[str, ...]] = {
     "suggestion": ("pending",),
     "submission": ("drafting", "submitted", "under_review", "rebuttal"),
 }
+# what to show after "agent:" and friends when the value is missing
+_EMPTY_EXAMPLE = {
+    "type": "run",
+    "by": "me",
+    "agent": "claude-code",
+    "is": "open",
+    "since": "7d",
+    "until": "2026-11-20",
+    "on": "2026-11-20",
+}
 TRUST_IS = {"checked": "checked", "needs-check": "needs_check", "unchecked": "unchecked"}
 FILTERED_MAX = 20_000  # a safety cap on the rows one filtered search reads per type
+ID_CHUNK = 900  # ids per IN (...) when the words matched many items of one type
 
 _QTOKEN = re.compile(r"""(-?)([A-Za-z][\w-]*):("[^"]*"|'[^']*'|\S*)|("[^"]*"|'[^']*'|\S+)""")
 _REL = re.compile(r"^(\d+)\s*([hdw])$", re.I)
@@ -321,6 +339,7 @@ class SearchQuery:
     is_: list[str] = field(default_factory=list)
     since: datetime | None = None
     until: datetime | None = None  # exclusive
+    empty: list[str] = field(default_factory=list)  # filters without a value ("agent:")
 
     @property
     def has_filters(self) -> bool:
@@ -405,7 +424,11 @@ def parse_query(q: str | None) -> SearchQuery:
         if neg:
             raise SearchQueryError(f'"{m.group(0)}": a filter cannot be negated with "-".')
         if not value:
-            continue  # "type:" while it is being typed: no filter yet (and not a word)
+            # "type:" while it is being typed: no filter yet (and not a word). search() says
+            # so when nothing else is left to search.
+            if key not in out.empty:
+                out.empty.append(key)
+            continue
         values = [v.strip() for v in value.split(",") if v.strip()]
         if key == "type":
             for v in values:
@@ -494,22 +517,51 @@ _ONLY_FOR = {
 }
 
 
+def _past_actors(db: Session, project_ids: list[str]) -> tuple[set[str], set[str]]:
+    """(user ids, agent ids) that acted in the projects (the log), members or not: people who
+    left (a handover) and their agents keep their work, so by: and agent: still find it."""
+    from cairn.models.core import Agent, Event
+
+    users: set[str] = set()
+    agents: set[str] = set()
+    for uid, aid in db.execute(
+        select(Event.actor_user_id, Event.actor_agent_id)
+        .where(Event.project_id.in_(project_ids))
+        .distinct()
+    ):
+        if uid:
+            users.add(uid)
+        if aid:
+            agents.add(aid)
+    if agents:  # the owner of an agent that acted (also when the log has only the agent)
+        users |= set(db.scalars(select(Agent.owner_user_id).where(Agent.id.in_(list(agents)))))
+    return users, agents
+
+
 def _people(db: Session, project_ids: list[str], values: list[str], me: str | None) -> set[str]:
+    """User ids for by: values. Members first; a name that is no member's is also looked up
+    among the people who acted in the projects (someone who left still has their work here)."""
     from cairn.models.core import Membership, User
 
-    rows = db.execute(
-        select(User.id, User.name, User.email, Membership.handle)
-        .join(Membership, Membership.user_id == User.id)
-        .where(Membership.project_id.in_(project_ids))
-    ).all()
-    aliases: dict[str, set[str]] = defaultdict(set)
-    for uid, name, email, handle in rows:
-        name = " ".join((name or "").split()).lower()
-        email = (email or "").lower()
-        for a in (name, name.replace(" ", ""), name.replace(" ", "-"), name.split(" ")[0],
-                  email, email.split("@")[0], (handle or "").lower()):  # fmt: skip
-            if a:
-                aliases[a].add(uid)
+    def aliases_of(rows: Any) -> dict[str, set[str]]:
+        aliases: dict[str, set[str]] = defaultdict(set)
+        for uid, name, email, handle in rows:
+            name = " ".join((name or "").split()).lower()
+            email = (email or "").lower()
+            for a in (name, name.replace(" ", ""), name.replace(" ", "-"), name.split(" ")[0],
+                      email, email.split("@")[0], (handle or "").lower()):  # fmt: skip
+                if a:
+                    aliases[a].add(uid)
+        return aliases
+
+    aliases = aliases_of(
+        db.execute(
+            select(User.id, User.name, User.email, Membership.handle)
+            .join(Membership, Membership.user_id == User.id)
+            .where(Membership.project_id.in_(project_ids))
+        ).all()
+    )
+    former: dict[str, set[str]] | None = None
     out: set[str] = set()
     for v in values:
         v = v.lstrip("@")
@@ -517,34 +569,65 @@ def _people(db: Session, project_ids: list[str], values: list[str], me: str | No
             if not me:
                 raise SearchQueryError("by:me needs you to be logged in.")
             out.add(me)
-        elif aliases.get(v):
+            continue
+        if aliases.get(v):
             out |= aliases[v]
+            continue
+        if former is None:
+            users, _ = _past_actors(db, project_ids)
+            members = {u for ids in aliases.values() for u in ids}
+            gone = list(users - members)
+            former = (
+                aliases_of(
+                    (uid, name, email, None)
+                    for uid, name, email in db.execute(
+                        select(User.id, User.name, User.email).where(User.id.in_(gone))
+                    )
+                )
+                if gone
+                else {}
+            )
+        if former.get(v):
+            out |= former[v]
         else:
             raise SearchQueryError(f'No one here matches by:{v}. Use a name, an e-mail or "me".')
     return out
 
 
 def _agents(db: Session, project_ids: list[str], values: list[str]) -> set[str] | None:
-    """Agent ids for agent: values (None = any agent). Only agents of members of the projects."""
+    """Agent ids for agent: values (None = any agent): the agents of members of the projects,
+    and the agents that acted in them (also of people who left)."""
     from cairn.models.core import Agent, Membership
 
     if "any" in values:
         return None
-    rows = db.execute(
-        select(Agent.id, Agent.name, Agent.kind).where(
-            Agent.owner_user_id.in_(
-                select(Membership.user_id).where(Membership.project_id.in_(project_ids))
-            )
-        )
-    ).all()
-    out: set[str] = set()
-    for v in values:
-        hit = {
+
+    def matching(cands: list[Any], v: str) -> set[str]:
+        return {
             aid
-            for aid, name, kind in rows
+            for aid, name, kind in cands
             if v
             in ((name or "").lower(), (name or "").lower().replace(" ", "-"), (kind or "").lower())
         }
+
+    rows = list(
+        db.execute(
+            select(Agent.id, Agent.name, Agent.kind).where(
+                Agent.owner_user_id.in_(
+                    select(Membership.user_id).where(Membership.project_id.in_(project_ids))
+                )
+            )
+        ).all()
+    )
+    # agents that acted here but whose person is no member (any more): their work stays
+    known = {aid for aid, _n, _k in rows}
+    _users, acted = _past_actors(db, project_ids)
+    gone = list(acted - known)
+    if gone:
+        rows += db.execute(select(Agent.id, Agent.name, Agent.kind).where(Agent.id.in_(gone))).all()
+    out: set[str] = set()
+    for v in values:
+        hit = matching(rows, v)
         if not hit:
             raise SearchQueryError(
                 f"No agent here matches agent:{v}. Use the agent's name or kind, or agent:any."
@@ -580,11 +663,8 @@ def _type_rows(
     when = getattr(model, "date", None) if entity_type == "meeting" else None
     cols = [model.id, model.project_id, model.created_at]
     conds: list[Any] = [model.project_id.in_(project_ids)]
-    if only_ids is not None:
-        if not only_ids:
-            return []
-        if len(only_ids) <= 900:
-            conds.append(model.id.in_(list(only_ids)))
+    if only_ids is not None and not only_ids:
+        return []
     if people is not None:
         conds.append(model.created_by_user_id.in_(list(people)))
     if sq.agents:
@@ -630,10 +710,22 @@ def _type_rows(
             conds.append(or_(*mine))
     trust_words = [TRUST_IS[w] for w in sq.is_ if w in TRUST_IS]
     python_side = bool(trust_words) or "lost" in sq.is_
+    # The ids that matched the words go into the SQL in chunks (SQLite allows only so many
+    # parameters), so the row cap never drops a match that comes late in the table.
+    if only_ids is None:
+        id_chunks: list[list[str] | None] = [None]
+    else:
+        ids = sorted(only_ids)
+        id_chunks = [ids[i : i + ID_CHUNK] for i in range(0, len(ids), ID_CHUNK)]
+
+    def query(stmt: Any, chunk: list[str] | None) -> Any:
+        # a chunk holds at most ID_CHUNK ids: the cap is only for the rows without words
+        if chunk is None:
+            return stmt.where(*conds).limit(FILTERED_MAX)
+        return stmt.where(*conds, model.id.in_(chunk))
+
     if python_side:
-        rows = list(db.scalars(select(model).where(*conds).limit(FILTERED_MAX)))
-        if only_ids is not None:
-            rows = [r for r in rows if r.id in only_ids]
+        rows = [r for chunk in id_chunks for r in db.scalars(query(select(model), chunk))]
         if "lost" in sq.is_:
             from cairn.experiments import is_lost
 
@@ -648,10 +740,11 @@ def _type_rows(
     if when is not None:
         cols.append(when)
     out = []
-    for r in db.execute(select(*cols).where(*conds).limit(FILTERED_MAX)):
-        if only_ids is not None and r[0] not in only_ids:
-            continue
-        out.append(_Row(entity_type, r[0], r[1], _when(r[3] if when is not None else None, r[2])))
+    for chunk in id_chunks:
+        for r in db.execute(query(select(*cols), chunk)):
+            out.append(
+                _Row(entity_type, r[0], r[1], _when(r[3] if when is not None else None, r[2]))
+            )
     return out
 
 

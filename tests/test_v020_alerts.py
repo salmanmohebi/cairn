@@ -68,7 +68,7 @@ def test_reason_labels():
     assert reason_label("exit code 1") == "exit 1"
     assert reason_label("exit code 137") == "killed"
     assert reason_label("") == "no reason given"
-    assert reason_label("Zoom call ended") == "zoom call ended"  # "zoom" is not OOM
+    assert reason_label("Zoom call ended") == "Zoom call ended"  # "zoom" is not OOM
 
 
 def test_group_failures_fold_into_one_item_then_sweep_finished(client, team, db):

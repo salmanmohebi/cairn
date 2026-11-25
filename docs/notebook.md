@@ -27,8 +27,8 @@ The client finds Cairn like the `cairn` CLI does, in this order:
    (written by `cairn login` and `cairn use`).
 
 So if `cairn login` works on the machine, the client works too. Otherwise set the three variables
-before you start Jupyter. Make a personal token on the **Agents** page ("Me (personal token for the
-CLI or scripts)"). The client never writes the token anywhere.
+before you start Jupyter. Make a personal token in the project: **Agents & tokens** › **New
+personal token**. The client never writes the token anywhere.
 
 ## A run from a `with` block
 
@@ -104,7 +104,8 @@ cairn_run.save("fig.png")
 ```
 
 The cell runs as usual and its output shows as usual. The run is done when the cell ends well and
-failed when it raises. Inside the cell, `cairn_run` is the run (`cairn_run.log(...)`,
+failed when it raises. A failing cell still fails: the magic marks the run failed and then raises the
+cell's own error again, so Run All, `jupyter execute`, nbclient and papermill stop there. Inside the cell, `cairn_run` is the run (`cairn_run.log(...)`,
 `cairn_run.save(...)`). The end of the cell's output is kept on the run.
 
 | Option | What it does |
@@ -163,7 +164,7 @@ Its tests check that the real `cairn sync` sends the client's files.
   "Lost?" after 30 minutes without a sign of life (the CLI can record the end of a SIGKILLed job).
 - No W&B / MLflow link scan in the output.
 - Settings come from `config=` (or `--config`), not from a command line.
-- The work session of a notebook shows on the Agents page like a CLI session ("cairn CLI").
+- The work session of a notebook shows on the Agents & tokens page like a CLI session ("cairn CLI").
 - `$CAIRN_AGENT` is not read: the client acts with `CAIRN_TOKEN` or the config file's token. To act as
   an agent, set `CAIRN_TOKEN` to that agent's token.
 

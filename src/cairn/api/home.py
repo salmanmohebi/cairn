@@ -102,6 +102,7 @@ class HomeItem(BaseModel):
     url: str
     meta: str = ""
     ts: datetime | None = None
+    label: str = ""  # the short word before the line on Home ("Run failed", "Sweep done", ...)
 
 
 class NeedsYou(BaseModel):
@@ -321,12 +322,16 @@ def _needs_you(db: Session, project: Project, actor: Actor, now: datetime) -> Ne
         for n in db.scalars(q.order_by(Notification.created_at.desc()).limit(LIST_LIMIT)):
             ev = n.event
             title, url = _for_recipient(db, ev, reason), _event_url(db, slug, ev)
+            label = ""
             if reason == "run":  # 0.2.0: one item per run group (cairn.notify folds them)
                 group = notify.run_group_alert(db, project.id, notify.run_group_of_event(db, ev))
                 if group:
                     title = f"Runs in {group['name']}: {group['text']}"
                     url = f"/p/{slug}/runs?group={quote(group['name'], safe='')}"
-            items.append(HomeItem(id=n.id, title=title, url=url, meta=reason, ts=ev.ts))
+                label = _run_alert_label(ev, group)
+            items.append(
+                HomeItem(id=n.id, title=title, url=url, meta=reason, ts=ev.ts, label=label)
+            )
         return items, total
 
     out.mentions, out.mentions_total = unread("mention")
@@ -370,6 +375,27 @@ def _who_short(ev: Event) -> str:
     a = ev.actor if isinstance(ev.actor, dict) else {}
     user = _first_name((a.get("user") or {}).get("name"))
     return f"{user}'s agent" if a.get("agent") else user
+
+
+def _run_alert_label(ev: Event, group: dict[str, Any] | None) -> str:
+    """The short word for a run alert on Home. A run alert is not always a failure: a run group
+    can end with every run done ("sweep finished: 2 done"), and someone can reproduce a run."""
+    if group:
+        if group["failed"]:
+            return "Runs failed"
+        if group["lost"]:
+            return "Runs lost"
+        return "Sweep done" if group["finished"] else "Runs"
+    if ev.kind == "run.reproduced":
+        return "Reproduced"
+    status = (ev.payload or {}).get("status")
+    if ev.kind == "run.lost" or status == "lost":
+        return "Run lost"
+    if ev.kind == "run.failed" or status == "failed":
+        return "Run failed"
+    if status == "done":
+        return "Run done"
+    return "Run"
 
 
 def _for_recipient(db: Session, ev: Event, reason: str) -> str:

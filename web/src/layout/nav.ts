@@ -64,7 +64,7 @@ export const NAV: NavItem[] = [
   { label: "Code", path: "repos", icon: FolderGit2, section: "repos", full: true, liteRow: "Settings", keywords: ["repos", "github", "git"] },
 ];
 
-/** Icons at the bottom of the sidebar. */
+/** The links at the bottom of the sidebar, with their names (icons only in the collapsed rail). */
 export const FOOTER_NAV: NavItem[] = [
   { label: "Settings", path: "settings", icon: Settings, members: true, keywords: ["members", "sharing", "project settings", "github"] },
   { label: "Agents & tokens", path: "agents", icon: Bot, members: true, keywords: ["agents", "tokens", "personal token", "api token", "cli", "mcp", "connect", "rules for agents", "sessions"] },

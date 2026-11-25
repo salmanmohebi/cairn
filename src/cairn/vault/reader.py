@@ -2449,6 +2449,12 @@ def _rebuild_project(db: Session, pdir: Path, project: Any = None) -> dict[str, 
                 db.delete(a)
         load_versions(db, project, pdir)
         db.flush()
+        if fresh:
+            # follows live only in the database; those of a handover (who took over a step,
+            # dataset or result) come back from the event log (0.2.0)
+            from cairn.handover import restore_follows
+
+            report["follows"] = restore_follows(db, project)
         # 7. the file index and problems
         att_paths = db.info.pop(ATT_PATHS, None) or {}
         for path in files:

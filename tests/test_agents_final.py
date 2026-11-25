@@ -95,7 +95,7 @@ def test_expired_token_and_personal_token_are_refused(lab, db, make_user_token):
     personal = make_user_token(lab["ann"])
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                     headers={**MCP_HEADERS, **personal})  # fmt: skip
-    assert r.status_code == 401 and "Connect page" in r.json()["detail"]
+    assert r.status_code == 401 and "Connect your agent" in r.json()["detail"]
 
 
 def test_log_scope_logs_work_but_cannot_close_or_accept(lab, db):

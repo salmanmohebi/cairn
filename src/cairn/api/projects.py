@@ -678,6 +678,7 @@ def _do_handover(
     m: Membership,
     to: str,
     stop_steps: bool,
+    removing: bool = False,
 ) -> HandoverResultOut:
     from cairn import handover as ho
 
@@ -685,7 +686,7 @@ def _do_handover(
     if target is None:
         raise HTTPException(422, f"{to} is not a member of this project")
     try:
-        res = ho.hand_over(db, project, actor, m, target, stop_steps=stop_steps)
+        res = ho.hand_over(db, project, actor, m, target, stop_steps=stop_steps, removing=removing)
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
     counts = dict(res.moved)
@@ -737,7 +738,7 @@ def hand_over_member(
     require_token_write(db, project, actor)
     if body.remove and m.role == "owner" and _owner_count(db, project.id) <= 1:
         raise HTTPException(400, "A project needs at least one owner")
-    out = _do_handover(db, project, actor, m, body.to, body.stop_steps)
+    out = _do_handover(db, project, actor, m, body.to, body.stop_steps, removing=body.remove)
     if body.remove:
         _delete_membership(db, project, actor, m)
         out.removed = True
@@ -794,7 +795,7 @@ def remove_member(
         raise HTTPException(400, "A project needs at least one owner")
     if handover_to:
         _check_handover_rights(db, project, actor, m)
-        _do_handover(db, project, actor, m, handover_to, stop_steps)
+        _do_handover(db, project, actor, m, handover_to, stop_steps, removing=True)
     elif handover != "skip":
         from cairn import handover as ho
 

@@ -17,7 +17,13 @@ When a person leaves a project (or an owner removes them), their open work must 
 | tokens    | agent tokens of the person that can use this project       | revoked (never moved): a token   |
 |           |                                                           | only for this project is revoked;|
 |           |                                                           | a token for more projects loses  |
-|           |                                                           | this one                         |
+|           |                                                           | this one (see below)             |
+
+A token for "all projects" (`project_ids` None) is not changed when the person also leaves the
+project (`removing=True`, as the web drawer does): it follows the person's memberships, so it
+stops working here at once and still works in projects they join later. When the person stays
+a member, it cannot lose one project without a list: it becomes a token for the projects the
+person is in now, and the Handover doc says so (it does not work in projects joined later).
 
 Authorship never changes: a step, dataset or result keeps its `by:`; from then on it counts as
 open work of the new person (`holders`: the last `<type>.handed_over` event names who took it
@@ -26,7 +32,12 @@ written to the item files as usual (`assignee:` / `owner:` front matter), so the
 stays the truth. Each moved item gets a `<type>.handed_over` event, and the whole handover is one
 `member.handed_over` event plus a "Handover: <person> to <person>" doc in the folder that lists
 every item and has empty sections for the human part (known quirks, what I would do next, who to
-ask). The new person gets one notification (a mention in that event), not one per item.
+ask). The new person gets one notification (a mention in that event), not one per item
+(`notify` does not tell followers about the per-item events).
+
+Follows are instance state (only in the database). The handover's follows come back from the
+event log on a rebuild into a new database (`restore_follows`, called by `vault.reader`), so a
+rebuild from the folder loses nothing of a handover.
 
 Callers check permissions and commit. `api/projects.py` (REST), `mcp_tools/handover.py` (read
 only) and `cli_export.py` (`cairn handover`) use this module.
@@ -422,7 +433,8 @@ class HandoverResult:
         return sum(self.moved.values())
 
 
-def _follow(db: Session, project_id: str, user_id: str, etype: str, eid: str) -> None:
+def _follow(db: Session, project_id: str, user_id: str, etype: str, eid: str) -> bool:
+    """Follow the item (True when a new follow was added)."""
     exists = db.scalar(
         select(Follow.id).where(
             Follow.user_id == user_id,
@@ -431,12 +443,76 @@ def _follow(db: Session, project_id: str, user_id: str, etype: str, eid: str) ->
             Follow.target_id == eid,
         )
     )
-    if exists is None:
-        db.add(Follow(user_id=user_id, project_id=project_id, target_type=etype, target_id=eid))
+    if exists is not None:
+        return False
+    db.add(Follow(user_id=user_id, project_id=project_id, target_type=etype, target_id=eid))
+    return True
 
 
 def _member_ids(db: Session, user_id: str) -> list[str]:
     return list(db.scalars(select(Membership.project_id).where(Membership.user_id == user_id)))
+
+
+def _tokens_line(pname: str, revoked: int, narrowed: dict[str, int]) -> str:
+    """The "Agent tokens" line of the Handover doc ("" when no token changed)."""
+
+    def tokens(n: int) -> str:
+        return f"{n} agent token{'s' if n != 1 else ''} of {pname}"
+
+    bits = []
+    if revoked:
+        bits.append(f"{tokens(revoked)} revoked")
+    n = narrowed.get("list", 0) + narrowed.get("all", 0)
+    if n:
+        bits.append(
+            f"{tokens(n)} no longer work{'s' if n == 1 else ''} in this project "
+            f"({'it still works' if n == 1 else 'they still work'} in {pname}'s other projects)"
+        )
+    n = narrowed.get("fixed", 0)
+    if n:
+        bits.append(
+            f"{tokens(n)} for all projects no longer work{'s' if n == 1 else ''} in this "
+            f"project: {'it works' if n == 1 else 'they work'} only in the other projects "
+            f"{pname} is in now, not in projects {pname} joins later"
+        )
+    return "; ".join(bits) + "." if bits else ""
+
+
+def restore_follows(db: Session, project: Project) -> int:
+    """Give the people who took over work their follows again, from the event log
+    (`<type>.handed_over` and `member.handed_over`, payload `to_user_id`). For a rebuild from
+    the folder into a new database: follows live only in the database. Only members, and only
+    items that exist. Returns the number of follows added."""
+    from cairn.models.docs import Doc
+
+    members = set(db.scalars(select(Membership.user_id).where(Membership.project_id == project.id)))
+    rows = db.execute(
+        select(Event.kind, Event.entity_type, Event.entity_id, Event.payload)
+        .where(Event.project_id == project.id, Event.kind.like("%.handed_over"))
+        .order_by(Event.seq)
+    )
+    added = 0
+    seen: set[tuple[str, str, str]] = set()
+    for kind, etype, eid, payload in rows:
+        to = (payload or {}).get("to_user_id") if isinstance(payload, dict) else None
+        if not isinstance(to, str) or to not in members:
+            continue
+        if kind == "member.handed_over":
+            etype, eid = "doc", str((payload or {}).get("doc_id") or eid)
+            model: Any = Doc
+        else:
+            reg = entities.REGISTRY.get(etype)
+            model = reg.model if reg is not None else None
+        row = db.get(model, eid) if model is not None else None
+        if row is None or getattr(row, "project_id", None) != project.id:
+            continue
+        key = (to, etype, eid)
+        if key in seen:
+            continue
+        seen.add(key)
+        added += _follow(db, project.id, to, etype, eid)
+    db.flush()
+    return added
 
 
 def _bullets(items: Iterable[Item], extra: str = "") -> list[str]:
@@ -539,10 +615,12 @@ def hand_over(
     target: Membership,
     *,
     stop_steps: bool = False,
+    removing: bool = False,
 ) -> HandoverResult:
     """Move the open work of `person` to `target` (see the table at the top). Records events,
-    writes the Handover doc, revokes the agent tokens. Does not check permissions, does not
-    commit. Raises ValueError for a bad target."""
+    writes the Handover doc, revokes the agent tokens. `removing`: the caller removes the
+    person from the project right after (their tokens for all projects then stay as they are).
+    Does not check permissions, does not commit. Raises ValueError for a bad target."""
     if target.user_id == person.user_id:
         raise ValueError("Pick another member to take over the work.")
     if target.role not in TARGET_ROLES:
@@ -627,44 +705,30 @@ def hand_over(
             moved("results", "finding", f, f'result "{f.title}"')
 
     tokens_info = []
-    other_projects: list[str] | None = None
+    other_projects = [p for p in _member_ids(db, uid) if p != project.id]
+    narrowed = {"list": 0, "all": 0, "fixed": 0}  # how each narrowed token changed
     for tok in _token_rows(db, project, uid):
-        if tok.project_ids is not None and set(tok.project_ids) <= {project.id}:
+        if not tok.project_ids:  # None or []: every project of the person
+            rest = list(other_projects)
+            how = "all" if removing else "fixed"
+        else:
+            rest = [p for p in tok.project_ids if p != project.id]
+            how = "list"
+        if not rest:
             tok.revoked_at = now
             res.tokens_revoked += 1
             action = "revoked"
         else:
-            if tok.project_ids is None:
-                if other_projects is None:
-                    other_projects = [p for p in _member_ids(db, uid) if p != project.id]
-                rest = list(other_projects)
-            else:
-                rest = [p for p in tok.project_ids if p != project.id]
-            if rest:
+            if how != "all":  # "all": the membership check stops it here after the removal
                 tok.project_ids = rest
-                res.tokens_narrowed += 1
-                action = "other projects only"
-            else:
-                tok.revoked_at = now
-                res.tokens_revoked += 1
-                action = "revoked"
+            res.tokens_narrowed += 1
+            narrowed[how] += 1
+            action = "other projects only"
         tokens_info.append(
             {"id": tok.id, "prefix": tok.prefix, "agent_id": tok.agent_id, "action": action}
         )
 
-    tokens_line = ""
-    if tokens_info:
-        bits = []
-        if res.tokens_revoked:
-            n = res.tokens_revoked
-            bits.append(f"{n} agent token{'s' if n != 1 else ''} of {pname} revoked")
-        if res.tokens_narrowed:
-            n = res.tokens_narrowed
-            bits.append(
-                f"{n} agent token{'s' if n != 1 else ''} of {pname} no longer work in this "
-                "project (they still work in the other projects they were made for)"
-            )
-        tokens_line = "; ".join(bits) + "."
+    tokens_line = _tokens_line(pname, res.tokens_revoked, narrowed)
 
     from cairn.api.docs import create_doc
 
@@ -676,6 +740,7 @@ def hand_over(
         body=doc_body(work, target.user, actor, stopped_steps=stop_steps, tokens_line=tokens_line),
         kind="note",
         message=f"Handover of {pname} to {tname}",
+        event_payload={"handover": True},
     )
     _follow(db, project.id, to, "doc", doc.id)
     res.doc_id, res.doc_title = doc.id, doc.title

@@ -410,7 +410,7 @@ function FirstWeekList({ slug, week }: { slug: string; week: FirstWeek }) {
  * "All N", the Inbox "To approve"). */
 const WAITING_ON_HOME = 3;
 
-/** What needs me: proposals waiting for me (max 5), my checks, mentions, failed runs, tasks and
+/** What needs me: proposals waiting for me (max 5), my checks, mentions, run alerts, tasks and
  * issues (max 5), and at most 3 tidy-up items. Hidden when all are empty. */
 function ForYou({ slug, summary }: { slug: string; summary: HomeSummary }) {
   const needs = summary.needs_you;
@@ -419,7 +419,9 @@ function ForYou({ slug, summary }: { slug: string; summary: HomeSummary }) {
   const items = [
     ...needs.checks.map((i) => ({ ...i, kind: "Check" })),
     ...needs.mentions.map((i) => ({ ...i, kind: "Mention" })),
-    ...(needs.runs ?? []).map((i) => ({ ...i, kind: "Run failed" })),
+    // a run alert can be a failure, a lost run, a reproduction or a finished sweep: the server
+    // says which ("Run failed" only for items from an older server)
+    ...(needs.runs ?? []).map((i) => ({ ...i, kind: i.label || "Run failed" })),
     ...needs.tasks.map((i) => ({ ...i, kind: "Task" })),
     ...needs.issues.map((i) => ({ ...i, kind: "Issue" })),
   ].slice(0, 5);

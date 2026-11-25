@@ -211,11 +211,12 @@ def test_hand_over_and_remove_moves_everything(team, vault_dir: Path) -> None:
         ("dataset", team["ds"]["id"]),
         ("finding", team["res"]["id"]),
     } <= follows
-    # tokens: the one for this project only is revoked, the other loses this project
+    # tokens: the one for this project only is revoked; the one for all projects stays so
+    # (Lena left: it stops working here and still works in projects she joins later)
     one = db.get(ApiToken, _token_id(db, team["agent_one"].token))
     every = db.get(ApiToken, _token_id(db, team["agent_all"].token))
     assert one.revoked_at is not None
-    assert every.revoked_at is None and every.project_ids == [team["other"].id]
+    assert every.revoked_at is None and every.project_ids is None
     assert c.get(f"{P}/tasks", headers=team["agent_all"]).status_code == 404
     assert c.get("/api/projects/other/tasks", headers=team["agent_all"]).status_code == 200
     # events: one per item and one summary; Tom gets one notification for it

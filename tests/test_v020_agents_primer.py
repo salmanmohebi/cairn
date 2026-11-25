@@ -126,7 +126,7 @@ def test_joining_does_not_count_as_earlier_work(
     assert r["new_here"] is True
 
 
-def test_hook_text_has_one_primer_line_for_a_new_agent(
+def test_hook_text_has_the_primer_on_short_lines_for_a_new_agent(
     settings, db, client, make_user, add_member, make_agent_token
 ) -> None:
     p = _demo(settings, db)
@@ -142,8 +142,10 @@ def test_hook_text_has_one_primer_line_for_a_new_agent(
     assert r.status_code == 200, r.text
     lines = r.text.strip().splitlines()
     assert len(lines) <= 15
-    primer = [line for line in lines if line.startswith("New here? ")]
-    assert len(primer) == 1 and "Key decisions:" in primer[0]
+    # the primer keeps one line per part (head line, then "  Key decisions: a; b", ...)
+    head = lines.index("New here? The project in short:")
+    parts = [line for line in lines[head + 1 :] if line.startswith("  ")]
+    assert any(line.startswith("  Key decisions: ") for line in parts)
     full = client.get(
         f"/api/projects/{p.slug}/briefing",
         params={"detail": "concise", "format": "text"},

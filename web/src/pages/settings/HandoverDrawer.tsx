@@ -186,7 +186,10 @@ export function HandoverDrawer({
               <Link to={result.doc.url} className="text-accent hover:underline" onClick={() => onDone(false)}>
                 {result.doc.title}
               </Link>
-              . Ask {name} to fill in the known quirks and next steps there.
+              .{" "}
+              {result.removed
+                ? `${name} can no longer open this project. Ask them for the known quirks and next steps, and add them there.`
+                : `Ask ${name} to fill in the known quirks and next steps there.`}
             </p>
           )}
         </div>

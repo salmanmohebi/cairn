@@ -16,7 +16,7 @@ It makes an agent token with your login (no copy-paste; the token is kept in the
 in `~/.config/cairn/`, never in a repo file), adds the MCP server with the core tools, installs
 the hooks (the briefing at session start, a wrap-up at the end) and adds the agent rules to
 `CLAUDE.md` / `AGENTS.md`. See [Set up in one command](#set-up-in-one-command-cairn-agent-setup-and-hooks).
-By hand: **Agents** page in Cairn, then **Connect your agent** (MCP URL
+By hand: **Agents & tokens** page in Cairn, then **Connect your agent** (MCP URL
 `https://<your server>/mcp?tools=core`, header `Authorization: Bearer ${CAIRN_TOKEN}`). The server also
 gives agents this guide as the MCP resource `cairn://guide`, and the prompts `start-session`,
 `wrap-up`, `log-my-work`, `review-result` and `explain-project`.
@@ -106,7 +106,7 @@ your proposals (accepted, declined, checked); `waiting_for_your_person` says how
 
 `--dry-run` prints the file changes as a diff and writes nothing (it does not create the agent
 either). `cairn agent remove [--client ...]` takes the hooks, the MCP entry and the rules block
-out again (the token stays; revoke it on the Agents page).
+out again (the token stays; revoke it on the Agents & tokens page).
 
 The hooks run `cairn hook <event>`. Each one reads the hook JSON on stdin, always exits 0 within
 about 3 seconds, and prints nothing when Cairn cannot be reached:

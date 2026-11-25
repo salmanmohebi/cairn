@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("IPython")
@@ -83,3 +85,66 @@ def test_bad_option_shows_usage(logged_in, shell, capsys):
 )
 def test_metrics_from_text(text, want):
     assert metrics_from_text(text) == want
+
+
+# --------------------------------------------------------------------------- a failing cell fails
+# 0.2.0 review fix: a failing %%cairn_run cell must fail like any cell, so "Run All", `jupyter
+# execute`, nbclient and papermill stop there (before, the magic swallowed the exception).
+
+
+def test_failing_cell_fails_and_shows_the_error_once(logged_in, person, shell, capsys):
+    slug = logged_in["project"]
+    res = shell.run_cell(
+        "%%cairn_run --name crash2\nprint('before')\ndef f():\n    raise ValueError('bad batch')\nf()\n"
+    )
+    assert not res.success
+    assert isinstance(res.error_in_exec, ValueError) and str(res.error_in_exec) == "bad batch"
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert text.count("Traceback") == 1, text  # one traceback, not two
+    assert "raise ValueError" in text  # the cell's own lines are shown
+    (run,) = _runs(person, slug)
+    assert run["status"] == "failed" and run["end_reason"] == "ValueError: bad batch"
+    assert "before" in run["output_tail"] and "ValueError: bad batch" in run["output_tail"]
+    # the next cell runs normally (no state left behind by the magic)
+    assert shell.run_cell("x = 1 + 1").success
+    assert "showtraceback" not in shell.__dict__
+
+
+def test_syntax_error_cell_fails_too(logged_in, person, shell):
+    slug = logged_in["project"]
+    res = shell.run_cell("%%cairn_run --name syn\nx = (\n")
+    assert not res.success
+    assert isinstance(res.error_in_exec, SyntaxError)
+    (run,) = _runs(person, slug)
+    assert run["status"] == "failed"
+
+
+def test_failing_cell_stops_nbclient(logged_in, person, tmp_path, monkeypatch):
+    """The finding's repro: `jupyter execute` / nbclient stop at the failing cell."""
+    nbformat = pytest.importorskip("nbformat")
+    nbclient = pytest.importorskip("nbclient")
+    pytest.importorskip("ipykernel")
+    from nbclient.exceptions import CellExecutionError
+
+    import cairn_client
+
+    src = str(Path(cairn_client.__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", src)
+    nb = nbformat.v4.new_notebook()
+    nb.cells = [
+        nbformat.v4.new_code_cell("%load_ext cairn_client"),
+        nbformat.v4.new_code_cell(
+            "%%cairn_run --group g -n kernel-fail\nraise ValueError('bad batch in kernel')"
+        ),
+        nbformat.v4.new_code_cell("print('AFTER FAILED CELL: this ran')"),
+    ]
+    client = nbclient.NotebookClient(nb, timeout=120, kernel_name="python3")
+    with pytest.raises(CellExecutionError) as ei:
+        client.execute(cwd=str(tmp_path))
+    assert "bad batch in kernel" in str(ei.value)
+    assert nb.cells[2].get("outputs", []) == []  # the next cell never ran
+    errors = [o for o in nb.cells[1]["outputs"] if o.get("output_type") == "error"]
+    assert len(errors) == 1 and errors[0]["ename"] == "ValueError"  # shown once
+    (run,) = _runs(person, logged_in["project"])
+    assert run["status"] == "failed" and run["name"] == "kernel-fail"

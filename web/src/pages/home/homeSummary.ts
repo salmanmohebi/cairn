@@ -8,7 +8,7 @@ import { api, ApiError } from "@/api/client";
 import type { ActorRef } from "@/api/core";
 import type { WaitingItem } from "@/api/inbox";
 
-export type HomeItem = { id: string; title: string; url: string; meta: string; ts: string | null };
+export type HomeItem = { id: string; title: string; url: string; meta: string; ts: string | null; label?: string };
 
 export type NeedsYou = {
   tasks: HomeItem[];

@@ -123,9 +123,11 @@ export function Sidebar({
         </div>
         {more && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface to-transparent" aria-hidden />}
       </div>
-      <div className={clsx("mt-2 flex border-t border-line pt-2", collapsed ? "flex-col items-center gap-0.5" : "items-center gap-1 px-1")}>
+      {/* the footer: Settings and Agents & tokens with their names (icons only in the rail),
+          then the Cairn Lite switch */}
+      <div className={clsx("mt-2 flex flex-col border-t border-line pt-2", collapsed ? "items-center gap-0.5" : "gap-0.5")}>
         {footer.length > 0 && (
-          <ul className={clsx("flex", collapsed ? "flex-col items-center gap-0.5" : "gap-1")} aria-label="Project settings">
+          <ul className={clsx("flex flex-col", collapsed ? "items-center gap-0.5" : "space-y-0.5")} aria-label="Project settings">
             {footer.map((item) => {
               const active = navItemActive(item, rel, lite);
               return (
@@ -138,21 +140,22 @@ export function Sidebar({
                     }}
                     aria-current={active ? "page" : undefined}
                     aria-label={item.label}
-                    title={collapsed ? undefined : item.label}
                     {...tipProps(item.label)}
                     className={clsx(
-                      "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
-                      active ? "bg-accent-soft text-accent" : "text-muted hover:bg-subtle hover:text-fg",
+                      "flex items-center rounded-md text-sm transition-colors",
+                      collapsed ? "h-9 w-9 justify-center" : "gap-2.5 px-2 py-1.5",
+                      active ? "bg-accent-soft font-medium text-accent" : "text-muted hover:bg-subtle hover:text-fg",
                     )}
                   >
-                    <item.icon size={16} aria-hidden />
+                    <item.icon size={16} aria-hidden className="shrink-0" />
+                    {!collapsed && item.label}
                   </Link>
                 </li>
               );
             })}
           </ul>
         )}
-        <LiteSwitch compact={collapsed} className={collapsed ? undefined : "ml-auto"} />
+        <LiteSwitch compact={collapsed} className={collapsed ? undefined : "self-start"} />
       </div>
       {tip &&
         createPortal(

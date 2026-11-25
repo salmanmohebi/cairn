@@ -257,8 +257,12 @@ def create_doc(
     kind: str = "note",
     slug: str | None = None,
     message: str = "",
+    event_payload: dict | None = None,
 ) -> Doc:
-    """Create a doc with version 1. Raises HTTPException(409) if the title is taken."""
+    """Create a doc with version 1. Raises HTTPException(409) if the title is taken.
+
+    `event_payload` adds keys to the `doc.created` event (the handover passes
+    `{"handover": True}`, so followers get only the one `member.handed_over` item)."""
     if _title_taken(db, project.id, title):
         raise HTTPException(409, f'A doc called "{title}" already exists in this project')
     doc = Doc(
@@ -282,7 +286,13 @@ def create_doc(
         "doc",
         doc.id,
         f'Created doc "{doc.title}"',
-        {"title": doc.title, "kind": doc.kind, "version": 1, **synced.as_payload()},
+        {
+            "title": doc.title,
+            "kind": doc.kind,
+            "version": 1,
+            **synced.as_payload(),
+            **(event_payload or {}),
+        },
     )
     search.index_entity(db, project.id, "doc", doc.id, doc.title, doc.body)
     return doc
