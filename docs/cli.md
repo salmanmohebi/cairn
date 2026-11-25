@@ -308,13 +308,53 @@ writes to the local outbox when Cairn cannot be reached.
 A shell-only agent does the whole loop like this:
 
 ```sh
-cairn brief --short                        # what is going on (lane C: cairn agent)
+cairn brief --short                        # what is going on (rules, open steps, tasks, handoff)
 export CAIRN_STEP=$(cairn step start "Sweep lr" -m "find a stable lr")   # prints only the id
 cairn run --group lr-sweep -- python train.py --lr 0.01
 cairn step finish --outcome "lr 0.01 is best" --out run:<id>
 cairn result add "lr 0.01 gives the lowest RMSE" --group lr-sweep --best val_rmse
 cairn wrap-up -m "Swept lr; result shared as a draft"
 ```
+
+## Connect an agent: `cairn agent setup`
+
+Run this in your code repo after `cairn login` (with your personal token):
+
+```sh
+cairn agent setup --client claude-code --dry-run   # show what it would change
+cairn agent setup --client claude-code             # or --client codex, --client cursor
+cairn agent check                                  # what this agent session leaves open
+cairn agent remove                                 # undo the hooks, the MCP entry and the rules block
+```
+
+`cairn agent setup [--client claude-code|codex|cursor] [--project P] [--scope repo|user]
+[--name NAME] [--repo PATH] [--dry-run] [--no-rules]`:
+
+1. makes an agent and a **log work** token with your login (no copy-paste), and keeps the token
+   in the OS keychain or in `~/.config/cairn/` (only you can read it), never in a repo file;
+2. adds the MCP server with the 22 core tools (`<url>/mcp?tools=core`): Claude Code gets an
+   `.mcp.json` entry whose `headersHelper` runs `cairn agent headers`; Codex gets
+   `~/.codex/config.toml` with `env_http_headers`; Cursor gets `.cursor/mcp.json` with an
+   environment reference (`cairn agent headers --raw` prints the token for `CAIRN_AGENT_TOKEN`);
+3. writes the hooks (`.claude/settings.json`, or the Codex / Cursor hook files), merged with what
+   is there;
+4. adds the agent rules to `CLAUDE.md` / `AGENTS.md` (block marked `<!-- cairn -->`; `--no-rules`
+   skips it);
+5. ends with a check that the token and the MCP server work.
+
+Running it twice changes nothing. The full description of the hooks and of "one session per
+window" is in [AGENTS.md](AGENTS.md#set-up-in-one-command-cairn-agent-setup-and-hooks).
+
+| Command | What it does | MCP twin |
+|---|---|---|
+| `cairn brief [--short\|--full] [--json] [--session KEY]` | the briefing of a work session (`--short`: at most 15 lines) | `briefing` |
+| `cairn wrap-up -m "..." [--done ...] [--open ...] [--check ref] [--next ...] [--for-agent NAME]` | end the session with a note and a handoff for the next session (each list option repeats) | `wrap_up_session` |
+| `cairn agent check [--json]` | what the session leaves open (a running step, a stale run, no wrap-up, ...); exit 1 when something blocks | `check_my_session` |
+| `cairn agent headers [--raw]` | the MCP auth header of this repo's agent as JSON (or only the token) | (none) |
+| `cairn hook session-start\|pre-compact\|stop\|session-end [--client C]` | run one hook (reads the hook JSON on stdin); always exits 0 and prints nothing when Cairn cannot be reached. The hooks call it; you do not | (none) |
+
+All of them use `$CAIRN_SESSION` (set by the SessionStart hook) as the session key, so the CLI
+calls and the MCP calls of one agent window are one session card.
 
 ## No network on the compute node
 
@@ -376,6 +416,24 @@ cairn issue report "Snow cover is 0 over glaciers in 2003" \
 Options: `--kind data_bug|code_bug|question|erratum|other`, `--severity low|medium|high|critical`,
 `--stage`. The issue page in Cairn lists what it affects, and **What does this break?** (or
 `cairn trace issue:<n> --down`) the runs and results that depend on the affected data. Open issues of all kinds show on **Data**.
+
+## Server and project folders
+
+These commands run on the machine of the server (they use its `CAIRN_*` settings, not a token).
+
+```sh
+cairn serve [--host 127.0.0.1] [--port 8810] [--reload]   # run the Cairn server
+cairn version                                             # the Cairn version
+cairn vault status                    # folder, git state and files with problems, per project
+cairn vault lint                      # check every file, print the problems (changes nothing)
+cairn vault rebuild                   # rebuild the database index from the folders (files win)
+cairn vault export                    # write every project file from the database (safe again)
+cairn vault import <folder>           # copy a project folder (e.g. from another Cairn) and read it
+cairn vault migrate-format            # move old folders to the current file format (once)
+```
+
+Details: [VAULT.md](VAULT.md#commands). Backups: `python -m cairn.backup run|list|restore`
+([DEPLOY.md](DEPLOY.md)).
 
 ## Import
 

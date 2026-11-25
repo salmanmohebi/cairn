@@ -42,6 +42,9 @@ from cairn.db import SessionLocal
 from cairn.events import record_event
 from cairn.models.core import Agent, Membership, Project, User
 
+# tests/e2e holds the opt-in end-to-end checks; they run with `make e2e`, not here.
+collect_ignore = ["e2e"]
+
 DEFAULT_PASSWORD = "password123"
 _HASH_CACHE: dict[str, str] = {}
 

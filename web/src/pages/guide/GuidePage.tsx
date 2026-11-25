@@ -64,8 +64,36 @@ const WEEK: { when: string; what: ReactNode }[] = [
     what: (
       <>
         On the cluster, run <code>cairn run -m "why I run this" -- python train.py …</code>. Cairn makes a <b>run</b> in Experiments, logs the step
-        (command, git commit, data versions, who, why) and marks the run done or failed when the command ends. It asks first when the same run
-        already exists.
+        (command, git commit, settings, data versions, who, why) and marks the run done or failed when the command ends. It asks first when the
+        same run already exists. <code>--save "out/*.png"</code> keeps the files the run made. No network on the node? The run waits in a local
+        outbox; send it later with <code>cairn sync</code>.
+      </>
+    ),
+  },
+  {
+    when: "Find runs",
+    what: (
+      <>
+        Type a query in the runs box, for example <code>lr&lt;0.01 val_rmse&lt;0.2 status=done</code>. The same query works in{" "}
+        <code>cairn runs --where</code> and for agents (<code>find_runs</code>). The <b>…</b> menu downloads the runs as CSV.
+      </>
+    ),
+  },
+  {
+    when: "After a data fix",
+    what: (
+      <>
+        Mark the issue fixed. <code>cairn rerun --affected-by issue:7</code> lists the runs made before the fix, one command each. A redo
+        is linked to the run it replaces, and the result says <b>Newer run available</b> with <b>Use the new runs</b>.
+      </>
+    ),
+  },
+  {
+    when: "Paper time",
+    what: (
+      <>
+        Put live numbers in a doc, then <b>Download numbers.tex</b> from its <b>…</b> menu (or <code>cairn numbers --doc …</code>): one LaTeX
+        macro per number, with a warning for numbers that need a new check. <code>cairn import papers refs.bib</code> keeps your citekeys.
       </>
     ),
   },
@@ -158,12 +186,13 @@ export default function GuidePage() {
       <Section title="Your AI agents">
         <div className="flex gap-3">
           <Bot size={18} className="mt-0.5 shrink-0 text-accent" aria-hidden />
-          <p className="text-sm text-muted [&_b]:font-medium [&_b]:text-fg">
-            Your own agent (Claude Code, Codex, …) connects to Cairn through its MCP server and works for you: it reads the context, logs steps,
-            reports issues and drafts results. Its work shows as “agent (for you)”. Open <b>Agents</b> at the bottom of the sidebar to connect one,
-            and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
+          <p className="text-sm text-muted [&_b]:font-medium [&_b]:text-fg [&_code]:rounded [&_code]:bg-subtle [&_code]:px-1 [&_code]:text-[12px]">
+            Your own agent (Claude Code, Codex, Cursor, …) connects to Cairn through its MCP server or the <code>cairn</code> command and works for
+            you: it reads the context, logs steps, reports issues and drafts results. Its work shows as “agent (for you)”. In your code repo,{" "}
+            <code>cairn agent setup</code> connects it in one step (token, MCP server, hooks that give the briefing at the start and a note at the
+            end). Open <b>Agents</b> at the bottom of the sidebar to connect one by hand, and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
             anything. What an agent does in one sitting is one <b>session</b>: on the Agents page you see its steps, runs, results and file
-            changes with its wrap-up note, and you <b>Mark reviewed</b>. Steps, runs and comments never wait. Decisions, results, papers and edits that an agent
+            changes with its wrap-up note (what is done, what is open, what the next session does first), and you <b>Mark reviewed</b>. Steps, runs and comments never wait. Decisions, results, papers and edits that an agent
             proposes wait for a person under <b>To approve</b> on Home and in the Inbox.
           </p>
         </div>

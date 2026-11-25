@@ -1,6 +1,6 @@
 # Cairn developer commands. Python: uv. Frontend: npm --prefix web.
 .PHONY: install dev backend web test check lint audit build demo migrate backup docker docker-up \
-	docker-smoke clean
+	docker-smoke clean e2e
 
 BACKEND_PORT ?= 8810
 WEB_PORT ?= 5181
@@ -24,6 +24,13 @@ web:
 
 test:
 	uv run pytest
+
+# End-to-end checks (docs/CHECKLIST.md): starts its own server from this working tree on port
+# E2E_PORT (and the 5 ports after it) with an empty data dir in a temp folder; never touches ./data.
+# Needs a web build (made if missing) and Playwright's Chromium (uv run playwright install chromium).
+E2E_PORT ?= 9040
+e2e:
+	CAIRN_E2E=1 CAIRN_E2E_PORT=$(E2E_PORT) uv run python tests/e2e/run.py $(SUITES)
 
 lint:
 	uv run ruff check src tests

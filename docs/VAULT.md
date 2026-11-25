@@ -453,6 +453,18 @@ of the command's output in a ```` ```text ```` fence, and `## Uncommitted change
 `git diff HEAD` that `cairn run` saw in a ```` ```diff ```` fence (it applies with
 `git apply`). Secrets are masked in both.
 
+More run keys (all optional, all read back on a rebuild):
+
+- `tracker_url`: the W&B / MLflow page of the run (`cairn run` finds it in the output).
+- `source`: where the record came from: `web`, `cli`, `mcp`, `import`, or `sync` (sent later
+  from the local outbox of `cairn sync`, with its real start and end times).
+- `rerun_of: "[[<run>]]"` and `rerun_kind: redo|reproduce`: this run redoes or reproduces
+  another run (`cairn run --redo-of` / `--reproduces`). The `reruns` link is made from these two
+  keys, so it is not written again under `links:`.
+- Files the run made (`cairn run --save`, the upload URL of `get_upload_url`) are listed under
+  `attachments:` with `name`, `type`, `size`, `sha256` and `produced_by: "[[<run>]]"`; the files
+  are in `attachments/`.
+
 ### Dataset (`datasets/<slug>.md`)
 
 `card:` describes the data (edit it freely); `pointers:` say where the files are. Each pointer is
@@ -923,6 +935,10 @@ no hash chain: the database keeps the chain and makes it again on a rebuild (eve
 time and id). A line of a write that rolled back moves to `.cairn/events-dropped.jsonl`.
 The event of an agent (or a CLI call) has `payload.session`: the work session it belongs to.
 The Agents page rebuilds its session cards from these lines, so they survive a rebuild too.
+The `session.wrapped_up` event keeps the whole wrap-up in its payload (`note`, `done`, `open`,
+`check`, `next`, `for_agent`, and `auto: true` for an automatic note), so the handoff in the next
+briefing also survives a rebuild. The first event of a session from each agent window has
+`payload.session_window`.
 
 ```json
 {"id":"01M7S3BTMJK030QYATEBNAJ4XH","ts":"2026-11-05T09:08:00.000000Z","kind":"project.created","entity_type":"project","entity_id":"01M7S3BTMGSC0FPYSHQEP8JQ9A","stage":null,"summary":"Created project \"Alpine snow cover downscaling (demo)\"","payload":{},"actor_user_id":"01M7S3BTMD9QZ79W03QSWW402P","actor_agent_id":null,"actor":"Demo User","created_at":"2026-11-19T05:09:42.163002Z"}

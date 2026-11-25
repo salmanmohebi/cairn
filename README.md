@@ -20,7 +20,7 @@ A cairn is a pile of stones that hikers leave to mark the trail for the next peo
 | Where | What you see and do | The agent's twin |
 |---|---|---|
 | **Home** | **For you** (your checks, mentions, failed runs, and **To approve**: agent proposals with Accept / Decline), **Doing now** (running steps and runs, agent work sessions, tasks in Doing with the agent's state), **Where we stand** (data now, best run per group, results and where they come from) and **What changed** since your last visit. A new member gets a short first-week list. | `briefing`, `doing_now`, `waiting_for_you` |
-| **Experiments** | Results, runs and steps. `cairn run` makes a run with its commit, uncommitted changes, environment, metrics and the end of its output. Pick 2-8 runs to **Compare** (seeds fold into "0.176 ± 0.003", deltas against the group baseline, copy as Markdown, LaTeX or CSV). **How to rerun** gives the exact lines. A run with no sign of life for 48 h shows "Lost?". | `register_run`, `compare_runs`, `get_rerun`, `runs_now`; `cairn run`, `cairn rerun` |
+| **Experiments** | Results, runs and steps. `cairn run` makes a run with its commit, uncommitted changes, environment, metrics and the end of its output. Pick 2-8 runs to **Compare** (seeds fold into "0.176 ± 0.003", deltas against the group baseline, copy as Markdown, LaTeX or CSV). **How to rerun** gives the exact lines. A run that misses its heartbeats for 30 minutes (or, without heartbeats, has no sign of life for 48 h) shows "Lost?". The runs box takes a query (`lr<0.01 val_rmse<0.2`) and the **…** menu downloads the runs as CSV. | `register_run`, `find_runs`, `compare_runs`, `get_rerun`, `runs_now`; `cairn run`, `cairn runs`, `cairn rerun` |
 | **Trust chip** | One computed chip on every result and run: "Checked by Tom", "Needs a new check: edited after check" (or evidence changed, data issue, data changed), "Made by agent, not reviewed", "Not checked". A check pins the version it approved. A result without evidence stays a draft. A result that did not work is kept too (outcome "negative": "Did not work"). | `get_trust`, `review_result`, `request_check`, `amend_result`; `cairn result review` |
 | **Data** | Datasets with lineage and locations, and their issues. The version each run used is pinned, so a later change shows "Data changed since this run". A dataset page shows its chain: the runs that used it (and which version) and the results built on them. An issue lists every run, result and dataset it affects. | `add_dataset`, `add_pointer`, `report_issue`, `impact`; `cairn check` |
 | **Meetings, Decisions, Tasks, Ideas** | Meeting notes that follow up the last meeting ("Open from last time", "Since last time"); extract tasks and decisions; decisions with their reason; one task board; ideas with votes and open questions. A reply can be marked as the answer to a question. | `create_meeting_notes(follow_up_of="last")`, `record_decision`, `update_task(state=…)`, `mark_answer` |
@@ -109,6 +109,24 @@ Their Markdown files stay in the project folder (visible under **Docs › All fi
 database tables stay, and old URLs open the page that holds them now (for example `/status` and
 `/story` open Home, `/boards` opens Ideas, `/presentations` opens the presentations folder).
 
+## Quick start for a team
+
+1. **One person runs the server.** For a team, use Docker on a server with a domain
+   ([docs/DEPLOY.md](docs/DEPLOY.md)). To try it on a laptop: `make install && make dev` (below),
+   or `uv tool install .` and `cairn serve` in an empty folder (it makes `./data` with the database
+   and the project folders).
+2. **Sign up.** The first account is the server admin. Create a project (or start from the
+   fictional example project).
+3. **Invite the team.** In the project, **Settings › Members and sharing** › invite link, with a
+   role (owner, editor, commenter, viewer, guest). Each link is for one person; they sign up with
+   it and join with that role.
+4. **Each person installs the CLI** (`uv tool install .` in a clone of this repo), creates a
+   personal token on the **Agents** page and runs `cairn login --url <server> --project <slug>`.
+5. **Each person connects their agent** in their code repo: `cairn agent setup` (see below).
+6. **Work.** Run jobs with `cairn run -m "why" -- python train.py`; share results, write meeting
+   notes and review agent work in the web app. Every item is also a Markdown file in the
+   project folder (`data/vault/<slug>/`), a git repository you can open in Obsidian.
+
 ## Quick start (local)
 
 You need [uv](https://docs.astral.sh/uv/) and Node.js 22+.
@@ -121,7 +139,9 @@ make dev          # backend on http://127.0.0.1:8810, web app on http://localhos
 
 Open http://localhost:5181 and sign up. The first account becomes the server admin.
 
-Developer commands: `make test` (pytest), `make check` (ruff, TypeScript check, web build).
+Developer commands: `make test` (pytest), `make check` (ruff, TypeScript check, web build),
+`make e2e` (the end-to-end checks of [docs/CHECKLIST.md](docs/CHECKLIST.md) against a real
+server that it starts itself on port 9040).
 
 ## Self-host with Docker
 
@@ -138,7 +158,7 @@ To try the image on your laptop, see section 9 of DEPLOY.md ("Try it on your lap
 - `python -m cairn.backup run|list|restore` makes and restores backups (database, figures and
   project folders with their git history). The compose file has a daily `backup` service.
 
-## Connect an agent (MCP)
+## Connect your agent: `cairn agent setup`
 
 Agents are members of the team. Each agent has its own token and always acts for a person, and
 Cairn shows both ("claude-code (for Sara)").
@@ -203,6 +223,16 @@ cairn import papers refs.bib                 # BibTeX or CSL-JSON; keeps the cit
 cairn numbers --doc paper-numbers --tex -o numbers.tex --strict   # live numbers as LaTeX macros
 cairn brief --short                          # the agent briefing (also: cairn wrap-up, cairn agent check)
 cairn check                                  # check that data pointers still exist
+
+# the daily loop without the web app (also for agents that have only a shell)
+cairn note "Clipped the masks" --on dataset:snow-daily
+cairn search "cloud mask"
+cairn task ls --mine                         # also: task add, task claim, task done
+cairn decide "Use the 2020 split" -m "2021 has too many cloud gaps"
+cairn runs --where "lr<0.01 val_rmse<0.2"    # find runs; runs export -o runs.csv
+cairn result add "U-Net beats the baseline" --group unet --best val_rmse
+cairn sync                                   # send what waited in the local outbox (no network)
+cairn open result:<id>                       # the item's web address
 ```
 
 All commands: [docs/cli.md](docs/cli.md).
@@ -219,6 +249,7 @@ All commands: [docs/cli.md](docs/cli.md).
 - [docs/cli.md](docs/cli.md): the `cairn` CLI, importers and the data checker
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
+- [docs/CHECKLIST.md](docs/CHECKLIST.md): the 54 "must work" scenarios, their status, and `make e2e`
 
 The in-app guide (**How Cairn works**, at `/guide`, also under Help in the account menu)
 explains the sidebar and the agents for new team members.

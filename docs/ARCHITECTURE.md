@@ -555,7 +555,8 @@ name checks for a whole table).
 - Data pinned at use: when a run or step links a dataset or data file as input, `data_used`
   keeps its version, files fingerprint, checksum, size and mtime (`pin_inputs`, at first use).
   A change is computed at read time ("version v1 -> v2"); `GET /runs/data-changed` lists them.
-- "Lost?" is computed (running, no sign of life for 48 h: heartbeat, update); never written.
+- "Lost?" is computed, never written: a running run with heartbeats is lost 30 minutes (3
+  missed heartbeats) after the last one; a run without heartbeats after 48 h with no update.
 - Runs with the same group, commit and config but other seeds share a `seed_group` (mean ±
   std). The group baseline lives in `status.md` (`models.groups.<g>.baseline`).
 - `GET /runs/compare` (2-8 runs, Markdown / LaTeX / CSV), `GET /runs/{id}/rerun`,
@@ -738,3 +739,21 @@ Tests: `tests/test_cli_outbox.py`, `test_cli_sweeps.py`, `test_cli_daily.py`, `t
 `test_importers_runs.py`, `test_run_files.py`, `test_reruns.py`, `test_mcp_toolsets.py`,
 `test_agent_hooks.py`, `test_session_close.py`, `test_numbers_tex.py`, `test_importers_bibtex.py`,
 `test_night_gate.py` (cross-lane: rebuild keeps files, `rerun_of`, `tracker_url`, `source`).
+
+## Test layers
+
+| Layer | Where | Run with | What it covers |
+|---|---|---|---|
+| Unit and API | `tests/test_*.py` | `make test` | services, REST, MCP tools, CLI with a mock transport, vault round trips, migrations (`tests/test_migrations.py`); each test has a fresh SQLite DB (`tests/conftest.py`) |
+| Browser (opt-in) | `tests/test_ui_*.py` | `CAIRN_UI_TESTS=1 uv run pytest tests/test_ui_*.py` | page flows in Chromium (Playwright) against a built web app |
+| End to end (opt-in) | `tests/e2e/{people,data,agents}/` | `make e2e` | the 54 scenarios of [CHECKLIST.md](CHECKLIST.md) against a real server: web (Playwright), REST, MCP over HTTP and the real `cairn` CLI in subprocesses with a temp `HOME` |
+
+`make e2e` runs `tests/e2e/run.py`. For each suite it starts a server from the working tree
+(`uvicorn`, port `E2E_PORT`, default 9040) on an empty data dir in a temp folder, sets
+`CAIRN_E2E=1` and the `CAIRN_E2E_*` variables the suite needs, runs pytest in the suite folder
+(its own `pytest.ini`, so `tests/conftest.py` is not loaded) and stops the server. The data
+suite runs the server with the per-IP HTTP rate limits off (`tests/e2e/data/serve_e2e.py`); the
+agents suite runs it with `CAIRN_VAULT_WATCH`, `CAIRN_VAULT_GIT` and open sign-up, and can restart
+it (`restart.sh`). `tests/conftest.py` has `collect_ignore = ["e2e"]`, and without `CAIRN_E2E=1`
+every e2e test is skipped.
+

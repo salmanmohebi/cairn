@@ -154,6 +154,20 @@ writes later replaces it; an automatic note never replaces one the agent wrote.
 **Without MCP (shell-only agents, Slurm, cron)**: the same loop from the command line:
 `cairn brief [--short|--full] [--json]`, `cairn agent check` (exit 1 when something blocks),
 `cairn wrap-up -m "..." [--done ...] [--open ...] [--check ref] [--next ...] [--for-agent NAME]`.
+The whole loop with only a shell and a log token (`make e2e` runs this loop, scenario 44):
+
+```sh
+cairn brief --short
+export CAIRN_STEP=$(cairn step start "Sweep lr" -m "find a stable lr")   # prints only the id
+cairn run --group lr-sweep -- python train.py --lr 0.01
+cairn step finish --outcome "lr 0.01 is best" --out run:<id>
+cairn result add "lr 0.01 gives the lowest RMSE" --group lr-sweep --best val_rmse
+cairn wrap-up -m "Swept lr; result shared as a draft" --next "Try lr 0.005"
+```
+
+Other daily commands: `cairn note`, `cairn search`, `cairn task ls|add|claim|done|state`,
+`cairn decide`, `cairn runs --where`, `cairn open` ([cli.md](cli.md#daily-commands)). When Cairn
+cannot be reached, writes wait in a local outbox until `cairn sync`.
 REST: `GET /api/projects/{slug}/briefing?detail=short|concise|full&format=json|text`,
 `POST /api/projects/{slug}/agent-sessions/current/wrap-up` `{note, done?, open?, check?, next?,
 for_agent?, auto?}`, `GET /api/projects/{slug}/agent-sessions/current/check` and

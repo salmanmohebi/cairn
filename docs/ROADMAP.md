@@ -34,8 +34,7 @@ verbs**: `note`, `search`, `task`, `result add`, `decide`, `step start/finish`, 
 `wrap-up`. **Paper loop**: `numbers.tex` / `numbers.json` from live numbers (`cairn numbers`,
 `get_numbers`, "Download numbers.tex") and a BibTeX / CSL-JSON import that keeps citekeys.
 
-Open after the night build (see the plan's section 5 for the ranked Later list):
-- XLSX import of a runs table (save as CSV first).
+Open after the night build (the ranked Later list is below):
 - The automatic session note is written lazily, on the next agent write in the project (no
   background job); the session binding of `briefing(session=...)` lives in memory (lost on
   restart, not shared between workers).
@@ -44,6 +43,41 @@ Open after the night build (see the plan's section 5 for the ranked Later list):
 - The Codex and Cursor hook files follow their docs but were not tested against the real clients.
 - On the result page the "newer run available" sentence shows twice (trust line and the line with
   "Use the new runs").
+
+End-to-end status: the 54 "must work" scenarios of the plan and their status are in
+[CHECKLIST.md](CHECKLIST.md); `make e2e` runs the scripted checks against a real server.
+
+## Later (functional plan 2026-11-24, section 5)
+
+Ranked; not built. The first one comes first after the top 10.
+
+1. **Hand over wired into member removal**: removing a member with open items asks to hand
+   them over (tasks, running steps, datasets, unchecked results, agent tokens); MCP `handover`
+   (read-only), `cairn handover`.
+2. **Thin Python client and notebook magic** (`cairn_client`, Python 3.9+, httpx only;
+   `with cairn.run(...) as r`, `%%cairn_run`), with the outbox moved into it.
+3. **Export with history and tables**: `export.zip?history=1` with a git bundle, `runs.csv`,
+   `results.csv`, `papers.bib` and restore steps; `cairn export`.
+4. **First-session primer** for new agents and people (briefing in primer mode; "Pin for
+   newcomers").
+5. **One bell item per run group** ("12 failed: OOM 9, killed 3"; "sweep finished").
+6. **Review-ready session answer**: `get_session(format=review)`, `cairn review`.
+7. **Search qualifiers** (`type: by: agent: is:negative since:`) in the web box, MCP and CLI.
+8. **Data versions from DVC, git-lfs and Hugging Face** (`detect_version`, `cairn check --hash`).
+9. **Write lint and burst guard** in create answers (hints, no blocking).
+10. **`cairn submit` for queued Slurm jobs** (planned runs per array task, `sacct` check).
+11. **Commit trailers** that link code to sessions and steps (`Cairn-Session:`, `Fixes issue:N`).
+12. **`log_batch`** for agent sweeps (at most 100 items per call).
+13. **`start_step` pitfalls**: negative results and declined ideas on the same inputs in the answer.
+14. **Move-in kit**: `cairn import docs <folder>`, a fuller W&B import.
+15. **Hook session trail** (opt-in compact command / test / commit trail on the session).
+16. **Redacted agent transcript** on the session card (opt-in; privacy review first).
+17. **Device-flow login** for the CLI (browser approval with a one-time code).
+18. **Read-only Zotero group pull** (Web API v3, per-user key).
+19. **Work queue for agents** (`next_task`, @agent mentions picked up in the briefing).
+20. **Push `numbers.tex`** to the submission's Overleaf / GitHub repo.
+
+Also open: an XLSX runs table import (save as CSV first today).
 
 ## Pro round (2026-11-24): done
 
