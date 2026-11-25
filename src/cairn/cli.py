@@ -2074,9 +2074,11 @@ class _Tail:
     def __init__(self) -> None:
         self.buf = bytearray()
         self.lock = threading.Lock()
+        self.total = 0  # bytes seen so far (tells the running file that the output changed)
 
     def add(self, data: bytes) -> None:
         with self.lock:
+            self.total += len(data)
             self.buf += data
             if len(self.buf) > TAIL_BYTES:
                 del self.buf[: len(self.buf) - TAIL_BYTES]
@@ -2351,6 +2353,8 @@ class _RunGuard:
         self.tail, self.metrics_paths = tail, metrics_paths
         self.t0 = time.monotonic()
         self.every = every if every is not None else ob.GUARD_EVERY
+        self.poll = ob.GUARD_POLL
+        self.signalled = False
         # (method, path, outbox file name) of the records written at the signal
         self.records: list[tuple[str, str, str]] = []
         self.closed = False
@@ -2375,20 +2379,52 @@ class _RunGuard:
             self.state["metrics"] = metrics
             self.state["tail"] = self.clean(text) if text.strip() else ""
 
-    def _loop(self) -> None:
-        while not self.done.wait(self.every):
+    def _changes(self) -> tuple[Any, ...]:
+        """Cheap: the output size and the size and time of each metrics file."""
+        files = []
+        for path in self.metrics_paths:
             try:
+                st = path.stat() if path is not None else None
+            except OSError:
+                st = None
+            files.append((st.st_size, st.st_mtime_ns) if st else None)
+        return (self.tail.total, *files)
+
+    def _loop(self) -> None:
+        """Update the running file (no fsync, no network): at the first change of the output or
+        the metrics, at once; at later changes at most every GUARD_MIN_GAP seconds; and after
+        GUARD_EARLY seconds, then every `every` seconds, also without a change (last sign of
+        life). So a job killed seconds after it started keeps its metrics and output."""
+        from cairn.outbox import GUARD_EARLY, GUARD_MIN_GAP
+
+        due = [*GUARD_EARLY]
+        seen, wrote_change, last = self._changes(), False, 0.0
+        while not self.done.wait(self.poll):
+            try:
+                now = time.monotonic() - self.t0
+                cur = self._changes()
+                changed = cur != seen
+                on_time = now >= (due[0] if due else last + self.every)
+                if not (on_time or (changed and (not wrote_change or now - last >= GUARD_MIN_GAP))):
+                    continue
                 self._refresh()
                 with self.lock:
-                    if self.closed or self.records:
+                    if self.closed or self.records or self.signalled:
                         return
                     self.box.write_guard(self.gid, self.state)
+                seen, last = cur, now
+                wrote_change = wrote_change or changed
+                while due and due[0] <= now:
+                    due.pop(0)
             except Exception:  # noqa: BLE001 - a sign of life must never break the run
                 continue
 
     def on_signal(self, signum: int) -> None:
         """The first signal: write the "killed" end records to the outbox now (no network, no
         fsync), then remove the running file."""
+        if self.signalled:  # a second signal (it may even run inside this handler): done
+            return
+        self.signalled = True
         with self.lock:
             if self.closed or self.records:
                 return

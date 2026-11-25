@@ -12,7 +12,8 @@ losing it. `cairn sync` sends the files later, in time order, without doubles (e
 
 A `cairn run` keeps a small "running" file while its command runs (see RunGuard below): the
 records to write when it ends, its last sign of life, the metrics and the end of the output so
-far. It updates the file every GUARD_EVERY seconds and removes it once its end is recorded. When
+far. It writes the file at once, again when the output or the metrics change, then every
+GUARD_EVERY seconds, and removes it once its end is recorded. When
 Slurm kills the job with SIGKILL before `cairn run` could write anything, the file stays:
 `cairn sync` (and a requeued attempt of the same Slurm job) turns it into the end records, so a
 run never stays "running" for ever.
@@ -591,8 +592,16 @@ def _write_atomic(path: Path, data: bytes, fsync: bool = True) -> None:
 # =========================================================================== running runs
 
 GUARD_DIR = "running"
-GUARD_EVERY = 60.0  # seconds between two updates of a "running" file
-GUARD_STALE = 15 * 60.0  # a "running" file not updated for this long belongs to a dead process
+# A "running" file is written when the run starts, again as soon as the output or the metrics
+# first change (later changes: at most every GUARD_MIN_GAP s), after GUARD_EARLY seconds, then
+# every GUARD_EVERY seconds. The check costs a stat per GUARD_POLL seconds; writes never fsync.
+GUARD_POLL = 1.0
+GUARD_MIN_GAP = 5.0
+GUARD_EARLY = (5.0, 15.0, 30.0)
+GUARD_EVERY = 60.0
+# A "running" file of another host not updated for this long belongs to a dead process (five
+# missed updates; the same host checks the process itself).
+GUARD_STALE = 5 * 60.0
 
 
 def _parse_time(value: Any) -> datetime | None:

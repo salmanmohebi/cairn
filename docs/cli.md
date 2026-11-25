@@ -125,14 +125,17 @@ made from, `cairn run` and `cairn step log` print a warning with the issue numbe
   way first, but the run is still **done** when the command then ends with exit code 0. A signal
   that was ignored when `cairn run` started (`nohup`) stays ignored.
 - **Killed without any warning.** While the command runs, `cairn run` keeps a small file in
-  `<outbox>/<project>/running/` with its last sign of life (updated every minute), the metrics
-  and the end of the output so far, and removes it once the end is recorded. When the process is
+  `<outbox>/<project>/running/` with its last sign of life, the metrics and the end of the
+  output so far, and removes it once the end is recorded. It writes the file when the run
+  starts, again within a second of the first output or metrics (later changes at most every
+  5 s), after 5, 15 and 30 s, then every minute: a local write, no network. When the process is
   killed with SIGKILL before it could write anything (out of memory, a node failure, or Slurm,
   see [Slurm: how a job is stopped](#slurm-how-a-job-is-stopped)), the file stays. `cairn sync`
   (and the quiet sync before any `cairn` command) then records the run and its step as
   **failed**, "lost (no sign of life after <time>)", with the metrics and output of the last
-  update. It does this when the process is gone (same machine) or after 15 minutes without a
-  sign of life (another machine). So a run never stays "running" for ever.
+  update; its duration ends at that last sign of life. It does this when the process is gone
+  (same machine) or after 5 minutes without an update (another machine, for example the login
+  node: five missed updates). So a run never stays "running" for ever.
 - **Lost runs.** While the command runs, `cairn run` tells Cairn every 10 minutes that the run is
   alive. A run that is still "running" and missed three of these signs (30 minutes; for example
   after a node crash, when nobody runs `cairn sync`) shows **Lost?**; a run that never sent one

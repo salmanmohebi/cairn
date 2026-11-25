@@ -240,6 +240,57 @@ def test_sigkill_without_warning_is_recorded_as_lost_by_sync(runner, setup, db, 
     assert [s.status for s in _steps(db, project)] == ["failed"]
 
 
+@pytest.mark.parametrize("after", [2.0, 4.5])
+def test_early_sigkill_keeps_metrics_and_output(runner, setup, db, tmp_path, after):
+    """`scancel` seconds after the start, under plain bash (the clariden re-test: lost with
+    metrics={} and no output). The running file is saved again as soon as the command wrote a
+    metric and printed a line, so the lost run keeps them, and its duration ends at the last
+    sign of life."""
+    project, token = setup
+    proc = _start_job(tmp_path, token, sleep=120)
+    (guard,) = _guards(tmp_path)
+    pid = json.loads(guard.read_text())["pid"]
+    time.sleep(after)
+    saved = json.loads(guard.read_text())
+    assert saved["metrics"]["loss"] == 0.5 and "epoch 1 done" in saved["tail"]
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    _wait_dead(pid)
+    invoke(runner, "sync")
+    (run,) = _runs(db, project)
+    assert run.status == "failed" and run.end_reason.startswith("lost (no sign of life after")
+    assert run.metrics == {"loss": 0.5, "seed_env": "3"}
+    assert "epoch 1 done" in run.output_tail
+    assert run.compute["wall_s"] > 0
+    assert run.ended_at > run.started_at
+
+
+def test_a_second_signal_inside_the_handler_writes_nothing_twice(tmp_path, monkeypatch):
+    """srun: the task may get SIGTERM twice; Python can run the second handler inside the
+    first one. The end is written once."""
+    monkeypatch.setenv("CAIRN_OUTBOX", str(tmp_path / "outbox"))
+    api = cli.Api(URL, "t", offline=True)
+    guard = cli._RunGuard(
+        api, "demo", run_id="local:01M89K161Z34TGC7HC7THQ6KCQ", made_run=True,
+        step_id="local:01M89K161Z34TGC7HC7THQ6KCR", step_body=None, started=cli._now(),
+        trail={}, tail=cli._Tail(), metrics_paths=[],
+    )  # fmt: skip
+    guard.start()
+    real_refresh = guard._refresh
+
+    def refresh_with_a_second_signal() -> None:
+        guard.on_signal(signal.SIGTERM)  # arrives while the first one runs
+        real_refresh()
+
+    guard._refresh = refresh_with_a_second_signal
+    guard.on_signal(signal.SIGTERM)
+    guard.on_signal(signal.SIGTERM)
+    guard.stop()
+    recs = _records(tmp_path)
+    assert [r["method"] for r in recs] == ["PATCH", "POST"]  # the run and the step, once
+    assert not _guards(tmp_path)
+
+
 def test_sigkill_then_requeue_offline_joins_the_run(runner, setup, db, tmp_path, monkeypatch):
     """`scontrol requeue` as on clariden: attempt 0 is SIGKILLed without a record; attempt 1
     (offline, SLURM_RESTART_COUNT=1) finishes the step of attempt 0, joins the same run, sets
