@@ -290,7 +290,9 @@ def test_new_secret_key_says_enter_keys_again(db, client, make_user, make_projec
     login(client, ann)
     w = client.get("/api/me/wandb").json()
     g = client.get("/api/me/github").json()
-    assert w["connected"] and "enter it again" in w["error"]
+    # W&B: a key that cannot be decrypted is not a connection (round 1, scenario 53); the card
+    # still shows which key it was (last4) and the error
+    assert not w["connected"] and "enter it again" in w["error"] and w["last4"] == "1234"
     assert g["connected"] and "enter it again" in g["error"]
     run = client.post(
         "/api/projects/lab/runs",

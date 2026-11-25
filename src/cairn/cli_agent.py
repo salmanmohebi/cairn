@@ -186,6 +186,9 @@ def agent_api(project: str | None, name: str | None = None) -> tuple[Api, str]:
     key = os.environ.get("CAIRN_SESSION")
     if key:
         api.client.headers["X-Cairn-Session"] = key
+    win = window_id()
+    if win:  # the same id the MCP headersHelper of this window sends
+        api.client.headers["X-Cairn-Window"] = win
     return api, slug
 
 
@@ -318,6 +321,70 @@ def agent_check(
         raise typer.Exit(1)
 
 
+# --------------------------------------------------------------------------- the agent window
+
+# processes between the agent client (Claude Code, Codex ...) and `cairn`: shells and launchers
+_WRAPPERS = frozenset(
+    {"sh", "bash", "zsh", "dash", "fish", "ksh", "tcsh", "csh", "env", "uv", "uvx", "cairn",
+     "timeout", "nice", "nohup", "direnv", "mise", "asdf", "pyenv", "rtx", "xargs"}
+)  # fmt: skip
+
+
+def _is_wrapper(comm: str) -> bool:
+    base = os.path.basename(comm.strip()).lstrip("-").lower()
+    return base in _WRAPPERS or base.startswith("python")
+
+
+def _process_table() -> dict[int, tuple[int, str, str]]:
+    """pid -> (parent pid, start time, command) from `ps` (empty when there is no `ps`)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,lstart=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            env={**os.environ, "LC_ALL": "C"},
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    table: dict[int, tuple[int, str, str]] = {}
+    for line in out.splitlines():
+        parts = line.split(None, 7)  # pid ppid Wed Nov 25 10:11:12 2026 command
+        if len(parts) < 8 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        table[int(parts[0])] = (int(parts[1]), " ".join(parts[2:7]), parts[7])
+    return table
+
+
+def window_id(
+    table: dict[int, tuple[int, str, str]] | None = None, pid: int | None = None
+) -> str | None:
+    """An id of the agent window this `cairn` runs in: the nearest parent process that is not a
+    shell or launcher (the Claude Code process), with its start time. The SessionStart hook and
+    the MCP headersHelper of one window get the same id, a second window another one, so the
+    server keeps the two windows' MCP calls apart (header X-Cairn-Window). $CAIRN_WINDOW wins."""
+    import hashlib
+
+    given = os.environ.get("CAIRN_WINDOW")
+    if given:
+        return re.sub(r"[^A-Za-z0-9._:-]", "", given)[:64] or None
+    if table is None:
+        if os.name != "posix":
+            return None
+        table = _process_table()
+    me = os.getpid() if pid is None else pid
+    cur = table.get(me, (os.getppid() if pid is None else 0, "", ""))[0]
+    seen: set[int] = set()
+    while cur > 1 and cur in table and cur not in seen:
+        seen.add(cur)
+        parent, started, comm = table[cur]
+        if not _is_wrapper(comm):
+            digest = hashlib.sha256(f"{cur} {started}".encode()).hexdigest()[:16]
+            return f"w{digest}"
+        cur = parent
+    return None
+
+
 # --------------------------------------------------------------------------- hooks
 
 
@@ -365,6 +432,9 @@ def _hook_api(project: str | None, name: str | None, key: str | None) -> tuple[A
         pass
     if key:
         api.client.headers["X-Cairn-Session"] = key
+    win = window_id()
+    if win:  # the same id the MCP headersHelper of this window sends
+        api.client.headers["X-Cairn-Window"] = win
     return api, slug
 
 
@@ -457,19 +527,30 @@ def run_hook(event: str, client: str, project: str | None, name: str | None) -> 
         sys.stdout.write("\n".join(lines) + "\n")
         return
     if event == "stop":
+        # Stop runs at the end of every reply, not only when the session ends. So it blocks only
+        # for work left running (a step, a run with no update), never for "no wrap-up" alone
+        # (SessionEnd writes the automatic note then), and once per item: a step started in a
+        # later reply still blocks, the same step never twice.
         if data.get("stop_hook_active") or (data.get("loop_count") or 0) > 0:
             return
         marker = _state_dir() / f"{_safe(key or 'none')}.stop-blocked"
-        if marker.exists():
-            return  # blocks at most once per agent session
+        try:
+            seen = set(marker.read_text(encoding="utf-8").split()) if marker.exists() else set()
+        except OSError:
+            seen = set()
         out = api.get(proj(slug, "/agent-sessions/current/check"), params=params) or {}
-        blocking = [x for x in out.get("items") or [] if x.get("blocking")]
-        if not out.get("session") or not blocking:
+        flagged = [x for x in out.get("items") or [] if x.get("blocking")]
+        blocking = [x for x in flagged if x.get("kind") != "no_wrap_up"]
+        new = [x for x in blocking if f"{x.get('kind')}:{x.get('ref')}" not in seen]
+        if not out.get("session") or not new:
             return
-        reason = _block_reason(blocking)
+        reason = _block_reason(flagged)
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(str(out.get("session")), encoding="utf-8")
+            marker.write_text(
+                "\n".join(sorted(seen | {f"{x.get('kind')}:{x.get('ref')}" for x in blocking})),
+                encoding="utf-8",
+            )
         except OSError:
             pass
         if client == "cursor":
@@ -1087,5 +1168,14 @@ def headers(
         raise typer.Exit(1)
     if raw:
         typer.echo(token)
-    else:
-        typer.echo(json.dumps({"Authorization": f"Bearer {token}"}))
+        return
+    out = {"Authorization": f"Bearer {token}"}
+    # which window this is: the SessionStart hook of the same window sends the same id with
+    # its briefing, so this window's MCP calls join its own session (not another window's)
+    win = window_id()
+    if win:
+        out["X-Cairn-Window"] = win
+    key = os.environ.get("CAIRN_SESSION")
+    if key and re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", key):
+        out["X-Cairn-Session"] = key
+    typer.echo(json.dumps(out))

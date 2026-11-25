@@ -191,6 +191,8 @@ def _do_import(
             result = papers_importer.import_entries(db, ctx.project, ctx.actor, entries, warnings)
             result = record_summary(db, ctx.project, ctx.actor, kind, result)
         else:
+            if dry_run:  # a dry run of a runs table also lists its first rows (runs_table.py)
+                options = {**options, "preview": True}
             result = run_import(db, ctx.project, ctx.actor, kind, text, options)
     except ImportFormatError as e:
         db.rollback()

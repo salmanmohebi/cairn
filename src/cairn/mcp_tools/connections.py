@@ -66,8 +66,9 @@ def trace(
     papers behind a result or decision: "How did we get here? Can I trust it?").
     direction="down": what rests on it (for a dataset, step, run or issue: "What must we
     re-check?"). Returns `lines` (one text line per path, each item as type:key with its status:
-    "done, agent, not checked", "OPEN issue:7 ..."), `items` (one per item) and `health` (one
-    line about what is weak in what it rests on, or null).
+    "done, agent, not checked", "OPEN issue:7 ...", "needs a new check: <why>"; 5 or more items of
+    one type side by side are one item, e.g. "48 runs (3 with open issue #4)"), `items` (one per
+    item) and `health` (one line about what is weak in what it rests on, or null).
 
     Args:
         project: the project slug.

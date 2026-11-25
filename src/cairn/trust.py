@@ -108,8 +108,16 @@ def _num(v: Any) -> Any:
     return v
 
 
-def evidence_refs(db: Session, finding_ids: list[str]) -> dict[str, list[tuple[str, str]]]:
-    """finding id -> its evidence refs (type, id), sorted. One query."""
+# `finding -evidence-> idea|thread` is a "tests" link (the result tests the idea, see
+# links.is_tests_link): it is not what the result rests on, so a check does not pin it.
+_TESTED_TYPES = ("idea", "thread")
+
+
+def evidence_refs(
+    db: Session, finding_ids: list[str], tests: bool = True
+) -> dict[str, list[tuple[str, str]]]:
+    """finding id -> its evidence refs (type, id), sorted. One query. `tests=False` leaves out
+    the tests links (to an idea or a question): what a check relies on."""
     out: dict[str, list[tuple[str, str]]] = defaultdict(list)
     if not finding_ids:
         return out
@@ -118,10 +126,30 @@ def evidence_refs(db: Session, finding_ids: list[str]) -> dict[str, list[tuple[s
             Link.src_type == "finding", Link.src_id.in_(finding_ids), Link.rel == "evidence"
         )
     ):
-        out[src].append((t, i))
+        if tests or t not in _TESTED_TYPES:
+            out[src].append((t, i))
     for k in out:
         out[k] = sorted(set(out[k]))
     return out
+
+
+def check_refs(db: Session, finding_ids: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """finding id -> the evidence a check relies on (no tests links to ideas or questions)."""
+    return evidence_refs(db, finding_ids, tests=False)
+
+
+def _evidence_holds(
+    pinned_sha: str,
+    refs: list[tuple[str, str]],
+    fps: dict[tuple[str, str], dict],
+) -> bool:
+    """The pinned evidence hash still matches. `refs` holds all evidence links (tests links
+    too): a check pinned before tests links were left out hashed them, so the hash with them
+    counts as well."""
+    rest = [x for x in refs if x[0] not in _TESTED_TYPES]
+    if pinned_sha == evidence_sha(rest, fps):
+        return True
+    return len(rest) != len(refs) and pinned_sha == evidence_sha(refs, fps)
 
 
 def fingerprints(db: Session, refs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], dict]:
@@ -175,7 +203,7 @@ def vault_commit(project: Project) -> str | None:
 def pin(db: Session, project: Project, f: Finding) -> dict[str, Any]:
     """Pin the version a check approves: sets checked_sha, checked_evidence_sha and
     checked_commit on `f` and returns the snapshot for the `finding.checked` event."""
-    refs = evidence_refs(db, [f.id]).get(f.id, [])
+    refs = check_refs(db, [f.id]).get(f.id, [])
     fps = fingerprints(db, refs)
     f.checked_sha = content_sha(f)
     f.checked_evidence_sha = evidence_sha(refs, fps)
@@ -221,15 +249,18 @@ def stale_reasons(
     for r in checked:
         if r.checked_sha and r.checked_sha != content_sha(r):
             out[r.id] = REASON_EDITED
-        elif r.checked_evidence_sha and r.checked_evidence_sha != evidence_sha(
-            refs.get(r.id, []), fps
+        elif r.checked_evidence_sha and not _evidence_holds(
+            r.checked_evidence_sha, refs.get(r.id, []), fps
         ):
             out[r.id] = REASON_EVIDENCE
         elif r.id in recheck:
             out[r.id] = REASON_ISSUE
+    issue_hit = [r for r in checked if out.get(r.id) == REASON_ISSUE]
+    if issue_hit:
+        _prefer_newer_run(db, project, issue_hit, out)
     rest = [r for r in checked if r.id not in out]
     if rest:
-        ev = evidence_refs(db, [r.id for r in rest])
+        ev = check_refs(db, [r.id for r in rest])
         run_ids = {i for r in rest for t, i in ev.get(r.id, []) if t == "run"}
         changed = _runs_with_changed_data(db, project, run_ids)
         for r in rest:
@@ -249,6 +280,51 @@ def stale_reasons(
                         out[r.id] = facts.newer_text(i)
                         break
     return out
+
+
+def _prefer_newer_run(
+    db: Session, project: Project, rows: list[Finding], out: dict[str, str]
+) -> None:
+    """Item 9 acceptance flow: an issue on the evidence, then the issue is fixed and the run is
+    redone. When no unresolved issue hits the result any more (only fixed ones) and an
+    evidence run has a done redo made after the check, the reason names the redo ("newer run
+    available: ...") instead of "data issue": that is what the person has to act on."""
+    from cairn.links import OPEN_ISSUE_STATUSES, Ref, issue_impact
+
+    still_open = {
+        ref.id
+        for ref, hits in issue_impact(
+            db, project.id, OPEN_ISSUE_STATUSES, refs=[Ref("finding", r.id) for r in rows]
+        ).items()
+        if hits
+    }
+    rows = [r for r in rows if r.id not in still_open]
+    if not rows:
+        return
+    ev = check_refs(db, [r.id for r in rows])
+    run_ids = {i for r in rows for t, i in ev.get(r.id, []) if t == "run"}
+    if not run_ids:
+        return
+    facts = rerun_facts(db, project, run_ids)
+    for r in rows:
+        mine = [i for t, i in ev.get(r.id, []) if t == "run"]
+        checked_at = _aware(r.checked_at)
+        for i in mine:
+            redo = facts.redos.get(i)
+            if redo is None or redo.id in mine:
+                continue
+            made = _aware(redo.created_at)
+            if checked_at is None or made is None or made > checked_at:
+                out[r.id] = facts.newer_text(i)
+                break
+
+
+def _aware(ts: Any) -> Any:
+    if ts is None or getattr(ts, "tzinfo", None) is not None:
+        return ts
+    from datetime import UTC
+
+    return ts.replace(tzinfo=UTC)
 
 
 class RerunFacts:
@@ -365,7 +441,7 @@ def finding_trust_states(
     # night build (item 9): "reproduced by Lena" in the chip of a checked result (no 2nd chip)
     good = [r for r in rows if out[r.id].state == "checked"]
     if good:
-        ev = evidence_refs(db, [r.id for r in good])
+        ev = check_refs(db, [r.id for r in good])
         run_ids = {i for r in good for t, i in ev.get(r.id, []) if t == "run"}
         if run_ids:
             facts = rerun_facts(db, project, run_ids)
@@ -624,9 +700,14 @@ def since_check(db: Session, project: Project, f: Finding, path: str | None) -> 
     for k in ("title", "outcome", "body"):
         if snap.get(k, "") != now[k]:
             changes.append(FieldChange(field=k, label=labels[k], before=snap.get(k), after=now[k]))
-    refs = evidence_refs(db, [f.id]).get(f.id, [])
+    refs = check_refs(db, [f.id]).get(f.id, [])
     fps = fingerprints(db, refs)
-    before_ev: dict = snap.get("evidence") or {}
+    # tests links (to ideas or questions) are not evidence of the check (old snapshots had them)
+    before_ev: dict = {
+        k: v
+        for k, v in (snap.get("evidence") or {}).items()
+        if str(k).partition(":")[0] not in _TESTED_TYPES
+    }
     now_keys = {f"{t}:{i}" for t, i in refs}
     for k in sorted(now_keys - set(before_ev)):
         changes.append(FieldChange(field="evidence", label="Evidence added", after=k))

@@ -74,7 +74,7 @@ def test_parse_toolsets():
     assert mcp_server.parse_toolsets("") is None
     assert mcp_server.parse_toolsets("all") is None
     assert mcp_server.parse_toolsets("core,all") is None
-    assert mcp_server.parse_toolsets("nonsense") is None
+    assert mcp_server.parse_toolsets("nonsense") == ("core",)  # a typo: the small set, not all
     assert mcp_server.parse_toolsets(" Core , review ") == ("core", "review")
 
 

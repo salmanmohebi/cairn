@@ -159,9 +159,16 @@ export default function ProjectsPage() {
 function ExampleLink() {
   const example = useCreateExampleProject();
   const navigate = useNavigate();
+  // mutateAsync, not mutate(..., { onSuccess }): the new project refreshes the list, which
+  // replaces this empty state (and unmounts this link) before a per-call onSuccess would run.
+  const open = () =>
+    example
+      .mutateAsync()
+      .then((p) => navigate(p.url))
+      .catch(() => undefined); // shown below while this link is still on screen
   return (
     <>
-      <button type="button" onClick={() => example.mutate(undefined, { onSuccess: (p) => navigate(p.url) })} disabled={example.isPending} className="text-accent underline hover:no-underline">
+      <button type="button" onClick={open} disabled={example.isPending} className="text-accent underline hover:no-underline">
         {example.isPending ? "Making the example project…" : "Or look around in a fictional example project first."}
       </button>
       {example.error ? <span className="block text-danger">Could not make the example project.</span> : null}

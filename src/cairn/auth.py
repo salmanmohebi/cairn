@@ -546,23 +546,18 @@ DISABLED_MESSAGE = "This account is turned off. Ask an admin."
 TOKEN_REFUSED_MESSAGE = "Invalid, expired or revoked API token"
 
 
-# Run capture that `cairn run` sends many times per run (settings, metrics, heartbeats, files
-# of a run): not counted, so a long sweep never loses its record to the agent write limit.
-_RUN_TELEMETRY = re.compile(
-    r"^/api/projects/[^/]+/runs/[^/]+(?:/(?:metrics|heartbeat|attachments))?/?$"
-)
-
-
 def _agent_write_limit(request: Request, actor: Actor) -> None:
     """The per-token agent write limits (30 a minute, 500 a day) for REST too, like MCP: an
     agent that works through the CLI or a shell gets the same limit as over MCP. People's
-    browser sessions and tokens without an agent are not limited here."""
+    browser sessions and tokens without an agent are not limited here. Run capture of
+    `cairn run` (a Slurm sweep) is never refused per minute (agent_safety.rest_write_kind)."""
     from cairn import agent_safety as safety
 
-    path = request.url.path
-    if not path.startswith("/api/") or _RUN_TELEMETRY.match(path):
-        return
-    wait = safety.RATE_LIMITER.check(actor.token.id, True)  # type: ignore[union-attr]
+    wait = safety.check_rest_write(
+        actor.token.id,  # type: ignore[union-attr]
+        request.method,
+        request.url.path,
+    )
     if wait:
         retry = re.search(r"in (\d+) s", wait)
         raise HTTPException(429, wait, headers={"Retry-After": retry.group(1)} if retry else None)

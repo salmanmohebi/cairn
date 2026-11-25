@@ -23,6 +23,16 @@ $CAIRN_TOKEN and $CAIRN_PROJECT override it. See docs/cli.md.
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # `python -m cairn.cli` runs this file as __main__, while the command modules (cli_daily,
+    # cli_agent, ...) import `cairn.cli`: a second copy. Run the real `cairn.cli` app instead, so
+    # every command (step start, result add, ...) is on the app in use and there is one module state.
+    import sys as _sys
+
+    from cairn.cli import app as _cairn_app
+
+    _sys.exit(_cairn_app())
+
 import hashlib
 import json
 import os
@@ -397,6 +407,9 @@ def quiet_sync(url: str, token: str, slug: str) -> None:
         more = f"; {left} still waiting (cairn sync)" if left else ""
         typer.secho(f"Sent {res.sent} record(s) from the local outbox{more}.",
                     fg=typer.colors.BLUE, err=True)  # fmt: skip
+    if res.parked:
+        typer.secho(f"{res.parked} file(s) in the local outbox were refused by Cairn; moved to "
+                    f"{box.dir / 'failed'}.", fg=typer.colors.YELLOW, err=True)  # fmt: skip
 
 
 def connection(project: str | None = None, need_project: bool = True) -> tuple[Api, str]:
@@ -1129,6 +1142,17 @@ def _content_type(path: Path) -> str:
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 
+def attachment_refusal(name: str, data: bytes) -> str | None:
+    """Why the server would refuse this file as an attachment (type or content), else None."""
+    from cairn.attachments import AttachmentError, detect_type
+
+    try:
+        detect_type(name, data)
+    except AttachmentError as e:
+        return str(e)
+    return None
+
+
 def save_run_files(api: Api, slug: str, run_id: str, cwd: Path, patterns: list[str]) -> int:
     """Upload the files the --save globs match to the run (caption = the path). Text files
     with a secret in them are skipped. Returns how many were saved (or queued)."""
@@ -1166,6 +1190,12 @@ def save_run_files(api: Api, slug: str, run_id: str, cwd: Path, patterns: list[s
             rel = str(path.resolve().relative_to(cwd.resolve()))
         except ValueError:
             rel = path.name
+        # the server's type check (extension + content), here too: offline, a refused file
+        # would wait in the outbox and stop `cairn sync` for the whole project
+        why_not = attachment_refusal(path.name, data)
+        if why_not:
+            skipped.append(f"{rel} ({why_not})")
+            continue
         try:
             api.upload(
                 proj(slug, f"/runs/{run_id}/attachments"),
@@ -1619,6 +1649,9 @@ def _start_run(
         "group": group,
         "status": "running",
         "started_at": started,
+        # `cairn run` sends heartbeats: say so from the start, so a job killed (SIGKILL, OOM)
+        # before its first heartbeat is "Lost?" after 30 minutes, not after 48 hours
+        "heartbeat_at": started,
         "inputs": inputs,
     }
     if client_key:
@@ -2784,10 +2817,12 @@ def import_(
         )
     )
     if not quiet:
-        for item in res["items"]:
-            if item["action"] == "skipped":
-                continue
+        shown = [item for item in res["items"] if item["action"] != "skipped"]
+        cap = 5 if res["dry_run"] else len(shown)  # a dry run shows the first rows only
+        for item in shown[:cap]:
             typer.echo(f"  {item['action']:<8} {item['type']:<9} {item['title']}")
+        if len(shown) > cap:
+            typer.echo(f"  ... and {len(shown) - cap} more")
     for w in res["warnings"]:
         typer.secho(f"  warning: {w}", fg=typer.colors.YELLOW)
     prefix = "Dry run (nothing saved): would import" if res["dry_run"] else "Imported"

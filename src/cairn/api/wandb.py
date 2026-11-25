@@ -2,6 +2,8 @@
 
 Routes:
   GET    /me/wandb                                  {connected, login, entity, last4, checked_at}
+                                                    (connected is false when the saved key
+                                                    cannot be decrypted; error says why)
   PUT    /me/wandb                                  {api_key}: test with W&B, then store encrypted
   POST   /me/wandb/test                             check the stored key again
   DELETE /me/wandb                                  forget the key
@@ -152,10 +154,13 @@ def _key_out(row: UserSecret | None, error: str = "") -> KeyOut:
     if row is None:
         return KeyOut(connected=False, error=error)
     meta = row.meta or {}
-    if not error and not readable(row):
+    # a key the server cannot decrypt (new CAIRN_SECRET_KEY after a restore) is not a connection:
+    # nothing can use it (run fetch, import), so `connected` is false and the error says why
+    ok = readable(row)
+    if not ok:
         error = UNREADABLE
     return KeyOut(
-        connected=True,
+        connected=ok,
         login=str(meta.get("login") or ""),
         entity=str(meta.get("entity") or ""),
         last4=str(meta.get("last4") or ""),

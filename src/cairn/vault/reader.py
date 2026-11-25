@@ -2839,18 +2839,87 @@ def _check_ids_free(db: Session, src: Path) -> None:
             raise ValueError(f"The item in {rel} exists on this server already (same id).")
 
 
+def _file_names(paths: list[str]) -> set[str]:
+    """The names a plain [[link]] may use for a file of the project folder (as Obsidian reads
+    them, lower case): the path and the file name, each with and without ".md"."""
+    names: set[str] = set()
+    for path in paths:
+        low = path.lower()
+        base = low.rsplit("/", 1)[-1]
+        names.update((low, base))
+        if low.endswith(".md"):
+            names.update((low[:-3], base[:-3]))
+    return names
+
+
+def _body_of(text: str) -> str:
+    """The Markdown text after the front matter (the whole text when there is none)."""
+    if text.startswith("---"):
+        try:
+            return parse_file(text)[1] or ""
+        except (ValueError, VaultParseError):
+            return ""  # the file problem itself is reported
+    return text
+
+
+def broken_body_links(db: Session, project: Any, body: str, files: set[str]) -> list[str]:
+    """The [[links]] in a Markdown text that point to nothing in the project: no item with that
+    type and key, and (for a plain [[name]]) no doc title and no file of that name. Links inside
+    code are ignored. Returns the links as written."""
+    from cairn.wikilinks import parse_wikilinks, resolve_wikilink
+
+    if "[[" not in (body or ""):
+        return []
+    bad: list[str] = []
+    for w in parse_wikilinks(body):
+        if w.type is None:
+            # [[Note#Heading]], [[Note^block]]: the note is what must exist
+            key = re.split(r"[#^]", w.key, maxsplit=1)[0].strip()
+            if not key or key.lower() in files or key.lower().lstrip("/") in files:
+                continue  # a link inside the note itself, or a file of the folder
+            if key != w.key:
+                w = type(w)(raw=w.raw, type=None, key=key, label=w.label)
+        try:
+            hit = resolve_wikilink(db, project.id, w)
+        except Exception:  # noqa: BLE001 - lint reports; it never stops on one link
+            log.debug("lint: could not resolve %r", w.raw, exc_info=True)
+            continue
+        if hit is None:
+            raw = w.raw if w.label is None else w.raw.split("|", 1)[0] + "]]"
+            if raw not in bad:
+                bad.append(raw)
+    return bad
+
+
 def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
-    """Check every file without changing anything. [{path, error}]."""
+    """Check every file without changing anything. [{path, error}]. Besides what a file says
+    in its front matter, the [[links]] in the text of items, comments and free notes are
+    checked: a link to nothing in the project is reported."""
     pdir = engine.project_dir(project.slug)
     out = []
+    paths = walk(pdir)
+    files = _file_names(paths)
     sp = db.begin_nested()
     try:
         with engine.mode(db, "off"):
-            for path in walk(pdir):
+            for path in paths:
                 kind, ser = kind_of(path)
-                if kind not in ("entity", "project", "comments", "radar"):
+                if kind not in ("entity", "project", "comments", "radar", "free"):
                     continue
                 text = (pdir / path).read_text("utf-8", errors="replace")
+                if kind in ("entity", "project", "comments", "free"):
+                    bad = broken_body_links(db, project, _body_of(text), files)
+                    if bad:
+                        out.append(
+                            {
+                                "path": path,
+                                "error": "Broken [[links]] in the text (nothing in this "
+                                f"project has that name): {', '.join(bad[:10])}"
+                                + (f" and {len(bad) - 10} more" if len(bad) > 10 else ""),
+                            }
+                        )
+                if kind == "free":
+                    continue
                 try:
                     if kind == "entity":
                         fm, body = parse_file(text)
@@ -2882,7 +2951,14 @@ def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
                     db.info.pop("cairn_vault_current_path", None)
     finally:
         sp.rollback()
-    return out
+    merged: dict[str, dict[str, Any]] = {}
+    for prob in out:  # one entry per file
+        have = merged.get(prob["path"])
+        if have is None:
+            merged[prob["path"]] = dict(prob)
+        else:
+            have["error"] = f"{have['error']}; {prob['error']}"
+    return list(merged.values())
 
 
 def recheck_path(db: Session, project: Any, path: str) -> None:

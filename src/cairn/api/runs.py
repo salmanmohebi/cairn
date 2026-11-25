@@ -971,6 +971,10 @@ def create_run(
     )
     if run.status == "running" and run.started_at is None:
         run.started_at = utcnow()
+    if run.heartbeat_at is not None and run.source != "sync":
+        # a live create that sends heartbeats (`cairn run`): its first sign of life is now, by
+        # the server's clock (a run sent later from the outbox keeps its real time)
+        run.heartbeat_at = utcnow()
     db.add(run)
     db.flush()
     me = Ref("run", run.id)

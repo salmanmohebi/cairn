@@ -48,6 +48,9 @@ SESSION_GAP = timedelta(minutes=30)
 KEYED_SESSION_MAX = timedelta(hours=24)
 ACTIVE_WINDOW = timedelta(minutes=30)
 HEADER = "x-cairn-session"
+# which agent window a call comes from (`cairn agent headers` and `cairn hook` send the same
+# id: one per Claude Code / client process), so two windows of one agent are two sessions
+WINDOW_HEADER = "x-cairn-window"
 SOURCES = ("mcp", "cli", "api")
 EVENT_KINDS = ("session.wrapped_up", "session.reviewed", "session.review_undone")
 _KEY_OK = re.compile(r"[^A-Za-z0-9._:-]")
@@ -98,6 +101,12 @@ _FORCED: ContextVar[str | None] = ContextVar("cairn_forced_session", default=Non
 # (project_id, agent_id, user_id) -> (session key, until): `briefing(session=...)` binds the
 # agent's MCP calls without their own key to the key of its window (CAIRN_SESSION), for 24 h
 _BOUND: dict[tuple[str, str | None, str | None], tuple[str, datetime]] = {}
+# the same per window (X-Cairn-Window): (project_id, agent_id, user_id, window) -> (key, until).
+# Two windows of one agent (one token) each keep their own session; _BOUND is the fallback for
+# a call without a window id (the newest briefing wins there).
+_BOUND_WINDOW: dict[tuple[str, str | None, str | None, str], tuple[str, datetime]] = {}
+# the window id of the current request (set by the MCP wrapper and the agent REST routes)
+_WINDOW: ContextVar[str | None] = ContextVar("cairn_session_window", default=None)
 # (project_id, agent_id, user_id) -> time of the last briefing: the next write starts a session
 _FRESH: dict[tuple[str, str | None, str | None], datetime] = {}
 _FRESH_LOCK = threading.Lock()
@@ -141,24 +150,60 @@ def current_hint() -> Hint | None:
     return _HINT.get()
 
 
-def bind_session(project_id: str, actor: Any, key: str | None) -> str | None:
+@contextmanager
+def use_window(window: str | None) -> Iterator[None]:
+    """Run a block with the caller's window id (header X-Cairn-Window), or none."""
+    token = _WINDOW.set(clean_key(window))
+    try:
+        yield
+    finally:
+        _WINDOW.reset(token)
+
+
+def current_window() -> str | None:
+    return _WINDOW.get()
+
+
+def bind_session(
+    project_id: str, actor: Any, key: str | None, window: str | None = None
+) -> str | None:
     """`briefing(session=key)`: the agent's later MCP calls in this project that send no session
     key of their own join the session with this key (for 24 h), so one agent window's MCP calls
-    and its CLI calls (`$CAIRN_SESSION`) are one session. Returns the clean key."""
+    and its CLI calls (`$CAIRN_SESSION`) are one session. With a window id (the argument or the
+    request's X-Cairn-Window), only the calls of that window are bound to it, so a second window
+    of the same agent keeps its own session. Returns the clean key."""
     clean = clean_key(key)
     if not clean or getattr(actor, "user_id", None) is None:
         return None
+    win = clean_key(window) or _WINDOW.get()
+    until = utcnow() + KEYED_SESSION_MAX
     with _FRESH_LOCK:
-        _BOUND[(project_id, actor.agent_id, actor.user_id)] = (clean, utcnow() + KEYED_SESSION_MAX)
+        _BOUND[(project_id, actor.agent_id, actor.user_id)] = (clean, until)
+        if win:
+            if len(_BOUND_WINDOW) > 5000:  # drop the expired ones (one id per agent window)
+                for k in [k for k, v in _BOUND_WINDOW.items() if v[1] <= utcnow()]:
+                    _BOUND_WINDOW.pop(k, None)
+            _BOUND_WINDOW[(project_id, actor.agent_id, actor.user_id, win)] = (clean, until)
     return clean
 
 
-def bound_key(project_id: str, agent_id: str | None, user_id: str | None) -> str | None:
+def bound_key(
+    project_id: str, agent_id: str | None, user_id: str | None, window: str | None = None
+) -> str | None:
+    """The session key bound by `bind_session`: the one of this window (the argument or the
+    request's X-Cairn-Window) first, else the agent's newest binding."""
+    win = clean_key(window) or _WINDOW.get()
+    now = utcnow()
     with _FRESH_LOCK:
+        if win:
+            hit = _BOUND_WINDOW.get((project_id, agent_id, user_id, win))
+            if hit is not None and hit[1] > now:
+                return hit[0]
+            _BOUND_WINDOW.pop((project_id, agent_id, user_id, win), None)
         hit = _BOUND.get((project_id, agent_id, user_id))
         if hit is None:
             return None
-        if hit[1] <= utcnow():
+        if hit[1] <= now:
             _BOUND.pop((project_id, agent_id, user_id), None)
             return None
         return hit[0]

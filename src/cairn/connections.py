@@ -1362,20 +1362,22 @@ def trace_health(
         if info is None:
             continue
         word = entities.type_word(r.type)
-        ring = info.ring
+        ring, reason = info.ring, (info.suspect_reason or "").lower()
         if ring == "suspect" and r not in causes:
-            ring = info.base_ring  # inherited: say what is weak about the item itself
+            # inherited: say what is weak about the item itself (a check that no longer holds)
+            ring, reason = info.base_ring, (info.base_reason or "").lower()
         if ring == "dead":
             add(f"{info.status or 'retracted'} {word}")
         elif ring == "suspect":
-            reason = (info.suspect_reason or "").lower()
-            if "issue" in reason and not info.suspect_root:
+            # an open issue, not a stale check whose reason is "data issue"
+            is_issue = _OPEN_ISSUE.search(reason) is not None
+            if is_issue and not info.suspect_root:
                 # the issue is on something further up than this trace goes: name the cause,
                 # not this item (which has no issue of its own)
                 if reason not in further:
                     further.add(reason)
                     add("open issue further up")
-            elif "issue" in reason:
+            elif is_issue:
                 add(f"{word} with an open issue")
             else:
                 add(f"{word} that {RECHECK}")
@@ -1420,9 +1422,10 @@ _OPEN_ISSUE = re.compile(r"open (?:data )?issue #(\d+)(.*)$", re.IGNORECASE)
 
 
 def _annotation(info: NodeInfo, cause: bool) -> str:
-    """ "[done, agent, not checked]" / "[OPEN issue:7 Target leak]" / "" for one item of a
-    trace line. The suspect reason is given only where the problem starts (`cause`); items that
-    inherit it show their own state."""
+    """ "[done, agent, not checked]" / "[OPEN issue:7 Target leak]" / "[needs a new check: data
+    issue]" / "" for one item of a trace line. The suspect reason of an inherited problem is
+    given only where the problem starts (`cause`); items that inherit it show their own state
+    (a check that no longer holds is their own state: "needs a new check: <why>")."""
     t = info.ref.type
     ring, reason = (
         (info.ring, info.suspect_reason)
@@ -1431,7 +1434,9 @@ def _annotation(info: NodeInfo, cause: bool) -> str:
     )
     bits: list[str] = []
     if t in ("run", "finding", "decision"):
-        if info.status:
+        # a status that says the same as the ring is written once ("checked", not twice); a
+        # "checked" status whose check no longer holds is said by the ring words
+        if info.status and not (info.status == "checked" and ring in ("checked", "suspect")):
             bits.append(info.status)
         if info.agent_made and ring in ("draft", "none"):
             bits.append("agent")
@@ -1441,12 +1446,19 @@ def _annotation(info: NodeInfo, cause: bool) -> str:
             bits.append("checked")
     elif ring == "dead" and info.status:
         bits.append(info.status)
-    if ring == "suspect" and reason:
-        m = _OPEN_ISSUE.search(reason)
+    if ring == "suspect":
+        m = _OPEN_ISSUE.search(reason or "")
         if m:
-            reason = f"OPEN issue:{m.group(1)}{m.group(2)}"
-        bits.append(reason)
+            bits.append(f"OPEN issue:{m.group(1)}{m.group(2)}")
+        else:
+            bits.append(_recheck_words(reason))
     return f" [{', '.join(bits)}]" if bits else ""
+
+
+def _recheck_words(reason: str | None) -> str:
+    """ "needs a new check: data issue" (the words of the trust chip and the panel)."""
+    text = (reason or "").strip()
+    return f"{RECHECK}: {text[0].lower()}{text[1:]}" if text else RECHECK
 
 
 MAX_TRACE_LINES = 40
@@ -1455,25 +1467,77 @@ MAX_TRACE_LINES = 40
 SEE_ABOVE = object()  # path marker: the rest of the chain from here is on an earlier line
 
 
-def _paths(w: Walk, infos: dict[Ref, NodeInfo], limit: int) -> list[list[Any]]:
+@dataclass(frozen=True)
+class Fold:
+    """CLUSTER_MIN+ items of one type that one item rests on (or that rest on it), written as
+    one item of a trace line: "48 runs (48 done; 3 with open issue #4)", like the panel."""
+
+    type: str
+    members: tuple[Ref, ...]
+
+
+def _fold(kids: list[Ref]) -> list[Any]:
+    """Siblings of one type from CLUSTER_MIN on become one Fold (at the place of the first)."""
+    by_type: dict[str, list[Ref]] = defaultdict(list)
+    for r in kids:
+        by_type[r.type].append(r)
+    out: list[Any] = []
+    folded: set[str] = set()
+    for r in kids:
+        group = by_type[r.type]
+        if len(group) < CLUSTER_MIN:
+            out.append(r)
+        elif r.type not in folded:
+            folded.add(r.type)
+            out.append(Fold(r.type, tuple(group)))
+    return out
+
+
+def _paths(
+    w: Walk, infos: dict[Ref, NodeInfo], limit: int
+) -> tuple[list[list[Any]], dict[tuple[Fold, Ref], int]]:
     """Paths from the start over the walk's links, depth first (an item can rest on several
-    things, and several items on one). The chain behind an item is written once: when an item
-    comes again, the path stops there with SEE_ABOVE. At most `limit` paths."""
+    things, and several items on one). CLUSTER_MIN+ siblings of one type are one Fold; what the
+    members rest on follows the Fold, with how many members lead there when not all do. The
+    chain behind an item is written once: when an item comes again, the path stops there with
+    SEE_ABOVE. At most `limit` paths. Returns (paths, {(fold, item): members that lead to it})."""
     nxt: dict[Ref, list[Ref]] = defaultdict(list)
     for lk in w.links:
         a, b = Ref(lk.src_type, lk.src_id), Ref(lk.dst_type, lk.dst_id)
         here, there = (a, b) if w.direction == "up" or lk.rel == "affects" else (b, a)
         if there in infos and there != w.start and there not in nxt[here]:
             nxt[here].append(there)
+
+    def order(r: Ref) -> tuple[int, str]:
+        return (w.depth.get(r, 99), infos[r].title)
+
     for k in nxt:
-        nxt[k].sort(key=lambda r: (w.depth.get(r, 99), infos[r].title))
+        nxt[k].sort(key=order)
+    share: dict[tuple[Fold, Ref], int] = {}
+
+    def children(node: Any, on_path: set[Ref]) -> list[Any]:
+        if isinstance(node, Fold):
+            count: Counter[Ref] = Counter()
+            for m in node.members:
+                for r in nxt.get(m, []):
+                    if r not in on_path:
+                        count[r] += 1
+            kids = sorted(count, key=order)
+            for r in kids:
+                if count[r] < len(node.members):
+                    share[(node, r)] = count[r]
+        else:
+            kids = [r for r in nxt.get(node, []) if r not in on_path]
+        return _fold(kids)
+
     out: list[list[Any]] = []
-    expanded: set[Ref] = set()
-    stack: list[list[Ref]] = [[w.start]]
+    expanded: set[Any] = set()
+    stack: list[list[Any]] = [[w.start]]
     while stack and len(out) < limit:
         path = stack.pop()
         tail = path[-1]
-        more = [r for r in nxt.get(tail, []) if r not in path]
+        on_path = {r for n in path for r in (n.members if isinstance(n, Fold) else (n,))}
+        more = children(tail, on_path)
         if more and tail in expanded:
             out.append([*path, SEE_ABOVE])
             continue
@@ -1482,9 +1546,57 @@ def _paths(w: Walk, infos: dict[Ref, NodeInfo], limit: int) -> list[list[Any]]:
                 out.append(path)
             continue
         expanded.add(tail)
+        if isinstance(tail, Fold):
+            expanded.update(tail.members)
         for r in reversed(more):
             stack.append([*path, r])
-    return out
+    return out, share
+
+
+def _fold_summary(db: Session, project: Project, fold: Fold, infos: dict[Ref, NodeInfo]) -> str:
+    """ "48 runs (46 done, 2 failed; 3 with open issue #4; 45 need a new check: data issue;
+    best rmse 0.81 (lr-07))": the statuses, the problems (as the panel says them) and, for
+    runs, the best value of their shared metric."""
+    members = [infos[r] for r in fold.members if r in infos]
+    parts: list[str] = []
+    statuses = Counter(i.status for i in members if i.status)
+    if statuses:
+        parts.append(", ".join(f"{n} {s}" for s, n in statuses.most_common()))
+    problems: Counter[str] = Counter()
+    for i in members:
+        if i.ring == "suspect":
+            m = _OPEN_ISSUE.search(i.suspect_reason or "")
+            if m:
+                problems[f"with open issue #{m.group(1)}"] += 1
+            else:
+                problems[_recheck_words(i.suspect_reason)] += 1
+        elif i.ring == "draft" and fold.type in ("run", "finding"):
+            problems["not checked"] += 1
+        elif i.ring == "checked" and "checked" not in statuses:
+            problems["checked"] += 1
+    for text, n in problems.most_common():
+        if n > 1 and text.startswith(RECHECK):
+            text = "need" + text[len("needs") :]
+        parts.append(f"{n} {text}")
+    if fold.type == "run":
+        from cairn.models.log import Run
+
+        try:
+            rows = [
+                SimpleNamespace(id=rid, name=name, metrics=metrics)
+                for rid, name, metrics in db.execute(
+                    select(Run.id, Run.name, Run.metrics).where(
+                        Run.project_id == project.id, Run.id.in_([r.id for r in fold.members])
+                    )
+                )
+            ]
+            best = _best_metric(rows)
+        except Exception:  # noqa: BLE001 - a summary; never break the trace
+            best = None
+        if best:
+            parts.append(f"best {best}")
+    head = plural(fold.type, len(fold.members))
+    return f"{head} ({'; '.join(parts)})" if parts else head
 
 
 def trace_report(
@@ -1499,6 +1611,8 @@ def trace_report(
     """The trace as text for agents and the CLI: one line per path from the item to the end of
     the chain, each item as type:key with its status, e.g.
     `finding:<id> <- run:tabpfn-v2 [done, agent, not checked] <- dataset:energy [OPEN issue:7 ...]`.
+    CLUSTER_MIN+ sibling items of one type are one item of the line, as in the panel:
+    `finding:<id> <- 48 runs (48 done; 3 with open issue #4) <- dataset:features`.
     Also {items} (one per item: ref, title, url, depth, via, path) and the health line."""
     start = Ref(entity_type, row.id)
     depth = max(1, min(int(depth), MAX_TRACE_DEPTH))
@@ -1524,21 +1638,37 @@ def trace_report(
         )
     arrow = " <- " if direction == "up" else " -> "
     causes = suspect_causes(w.links, infos)
+    paths, share = _paths(w, infos, MAX_TRACE_LINES + 1)
+    fold_text: dict[Fold, str] = {}
 
-    def label(r: Ref) -> str:
-        info = infos[r]
-        return f"{r.type}:{info.key}{_annotation(info, r in causes)}"
+    def label(node: Any, prev: Any) -> str:
+        if isinstance(node, Fold):
+            if node not in fold_text:
+                fold_text[node] = _fold_summary(db, project, node, infos)
+            return fold_text[node]
+        info = infos[node]
+        text = f"{node.type}:{info.key}{_annotation(info, node in causes)}"
+        if isinstance(prev, Fold) and (prev, node) in share:
+            n, many = share[(prev, node)], plural(prev.type, len(prev.members))
+            text += (
+                f" ({n} of the {many} rest on it)"
+                if direction == "up"
+                else f" (rests on {n} of the {many})"
+            )
+        return text
 
-    lines = [
-        arrow.join(label(r) for r in path if r is not SEE_ABOVE)
-        + (" (see above)" if path[-1] is SEE_ABOVE else "")
-        for path in _paths(w, infos, MAX_TRACE_LINES + 1)
-    ]
+    def line(path: list[Any]) -> str:
+        nodes = [n for n in path if n is not SEE_ABOVE]
+        return arrow.join(label(n, nodes[i - 1] if i else None) for i, n in enumerate(nodes)) + (
+            " (see above)" if path[-1] is SEE_ABOVE else ""
+        )
+
+    lines = [line(path) for path in paths]
     if len(lines) > MAX_TRACE_LINES:
         lines = lines[:MAX_TRACE_LINES] + ["... and more paths (trace with a smaller depth)"]
     if not lines:
         lines.append(
-            label(start)
+            label(start, None)
             + (" rests on nothing linked yet" if direction == "up" else ": nothing depends on it")
         )
     items = []

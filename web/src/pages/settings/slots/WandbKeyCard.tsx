@@ -79,6 +79,7 @@ export function WandbKeyCard(_props: Record<string, never>) {
             </>
           ) : (
             <form onSubmit={submit} className="space-y-3">
+              {!replacing && data.error && <ErrorBox error={data.error} />}
               <Input
                 label="API key"
                 type="password"

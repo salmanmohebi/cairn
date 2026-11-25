@@ -16,7 +16,9 @@ The briefing, wrap-up and current/check routes need a Bearer token (an agent tok
 personal token for the CLI): they run through `mcp_server.run_as_tool`, so a paused agent, a
 "log" token, an expired token, the rate limit and a token limited to some projects behave
 exactly like the MCP tools. The session key comes from `session=` or the header
-`X-Cairn-Session` (what `cairn hook` sends as `claude-<session id>`).
+`X-Cairn-Session` (what `cairn hook` sends as `claude-<session id>`). The header
+`X-Cairn-Window` (the agent window's id, also sent by `cairn agent headers` to MCP) makes
+`briefing(session=)` bind only that window's MCP calls, so two windows are two sessions.
 """
 
 from __future__ import annotations
@@ -100,12 +102,17 @@ async def _run(
     if not raw:
         raise HTTPException(401, "Send the header 'Authorization: Bearer cairn_...'.")
     active = mcp_server.parse_toolsets(tools)
+    unknown = mcp_server.unknown_toolsets(tools)
+    window = request.headers.get(sessions.WINDOW_HEADER)
 
     def call() -> dict[str, Any]:
         token = mcp_server._ACTIVE_TOOLSETS.set(active)  # noqa: SLF001 - same module family
+        unknown_token = mcp_server._UNKNOWN_TOOLSETS.set(unknown)  # noqa: SLF001
         try:
-            return mcp_server.run_as_tool(tool_name, raw, fn, write, **params)
+            with sessions.use_window(window):  # `cairn hook` sends its window id
+                return mcp_server.run_as_tool(tool_name, raw, fn, write, **params)
         finally:
+            mcp_server._UNKNOWN_TOOLSETS.reset(unknown_token)  # noqa: SLF001
             mcp_server._ACTIVE_TOOLSETS.reset(token)  # noqa: SLF001
 
     try:

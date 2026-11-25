@@ -4,7 +4,7 @@ Slurm script or a shell-only agent, without MCP.
     cairn note "Clipped the masks" [--on dataset:snow] [--stage data]     a done step
     cairn search "snow mask" [--type result,run]                           search the project
     cairn task ls [--mine] [--state doing] | add "title" [--assign @tom] [--due DATE] [--link ref]
-    cairn task claim N | cairn task done N [--note TEXT]
+    cairn task claim N | cairn task done N [--note TEXT] | cairn task state N waiting -m why
     cairn result add "claim" --evidence run:ID [--group G --best val_rmse] [--outcome negative]
     cairn decide "title" -m "why" [--link ref]                             a decision
     cairn step start "title" -m why [--in ref] [--env-file F]  |  cairn step finish [ID|--last]
@@ -36,6 +36,7 @@ TYPE_ALIASES = {"result": "finding", "results": "finding", "runs": "run", "steps
                 "ideas": "idea", "datasets": "dataset", "meetings": "meeting", "papers": "paper"}  # fmt: skip
 OPEN_TASK_STATES = "backlog,todo,doing,review"
 TASK_STATES = ("backlog", "todo", "doing", "review", "done")
+AGENT_STATES = ("working", "waiting", "done", "failed")  # cairn task state (update_task state=)
 
 task_app = typer.Typer(help="Tasks: list, add, claim, finish.", no_args_is_help=True)
 
@@ -372,12 +373,31 @@ def task_done(
     as_json: JsonOpt = False,
     project: c.ProjectOpt = None,
 ) -> None:
-    """Mark a task done (with an optional note as a comment)."""
+    """Mark a task done (with an optional note as a comment).
+
+    With a token that can only log work, the task cannot be moved; then this records that you
+    finished it (like `cairn task state N done`), and a person moves it to done."""
     api, slug = c.connection(project)
     key = _task_key(number)
-    task = c.call(
-        lambda: api.request("PATCH", c.proj(slug, f"/tasks/{key}"), json={"status": "done"})
-    )
+    try:
+        task = api.request("PATCH", c.proj(slug, f"/tasks/{key}"), json={"status": "done"})
+    except c.CliError as e:
+        if e.status != 403 or "only log work" not in str(e):
+            c.fail(str(e))
+        state = c.call(
+            lambda: api.post(
+                c.proj(slug, f"/task-agent-state/{quote(key, safe='')}"),
+                json={"state": "done", "note": note_text.strip()},
+            )
+        )
+        if as_json:
+            _print_json({"number": key, "moved": False, "agent_state": state})
+            return
+        typer.echo(
+            f"Recorded: you finished task #{key}. This token can only log work, so the task "
+            "stays where it is; a person moves it to done."
+        )
+        return
     comment = None
     if note_text.strip():
         try:
@@ -392,6 +412,36 @@ def task_done(
         _print_json({**task, "note": comment})
         return
     typer.echo(f"Done: task #{task['number']} {task['title']}")
+
+
+@task_app.command("state")
+def task_state(
+    number: Annotated[str, typer.Argument(help="Task number, e.g. 12 or #12")],
+    state: Annotated[str, typer.Argument(help="working, waiting, done or failed")],
+    note_text: Annotated[
+        str, typer.Option("--note", "-m", help="A short line, e.g. the question you wait on")
+    ] = "",
+    as_json: JsonOpt = False,
+    project: c.ProjectOpt = None,
+) -> None:
+    """Say how your work on a task goes (working, waiting, done, failed). It does not move the
+    task; the team sees it on the task. Works with a token that can only log work.
+    MCP twin: update_task(state=...)."""
+    if state not in AGENT_STATES:
+        c.fail(f"Use one of: {', '.join(AGENT_STATES)}")
+    api, slug = c.connection(project)
+    key = _task_key(number)
+    out = c.call(
+        lambda: api.post(
+            c.proj(slug, f"/task-agent-state/{quote(key, safe='')}"),
+            json={"state": state, "note": note_text.strip()},
+        )
+    )
+    if as_json:
+        _print_json(out)
+        return
+    label = out.get("label") if isinstance(out, dict) else None
+    typer.echo(f"Task #{key}: {label or state}")
 
 
 # --------------------------------------------------------------------------- results
@@ -650,13 +700,25 @@ def open_(
 # --------------------------------------------------------------------------- register
 
 
+def _sub_app(app: typer.Typer, name: str, fallback: typer.Typer) -> typer.Typer:
+    """The sub-app `name` mounted on `app` (not a second module copy's under `python -m`)."""
+    for group in getattr(app, "registered_groups", []):
+        if group.name == name and group.typer_instance is not None:
+            return group.typer_instance
+    return fallback
+
+
 def register(app: typer.Typer) -> None:
     """Add the daily commands to the `cairn` app (called by cli._register_optional)."""
     app.command("note")(note)
     app.command("search")(search)
     app.add_typer(task_app, name="task")
-    c.result_app.command("add")(result_add)
+    result_app = _sub_app(app, "result", c.result_app)
+    step_app = _sub_app(app, "step", c.step_app)
+    if not any(cmd.name == "add" for cmd in result_app.registered_commands):
+        result_app.command("add")(result_add)
     app.command("decide")(decide)
-    c.step_app.command("start")(step_start)
-    c.step_app.command("finish")(step_finish)
+    if not any(cmd.name == "start" for cmd in step_app.registered_commands):
+        step_app.command("start")(step_start)
+        step_app.command("finish")(step_finish)
     app.command("open")(open_)

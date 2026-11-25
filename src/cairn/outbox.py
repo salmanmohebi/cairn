@@ -72,6 +72,14 @@ def _replace_ids(value: Any, ids: dict[str, str]) -> Any:
     return value
 
 
+# answers to an upload that never change on a retry: bad request, too large, wrong type
+UPLOAD_REFUSED = frozenset({400, 413, 415, 422})
+
+
+def up_name(data: dict[str, Any]) -> str:
+    return str((data.get("upload") or {}).get("name") or "file")
+
+
 @dataclass
 class Record:
     file: Path
@@ -249,8 +257,9 @@ class Outbox:
         `send` returns the answer (a dict or None) or raises an exception with a `status`
         attribute (None when Cairn cannot be reached). A 2xx or a 409 (already there) removes the
         file; any other error keeps it and stops (with `skip_failed`, a record the server refuses
-        is moved to failed/ and the replay goes on; a network error always stops). Records for
-        another server are left alone."""
+        is moved to failed/ and the replay goes on; a network error always stops). A file upload
+        the server refuses for good (400, 413, 415, 422) is always moved to failed/, so one bad
+        file never blocks the records after it. Records for another server are left alone."""
         res = SyncResult()
         server = server.rstrip("/")
         t0 = time.monotonic()
@@ -328,6 +337,14 @@ class Outbox:
                     res.error = str(e)
                     res.stopped_at = rec.label
                     break
+                if data.get("upload") and status in UPLOAD_REFUSED and not dry_run:
+                    # a file the server will never take (type, content, size): move it aside
+                    # and go on; a file never blocks the run or the records after it
+                    where = self.park(rec, str(e))
+                    res.parked += 1
+                    res.lines.append(f"refused file, moved to {where.parent.name}/: "
+                                     f"{up_name(data)} ({e})")  # fmt: skip
+                    continue
                 if stop_or_park(rec, str(e)):
                     break
                 continue

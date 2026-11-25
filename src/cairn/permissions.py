@@ -645,6 +645,7 @@ LOG_ROUTES: tuple[tuple[str, re.Pattern[str], str | None], ...] = tuple(
         ("POST", r"decisions", None),  # proposed only (create_decision_route)
         ("POST", r"tasks", None),  # never as done (create_task_route)
         ("POST", r"tasks/[^/]+/claim", None),  # not a task of someone else (claim_task_route)
+        ("POST", r"task-agent-state/[^/]+", None),  # "I finished / wait" (update_task state=)
         ("POST", r"meetings", None),  # meeting notes (MCP create_meeting_notes)
         ("POST", r"docs/[^/]+/append", None),  # add to a doc, never rewrite it (append_to_doc)
         ("POST", r"issues", None),

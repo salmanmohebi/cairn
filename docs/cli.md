@@ -254,7 +254,8 @@ times has one session card to review on the Agents page, not six.
 ### `cairn trace`, `cairn gaps`
 
 ```sh
-cairn trace result:<id>              # how we got here: one line per path, the cause named once
+cairn trace result:<id>              # how we got here: one line per path, the cause named once;
+                                     # 5+ runs side by side are one item ("48 runs (3 with open issue #4)")
 cairn trace dataset:<slug> --down    # what depends on it (what to re-check)
 cairn trace issue:3 --down --depth 6 # what an issue breaks; --json for the full answer
 cairn gaps                           # loose ends: a result on one run, an untested idea, ...
@@ -285,7 +286,8 @@ writes to the local outbox when Cairn cannot be reached.
 | `cairn search "snow mask" [--type result,run] [--limit 20]` | search titles and text | `search` |
 | `cairn task ls [--mine] [--state doing] [--all]` | open tasks | `list` in `briefing` |
 | `cairn task add "Rerun the baseline" [--assign @tom] [--due 2026-12-01] [--link issue:3]` | a task on the board (`--assign me` for you) | `create_task` |
-| `cairn task claim 12` / `cairn task done 12 [--note "..."]` | take a task (moves it to doing) / finish it (the note is a comment) | `claim_task`, `update_task` |
+| `cairn task claim 12` / `cairn task done 12 [--note "..."]` | take a task (moves it to doing) / finish it (the note is a comment; with a log token it records "finished" and a person moves it) | `claim_task`, `update_task` |
+| `cairn task state 12 waiting -m "Which year?"` | say how your work on a task goes: working, waiting, done, failed (does not move it; works with a log token) | `update_task(state=...)` |
 | `cairn result add "claim" --evidence run:<id> [--group G --best val_rmse] [--outcome negative] [--request-check @tom]` | a draft result with its evidence; `--group/--best` picks the best done run of the group (`--best -acc` for higher is better) | `share_result`, `request_check` |
 | `cairn decide "Use the 2020 split" -m "why" [--decision text] [--link issue:3]` | a decision: accepted from a person, proposed (To approve) from an agent token or with `--proposed` | `record_decision` |
 | `cairn step start "Train unet" -m why [--in dataset:x] [--env-file F]` | a running step; prints its id; `--env-file` appends `export CAIRN_STEP=<id>` | `start_step` |

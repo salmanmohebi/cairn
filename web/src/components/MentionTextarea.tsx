@@ -5,7 +5,7 @@
  * The backend (cairn.notify) turns "@Full Name" into a notification for that member.
  */
 import clsx from "clsx";
-import { forwardRef, useCallback, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { forwardRef, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { useMembers, type Member } from "@/api/core";
 import { Avatar } from "./ActorBadge";
 import { Textarea, type TextareaProps } from "./Textarea";
@@ -45,6 +45,7 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
   const [active, setActive] = useState(false);
   const [query, setQuery] = useState<Query | null>(null);
   const [index, setIndex] = useState(0);
+  const pendingCaret = useRef<{ value: string; caret: number } | null>(null);
   const { data: members } = useMembers(active ? projectSlug : undefined);
 
   const setRefs = useCallback(
@@ -81,14 +82,26 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
     // set the value the React way, so the parent's onChange runs
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
     setter?.call(el, next);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    // Put the caret after the mention at once (setting the value moves it to the end). Not in a
+    // later frame: keys typed before that frame would land at the end and then the caret would
+    // jump back, garbling the text ("@Bob can you" saved as "@Bob you can").
     const caret = query.start + insert.length;
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(caret, caret);
-    });
+    el.focus();
+    el.setSelectionRange(caret, caret);
+    pendingCaret.current = { value: next, caret };
+    el.dispatchEvent(new Event("input", { bubbles: true }));
     setQuery(null);
   };
+
+  // After the parent re-rendered with the new value, keep the caret after the mention (runs
+  // before the browser handles the next key).
+  useLayoutEffect(() => {
+    const p = pendingCaret.current;
+    const el = inner.current;
+    if (!p || !el) return;
+    pendingCaret.current = null;
+    if (el.value === p.value && el.selectionStart !== p.caret) el.setSelectionRange(p.caret, p.caret);
+  });
 
   const open = !!query && matches.length > 0;
   const listId = "mentions" + useId().replace(/[^a-zA-Z0-9]/g, "");

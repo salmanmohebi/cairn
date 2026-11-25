@@ -8,10 +8,15 @@ Header mapping (case does not matter):
 - `date` | `created` | `started` | `started_at` -> when it ran;  `seed`;  `commit`
 - `notes` | `why` | `intent` -> intent (why the run exists)
 - `config.<k>` | `param_<k>` | `params.<k>` -> config;  `metric.<k>` | `metrics.<k>` -> metrics
-- `wandb` | `url` | `tracker` | `tracker_url` -> tracker_url
+- `wandb` | `W&B` | `url` | `link` | `tracker` | `tracker_url` | `mlflow` ... -> tracker_url
+  (case, spaces and signs do not matter: "W&B", "W & B link", "wandb_url"); with no such column,
+  a text column whose cells are all web links is taken as the tracker link
 - other columns: numbers -> metrics, except names of usual settings (lr, batch_size, epochs,
   dropout, layers, ... and *_size / *_rate / *_dim) -> config; text -> config (with a warning)
 - `seed_group`, `seeds` and `metric.<k>.mean|std` (from `cairn runs export --fold`) are skipped.
+
+A dry run (`preview` option, set by `?dry_run=true`) also lists the first 5 rows as they will be
+saved, after the column mapping and before the warnings.
 
 Matching (re-import is safe): the `id` column; else a run made by this import before (the
 `client_key` is a hash of the file name and the row key); else the run with the same group, name
@@ -25,6 +30,7 @@ import hashlib
 import io
 import json
 import math
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -55,6 +61,14 @@ SEED_COLS = ("seed",)
 COMMIT_COLS = ("commit", "git_commit")
 INTENT_COLS = ("notes", "why", "intent", "note")
 TRACKER_COLS = ("wandb", "url", "tracker", "tracker_url", "wandb_url")
+# the same names with case, spaces and signs removed ("W&B" -> "wb", "W&B link" -> "wblink")
+TRACKER_KEYS = {
+    "wandb", "wb", "weightsbiases", "weightsandbiases", "url", "link", "weblink", "tracker",
+    "trackerurl", "trackerlink", "wandburl", "wandblink", "wandbrun", "wburl", "wblink", "wbrun",
+    "runurl", "runlink", "mlflow", "mlflowurl", "mlflowlink", "mlflowrun", "tensorboard",
+    "tensorboardurl", "neptune", "neptuneurl", "cometurl", "clearmlurl",
+}  # fmt: skip
+PREVIEW_ROWS = 5
 ID_COLS = ("id",)
 SKIP_COLS = ("seed_group", "seeds", "duration", "duration_s")
 STATUS_WORDS = {
@@ -128,8 +142,34 @@ def _read_table(text: str) -> tuple[list[str], list[list[str]]]:
     return head, rows[1:]
 
 
+def _squash(name: str) -> str:
+    """'W&B link' -> 'wblink': a header name without case, spaces and signs."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _is_link(cell: str) -> bool:
+    return cell.startswith(("http://", "https://")) and " " not in cell
+
+
+def _links_only(rows: list[list[str]], i: int) -> bool:
+    """Column `i` has at least one cell and every filled cell is a web link."""
+    cells = [r[i].strip() for r in rows if i < len(r) and r[i].strip()]
+    return bool(cells) and all(_is_link(c) for c in cells)
+
+
 def _plan(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str, str]]:
     """{column index: (target, key)}: target is field | config | metric | skip."""
+    out = _plan_columns(head, rows)
+    if not any(v == ("field", "tracker_url") for v in out.values()):
+        # no tracker column by name: the first text column of web links only is the link
+        for i, (target, _key) in sorted(out.items()):
+            if target == "config_text" and _links_only(rows, i):
+                out[i] = ("field", "tracker_url")
+                break
+    return out
+
+
+def _plan_columns(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str, str]]:
     out: dict[int, tuple[str, str]] = {}
     for i, h in enumerate(head):
         low = h.lower()
@@ -151,7 +191,7 @@ def _plan(head: list[str], rows: list[list[str]]) -> dict[int, tuple[str, str]]:
             out[i] = ("field", "commit")
         elif low in INTENT_COLS:
             out[i] = ("field", "intent")
-        elif low in TRACKER_COLS:
+        elif low in TRACKER_COLS or (_squash(h) in TRACKER_KEYS and _links_only(rows, i)):
             out[i] = ("field", "tracker_url")
         elif low in SKIP_COLS or (
             low.startswith(("metric.", "metrics.")) and low.endswith((".mean", ".std"))
@@ -234,6 +274,11 @@ def import_runs_table(
         elif target == "metric":
             words.append(f"{h} -> metric {key}")
     result.warn("Columns: " + "; ".join(words)[:1500])
+    if opts.get("preview"):
+        for n, row in enumerate(rows[:PREVIEW_ROWS], start=2):
+            result.warn(_preview_line(head, plan, row, n))
+        if len(rows) > PREVIEW_ROWS:
+            result.warn(f"... and {len(rows) - PREVIEW_ROWS} more rows.")
     for i, (target, key) in plan.items():
         if target == "config_text":
             result.warn(f'Column "{head[i]}" has text, so it is kept as a setting (config.{key}).')
@@ -247,6 +292,36 @@ def import_runs_table(
         except ImportFormatError as e:
             result.warn(f"Row {n}: {e}")
     return result
+
+
+def _preview_line(head: list[str], plan: dict[int, tuple[str, str]], row: list[str], n: int) -> str:
+    """'Row 2: name=unet-s1, group=unet, seed=1; config lr=0.001; metrics val_rmse=0.81;
+    tracker https://...' (a dry run shows the first rows like this)."""
+    fields: list[str] = []
+    config: list[str] = []
+    metrics: list[str] = []
+    tracker = ""
+    for i, cell in enumerate(row[: len(head)]):
+        cell = cell.strip()
+        if not cell:
+            continue
+        target, key = plan.get(i, ("skip", ""))
+        if target == "field" and key == "tracker_url":
+            tracker = cell
+        elif target == "field":
+            fields.append(f"{key}={short(cell, 60)}")
+        elif target in ("config", "config_text"):
+            config.append(f"{key}={short(cell, 40)}")
+        elif target == "metric":
+            metrics.append(f"{key}={short(cell, 30)}")
+    parts = [", ".join(fields) or "(no name)"]
+    if config:
+        parts.append("config " + ", ".join(config))
+    if metrics:
+        parts.append("metrics " + ", ".join(metrics))
+    if tracker:
+        parts.append("tracker " + short(tracker, 120))
+    return short(f"Row {n}: " + "; ".join(parts), 600)
 
 
 def _import_row(

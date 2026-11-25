@@ -620,24 +620,60 @@ _ACTIVE_TOOLSETS: ContextVar[tuple[str, ...] | None] = ContextVar(
 )
 
 
+# the unknown set names of this MCP request (`?tools=cor`): the briefing and results say so
+_UNKNOWN_TOOLSETS: ContextVar[tuple[str, ...]] = ContextVar("cairn_unknown_toolsets", default=())
+
+
+def _toolset_names(value: str | None) -> list[str]:
+    return [n.strip().lower() for n in re.split(r"[,\s]+", value or "") if n.strip()]
+
+
 def parse_toolsets(value: str | None) -> tuple[str, ...] | None:
-    """`"core,review"` -> ("core", "review"); None for all (empty, "all" or only unknown names)."""
-    names = [n.strip().lower() for n in re.split(r"[,\s]+", value or "") if n.strip()]
+    """`"core,review"` -> ("core", "review"); None for all (empty or "all").
+
+    Unknown names are left out. When no name is known (a typo such as `?tools=cor`), the answer
+    is ("core",): a small set, so a typo never brings back the long list that some clients cut
+    off. `unknown_toolsets` names the unknown ones, and the briefing and tool results say so."""
+    names = _toolset_names(value)
     if not names or "all" in names:
         return None
     known = tuple(dict.fromkeys(n for n in names if n in TOOLSETS))
-    return known or None
+    return known or ("core",)
+
+
+def unknown_toolsets(value: str | None) -> tuple[str, ...]:
+    """The names in `value` that are not a tool set (and not "all")."""
+    return tuple(
+        dict.fromkeys(n for n in _toolset_names(value) if n not in TOOLSETS and n != "all")
+    )
+
+
+def unknown_toolsets_note(unknown: tuple[str, ...]) -> str | None:
+    """'Unknown tool set "cor" in ?tools= (known: core, review, ...). Fix the MCP URL.' or None."""
+    if not unknown:
+        return None
+    names = ", ".join(f'"{n}"' for n in unknown)
+    known = ", ".join(TOOLSET_ORDER)
+    return f"Unknown tool set {names} in ?tools= (known: {known}). Fix the MCP URL."
+
+
+def _toolsets_value(request: Any) -> str | None:
+    if request is None:
+        return None
+    try:
+        return request.query_params.get("tools") or request.headers.get(TOOLSETS_HEADER)
+    except Exception:  # noqa: BLE001 - a strange request lists every tool
+        return None
 
 
 def toolsets_from_request(request: Any) -> tuple[str, ...] | None:
     """The sets a request asks for: `?tools=` first, then the header `X-Cairn-Tools`."""
-    if request is None:
-        return None
-    try:
-        value = request.query_params.get("tools") or request.headers.get(TOOLSETS_HEADER)
-    except Exception:  # noqa: BLE001 - a strange request lists every tool
-        return None
-    return parse_toolsets(value)
+    return parse_toolsets(_toolsets_value(request))
+
+
+def unknown_toolsets_from_request(request: Any) -> tuple[str, ...]:
+    """The unknown set names a request asks for (see `unknown_toolsets`)."""
+    return unknown_toolsets(_toolsets_value(request))
 
 
 def tools_in(sets: tuple[str, ...] | None) -> frozenset[str] | None:
@@ -689,8 +725,16 @@ def toolsets_info() -> dict[str, Any]:
     }
 
 
-def briefing_tools_line(active: tuple[str, ...] | None) -> str:
+def briefing_tools_line(
+    active: tuple[str, ...] | None, unknown: tuple[str, ...] | None = None
+) -> str:
     """'Tools: core (22). More: ?tools=core,review|data|docs|all'."""
+    note = unknown_toolsets_note(_UNKNOWN_TOOLSETS.get() if unknown is None else unknown)
+    line = _briefing_tools_line(active)
+    return f"{note} {line}" if note else line
+
+
+def _briefing_tools_line(active: tuple[str, ...] | None) -> str:
     allowed = tools_in(active)
     if allowed is None:
         return f"Tools: all ({len(TOOLS)}). Smaller sets: ?tools=core, core,review|data|docs"
@@ -1077,6 +1121,7 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
         header = request.headers.get("authorization") if request is not None else None
         raw = bearer_from_header(header)
         session_key = None
+        window = None
         if request is not None:
             # Links in results use the URL the agent called us with (when CAIRN_BASE_URL is
             # empty). The thread below gets a copy of this context.
@@ -1085,8 +1130,11 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
             session_key = request.headers.get(agent_sessions.HEADER) or request.headers.get(
                 "mcp-session-id"
             )
+            # which agent window this is (`cairn agent headers`): two windows, two sessions
+            window = request.headers.get(agent_sessions.WINDOW_HEADER)
         hint = agent_sessions.hint_from_header(session_key, default="mcp")
         active = toolsets_from_request(request)
+        unknown_sets = unknown_toolsets_from_request(request)
         lookup = None
         if name == "add_paper":  # network: before the write gate (Lane 2 trust)
             lookup = await anyio.to_thread.run_sync(lambda: _prelookup_paper(raw, kwargs))
@@ -1094,10 +1142,12 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
         def call() -> dict[str, Any]:
             token = _PAPER_LOOKUP.set(lookup)
             sets_token = _ACTIVE_TOOLSETS.set(active)
+            unknown_token = _UNKNOWN_TOOLSETS.set(unknown_sets)
             try:
-                with agent_sessions.use_hint(hint):
+                with agent_sessions.use_hint(hint), agent_sessions.use_window(window):
                     return run_tool(name, raw, **kwargs)
             finally:
+                _UNKNOWN_TOOLSETS.reset(unknown_token)
                 _ACTIVE_TOOLSETS.reset(sets_token)
                 _PAPER_LOOKUP.reset(token)
 
@@ -1108,6 +1158,8 @@ def _register(mcp: FastMCP, name: str, spec: _ToolSpec) -> None:
             async with write_gate():  # see cairn.db: wait for the write lock without a thread
                 out = await anyio.to_thread.run_sync(call)
         tip = toolset_hint(name, active)
+        if name != "briefing":  # the briefing says it in its tools line
+            tip = " ".join(t for t in (unknown_toolsets_note(unknown_sets), tip) if t) or None
         if tip and isinstance(out, dict):
             out = {**out, "hint": f"{out['hint']} {tip}" if out.get("hint") else tip}
         return out
@@ -1947,6 +1999,19 @@ def get_entity(
         from cairn import trust
 
         out["trust"] = trust.trust_state(db, p, entity_type, row)
+    if entity_type == "run":
+        # "Lost?" (like the web run page and REST `lost`): computed, the stored status stays
+        from cairn import experiments as xp
+
+        out["lost"] = xp.is_lost(row)
+        if out["lost"]:
+            seen = xp.last_seen(row)
+            out["lost_why"] = (
+                f"Lost?: status is running, but no sign of life since "
+                f"{seen.isoformat(timespec='minutes') if seen else 'its start'}. The job may "
+                "have been killed. Check it, then set the final status "
+                "(register_run with status failed or done)."
+            )
     # Connections: one line about what the item rests on ("rests on 1 unchecked run, 1 dataset
     # with an open issue"), or the evidence tally of an idea. Null when there is nothing to say.
     try:

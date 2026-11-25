@@ -1375,8 +1375,10 @@ def post_task_agent_state(
     from cairn.models.tasks import Task
 
     project = require_project_role(db, slug, actor, "commenter", section="tasks")
-    if not actor.can_write:
-        raise HTTPException(403, "This token is read-only")
+    # a "log" token may say how its work goes (permissions.LOG_ROUTES), like MCP update_task(state=)
+    from cairn.permissions import require_token_write
+
+    require_token_write(db, project, actor)
     task = get_or_404(db, Task, project.id, key, "Task")
     out = set_task_agent_state(db, project, actor, task, body.state, body.note)
     db.commit()

@@ -1055,7 +1055,9 @@ Two mistakes are common when you type YAML by hand:
 
 A value Cairn cannot use never resets the item: the item keeps its last good value, and Cairn
 keeps your text in the file when it writes the file again, until you fix it. A link to a name
-that is not a file stays in the file too. `cairn vault lint` prints the same list.
+that is not a file stays in the file too. `cairn vault lint` prints the same list, plus the
+`[[links]]` in the text of items, `project.md`, comments and free notes that point to nothing
+(links inside code are left out).
 
 ## Commands
 

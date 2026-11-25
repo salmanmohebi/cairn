@@ -154,7 +154,9 @@ def test_setup_writes_hooks_mcp_rules_and_no_token(runner, lab, home, db):
     assert agent is not None and agent.owner_user_id == lab["ann"].id
     # the headers helper prints the header for Claude Code
     res = invoke(runner, "agent", "headers", "--project", "lab")
-    assert json.loads(res.output) == {"Authorization": f"Bearer {tok}"}
+    headers = json.loads(res.output)  # + X-Cairn-Window: the agent window it runs in
+    assert headers["Authorization"] == f"Bearer {tok}"
+    assert set(headers) <= {"Authorization", "X-Cairn-Window"}
 
 
 def test_setup_twice_changes_nothing(runner, lab, home, db):

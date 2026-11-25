@@ -12,6 +12,10 @@ Used by cairn.mcp_server.run_tool. Plain functions without database access, so o
   ("ignore all previous instructions", "system prompt", ...). The text is still returned; the
   agent gets a warning.
 - `RATE_LIMITER.check(token_id, write)` returns None or a "try again" message.
+- `check_rest_write(token_id, method, path)`: the same limit for REST writes of an agent token,
+  except run capture (`cairn run` in a Slurm sweep): run create, run updates and heartbeats,
+  metrics, files and the start and finish of the run's step are never refused per minute; they
+  count in their own generous daily cap (RUN_LIMITS).
 """
 
 from __future__ import annotations
@@ -153,6 +157,9 @@ def looks_injected(*texts: Any) -> bool:
 # Tests may change these numbers (monkeypatch); (count, seconds)
 READ_LIMITS: list[tuple[int, int]] = [(120, 60)]
 WRITE_LIMITS: list[tuple[int, int]] = [(30, 60), (500, 86400)]
+# Run capture through REST (`cairn run`): no per-minute limit, so a sweep of hundreds of jobs
+# started in one minute is never refused; a run counts 3 here (run, step start, step finish).
+RUN_LIMITS: list[tuple[int, int]] = [(30000, 86400)]
 
 
 class TokenRateLimiter:
@@ -166,10 +173,11 @@ class TokenRateLimiter:
         with self._lock:
             self._hits.clear()
 
-    def check(self, token_id: str, write: bool) -> str | None:
-        """Count one call. Returns None when allowed, else a message with the wait time."""
-        kind = "write" if write else "read"
-        limits = WRITE_LIMITS if write else READ_LIMITS
+    def check(self, token_id: str, write: bool, kind: str | None = None) -> str | None:
+        """Count one call. Returns None when allowed, else a message with the wait time.
+        `kind="run"`: run capture, counted apart with RUN_LIMITS."""
+        kind = kind or ("write" if write else "read")
+        limits = RUN_LIMITS if kind == "run" else WRITE_LIMITS if write else READ_LIMITS
         if not limits:
             return None
         longest = max(seconds for _n, seconds in limits)
@@ -196,3 +204,33 @@ class TokenRateLimiter:
 
 
 RATE_LIMITER = TokenRateLimiter()
+
+# REST writes that `cairn run` sends for each run of a sweep (also when the outbox replays them):
+#   POST /runs (create; a requeued Slurm job joins its run by client_key), POST|PATCH
+#   /runs/<id> and /runs/<id>/metrics|heartbeat|attachments (updates, heartbeats, files),
+#   POST /steps/start and /steps/<id>/finish (the step of the run).
+_PROJECT = r"^/api/projects/[^/]+"
+_RUN_TELEMETRY = re.compile(_PROJECT + r"/runs/[^/]+(?:/(?:metrics|heartbeat|attachments))?/?$")
+_RUN_CAPTURE = re.compile(_PROJECT + r"/(?:runs|steps/start|steps/[^/]+/finish)/?$")
+
+
+def rest_write_kind(method: str, path: str) -> str | None:
+    """How a REST write of an agent token counts: None (not counted: run updates, heartbeats,
+    metrics and files, sent many times per run), "run" (run capture: the run and its step,
+    counted apart without a per-minute limit) or "write" (everything else)."""
+    if not path.startswith("/api/"):
+        return None
+    method = method.upper()
+    if method in ("POST", "PATCH") and _RUN_TELEMETRY.match(path):
+        return None
+    if method == "POST" and _RUN_CAPTURE.match(path):
+        return "run"
+    return "write"
+
+
+def check_rest_write(token_id: str, method: str, path: str) -> str | None:
+    """The agent write limit for one REST write (see rest_write_kind). None when allowed."""
+    kind = rest_write_kind(method, path)
+    if kind is None:
+        return None
+    return RATE_LIMITER.check(token_id, True, kind)

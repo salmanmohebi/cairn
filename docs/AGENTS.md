@@ -102,15 +102,17 @@ about 3 seconds, and prints nothing when Cairn cannot be reached:
 |---|---|
 | `SessionStart` | puts a short briefing (at most 15 lines: open steps, your tasks, To approve, data issues, the handoff, failed runs) into the agent's context, and writes `export CAIRN_SESSION=claude-<session id>` to `$CLAUDE_ENV_FILE` |
 | `PreCompact` | prints the ids of this session's open steps and runs, so they stay in the summary |
-| `Stop` | when the session has blocking items (a running step, a stale run, no wrap-up) it asks the agent **once** to finish them (`decision: block`); never when `stop_hook_active` is true |
+| `Stop` | Stop runs after every reply, so it blocks only for work left running (a running step, a stale run): it asks the agent **once per item** to finish it or say so in a wrap-up (`decision: block`); never for "no wrap-up" alone, never when `stop_hook_active` is true |
 | `SessionEnd` | writes the automatic note when the session has no note |
 
 **One session per window.** All `cairn` commands of one agent window send `$CAIRN_SESSION` as
 `X-Cairn-Session`. Pass the same key to MCP: `briefing(project, session="claude-<id>")` (the
 SessionStart text says the key). Then the window's MCP calls without a key of their own and its
-`cairn` calls are one session card; two windows with the same token are two cards. Limit: when
-two windows share one token, an MCP call without a key joins the window that called `briefing`
-last.
+`cairn` calls are one session card; two windows with the same token are two cards. The
+SessionStart hook and the `headersHelper` (`cairn agent headers`) of one window send the same
+window id (`X-Cairn-Window`, from the Claude Code process they run under), so each window's MCP
+calls and its MCP wrap-up go to its own card. Limit: a client without a window id (no
+`headersHelper`) joins the window that called `briefing` last.
 
 **Automatic notes without hooks.** A session that has had no work for 30 minutes and has no
 note gets the automatic note the next time any agent writes in the project. A note the agent
@@ -263,7 +265,10 @@ are).
 - Before you build on a result or cite it: `trace(project, "result:<id>")`. One line per path,
   each item with its status, for example
   `finding:<id> <- run:tabpfn-v2 [done, agent, not checked] <- dataset:energy [OPEN issue:7 ...]`,
-  plus a `health` line ("rests on 1 unchecked run, 1 dataset with an open issue"). `get_entity`
+  plus a `health` line ("rests on 1 unchecked run, 1 dataset with an open issue"). 5 or more
+  items of one type side by side are written as one item, e.g. `48 runs (48 done; 3 with open
+  issue #4; best rmse 0.53 (lr-47))`; a result whose check no longer holds shows
+  `needs a new check: <why>`. `get_entity`
   returns the same `health` line. `impact(ref)` is the old name of `trace(ref, direction="down")`
   and still works.
 - A result that tests an idea or question: link it with `evidence` (result -> idea). This link
