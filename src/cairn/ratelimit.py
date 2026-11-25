@@ -45,6 +45,7 @@ class Limit:
 # kind -> limit. Keep the numbers in one place (PLAN A6).
 DEFAULT_LIMITS: dict[str, Limit] = {
     "register": Limit(5, 3600),  # per IP
+    "register_invite": Limit(30, 3600),  # per IP; sign-up with an invite link
     "project_create": Limit(10, 86400),  # per user
     "token_create": Limit(20, 86400),  # agents and tokens, per user
     "upload": Limit(60, 3600),
@@ -216,7 +217,9 @@ def _rule(methods: str, pattern: str, kind: str, by: str = "actor") -> RouteRule
 
 # The routes that are limited, and how. First match wins.
 ROUTE_RULES: tuple[RouteRule, ...] = (
-    _rule("POST", r"/api/auth/register(?:-invite)?", "register", "ip"),
+    _rule("POST", r"/api/auth/register", "register", "ip"),
+    # the invite is the permission already: a lab behind one address can join together
+    _rule("POST", r"/api/auth/register-invite", "register_invite", "ip"),
     _rule("POST", r"/api/projects", "project_create"),
     _rule("POST", r"/api/projects/import-folder", "project_create"),
     _rule("POST", r"/api/agents", "token_create"),

@@ -300,6 +300,19 @@ def _ref(ttype: str, tid: str) -> dict[str, str]:
 
 
 def _seed_content(settings: Settings) -> dict[str, Any]:
+    """The demo's agents write much faster than the per-token agent limit allows (30 writes a
+    minute): the limit is off while the seed runs."""
+    from cairn import agent_safety as safety
+
+    saved = safety.WRITE_LIMITS
+    safety.WRITE_LIMITS = []
+    try:
+        return _seed_content_now(settings)
+    finally:
+        safety.WRITE_LIMITS = saved
+
+
+def _seed_content_now(settings: Settings) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
     from cairn.app import create_app

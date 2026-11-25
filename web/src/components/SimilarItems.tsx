@@ -1,5 +1,5 @@
 /**
- * D3 "Has this been tried?": while someone types the title of a new idea, task, issue or result,
+ * D3 "Has this been tried?": while someone types the title of a new idea, task, issue, result or step,
  * show up to 3 similar past items (rejected ideas, results that did not work, decisions, open
  * data issues, likely duplicates). It hides itself when nothing is close, so it costs nothing
  * when there is nothing to say. Same data as the MCP tool `similar_items`.
@@ -13,7 +13,7 @@ import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 
-export type SimilarKind = "idea" | "task" | "issue" | "result" | "decision";
+export type SimilarKind = "idea" | "task" | "issue" | "result" | "decision" | "step";
 
 export type SimilarItem = {
   type: string;

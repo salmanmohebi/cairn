@@ -989,6 +989,8 @@ def ingest_path(db: Session, project: Any, path: str) -> dict[str, Any] | None:
     path = path.replace("\\", "/").lstrip("/")
     if not path or ignored(path) or ".." in path.split("/"):
         return None
+    if (engine.project_dir(project.slug) / path).is_dir():
+        return None  # a folder is never staged by name (git would take every file in it)
     with engine.project_scope(project):
         result = _ingest_path(db, project, path)
     if result is not None or kind_of(path)[0] in ("readme", "other", "attachment"):
@@ -2854,7 +2856,13 @@ def lint_project(db: Session, project: Any) -> list[dict[str, Any]]:
                         fm, body = parse_file(text)
                         db.info["cairn_vault_current_path"] = path
                         values = ser.from_file(db, project, fm, body)
-                        probs = (values or {}).get("_problems") or []
+                        probs = list((values or {}).get("_problems") or [])
+                        # broken [[links]] in the front matter (vault status lists them too)
+                        from cairn.enums import RELS
+                        from cairn.vault.serializers_v1 import FILE_RELS
+
+                        link_raw = {k: fm[k] for k in (*RELS, *FILE_RELS) if k in fm}
+                        _desired_links(db, project, link_raw, probs)
                         if probs:
                             out.append({"path": path, "error": describe(probs, text)})
                     elif kind == "radar":

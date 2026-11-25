@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
 import os
 import re
@@ -647,6 +648,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return refused
         return await call_next(request)
 
+    @app.middleware("http")
+    async def mark_duplicates(request: Request, call_next: Any) -> Any:
+        """A REST create retried with the same client_key answers with the first row plus
+        `"duplicate": true` (and the header X-Cairn-Duplicate), like the MCP tools."""
+        from cairn.db import DUPLICATE_FLAG
+
+        if request.method != "POST" or not request.url.path.startswith("/api/projects/"):
+            return await call_next(request)
+        flag: dict[str, bool] = {}
+        token = DUPLICATE_FLAG.set(flag)
+        try:
+            response = await call_next(request)
+        finally:
+            DUPLICATE_FLAG.reset(token)
+        if not flag.get("duplicate") or not (200 <= response.status_code < 300):
+            return response
+        if "application/json" not in response.headers.get("content-type", ""):
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            data["duplicate"] = True
+            body = json.dumps(data).encode()
+        from starlette.responses import Response as RawResponse
+
+        out = RawResponse(body, status_code=response.status_code)
+        drop = (b"content-length", b"x-cairn-duplicate")
+        out.raw_headers = [
+            *[(k, v) for k, v in response.raw_headers if k.lower() not in drop],
+            (b"content-length", str(len(body)).encode()),
+            (b"x-cairn-duplicate", b"true"),
+        ]
+        return out
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
@@ -659,6 +697,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         detail = f"{where}: {message}" if where else message
         return JSONResponse({"detail": detail, "errors": _jsonable(errors)}, status_code=422)
 
+    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
     @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["core"])
     def health() -> JSONResponse:
         """The database answers and the data folders are writable (503 when not)."""

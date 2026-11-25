@@ -11,6 +11,7 @@ import { api, errorMessage } from "@/api/client";
 import { ENTITY_TYPES, STAGES, type EntityInfo, type EntityType, type Page, type SearchHit, type Stage } from "@/api/core";
 import { STEP_STATUSES, useLogStep, type RefInput, type StepStatus } from "@/api/log";
 import { Button, ErrorBox, Field, Input, Modal, Select, Textarea, typeLabel } from "@/components";
+import { SimilarItems } from "@/components/SimilarItems";
 
 // ---------------------------------------------------------------- formatting
 
@@ -423,6 +424,7 @@ export function LogStepModal({
     >
       <form onSubmit={submit} className="space-y-4">
         <Input label="What did you do?" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Regrid the snow data to 1 km" required autoFocus />
+        <SimilarItems projectSlug={projectSlug} title={title} kind="step" />
         <div className="grid gap-3 sm:grid-cols-3">
           <Select label="Stage" value={stage} onChange={(e) => setStage(e.target.value as Stage)} options={stageOptions} />
           <Select label="Status" value={status} onChange={(e) => setStatus(e.target.value as StepStatus)} options={statusOptions} />

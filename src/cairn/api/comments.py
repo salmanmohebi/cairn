@@ -891,8 +891,34 @@ def set_resolved(
         f'{"Resolved" if resolved else "Reopened"} a comment on "{_short(title, 60)}"',
         {"target_type": root.target_type, "target_id": root.target_id},
     )
+    if resolved:
+        _clear_thread_bell(db, project, root)
     db.flush()
     return root
+
+
+def _clear_thread_bell(db: Session, project: Project, root: Comment) -> None:
+    """A resolved thread needs nobody any more: its @mentions and replies leave the Inbox
+    (marked done and read). Reopening does not bring them back; a new reply notifies again."""
+    from cairn.models.core import Event, Notification
+
+    ids = [root.id, *db.scalars(select(Comment.id).where(Comment.parent_id == root.id))]
+    ev_ids = select(Event.id).where(
+        Event.project_id == project.id,
+        Event.entity_type == "comment",
+        Event.entity_id.in_(ids),
+    )
+    now = utcnow()
+    for n in db.scalars(
+        select(Notification).where(
+            Notification.project_id == project.id,
+            Notification.event_id.in_(ev_ids),
+            Notification.done_at.is_(None),
+        )
+    ):
+        n.done_at = now
+        if n.read_at is None:
+            n.read_at = now
 
 
 def _question_title(text: str, n: int = 120) -> str:

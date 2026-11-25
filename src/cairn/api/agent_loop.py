@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from cairn import agent_sessions as sessions
 from cairn.auth import Actor, bearer_from_header, current_actor
 from cairn.db import get_db, write_gate
-from cairn.permissions import require_project_role
+from cairn.permissions import project_role, require_project_role
 
 router = APIRouter(tags=["agents"])
 
@@ -308,6 +308,8 @@ def rest_check_session(
 ) -> CheckOut:
     """What one session leaves open (the "Left open" list on its card). Viewers may read it."""
     project = require_project_role(db, slug, actor, "viewer", section="project")
+    if project_role(db, project, actor) == "guest":
+        raise HTTPException(404, "Not found.")
     sess = sessions.get_session(db, project.id, sid)
     if sess is None:
         raise HTTPException(404, "Session not found.")

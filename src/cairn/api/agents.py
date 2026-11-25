@@ -912,6 +912,13 @@ def _summary(
     return _session_out(data)
 
 
+def _no_guests(db: Session, project: Project, actor: Actor) -> None:
+    """Agent work sessions (step titles, wrap-up notes, file changes) are for members and
+    readers of a public project only: a guest sees just what was shared (404 like /steps)."""
+    if project_role(db, project, actor) == "guest":
+        raise HTTPException(404, "Not found.")
+
+
 @router.get(
     "/projects/{slug}/agent-sessions", response_model=AgentSessionPage, response_model_by_alias=True
 )
@@ -928,6 +935,7 @@ def list_agent_sessions(
     """Agent work sessions, newest first. `active=true`: sessions with work in the last 30
     minutes (Home "Doing now")."""
     project = require_project_role(db, slug, actor, "viewer", section="project")
+    _no_guests(db, project, actor)
     items, total = sessions.list_sessions(
         db,
         project.id,
@@ -956,6 +964,8 @@ def session_for_item(
     from cairn import entities
 
     project = require_project_role(db, slug, actor, "viewer", section="project")
+    if project_role(db, project, actor) == "guest":
+        return None
     etype = ENTITY_ALIASES.get(entity_type, entity_type)
     row_id = entity_id
     if etype in entities.REGISTRY and etype != "file":
@@ -977,6 +987,7 @@ def get_agent_session(
     slug: str, sid: str, actor: Actor = Depends(current_actor), db: Session = Depends(get_db)
 ) -> AgentSessionDetailOut:
     project = require_project_role(db, slug, actor, "viewer", section="project")
+    _no_guests(db, project, actor)
     out = _summary(db, project, _one_session(db, project, sid), actor, items=True)
     assert isinstance(out, AgentSessionDetailOut)
     return out
@@ -988,6 +999,7 @@ def agent_session_diff(
 ) -> SessionDiffOut:
     """The file changes of a session in the project folder (one combined patch)."""
     project = require_project_role(db, slug, actor, "viewer", section="files")
+    _no_guests(db, project, actor)
     row = _one_session(db, project, sid)
     events = sessions.session_events(db, project.id, row)
     try:

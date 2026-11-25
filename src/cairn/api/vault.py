@@ -117,8 +117,16 @@ def _secret_problems(pdir: Path) -> list[dict[str, Any]]:
             "Cairn does not save it in git. Remove the secret from the file.",
             "seen_at": None,
         }
-        for rel in gitops.secret_skips(pdir)
+        for rel in _skips(pdir)
     ]
+
+
+def _skips(pdir: Path) -> list[str]:
+    # scan again: the list lives in memory, a restart empties it
+    try:
+        return gitops.rescan_secrets(pdir)
+    except Exception:  # noqa: BLE001 - git trouble: show what is known
+        return gitops.secret_skips(pdir)
 
 
 _REMOTE = re.compile(r"^(https://[^\s]+|ssh://[^\s]+|git@[\w.-]+:[^\s]+|file://[^\s]+|/[^\s]+)$")
@@ -261,6 +269,8 @@ def push(
     try:
         with _released(db):
             branch = gitops.push(pdir, remote, token)
+    except gitops.SecretBlocked as exc:
+        raise HTTPException(409, f"Push refused: {exc}") from exc
     except gitops.GitError as exc:
         raise HTTPException(502, f"Push failed: {exc}") from exc
     # auto-push (CAIRN_VAULT_AUTO_PUSH) is used only for a remote that a person pushed to once
@@ -520,6 +530,16 @@ def export_zip(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for rel in _zip_files(pdir):
+            if rel.endswith(".md") and not rel.startswith(".cairn/"):
+                try:
+                    text = (pdir / rel).read_text("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    text = None
+                if text is not None and "[[" in text:
+                    out = obsidian_links(db, project.id, text)
+                    if out != text:
+                        zf.writestr(f"{project.slug}/{rel}", out)
+                        continue
             zf.write(pdir / rel, f"{project.slug}/{rel}")
     buf.seek(0)
     name = f"{project.slug}.zip"
@@ -528,6 +548,26 @@ def export_zip(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+_TYPED_LINK = re.compile(r"\[\[([a-z_]+):([^\]|#\n]+)(#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]")
+
+
+def obsidian_links(db: Session, project_id: str, text: str) -> str:
+    """Cairn-style links typed in a text ([[issue:12]], [[run:<id>]]) as links Obsidian can
+    open: [[issues/0012-name|issue:12]]. Only in the export: the files keep what people typed.
+    A link that names no item stays as it is."""
+    from cairn.vault import context as vctx
+
+    def swap(m: re.Match[str]) -> str:
+        hit = vctx.parse_ref(db, project_id, f"[[{m.group(1)}:{m.group(2)}]]")
+        path = vctx.path_of(db, project_id, *hit) if hit else None
+        if not path or not path.endswith(".md"):
+            return m.group(0)
+        label = m.group(4) if m.group(4) is not None else f"{m.group(1)}:{m.group(2)}"
+        return f"[[{path[:-3]}{m.group(3) or ''}|{label}]]"
+
+    return _TYPED_LINK.sub(swap, text)
 
 
 def _zip_files(pdir: Path) -> list[str]:

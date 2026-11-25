@@ -101,7 +101,9 @@ def apply_changes(root: Path, paths: set[str], now: float | None = None) -> int:
                     continue
                 reader.clear_problem(db, project, BUSY_PATH)
                 for rel in sorted(rels):
-                    if reader.ignored(rel):
+                    if reader.ignored(rel) or (pdir / rel).is_dir():
+                        # a folder event (a new or changed folder) is not a file change: its
+                        # files come as their own events
                         continue
                     if (pdir / rel).exists():
                         with _lock:

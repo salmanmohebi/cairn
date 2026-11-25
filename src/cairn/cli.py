@@ -184,7 +184,7 @@ OUTBOX_PATHS = tuple(
     )
 )
 _PROJECT_PATH = re.compile(r"^/api/projects/([^/]+)(/.*)?$")
-RETRY_LATER = (502, 503, 504)
+RETRY_LATER = (429, 502, 503, 504)  # 429: the agent write limit; `cairn sync` sends it later
 
 
 def offline_forced() -> bool:
@@ -1484,6 +1484,8 @@ def run(
         outcome = outcome or f"Stopped: {KILLED_REASON}. Metrics written so far are kept."
         typer.secho(f"The command was stopped by SIGTERM: {KILLED_REASON}.",
                     fg=typer.colors.YELLOW, err=True)  # fmt: skip
+    elif code != 0:
+        end_reason = f"exit code {code}"  # the run keeps why it failed (the step keeps the code)
     finish: dict[str, Any] = {"exit_code": code, "status": status, "ended_at": ended}
     if outcome:
         finish["outcome"] = outcome

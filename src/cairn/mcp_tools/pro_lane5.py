@@ -228,6 +228,14 @@ def check_my_session(
     }
 
 
+def _no_guests(db: Session, p: Any, actor: Actor) -> None:
+    """Guests never see agent work sessions (only what was shared with them)."""
+    from cairn.permissions import project_role
+
+    if project_role(db, p, actor) == "guest":
+        raise ToolFailed("Guests cannot read agent work sessions of this project.")
+
+
 @tool(write=False, title="List agent work sessions")
 def list_sessions(
     db: Session,
@@ -247,6 +255,7 @@ def list_sessions(
         unreviewed: only sessions no person has reviewed yet.
     """
     p = project_for(db, actor, project, "viewer", section="project")
+    _no_guests(db, p, actor)
     items, total = sessions.list_sessions(
         db,
         p.id,
@@ -267,6 +276,7 @@ def get_session(db: Session, actor: Actor, project: str, session: str) -> dict[s
         session: the session id (from list_sessions or an item's "part of session").
     """
     p = project_for(db, actor, project, "viewer", section="project")
+    _no_guests(db, p, actor)
     sess = sessions.get_session(db, p.id, (session or "").strip())
     if sess is None:
         raise ToolFailed(f"No session {session!r} in this project. Use list_sessions.")

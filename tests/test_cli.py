@@ -369,6 +369,7 @@ def test_run_makes_a_run_with_status_metrics_and_python(runner, setup, db, tmp_p
     db.rollback()
     bad = db.scalar(select(Run).where(Run.name == "bad"))
     assert bad.status == "failed" and bad.metrics == {"loss": 2.5}
+    assert bad.end_reason == "exit code 2"  # the run says why it failed (scenario 20)
 
 
 def test_run_no_run_only_logs_a_step(runner, setup, db, tmp_path, monkeypatch):

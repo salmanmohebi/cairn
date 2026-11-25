@@ -868,6 +868,17 @@ def _token_out(row: UserSecret | None) -> TokenOut:
         return TokenOut(connected=False)
     meta = row.meta or {}
     checked = meta.get("checked_at")
+    error = str(meta.get("error") or "")
+    if not error:
+        from cairn.secrets import SecretError, decrypt
+
+        try:
+            decrypt(row.ciphertext)
+        except SecretError:
+            error = (
+                "The saved token cannot be read any more (the server's secret key changed, "
+                "for example after a restore). Please enter it again."
+            )
     return TokenOut(
         connected=True,
         login=str(meta.get("login") or ""),
@@ -877,7 +888,7 @@ def _token_out(row: UserSecret | None) -> TokenOut:
         checked_at=datetime.fromisoformat(checked)
         if isinstance(checked, str) and checked
         else None,
-        error=str(meta.get("error") or ""),
+        error=error,
     )
 
 

@@ -203,6 +203,9 @@ answers "paused by its owner" until you resume it. Revoking a token stops it at 
   `*TOKEN*`) is replaced with `[secret removed]` before it is saved, and the answer has a
   warning.
 - **Limits per token**: 120 reads and 30 writes a minute, 500 writes a day. Group your work.
+  The write limit counts MCP and REST together (the CLI and shell agents too); run updates of
+  `cairn run` (metrics, heartbeats, files of a run) do not count. A refused REST write gets 429,
+  and the `cairn` CLI keeps it in the outbox for `cairn sync`.
 - **Others' items**: on a task or idea that another agent or person made, an agent can only add
   a signed `note` (plus tags and evidence on ideas). `claim_task` refuses a task that is
   assigned to someone else unless `force=true` (that person is told). Decisions from agents
@@ -210,7 +213,8 @@ answers "paused by its owner" until you resume it. Revoking a token stops it at 
   `request_check`. `create_github_issue` from an agent makes a draft task for your person,
   unless the repo allows agents to post.
 - **Retries are safe**: send `client_key` (any unique string) with create calls. The same key
-  again returns the first row with `duplicate: true`. Without a key, the same step (or result,
+  again returns the first row with `duplicate: true` (MCP and REST; REST also sends the header
+  `X-Cairn-Duplicate: true`). Without a key, the same step (or result,
   task, idea, decision, comment) with the same text within 10 minutes is also a duplicate.
 - The project's **Rules for agents** (owners and editors write them on the Connect page or the
   project's Agents page) come first in `briefing`. Follow them.

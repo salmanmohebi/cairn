@@ -45,6 +45,10 @@ class GitError(RuntimeError):
     pass
 
 
+class SecretBlocked(GitError):
+    """A push refused because a file looks like it holds a secret (a policy, not a failure)."""
+
+
 def available() -> bool:
     return shutil.which("git") is not None
 
@@ -412,6 +416,84 @@ def secret_skips(pdir: Path) -> list[str]:
     return sorted(_secret_skips.get(str(pdir), {}))
 
 
+def rescan_secrets(pdir: Path) -> list[str]:
+    """Scan the files git does not hold yet (new or changed) and the files of the last commit
+    for secrets, and note each hit. The list of skipped files lives in memory, so after a
+    restart this is what tells a push that a file still holds a secret. Returns the paths."""
+    if not available() or not is_repo(pdir):
+        return secret_skips(pdir)
+    with lock(pdir):
+        st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", check=False)
+        dirty = [p for p in _porcelain_paths(st.stdout) if _safe_rel(p)]
+        found = _secret_files(pdir, dirty)
+        found |= _head_secrets(pdir)
+    for rel in secret_skips(pdir):  # removed or cleaned files leave the list
+        if rel not in found:
+            clear_secret(pdir, rel)
+    for rel in found:
+        note_secret(pdir, rel)
+    return secret_skips(pdir)
+
+
+_head_scans: dict[str, tuple[str, set[str]]] = {}  # folder -> (HEAD sha, secret paths)
+
+
+def _head_secrets(pdir: Path) -> set[str]:
+    """Paths of the last commit whose committed bytes look like a secret (one git call; the
+    answer is kept per HEAD, so a status page does not read every file each time)."""
+    head = run(pdir, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
+    if not head:
+        return set()
+    cached = _head_scans.get(str(pdir))
+    if cached is not None and cached[0] == head:
+        return set(cached[1])
+    found = _scan_tree(pdir, head)
+    _head_scans[str(pdir)] = (head, set(found))
+    return found
+
+
+def _scan_tree(pdir: Path, head: str) -> set[str]:
+    ls = run(pdir, "ls-tree", "-r", "-z", head, check=False)
+    if ls.returncode != 0:
+        return set()
+    entries = []
+    for e in ls.stdout.split("\0"):
+        if not e or "\t" not in e:
+            continue
+        meta, rel = e.split("\t", 1)
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob":
+            entries.append((parts[2], rel))
+    if not entries:
+        return set()
+    proc = run(
+        pdir,
+        "cat-file",
+        "--batch",
+        input="".join(f"{sha}\n" for sha, _ in entries).encode(),
+        binary=True,
+        check=False,
+        timeout=120,
+    )
+    out: set[str] = set()
+    data = proc.stdout or b""
+    pos = 0
+    for _sha, rel in entries:
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        head = data[pos:nl].split()
+        pos = nl + 1
+        if len(head) < 3 or head[1] == b"missing":
+            continue
+        size = int(head[2])
+        blob = data[pos : pos + size]
+        pos += size + 1
+        if has_secret(blob):
+            out.add(rel)
+    return out
+
+
 def has_secret(data: bytes) -> bool:
     from cairn.vault.secretscan import has_secret as _scan
 
@@ -522,6 +604,9 @@ def commit(
                 st = run(pdir, "status", "--porcelain", "-z", "--untracked-files=all", "--", *own)
                 wanted += _porcelain_paths(st.stdout)
         wanted = [p for p in dict.fromkeys(wanted) if _safe_rel(p)]
+        # A folder in `paths` would make `git add -A` take every file in it: files of other
+        # people's pending commits and files the secret scan never saw. Only files are staged.
+        wanted = [p for p in wanted if not (pdir / p).is_dir() or (pdir / p).is_symlink()]
         if events_end and paths is not None:
             for rel, end in sorted(events_end.items()):
                 if rel in wanted and _stage_events(pdir, rel, end):
@@ -555,6 +640,7 @@ def commit(
                 pdir,
                 "rm",
                 "-q",
+                "-r",  # a removed folder: without -r git refuses and the whole commit fails
                 "--cached",
                 "--ignore-unmatch",
                 "--",
@@ -716,8 +802,8 @@ def push(pdir: Path, remote: str, token: str | None = None) -> str:
     why = remote_ok(remote)
     if why is not None:
         raise GitError(why)
-    if secret_skips(pdir):
-        raise GitError(
+    if rescan_secrets(pdir):
+        raise SecretBlocked(
             "Some files look like they hold a secret (see Settings → Project folder). Remove "
             "the secret first; Cairn does not push until then."
         )

@@ -55,7 +55,10 @@ def _creates(base: str, dataset_slug: str, thread_target: str) -> list[tuple[str
 
 
 @pytest.mark.parametrize("who", ["agent", "person"])
-def test_rest_creates_honour_client_key(client: TestClient, lab, db, who):
+def test_rest_creates_honour_client_key(client: TestClient, lab, db, who, monkeypatch):
+    from cairn import agent_safety
+
+    monkeypatch.setattr(agent_safety, "WRITE_LIMITS", [])  # many writes in one test
     headers = lab[who]
     base = lab["base"]
     ds = client.post(f"{base}/datasets", json={"name": "Owner data"}, headers=headers)
@@ -70,6 +73,7 @@ def test_rest_creates_honour_client_key(client: TestClient, lab, db, who):
         assert again.status_code in (200, 201), (name, again.text)
         assert again.json()["id"] == first.json()["id"], name
         assert again.json().get("client_key") == key, name
+        assert again.json().get("duplicate") is True, name  # the client knows nothing new was made
         assert _count(db, Event) == events, f"{name}: a retry logged a new event"
         # without a key (or with another key) a new row is made
         other = client.post(path, json={**body, "client_key": f"{key}-b"}, headers=headers)

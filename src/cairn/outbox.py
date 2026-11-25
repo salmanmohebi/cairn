@@ -324,7 +324,7 @@ class Outbox:
                     self._remove(rec)
                     res.lines.append(f"already there: {data.get('method')} {path}")
                     continue
-                if status is None:  # network: always stop, keep everything
+                if status in (None, 429, 502, 503, 504):  # try later: stop, keep everything
                     res.error = str(e)
                     res.stopped_at = rec.label
                     break

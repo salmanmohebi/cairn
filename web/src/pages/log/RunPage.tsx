@@ -119,7 +119,11 @@ function DataUsed({ items }: { items: DataUse[] }) {
 function TrustNotes({ run }: { run: ProRunDetail }) {
   const changed = (run.data_used ?? []).filter((u) => u.changed);
   const lines: { key: string; text: React.ReactNode }[] = [];
-  if (run.end_reason) lines.push({ key: "end", text: <>Ended early: {run.end_reason}. The metrics written before are kept.</> });
+  if (run.end_reason)
+    lines.push({
+      key: "end",
+      text: run.end_reason.startsWith("exit code") ? <>Failed with {run.end_reason}. The metrics written before are kept.</> : <>Ended early: {run.end_reason}. The metrics written before are kept.</>,
+    });
   if (run.lost)
     lines.push({
       key: "lost",

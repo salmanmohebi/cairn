@@ -256,7 +256,14 @@ people is in [VAULT.md](VAULT.md).
   events the message names the file (`gitops.update_message`), never "Update 1 file(s)". A steady stream of writes is still committed every `gitops.MAX_DELAY`
   (60 s). Author `<name> <handle@users.cairn.local>`, committer "Cairn". Only the paths that
   Cairn wrote or read (and `.cairn/`) are staged, never `git add -A`; a file that looks like it
-  holds a secret (a token, a private key) is not committed. git runs without the server user's
+  holds a secret (a token, a private key) is not committed. A folder is never staged by name
+  (the watcher reports folders too; `git add -A <folder>` would take other people's files and
+  unscanned files). The list of files left out for a secret lives in memory, so "Push now" and
+  the vault status scan the new or changed files and the last commit again
+  (`gitops.rescan_secrets`); a refused push answers 409. Doc version logs
+  (`.cairn/versions/`) never hold token-like text (`secretscan.scrub`). At startup Cairn commits
+  what git does not hold yet (files written just before a kill, a crash or a backup;
+  `engine.commit_leftovers`). git runs without the server user's
   global git config. `vault.flush_commits()` waits for the commits. "Push now" sends the owner's
   GitHub token through an http header, only to an https GitHub host (`gitops.token_host_ok`),
   never stored in git config. Remotes must be https unless `CAIRN_VAULT_LOCAL_REMOTES` is on.
@@ -338,6 +345,12 @@ Cairn project and in the entity resolver.
   the DB session (`permissions.remember_visibility`, `db.info["cairn_visibility"]`), and
   `entities.resolve_many` leaves out items it does not allow. So related items in detail and
   list answers (evidence, inputs, open issues, links, steps of a run) never name hidden items.
+  Guests never see agent work sessions (REST `agent-sessions`, MCP `list_sessions` and
+  `get_session` answer 404 / refuse).
+  One planned exception: the "Evidence" summary of a result opened through a share link names
+  each evidence run and dataset as plain text (name, status, main metrics, commit; no link),
+  because an outside reviewer needs it to judge the claim (`share_public._evidence_md`). The
+  run itself stays closed (404) unless it is part of the link.
   `entities.visible(...)` is the same check for rows that are not resolved. MCP `search` and
   `get_notifications` without a project filter guest projects the same way.
 - `status.md` and decks in `presentations/` (old files) were generated from items of many sections

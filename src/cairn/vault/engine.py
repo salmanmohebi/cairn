@@ -2406,7 +2406,11 @@ def sync_versions_file(session: Session, project: Any, doc_id: str) -> None:
             select(DocVersion).where(DocVersion.doc_id == doc_id).order_by(DocVersion.version)
         )
     )
-    text = "".join(_dump_line(version_line(v)) for v in rows)
+    from cairn.vault.secretscan import scrub
+
+    # token-like strings never go into the folder's version log (the doc file itself keeps the
+    # text, and the secret scan keeps that file out of git until the person removes it)
+    text = "".join(_dump_line(scrub(version_line(v))) for v in rows)
     if path.exists() and path.read_text("utf-8") == text:
         return
     atomic_write(path, text.encode("utf-8"))
@@ -2623,6 +2627,31 @@ async def pull_loop(settings: Settings, stop: asyncio.Event) -> None:
             log.exception("vault: background pull failed")
 
 
+LEFTOVER_MESSAGE = "Save files that were not in git yet (written just before a stop)"
+
+
+def commit_leftovers() -> list[str]:
+    """Commit what git does not hold yet in each project folder (startup). Files that look
+    like they hold a secret stay out, as always. Returns the slugs that got a commit."""
+    from cairn.db import session_scope
+    from cairn.models import Project
+    from cairn.vault import gitops
+
+    if not gitops.enabled():
+        return []
+    with session_scope(write=False) as db:
+        slugs = [p.slug for p in db.scalars(select(Project))]
+    done = []
+    for slug in slugs:
+        pdir = project_dir(slug)
+        if not gitops.is_repo(pdir) or gitops.busy(pdir) is not None:
+            continue
+        gitops.flush(pdir)
+        if gitops.commit(pdir, LEFTOVER_MESSAGE, gitops.SYSTEM_AUTHOR, paths=None):
+            done.append(slug)
+    return done
+
+
 @asynccontextmanager
 async def lifespan(settings: Settings) -> AsyncIterator[None]:
     """Startup export of projects without a folder, the folder watcher (CAIRN_VAULT_WATCH)
@@ -2643,6 +2672,12 @@ async def lifespan(settings: Settings) -> AsyncIterator[None]:
         await run_in_threadpool(reader.reconcile_all)
     except Exception:  # noqa: BLE001
         log.exception("vault: startup reconcile failed")
+    try:
+        # files written in the last seconds before a crash, a kill or a backup were never
+        # committed (commits wait a few seconds): commit them now, so History and Push have them
+        await run_in_threadpool(commit_leftovers)
+    except Exception:  # noqa: BLE001
+        log.exception("vault: startup commit failed")
     stop = asyncio.Event()
     tasks = []
     if settings.vault_watch:

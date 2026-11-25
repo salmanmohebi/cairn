@@ -133,10 +133,27 @@ def stored_key(db: Session, user: User | None) -> str | None:
         return None
 
 
+UNREADABLE = (
+    "The saved key cannot be read any more (the server's secret key changed, for example "
+    "after a restore). Please enter it again."
+)
+
+
+def readable(row: UserSecret) -> bool:
+    """The stored secret can be decrypted with the server's key (cheap, local)."""
+    try:
+        decrypt(row.ciphertext)
+    except SecretError:
+        return False
+    return True
+
+
 def _key_out(row: UserSecret | None, error: str = "") -> KeyOut:
     if row is None:
         return KeyOut(connected=False, error=error)
     meta = row.meta or {}
+    if not error and not readable(row):
+        error = UNREADABLE
     return KeyOut(
         connected=True,
         login=str(meta.get("login") or ""),
@@ -358,6 +375,8 @@ def fetch_run(
         )
     key = stored_key(db, actor.user)
     if key is None:
+        if actor.user is not None and _secret(db, actor.user.id) is not None:
+            raise HTTPException(400, f"{UNREADABLE} (Account settings), then fetch again.")
         raise HTTPException(
             400, "Add your W&B API key in Account settings first, then fetch again."
         )

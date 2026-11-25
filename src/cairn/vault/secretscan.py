@@ -37,6 +37,23 @@ def has_secret_text(text: str) -> bool:
     return any(p.search(text) for p in patterns())
 
 
+def scrub(value: Any) -> Any:
+    """`value` (text, or lists and maps of text) with every hit of the scan replaced, so the
+    result never makes `has_secret` true."""
+    from cairn.secrets import SECRET_MARK
+
+    if isinstance(value, str):
+        out = value
+        for pat in patterns():
+            out = pat.sub(SECRET_MARK, out)
+        return out
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    return value
+
+
 def has_secret(data: bytes) -> bool:
     """True when the bytes look like they hold a secret (only the first SCAN_LIMIT bytes)."""
     if len(data) > SCAN_LIMIT:

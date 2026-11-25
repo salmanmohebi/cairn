@@ -11,6 +11,7 @@ import os
 import weakref
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -355,6 +356,11 @@ def get_or_404(db: Session, model: Any, project_id: str, key: str, what: str | N
     return row
 
 
+# Set by the app middleware for each REST write: a create route that answers with the row of an
+# earlier call (same client_key) marks it here, and the answer gets `"duplicate": true`.
+DUPLICATE_FLAG: ContextVar[dict[str, bool] | None] = ContextVar("cairn_duplicate", default=None)
+
+
 def existing_by_client_key(
     db: Session, model: Any, project: Any, actor: Any, key: str | None
 ) -> Any | None:
@@ -371,4 +377,8 @@ def existing_by_client_key(
         stmt = stmt.where(
             model.created_by_agent_id.is_(None), model.created_by_user_id == actor.user_id
         )
-    return db.scalar(stmt.limit(1))
+    row = db.scalar(stmt.limit(1))
+    flag = DUPLICATE_FLAG.get()
+    if row is not None and flag is not None:
+        flag["duplicate"] = True
+    return row
