@@ -20,6 +20,7 @@ keys are required, and what is safe to edit. Every example comes from the fictio
 - [Safety](#safety)
 - [When a file has a problem](#when-a-file-has-a-problem)
 - [Commands](#commands)
+- [Export as .zip (with history)](#export-as-zip-with-history)
 - [Move an older folder to this format](#move-an-older-folder-to-this-format)
 - [What is not in the files](#what-is-not-in-the-files)
 
@@ -577,6 +578,14 @@ We test on 2021 and 2022. See [[0001-cloudy-pixels-are-stored-as-no-snow-in-the-
 for the cloud problem.
 ```
 
+**Handover doc** (0.2.0). A handover (a member leaves or is removed, see
+[AGENTS.md](AGENTS.md) and `cairn handover` in [cli.md](cli.md)) writes one normal doc,
+`kind: note`, titled "Handover: <person> to <person>" (with the date when that title is taken).
+Its body lists the moved items as `[[type:key]]` links in sections (Tasks, Data issues, Ideas,
+Running steps, Datasets, Results that still need a check, Agent tokens), then three empty
+sections for the person who leaves: Known quirks, What I would do next, Who to ask. No new
+front matter keys.
+
 ### Paper (`literature/papers/<slug>.md`)
 
 The text is why the paper matters; `## Notes` and `## Abstract` are optional.
@@ -940,6 +949,14 @@ The `session.wrapped_up` event keeps the whole wrap-up in its payload (`note`, `
 briefing also survives a rebuild. The first event of a session from each agent window has
 `payload.session_window`.
 
+**Handover events** (0.2.0). A handover changes the usual front matter of the moved items
+(`assignee:` on tasks and issues, `owner:` on ideas; a step stopped at the handover gets
+`status: abandoned` and a note in its outcome). Steps, datasets and results keep their `by:`.
+Each moved item gets a `<type>.handed_over` event (payload `from_user_id`, `to_user_id`), and the
+whole handover is one `member.handed_over` event (payload `counts`, `steps_stopped`, `tokens`,
+`doc_id`). Who follows the taken-over items is database state, but a rebuild into a new
+database makes those follows again from these events, so a rebuild loses nothing of a handover.
+
 ```json
 {"id":"01M7S3BTMJK030QYATEBNAJ4XH","ts":"2026-11-05T09:08:00.000000Z","kind":"project.created","entity_type":"project","entity_id":"01M7S3BTMGSC0FPYSHQEP8JQ9A","stage":null,"summary":"Created project \"Alpine snow cover downscaling (demo)\"","payload":{},"actor_user_id":"01M7S3BTMD9QZ79W03QSWW402P","actor_agent_id":null,"actor":"Demo User","created_at":"2026-11-19T05:09:42.163002Z"}
 ```
@@ -1093,6 +1110,28 @@ cairn vault migrate-format [--project SLUG]   # move older folders to this forma
 
 API (owners): `POST /api/projects/<slug>/vault/push`, `.../vault/pull`, `.../vault/rebuild`,
 `.../vault/export`, `.../vault/migrate-format`; `GET .../vault/status`, `GET .../export.zip`.
+
+## Export as .zip (with history)
+
+**Settings › Advanced › Download .zip** (`GET /api/projects/<slug>/export.zip`, members) gives
+the project folder without `.git/`; `[[issue:12]]`-style links become links Obsidian can open.
+**Download with history** (`?history=1`, or `cairn export --history -o FILE.zip`, 0.2.0) adds
+the git history, tables and BibTeX. The .zip then looks like this:
+
+```text
+<slug>/...            the project folder, as in the plain export
+<slug>.bundle         the full git history of the folder (git bundle)
+tables/runs.csv       one row per run: settings and metrics as columns, with the item URL
+tables/results.csv    one row per result: status, outcome, trust chip, evidence
+papers.bib            the library as BibTeX (the citekeys of the papers)
+README.md             what is in the .zip, who downloaded it when, and how to restore it
+```
+
+When the project slug is `tables`, the tables folder is `tables-export/`. To restore with every
+version: `git clone <slug>.bundle <slug>-git`, then `cairn vault import ./<slug>-git` (or
+`cairn vault rebuild` on a server that has the folder). The .zip is streamed: the server never
+holds it in memory, and `cairn export` writes a temp file and renames it at the end, so an error
+leaves no half file.
 
 ## Move an older folder to this format
 

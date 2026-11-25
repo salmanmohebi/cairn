@@ -11,7 +11,8 @@ const ROW_TEXT: Record<string, ReactNode> = {
   Home: (
     <>
       What needs you (with agent proposals <b>To approve</b>), <b>Doing now</b> (what people and agents work on right now), where the project
-      stands, the <b>Loose ends</b> someone could take, and what changed since your last visit.
+      stands, the <b>Loose ends</b> someone could take, and what changed since your last visit. New to a project? A <b>New here?</b> card
+      gives the project in a few lines.
     </>
   ),
   Ideas: "Ideas with votes, and the open questions the team discusses.",
@@ -80,6 +81,16 @@ const WEEK: { when: string; what: ReactNode }[] = [
     ),
   },
   {
+    when: "A notebook",
+    what: (
+      <>
+        Install <code>cairn-client</code> (<code>uv pip install ./clients/python</code>) and wrap the work in{" "}
+        <code>with cairn.run(name=…, why=…) as r:</code>, or start a cell with <code>%%cairn_run</code>. It records a run like{" "}
+        <code>cairn run</code> does, offline too.
+      </>
+    ),
+  },
+  {
     when: "After a data fix",
     what: (
       <>
@@ -103,8 +114,36 @@ const WEEK: { when: string; what: ReactNode }[] = [
       <>
         Use <b>+ New › Result</b>: a short text, a figure and links to the runs. Ask a teammate to check it; only a person who is not the
         author can mark it <b>checked</b>. If it changes later, its chip says <b>Needs a new check</b>. <b>How do we know this?</b> shows the runs,
-        steps and data it rests on. A result that did not work is worth keeping too: link it to the idea it tests, and the idea shows it under
+        steps and data it rests on. A result that did not work is worth keeping too: link it to the idea it tests, and the idea shows it under{" "}
         <b>For and against</b>.
+      </>
+    ),
+  },
+  {
+    when: "Search",
+    what: (
+      <>
+        Add filters to the words: <code>type:run by:me is:open since:7d</code> (also <code>agent:</code>, <code>on:</code>,{" "}
+        <code>is:negative</code>, <code>is:needs-check</code>). The same filters work in <code>cairn search</code> and for agents.
+      </>
+    ),
+  },
+  {
+    when: "Someone leaves",
+    what: (
+      <>
+        In <b>Settings › Members and sharing</b>, <b>Remove</b> (or <b>Leave</b>) lists their open work: tasks, data issues, ideas, running
+        steps, datasets, results not checked yet and agent tokens. Pick who takes it over; a <b>Handover</b> doc lists everything. Also{" "}
+        <code>cairn handover</code>.
+      </>
+    ),
+  },
+  {
+    when: "Leaving Cairn",
+    what: (
+      <>
+        <b>Settings › Advanced › Download with history</b> (or <code>cairn export --history</code>): the project folder with its git history,
+        runs and results as CSV, the papers as BibTeX, and the steps to restore it.
       </>
     ),
   },
@@ -127,7 +166,7 @@ const WORDS: [string, string][] = [
   ["Dataset", "A description of data and where it lives. Cairn never stores the data itself."],
   ["Data issue", "A known problem in data or code, with its impact and its fix."],
   ["Comment", "A remark in the margin of a page, on one passage or on the whole page. A suggested edit is a comment with new text."],
-  ["Session", "What one agent did in one sitting: its steps, runs, results and file changes, with a wrap-up note. A person reviews it on the Agents page."],
+  ["Session", "What one agent did in one sitting: its steps, runs, results and file changes, with a wrap-up note. A person reviews it on the Agents & tokens page."],
   ["Decision", "What the team chose, why, and what it replaced."],
   ["Link", "Any item can point to any other, for example [[issue:3]] or [[dataset:era5]]. Links are how Cairn shows impact."],
   [
@@ -139,6 +178,8 @@ const WORDS: [string, string][] = [
   ["Project folder", "Every item is a Markdown file in one folder per project (a git repository). Open it in Obsidian or VS Code; Cairn picks up your changes. Obsidian's graph view shows the whole project as a coloured map."],
   ["Share link", "A link that people without an account can open. It shows only what you chose."],
   ["Agent token", "The key an AI agent uses: Full access, Log work (add only) or Read only, for all your projects or only some."],
+  ["Personal token", "A key that acts as you, for the cairn command, notebooks and scripts. Make one on Agents & tokens › New personal token."],
+  ["Handover", "When a member leaves, their open work goes to another member in one step, with a Handover doc that lists it."],
 ];
 
 /** "/guide": how Cairn works, in plain words. Readable without an account. */
@@ -190,8 +231,9 @@ export default function GuidePage() {
             Your own agent (Claude Code, Codex, Cursor, …) connects to Cairn through its MCP server or the <code>cairn</code> command and works for
             you: it reads the context, logs steps, reports issues and drafts results. Its work shows as “agent (for you)”. In your code repo,{" "}
             <code>cairn agent setup</code> connects it in one step (token, MCP server, hooks that give the briefing at the start and a note at the
-            end). Open <b>Agents</b> at the bottom of the sidebar to connect one by hand, and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
-            anything. What an agent does in one sitting is one <b>session</b>: on the Agents page you see its steps, runs, results and file
+            end). Open <b>Agents &amp; tokens</b> at the bottom of the sidebar to connect one by hand, to make a <b>personal token</b> for the{" "}
+            <code>cairn</code> command and your scripts, and to write the <b>Rules for agents</b> of the project. A <b>Log work</b> token can add work but never close, accept or overwrite
+            anything. What an agent does in one sitting is one <b>session</b>: on the Agents &amp; tokens page you see its steps, runs, results and file
             changes with its wrap-up note (what is done, what is open, what the next session does first), and you <b>Mark reviewed</b>. Steps, runs and comments never wait. Decisions, results, papers and edits that an agent
             proposes wait for a person under <b>To approve</b> on Home and in the Inbox.
           </p>

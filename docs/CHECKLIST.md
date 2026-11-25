@@ -3,7 +3,8 @@
 The functional plan of 2026-11-24 (section 4) lists 54 scenarios that must work end to end for
 people (web), agents (MCP), the `cairn` CLI and the project folder. This page says how each one
 is checked and its status. "Twin" means the same thing must also work through MCP and/or the
-CLI. Scenarios marked (new) come from the night build.
+CLI. Scenarios marked (new) come from the night build. Section G (55-62) adds the features of
+release 0.2.0.
 
 ## Run the checks: `make e2e`
 
@@ -133,6 +134,23 @@ notes), **not scripted** (checked by hand or by another command, see notes).
 | 52 | Upgrade a database of the oldest supported release → `alembic upgrade head`, no data lost, downgrade of the newest migration works | pass (rounds 1-2); not in `make e2e` | `make test` (`tests/test_migrations.py`) | the e2e script needs a data dir made by an old release, so it stays out of the repo |
 | 53 | Backup and restore into an empty data dir → integrity ok, same counts, folders and git history, tokens decrypt with the same key; a new key asks to paste keys again | pass | `people/test_s53_backup.py`, `data/test_f53_backup_restore.py`, `agents/test_s53_backup_restore.py` | round 1: `/api/me/wandb` said connected with a key it could not read (fixed) |
 | 54 | Viewer cannot write (web, REST, MCP, CLI); share link and guest see only what is shared; private project invisible; (new) upload URLs expire and work once | pass | `data/test_f54_permissions.py`, `test_f54_upload_url.py` | |
+
+### G. Release 0.2.0 (new)
+
+These are checked by `make test` (REST, MCP and CLI calls against a test app with a real
+project folder; `test_ui_*` checks the web source). They are not scripted in `make e2e` yet, so
+"pass (pytest)" means: no browser run in this table.
+
+| # | Scenario → pass when | Twin | Status | Checked by | Notes |
+|---|---|---|---|---|---|
+| 55 | Agents & tokens: the sidebar footer shows "Agents & tokens"; New personal token makes a token that acts as you; the account menu lists all tokens; `cairn use` warns when `CAIRN_PROJECT` differs from the config | CLI | pass (pytest) | `tests/test_ui_v020_agents.py`, `test_v020_agents_cli.py`, `test_agent_token_messages.py` | no new sidebar row: the old "Agents" entry was renamed |
+| 56 | New here: a person or agent with no earlier event gets the primer (at most 20 lines) on Home, in the first `briefing` and with `cairn brief --primer`; the rest of the briefing is not cut | MCP, CLI | pass (pytest) | `test_v020_agents_primer.py` | "Pin for newcomers" is not built |
+| 57 | Handover: Remove a member with open work → the drawer lists it; hand over → tasks, issues and ideas get the new person, steps/datasets/results keep their author and are followed, agent tokens stop here, a Handover doc lists all; REST remove answers 409 without `?handover=skip` | MCP (read), CLI | pass (pytest) | `test_v020_handover.py`, `test_v020_fix2.py`, `test_v020_fix3.py` | |
+| 58 | Handover survives a vault rebuild into a new database (assignees, owners, the doc, the follows from the event log) | (folder) | pass (pytest) | `test_v020_handover.py`, `test_v020_gate.py`, `test_v020_fix3.py` | |
+| 59 | Export with history: the .zip has the folder, `<slug>.bundle`, `tables/runs.csv`, `tables/results.csv`, `papers.bib`, README; the bundle clones and `cairn vault import` restores the project | CLI | pass (pytest) | `test_v020_export.py` | streamed; `cairn export` leaves no half file on error |
+| 60 | One alert per run group: 3 failed runs of a group → one bell item with the reasons; the last run ends → "sweep finished"; the e-mail uses the same text | MCP | pass (pytest) | `test_v020_alerts.py`, `test_v020_fix2.py`, `test_v020_fix3.py` | runs without a group behave as before |
+| 61 | Search filters: `type: by: agent: is: since: until: on:` give the same items in the web box, MCP `search` and `cairn search`; a bad filter says why | MCP, CLI | pass (pytest) | `test_v020_search.py`, `test_v020_fix1_search_cli.py` | |
+| 62 | Notebook: `with cairn.run(...)` and `%%cairn_run` make a run with its step, metrics and files; offline they wait in the outbox and `cairn sync` sends them once | CLI (`cairn sync`) | pass (pytest) | `clients/python/tests/` (`make test-client`), `tests/test_outbox_client_copy.py` | needs `ipython` for the magic tests |
 
 ## Last `make e2e` run
 

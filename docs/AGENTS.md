@@ -319,6 +319,12 @@ are).
 - Long jobs: `start_step` now, `finish_step` when it ends (status `done`, `failed` or
   `abandoned`, plus `outcome` and `outputs`). Log failed work too: it saves the next person from
   trying again. A step that runs for more than 24 hours shows as stale in `briefing`.
+- Training in a notebook or a Python script that you write for your person: use `cairn-client`
+  (`with cairn.run(...) as r`, or the `%%cairn_run` cell magic; see [notebook.md](notebook.md)).
+  It makes the run and its step for you, offline too.
+- Your person (or another member) leaves the project: `handover(project, person)` lists their
+  open work. Only a person hands it over (web: Members and sharing › Remove or Leave; CLI
+  `cairn handover PERSON --to OTHER`).
 - A problem in data or code: `report_issue`, and say what it `affects`. Then
   `trace(issue_ref, direction="down")` lists what it breaks (what must be re-checked).
 - Before you build on a result or cite it: `trace(project, "result:<id>")`. One line per path,

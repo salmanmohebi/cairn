@@ -261,6 +261,26 @@ cairn handover lena --to tom --remove        # hand over Lena's open work, then 
 
 All commands: [docs/cli.md](docs/cli.md).
 
+### Notebook quick start
+
+```sh
+uv pip install "./clients/python[notebook]"   # cairn-client (Python 3.9+, httpx) and IPython
+```
+
+```python
+import cairn_client as cairn                    # finds Cairn like the CLI: CAIRN_* or cairn login
+
+with cairn.run(name="baseline", group="sweep-1", config={"lr": 0.1}, why="first baseline") as r:
+    r.log(rmse=0.81)                            # metrics
+    r.save("fig.png")                           # a file the run made
+print(r.url)
+```
+
+In Jupyter: `%load_ext cairn_client`, then start a cell with `%%cairn_run --name baseline`.
+Without network the run waits in the outbox; `cairn sync` (or `python -m cairn_client sync`)
+sends it. Example notebook: [examples/notebook_quickstart.ipynb](examples/notebook_quickstart.ipynb).
+Details: [docs/notebook.md](docs/notebook.md).
+
 ## Documentation
 
 - [docs/SPEC.md](docs/SPEC.md) and [docs/SPEC-V2.md](docs/SPEC-V2.md): what Cairn is and does
@@ -275,7 +295,7 @@ All commands: [docs/cli.md](docs/cli.md).
   `uv pip install ./clients/python`)
 - [docs/manifest.md](docs/manifest.md): the `cairn.yaml` manifest format
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is not in Cairn yet
-- [docs/CHECKLIST.md](docs/CHECKLIST.md): the 54 "must work" scenarios, their status, and `make e2e`
+- [docs/CHECKLIST.md](docs/CHECKLIST.md): the 54 "must work" scenarios plus 8 for 0.2.0, their status, and `make e2e`
 
 The in-app guide (**How Cairn works**, at `/guide`, also under Help in the account menu)
 explains the sidebar and the agents for new team members.

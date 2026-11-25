@@ -47,22 +47,43 @@ Open after the night build (the ranked Later list is below):
 End-to-end status: the 54 "must work" scenarios of the plan and their status are in
 [CHECKLIST.md](CHECKLIST.md); `make e2e` runs the scripted checks against a real server.
 
+## Release 0.2.0: done
+
+Six items of the Later list below (1, 2, 3, 4, 5, 7), plus one page for agents and tokens. No
+database migration.
+
+- **Agents & tokens**: the sidebar footer entry "Agents" is now **Agents & tokens** (sessions,
+  agents, your tokens for this project, rules for agents, **New personal token**); the account
+  menu has **Agents and tokens (all projects)**. `cairn use` and `cairn whoami` warn when
+  `CAIRN_PROJECT`, `CAIRN_URL` or `CAIRN_TOKEN` differs from the config file.
+- **Handover** (item 1): Remove / Leave in Members and sharing opens a drawer with the open work
+  and hands it to another member in one step, with a "Handover" doc; the REST remove answers 409
+  while the person has open work (`?handover=skip`). MCP `handover` (read only), `cairn handover`.
+- **Notebook client** (item 2): `cairn-client` in `clients/python/` (Python 3.9+, `httpx`):
+  `with cairn.run(...) as r`, `%%cairn_run`, the same outbox format as the CLI (a copy, checked by
+  a test; the outbox did not move out of the main package). See [notebook.md](notebook.md).
+- **Export with history** (item 3): "Download with history", `cairn export --history`.
+- **Newcomer primer** (item 4): "New here?" card on Home, `briefing(primer=...)`,
+  `cairn brief --primer`. Not done: "Pin for newcomers" (P1) and `pin_new: true`.
+- **One bell item per run group** (item 5): failed and lost runs of a group fold into one
+  notification with the reasons, plus "sweep finished"; the e-mail uses the same text.
+- **Search filters** (item 7): `type: by: agent: is: since: until: on:` in the web box, MCP
+  `search` and `cairn search`.
+- Also: SMTP set-up for Brevo and `python -m cairn.manage test-mail` ([DEPLOY.md](DEPLOY.md)).
+
 ## Later (functional plan 2026-11-24, section 5)
 
-Ranked; not built. The first one comes first after the top 10.
+Ranked. Items 1, 2, 3, 4, 5 and 7 are done in 0.2.0 (see above); the rest is not built.
 
-1. **Hand over wired into member removal**: removing a member with open items asks to hand
-   them over (tasks, running steps, datasets, unchecked results, agent tokens); MCP `handover`
-   (read-only), `cairn handover`.
-2. **Thin Python client and notebook magic** (`cairn_client`, Python 3.9+, httpx only;
-   `with cairn.run(...) as r`, `%%cairn_run`), with the outbox moved into it.
-3. **Export with history and tables**: `export.zip?history=1` with a git bundle, `runs.csv`,
-   `results.csv`, `papers.bib` and restore steps; `cairn export`.
-4. **First-session primer** for new agents and people (briefing in primer mode; "Pin for
-   newcomers").
-5. **One bell item per run group** ("12 failed: OOM 9, killed 3"; "sweep finished").
+1. ~~**Hand over wired into member removal**~~ (done in 0.2.0).
+2. ~~**Thin Python client and notebook magic**~~ (done in 0.2.0; the outbox is copied, not
+   moved).
+3. ~~**Export with history and tables**~~ (done in 0.2.0).
+4. ~~**First-session primer** for new agents and people~~ (done in 0.2.0; "Pin for newcomers"
+   is still open).
+5. ~~**One bell item per run group**~~ (done in 0.2.0).
 6. **Review-ready session answer**: `get_session(format=review)`, `cairn review`.
-7. **Search qualifiers** (`type: by: agent: is:negative since:`) in the web box, MCP and CLI.
+7. ~~**Search qualifiers**~~ (done in 0.2.0).
 8. **Data versions from DVC, git-lfs and Hugging Face** (`detect_version`, `cairn check --hash`).
 9. **Write lint and burst guard** in create answers (hints, no blocking).
 10. **`cairn submit` for queued Slurm jobs** (planned runs per array task, `sacct` check).
@@ -144,9 +165,8 @@ round. Highest value first:
 - **D4 Plan first, then compare**: `cairn run --expect "test_rmse < 0.80"` (also a run-form field
   and an MCP parameter), "Expected vs Observed"; "Freeze plan" on an idea; deviations
   (`add_deviation`); work without a plan labelled "Exploratory".
-- **M10 Hand over and wrap up**: Members "…" › "Hand over…" (open tasks, steps, unchecked results,
-  datasets, agents and tokens of a person, plus a "Handover: <person>" doc), and Home "…" › "Wrap
-  up project…" (final milestone, export, archive).
+- **M10 Hand over and wrap up**: the hand over part is done in 0.2.0 (Remove / Leave in Members
+  and sharing). Still open: Home "…" › "Wrap up project…" (final milestone, export, archive).
 - **M8 repeating meetings** ("every Tuesday"; the next notes are made the day before). Follow-ups
   are done.
 - **P10 Open exports**: "Export as .eln (RO-Crate)" next to the .zip, and "Download result with
