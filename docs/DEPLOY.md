@@ -365,6 +365,23 @@ If you run an image older than v2, the project folders were in `/app/data/vault`
 container: copy them out before the upgrade with `docker compose cp cairn:/app/data/vault
 ./vault-old`, then copy them to `/data/vault` after it and run the `chown` above.
 
+### Releases and versions
+
+Cairn uses semantic versioning (`MAJOR.MINOR.PATCH`, see [CHANGELOG.md](../CHANGELOG.md)): a PATCH
+release has bug fixes only and no migration; a MINOR release adds features or an (add-only)
+migration. Every deploy to a shared server is a release:
+
+1. Bump the version in three places: `pyproject.toml` (`version`), `src/cairn/__init__.py`
+   (`__version__`) and `web/package.json` (`version`).
+2. Move the "Unreleased" notes in `CHANGELOG.md` under a new `## [X.Y.Z] - YYYY-MM-DD` heading
+   and update the compare links at the end.
+3. `make test`, `make check` (and `make e2e` for a MINOR release); commit "Release X.Y.Z".
+4. `git tag -a vX.Y.Z -m "Cairn X.Y.Z"`, then `git push origin main vX.Y.Z`.
+5. Deploy that commit (`deploy/push-update.sh`). `/api/health` then reports `"version": "X.Y.Z"`.
+
+To go back to a release: `git checkout vX.Y.Z` and deploy it (restore the backup first if a later
+release ran a migration).
+
 **Change the secret key.** Put the old key in `CAIRN_SECRET_KEY_PREVIOUS`, a new one in
 `CAIRN_SECRET_KEY`, restart, then run `docker compose exec cairn python -m cairn.manage
 rotate-secrets` (it encrypts the saved tokens with the new key). Then remove
