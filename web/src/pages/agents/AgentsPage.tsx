@@ -23,7 +23,7 @@ import {
   type ProjectAgent,
 } from "@/api/agents";
 import { errorMessage } from "@/api/client";
-import { useEvents, useMe } from "@/api/core";
+import { useEvents, useMe, useProject } from "@/api/core";
 import {
   Badge,
   Button,
@@ -388,14 +388,30 @@ function NewAgentModal({ open, onClose, onCreated }: { open: boolean; onClose: (
   );
 }
 
-function NewTokenModal({ open, agent, agents, onClose, onCreated }: { open: boolean; agent: Agent | null; agents: Agent[]; onClose: () => void; onCreated: (t: ApiTokenCreated) => void }) {
-  return open ? <NewTokenForm key={agent?.id ?? "personal"} agent={agent} agents={agents} onClose={onClose} onCreated={onCreated} /> : null;
+/** `project`: preselect this project (the project Agents page); "" or none = all my projects. */
+function NewTokenModal({
+  open,
+  agent,
+  agents,
+  project,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  agent: Agent | null;
+  agents: Agent[];
+  project?: string;
+  onClose: () => void;
+  onCreated: (t: ApiTokenCreated) => void;
+}) {
+  return open ? <NewTokenForm key={agent?.id ?? "personal"} agent={agent} agents={agents} project={project} onClose={onClose} onCreated={onCreated} /> : null;
 }
 
-function NewTokenForm({ agent, agents, onClose, onCreated }: { agent: Agent | null; agents: Agent[]; onClose: () => void; onCreated: (t: ApiTokenCreated) => void }) {
+function NewTokenForm({ agent, agents, project, onClose, onCreated }: { agent: Agent | null; agents: Agent[]; project?: string; onClose: () => void; onCreated: (t: ApiTokenCreated) => void }) {
   const [agentId, setAgentId] = useState(agent?.id ?? "");
   const [name, setName] = useState(agent ? `${agent.name} token` : "CLI token");
-  const [choice, setChoice] = useState<TokenChoice>({ project: "", access: agent ? "log" : "write", expiry: agent ? "90" : "365" });
+  const [choice, setChoice] = useState<TokenChoice>({ project: project ?? "", access: agent ? "log" : "write", expiry: agent ? "90" : "365" });
+  const chosenAgent = agents.find((a) => a.id === agentId);
   const create = useCreateToken();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -435,9 +451,14 @@ function NewTokenForm({ agent, agents, onClose, onCreated }: { agent: Agent | nu
           value={agentId}
           onChange={(e) => setAgentId(e.target.value)}
           options={[{ value: "", label: "Me (personal token for the CLI or scripts)" }, ...agents.map((a) => ({ value: a.id, label: `${a.name} (${AGENT_KIND_LABELS[a.kind] ?? a.kind})` }))]}
+          hint={
+            chosenAgent
+              ? `For an AI agent: its work shows as “${chosenAgent.name} (for you)”, with agent limits (it cannot change the rules for agents or manage tokens).`
+              : "Acts as you: for scripts, the cairn CLI and seeding a project. For an AI agent, pick the agent."
+          }
         />
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} hint="To recognise it later, e.g. “laptop” or “cluster”." required maxLength={200} />
-        <TokenOptions value={choice} onChange={setChoice} />
+        <TokenOptions value={choice} onChange={setChoice} fixedProject={project} />
         <p className="text-xs text-muted">The token can never do more than you can in a project.</p>
         <ErrorBox error={create.error} />
       </form>
@@ -558,9 +579,21 @@ function RevokeTokenModal({ token, onClose }: { token: ApiToken | null; onClose:
 function ProjectAgentsView({ slug }: { slug: string }) {
   const me = useMe();
   const agents = useProjectAgents(slug);
+  const project = useProject(slug);
   const loggedIn = !!me.data?.user;
   const active = agents.data?.filter((a) => a.event_count > 0) ?? [];
   const idle = agents.data?.filter((a) => a.event_count === 0) ?? [];
+  // a personal token (CLI, scripts, seeding): members only, and never from an agent token
+  const role = project.data?.my_role;
+  const canMakeToken = loggedIn && !me.data?.agent && !!role && role !== "guest";
+  const myAgents = useAgents(canMakeToken);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [revealed, setRevealed] = useState<ApiTokenCreated | null>(null);
+  const tokenButton = canMakeToken && (
+    <Button icon={<KeyRound size={16} />} onClick={() => setTokenOpen(true)} title="A token that acts as you, for the cairn CLI and scripts">
+      New personal token
+    </Button>
+  );
 
   return (
     <>
@@ -572,9 +605,12 @@ function ProjectAgentsView({ slug }: { slug: string }) {
             <>
               <ButtonLink to="/agents">My agents</ButtonLink>
               {active.length > 0 && (
-                <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
-                  Connect your agent
-                </ButtonLink>
+                <>
+                  {tokenButton}
+                  <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
+                    Connect your agent
+                  </ButtonLink>
+                </>
               )}
             </>
           ) : undefined
@@ -588,13 +624,16 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           title="No agents have worked here yet"
           action={
             loggedIn ? (
-              <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
-                Connect your agent
-              </ButtonLink>
+              <div className="flex flex-wrap justify-center gap-2">
+                <ButtonLink to={`/agents/connect?project=${slug}`} variant="primary" icon={<Plug size={16} />}>
+                  Connect your agent
+                </ButtonLink>
+                {tokenButton}
+              </div>
             ) : undefined
           }
         >
-          Connect Claude Code, Codex or any MCP client. It can then log steps, report issues, propose ideas and share results here.
+          Connect Claude Code, Codex or any MCP client. It can then log steps, report issues, propose ideas and share results here.{canMakeToken && " For the cairn CLI and scripts, make a personal token."}
         </EmptyState>
       )}
       {active.length > 0 && (
@@ -632,6 +671,18 @@ function ProjectAgentsView({ slug }: { slug: string }) {
           </div>
         </section>
       )}
+      <NewTokenModal
+        open={tokenOpen}
+        agent={null}
+        agents={myAgents.data ?? []}
+        project={slug}
+        onClose={() => setTokenOpen(false)}
+        onCreated={(t) => {
+          rememberToken(t);
+          setRevealed(t);
+        }}
+      />
+      <TokenRevealModal token={revealed} onClose={() => setRevealed(null)} />
     </>
   );
 }

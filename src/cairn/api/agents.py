@@ -53,7 +53,13 @@ from cairn.config import public_base_url
 from cairn.db import get_db, utcnow
 from cairn.events import record_event
 from cairn.models.core import Agent, ApiToken, Event, Membership, Project, User
-from cairn.permissions import can_see, get_project_by_slug, project_role, require_project_role
+from cairn.permissions import (
+    agent_token_refused,
+    can_see,
+    get_project_by_slug,
+    project_role,
+    require_project_role,
+)
 from cairn.schemas.agents import (
     AgentCreatedOut,
     AgentDeleteOut,
@@ -124,7 +130,7 @@ class AgentRulesBody(BaseModel):
 def require_manager(actor: Actor = Depends(require_user)) -> Actor:
     """Dependency: a person (session or personal token) who may manage agents and tokens."""
     if actor.agent is not None:
-        raise HTTPException(403, "Agents cannot manage agents or tokens. Use the web app.")
+        raise agent_token_refused("manage agents or tokens")
     if "write" not in actor.scopes:
         raise HTTPException(403, "This token is read-only")
     return actor
@@ -762,7 +768,7 @@ def set_agent_rules(
 ) -> ProjectRulesOut:
     """Change the rules for agents (owners and editors; never an agent token)."""
     if actor.agent is not None:
-        raise HTTPException(403, "Agents cannot change the rules for agents.")
+        raise agent_token_refused("change the rules for agents")
     project = require_project_role(db, slug, actor, "editor", section="project")
     text = (body.agent_rules or "").strip()
     if text != (project.agent_rules or ""):

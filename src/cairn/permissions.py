@@ -622,6 +622,16 @@ LOG_ONLY_MESSAGE = (
     "Ask its owner for a token with full access to do this."
 )
 READ_ONLY_MESSAGE = "This token is read-only"
+# Where a person makes a token that acts as them (scripts, the cairn CLI, seeding a project).
+PERSONAL_TOKEN_WHERE = "My agents → API tokens → New token → Used by: Me"
+PERSONAL_TOKEN_HINT = f"Use a personal token with full access ({PERSONAL_TOKEN_WHERE})."
+
+
+def agent_token_refused(what: str) -> HTTPException:
+    """403 for an agent token on an action only a person may do. Says so plainly and how to get
+    the right token; the rule itself stays (callers decide when to raise it)."""
+    return HTTPException(403, f"Agent tokens cannot {what}. {PERSONAL_TOKEN_HINT}")
+
 
 # REST writes a "log" token may make: (method, path after /api/projects/{slug}/, own type).
 # With an own type the item named by the `id` group must have been made by this token's agent

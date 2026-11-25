@@ -43,6 +43,7 @@ from cairn.models.docs import Comment, Meeting
 from cairn.models.tasks import Decision
 from cairn.permissions import (
     LOG_ONLY_MESSAGE,
+    PERSONAL_TOKEN_WHERE,
     ProjectContext,
     project_dep,
 )
@@ -456,6 +457,13 @@ def create_decision_route(
                 403, "With this token you cannot mark an older decision as superseded."
             )
         if data.status != "proposed":
+            if ctx.actor.agent is not None:
+                raise HTTPException(
+                    403,
+                    "This agent token can only propose a decision (status=proposed); a person "
+                    "accepts it. To record an accepted decision, use a personal token with full "
+                    f"access ({PERSONAL_TOKEN_WHERE}).",
+                )
             raise HTTPException(
                 403,
                 f"{LOG_ONLY_MESSAGE} With this token you can only propose a decision "

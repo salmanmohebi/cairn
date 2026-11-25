@@ -98,7 +98,7 @@ def test_agent_and_read_only_tokens_cannot_manage_agents(
     ann = make_user("ann@example.org", "Ann")
     agent_tok = make_agent_token(ann)
     r = client.post("/api/tokens", json={"name": "more power"}, headers=agent_tok)
-    assert r.status_code == 403 and "Agents cannot" in r.json()["detail"]
+    assert r.status_code == 403 and "Agent tokens cannot" in r.json()["detail"]
     assert client.post("/api/agents", json={"name": "clone"}, headers=agent_tok).status_code == 403
     ro = make_user_token(ann, scopes=("read",))
     assert client.post("/api/tokens", json={"name": "x"}, headers=ro).status_code == 403

@@ -12,6 +12,18 @@ Each release is a git tag `vX.Y.Z` on the commit that is deployed. How to make o
 
 ## [Unreleased]
 
+### Fixed
+- Project Agents page: a "New personal token" button next to "Connect your agent" (also in the
+  empty state). It opens the token form with "Used by: Me" and the project already chosen. Before,
+  this page only made agent tokens; a personal token was only on My agents. Members only.
+- Token form: a short hint under "Used by" says the difference. A personal token acts as you
+  (scripts, the `cairn` CLI, seeding a project); an agent token is for an AI agent, shows as
+  "<agent> (for you)" and has agent limits.
+- Clearer 403 messages for agent tokens on actions only a person may do (change the rules for
+  agents, manage agents or tokens, record an accepted decision with a "log work" agent token).
+  They now say "Agent tokens cannot …" and how to make a personal token (My agents → API tokens →
+  New token → Used by: Me). The rules did not change.
+
 ## [0.1.0] - 2026-11-25
 
 First tagged release. Deployed to cairnlab.dev (commit `3813ab1`).
