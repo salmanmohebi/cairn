@@ -12,6 +12,8 @@ Each release is a git tag `vX.Y.Z` on the commit that is deployed. How to make o
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-25
+
 ### Fixed
 - Project Agents page: a "New personal token" button next to "Connect your agent" (also in the
   empty state). It opens the token form with "Used by: Me" and the project already chosen. Before,
@@ -69,5 +71,6 @@ First tagged release. Deployed to cairnlab.dev (commit `3813ab1`).
   `CAIRN_WINDOW`.
 - Agent token files from before `cairn agent setup` 0.1.0 are not read: run `cairn agent setup` again.
 
-[Unreleased]: https://github.com/salmanmohebi/cairn/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/salmanmohebi/cairn/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/salmanmohebi/cairn/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/salmanmohebi/cairn/releases/tag/v0.1.0

@@ -372,7 +372,8 @@ release has bug fixes only and no migration; a MINOR release adds features or an
 migration. Every deploy to a shared server is a release:
 
 1. Bump the version in three places: `pyproject.toml` (`version`), `src/cairn/__init__.py`
-   (`__version__`) and `web/package.json` (`version`).
+   (`__version__`) and `web/package.json` (`version`); then the two lock files follow
+   (`uv lock` and `npm --prefix web install --package-lock-only`, or edit the `cairn` entries).
 2. Move the "Unreleased" notes in `CHANGELOG.md` under a new `## [X.Y.Z] - YYYY-MM-DD` heading
    and update the compare links at the end.
 3. `make test`, `make check` (and `make e2e` for a MINOR release); commit "Release X.Y.Z".
