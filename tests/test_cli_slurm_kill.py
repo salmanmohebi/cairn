@@ -265,6 +265,29 @@ def test_early_sigkill_keeps_metrics_and_output(runner, setup, db, tmp_path, aft
     assert run.ended_at > run.started_at
 
 
+def test_quiet_command_killed_gets_its_real_duration(runner, setup, db, tmp_path):
+    """The clariden re-test: a command quiet after its first output, killed at about 13 s (the
+    next full update of the running file would come at 15 s). The 5 s "alive" stamp keeps the
+    end of the lost run at most about 5 s early."""
+    project, token = setup
+    proc = _start_job(tmp_path, token, sleep=120)
+    (guard,) = _guards(tmp_path)
+    g = json.loads(guard.read_text())
+    started = datetime.fromisoformat(g["started"].replace("Z", "+00:00"))
+    while datetime.now(UTC) < started + timedelta(seconds=13):
+        time.sleep(0.05)
+    killed_at = datetime.now(UTC)
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    _wait_dead(g["pid"])
+    invoke(runner, "sync")
+    (run,) = _runs(db, project)
+    real = (killed_at - started).total_seconds()
+    assert run.end_reason.startswith("lost (no sign of life after")
+    assert real - 6 <= run.compute["wall_s"] <= real + 1, (run.compute, real)
+    assert run.metrics["loss"] == 0.5 and "epoch 1 done" in run.output_tail
+
+
 def test_a_second_signal_inside_the_handler_writes_nothing_twice(tmp_path, monkeypatch):
     """srun: the task may get SIGTERM twice; Python can run the second handler inside the
     first one. The end is written once."""
@@ -412,9 +435,17 @@ def test_close_dead_guards_by_age_on_another_host(tmp_path):
     box.write_guard("01JTESTGUARD0000000000000A", _guard())
     box.write_guard("01JTESTGUARD0000000000000B",
                     _guard(id="01JTESTGUARD0000000000000B", last_seen=fresh))  # fmt: skip
+    # an old full write, but a fresh "alive" stamp: still running
+    box.write_guard("01JTESTGUARD0000000000000C", _guard(id="01JTESTGUARD0000000000000C"))
+    box.touch_alive("01JTESTGUARD0000000000000C", fresh, create=True)
     closed = box.close_dead_guards(now=now)
     assert [g["id"] for g in closed] == ["01JTESTGUARD0000000000000A"]
-    assert [g["id"] for g in box.guards()] == ["01JTESTGUARD0000000000000B"]
+    left = {g["id"]: g["last_seen"] for g in box.guards()}
+    assert left == {"01JTESTGUARD0000000000000B": fresh, "01JTESTGUARD0000000000000C": fresh}
+    box.drop_guard("01JTESTGUARD0000000000000C")
+    assert not list(box.guard_dir.glob("01JTESTGUARD0000000000000C*"))
+    with pytest.raises(OSError):  # a removed stamp is never made again
+        box.touch_alive("01JTESTGUARD0000000000000C", fresh)
     recs = [r.data for r in box.pending()]
     assert [(r["method"], r["path"]) for r in recs] == [
         ("PATCH", "/api/projects/demo/runs/R1"),

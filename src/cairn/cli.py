@@ -2365,6 +2365,7 @@ class _RunGuard:
     def start(self) -> None:
         try:
             self.box.write_guard(self.gid, self.state)
+            self.box.touch_alive(self.gid, str(self.state["started"]), create=True)
         except OSError:
             self.closed = True  # no writable outbox: the run works as before
             return
@@ -2395,10 +2396,10 @@ class _RunGuard:
         the metrics, at once; at later changes at most every GUARD_MIN_GAP seconds; and after
         GUARD_EARLY seconds, then every `every` seconds, also without a change (last sign of
         life). So a job killed seconds after it started keeps its metrics and output."""
-        from cairn.outbox import GUARD_EARLY, GUARD_MIN_GAP
+        from cairn.outbox import GUARD_ALIVE, GUARD_EARLY, GUARD_MIN_GAP
 
         due = [*GUARD_EARLY]
-        seen, wrote_change, last = self._changes(), False, 0.0
+        seen, wrote_change, last, alive = self._changes(), False, 0.0, 0.0
         while not self.done.wait(self.poll):
             try:
                 now = time.monotonic() - self.t0
@@ -2406,6 +2407,10 @@ class _RunGuard:
                 changed = cur != seen
                 on_time = now >= (due[0] if due else last + self.every)
                 if not (on_time or (changed and (not wrote_change or now - last >= GUARD_MIN_GAP))):
+                    if now - max(alive, last) >= GUARD_ALIVE and not self.signalled:
+                        # no change: only the last sign of life, a cheap overwrite in place
+                        self.box.touch_alive(self.gid, _now())
+                        alive = now
                     continue
                 self._refresh()
                 with self.lock:

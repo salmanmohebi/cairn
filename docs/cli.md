@@ -128,12 +128,15 @@ made from, `cairn run` and `cairn step log` print a warning with the issue numbe
   `<outbox>/<project>/running/` with its last sign of life, the metrics and the end of the
   output so far, and removes it once the end is recorded. It writes the file when the run
   starts, again within a second of the first output or metrics (later changes at most every
-  5 s), after 5, 15 and 30 s, then every minute: a local write, no network. When the process is
+  5 s), after 5, 15 and 30 s, then every minute: a local write, no network. Every 5 seconds it
+  also stamps the time in a tiny `<id>.alive` file next to it (a 40-byte overwrite in place), so
+  the last sign of life of a quiet command is never more than about 5 s old. When the process is
   killed with SIGKILL before it could write anything (out of memory, a node failure, or Slurm,
   see [Slurm: how a job is stopped](#slurm-how-a-job-is-stopped)), the file stays. `cairn sync`
   (and the quiet sync before any `cairn` command) then records the run and its step as
   **failed**, "lost (no sign of life after <time>)", with the metrics and output of the last
-  update; its duration ends at that last sign of life. It does this when the process is gone
+  update; it ends at the last sign of life (at most about 5 s before the kill), and its wall
+  time is that last sign of life minus the start. It does this when the process is gone
   (same machine) or after 5 minutes without an update (another machine, for example the login
   node: five missed updates). So a run never stays "running" for ever.
 - **Lost runs.** While the command runs, `cairn run` tells Cairn every 10 minutes that the run is

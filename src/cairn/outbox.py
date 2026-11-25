@@ -235,8 +235,29 @@ class Outbox:
                       json.dumps(data, default=str).encode(), fsync=False)  # fmt: skip
 
     def drop_guard(self, gid: str) -> None:
-        with contextlib.suppress(OSError):
-            (self.guard_dir / f"{gid}.json").unlink()
+        for suffix in (".json", ".alive"):
+            with contextlib.suppress(OSError):
+                (self.guard_dir / f"{gid}{suffix}").unlink()
+
+    def touch_alive(self, gid: str, when: str, create: bool = False) -> None:
+        """The last sign of life of a running `cairn run`, every GUARD_ALIVE seconds: a fixed
+        size overwrite in place of the small <id>.alive file next to its running file (no new
+        file, no rename, no fsync, so it is cheap on a parallel file system). Without `create`,
+        a removed file is never made again."""
+        data = when.encode()[: ALIVE_BYTES - 1].ljust(ALIVE_BYTES - 1) + b"\n"
+        flags = os.O_WRONLY | (os.O_CREAT if create else 0)
+        fd = os.open(self.guard_dir / f"{gid}.alive", flags, 0o600)
+        try:
+            os.pwrite(fd, data, 0)
+        finally:
+            os.close(fd)
+
+    def _alive(self, gid: str) -> datetime | None:
+        try:
+            raw = (self.guard_dir / f"{gid}.alive").read_bytes()[:ALIVE_BYTES]
+        except OSError:
+            return None
+        return _parse_time(raw.decode(errors="replace").strip())
 
     def guards(self) -> list[dict[str, Any]]:
         """The "running" files (a broken one is skipped: it may be half written)."""
@@ -253,6 +274,10 @@ class Outbox:
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict) and data.get("id") == name[:-5]:
+                # the newer of the last full write and the last "alive" stamp
+                alive, seen = self._alive(name[:-5]), _parse_time(data.get("last_seen"))
+                if alive is not None and (seen is None or alive > seen):
+                    data["last_seen"] = alive.isoformat()
                 out.append(data)
         return out
 
@@ -596,6 +621,10 @@ GUARD_DIR = "running"
 # first change (later changes: at most every GUARD_MIN_GAP s), after GUARD_EARLY seconds, then
 # every GUARD_EVERY seconds. The check costs a stat per GUARD_POLL seconds; writes never fsync.
 GUARD_POLL = 1.0
+# Also every GUARD_ALIVE seconds, without a change: the "alive" stamp (a 40-byte overwrite in
+# place), so the end of a lost run is at most GUARD_ALIVE seconds early.
+GUARD_ALIVE = 5.0
+ALIVE_BYTES = 40
 GUARD_MIN_GAP = 5.0
 GUARD_EARLY = (5.0, 15.0, 30.0)
 GUARD_EVERY = 60.0
