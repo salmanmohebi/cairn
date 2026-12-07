@@ -13,7 +13,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---- 2. build the Python environment (uv is only mounted here; it is not in the final image)
-FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS build
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_NO_CACHE=1 \
@@ -29,7 +29,7 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     && python -m compileall -q /app/src
 
 # ---- 3. runtime
-FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 # git keeps the version history of each project folder (History, Restore, Push now).
 # safe.directory helps when an admin runs git by hand in the folders (Cairn's own git calls
 # ignore the system config, so the folders must belong to the cairn user: see docs/DEPLOY.md).
